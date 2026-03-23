@@ -11,11 +11,9 @@ import logging
 import os
 import sys
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Literal
 
 import fsspec
-import pandas as pd
 from fray.cluster import ResourceConfig
 from marin.execution.executor import ExecutorStep, executor_main, this_output_path
 
@@ -27,7 +25,10 @@ from experiments.domain_phase_mix.determinism_analysis import (
     create_determinism_report_step,
     create_manifest_results_step,
 )
-from experiments.domain_phase_mix.nextgen.utils import normalize_phase_weights
+from experiments.domain_phase_mix.two_phase_many_observed_runs import (
+    TWO_PHASE_MANY_CSV_PATH,
+    load_two_phase_many_phase_weights,
+)
 from experiments.domain_phase_mix.two_phase_dolma3_dolmino_top_level import (
     create_two_phase_dolma3_dolmino_top_level_experiment,
 )
@@ -51,9 +52,6 @@ SWARM_COMPARISON_METRICS = (
     "eval/paloma/macro_bpb",
     "eval/uncheatable_eval/macro_bpb",
 )
-
-_THIS_DIR = Path(__file__).resolve().parent
-_TWO_PHASE_MANY_CSV_PATH = _THIS_DIR / "exploratory" / "two_phase_many" / "two_phase_many.csv"
 
 
 @dataclass(frozen=True)
@@ -79,25 +77,7 @@ class SaveRunManifestConfig:
     run_specs_json: str
 
 
-def _load_phase_weights_from_observed_run(run_name: str) -> dict[str, dict[str, float]]:
-    frame = pd.read_csv(_TWO_PHASE_MANY_CSV_PATH)
-    matched = frame.loc[frame["run_name"] == run_name]
-    if len(matched) != 1:
-        raise ValueError(f"Expected exactly one row for observed run {run_name!r}, found {len(matched)}")
-
-    row = matched.iloc[0]
-    phase_weights: dict[str, dict[str, float]] = {"phase_0": {}, "phase_1": {}}
-    for column, value in row.items():
-        if pd.isna(value) or not isinstance(column, str):
-            continue
-        if column.startswith("phase_0_"):
-            phase_weights["phase_0"][column.removeprefix("phase_0_")] = float(value)
-        elif column.startswith("phase_1_"):
-            phase_weights["phase_1"][column.removeprefix("phase_1_")] = float(value)
-    return normalize_phase_weights(phase_weights)
-
-
-RUN_00097_PHASE_WEIGHTS = _load_phase_weights_from_observed_run(SOURCE_RUN_NAME)
+RUN_00097_PHASE_WEIGHTS = load_two_phase_many_phase_weights(SOURCE_RUN_NAME)
 
 
 def build_run_specs() -> list[SeedStudyRunSpec]:
@@ -218,7 +198,7 @@ def main() -> None:
         analysis_step=results_step,
         wandb_entity=WANDB_ENTITY,
         wandb_project=WANDB_PROJECT,
-        swarm_results_csv_path=str(_TWO_PHASE_MANY_CSV_PATH),
+        swarm_results_csv_path=str(TWO_PHASE_MANY_CSV_PATH),
         comparison_metrics=SWARM_COMPARISON_METRICS,
     )
 
