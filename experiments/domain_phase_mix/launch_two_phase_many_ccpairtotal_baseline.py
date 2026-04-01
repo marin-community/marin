@@ -26,7 +26,7 @@ from experiments.domain_phase_mix.two_phase_many_ccpairtotal_baseline import (
     create_ccpairtotal_retainedtotal_weight_config,
 )
 
-logger = logging.getLogger("ray")
+logger = logging.getLogger(__name__)
 
 DEFAULT_NAME_PREFIX = CCPAIRTOTAL_RETAINEDTOTAL_SOURCE_EXPERIMENT
 FIT_SUMMARY_JSON = "ccpairtotal_retainedtotal_fit_summary.json"
