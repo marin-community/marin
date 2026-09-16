@@ -782,6 +782,13 @@ class LmDataConfig:
     """
     Type of permutation to use for full shuffle.
     """
+    train_component_shuffle_keys: dict[str, tuple[int, int]] | None = None
+    """Raw uint32 JAX keys overriding the run-order shuffle for named training components.
+
+    Overrides preserve a component's order when zero-weight components are removed. They also fix capped support
+    in the legacy shuffle-before-slice paths. Explicit subset seeds still control support selection independently.
+    Validation shuffles and mixture sampling are unaffected.
+    """
 
     block_cross_document_attention: bool = True
     """Whether to block attention across document boundaries.
@@ -844,6 +851,15 @@ class LmDataConfig:
             assert (
                 self.experiment_budget is None and self.target_budget is None
             ), "max_train_batches/num_validation_sequences and simulated data budget cannot all be set"
+        if self.train_component_shuffle_keys is not None:
+            if not self.shuffle:
+                raise ValueError("train_component_shuffle_keys requires dataset shuffling")
+            unknown = set(self.train_component_shuffle_keys) - set(self.components)
+            if unknown:
+                raise ValueError(f"train_component_shuffle_keys names unknown components: {sorted(unknown)}")
+            for name, raw_key in self.train_component_shuffle_keys.items():
+                if len(raw_key) != 2 or any(type(value) is not int or not 0 <= value < 2**32 for value in raw_key):
+                    raise ValueError(f"train_component_shuffle_keys[{name!r}] must contain two uint32 integers")
         if self.simulated_epoch_pool_fractions is not None:
             if self.experiment_budget is None or self.target_budget is None:
                 raise ValueError("simulated_epoch_pool_fractions requires experiment_budget and target_budget")
@@ -1231,6 +1247,20 @@ class LmDataConfig:
                 ds = ds.shuffle(k, perm_type=perm_type)
             return ds
 
+        def shuffle_train_sets(
+            ds_by_name: Mapping[str, AsyncDataset[GrugLmExample]],
+        ) -> dict[str, AsyncDataset[GrugLmExample]]:
+            key_iter = key_iterator(key)
+            shuffled = {}
+            overrides = self.train_component_shuffle_keys or {}
+            for name, ds in ds_by_name.items():
+                # Consume every key so an override leaves later components' default keys unchanged.
+                component_key = next(key_iter)
+                if name in overrides:
+                    component_key = jnp.asarray(overrides[name], dtype=jnp.uint32)
+                shuffled[name] = shuffle_ds(ds, component_key)
+            return shuffled
+
         if (
             self.experiment_budget is not None and self.target_budget is not None
         ) and self.experiment_budget > self.target_budget:
@@ -1266,8 +1296,7 @@ class LmDataConfig:
         if self.experiment_budget is not None and self.target_budget is not None:
             if self.simulated_epoch_subset_seed is None:
                 if shuffle_cfg:
-                    key_iter = key_iterator(key)
-                    datasets = {name: shuffle_ds(ds, next(key_iter)) for name, ds in datasets.items()}
+                    datasets = shuffle_train_sets(datasets)
                 datasets = slice_for_simulated_epoching(datasets, subset_seed=None)
             else:
                 datasets = slice_for_simulated_epoching(
@@ -1275,11 +1304,9 @@ class LmDataConfig:
                     subset_seed=self.simulated_epoch_subset_seed,
                 )
                 if shuffle_cfg:
-                    key_iter = key_iterator(key)
-                    datasets = {name: shuffle_ds(ds, next(key_iter)) for name, ds in datasets.items()}
+                    datasets = shuffle_train_sets(datasets)
         elif shuffle_cfg and self.max_train_batches_subset_seed is None:
-            key_iter = key_iterator(key)
-            datasets = {name: shuffle_ds(ds, next(key_iter)) for name, ds in datasets.items()}
+            datasets = shuffle_train_sets(datasets)
 
         if self.max_train_batches is not None:
             assert (
@@ -1305,8 +1332,7 @@ class LmDataConfig:
                     datasets[name] = ds.slice_dataset(start_index=start_sequence, end_index=end_sequence)
 
         if shuffle_cfg and self.max_train_batches_subset_seed is not None:
-            key_iter = key_iterator(key)
-            datasets = {name: shuffle_ds(ds, next(key_iter)) for name, ds in datasets.items()}
+            datasets = shuffle_train_sets(datasets)
 
         return datasets
 
