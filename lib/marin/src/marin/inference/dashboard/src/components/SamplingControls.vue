@@ -14,15 +14,17 @@ const customInstructions = defineModel<string>('customInstructions', { default: 
 
 <template>
   <div class="flex flex-wrap items-start gap-x-5 gap-y-3 border-b border-surface-border bg-surface-raised px-4 py-3">
-    <!-- Wide columns show max tokens in the toolbar instead (App.vue). -->
+    <!-- Wide columns show Max output tokens in the toolbar instead (App.vue). -->
     <label class="flex flex-col gap-1 text-xs text-text-muted @3xl:hidden">
-      Max tokens
+      Max output tokens
       <input
         v-model.number="params.maxTokens"
         type="number"
         min="1"
         step="1"
-        title="Maximum output tokens generated for each response"
+        placeholder="no limit"
+        aria-label="Maximum output tokens"
+        title="Maximum tokens generated for each response. Empty: no limit, the response can use the rest of the context window. The prompt and this limit together must fit in the context window."
         class="w-24 rounded-lg border border-surface-border bg-surface px-2 py-1.5 text-sm text-text outline-none transition-colors focus:border-accent"
       />
     </label>
