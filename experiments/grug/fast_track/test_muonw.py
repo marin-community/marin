@@ -46,7 +46,8 @@ def _leaves(tree):
 
 @pytest.mark.timeout(1200)
 def test_one_step_matches_the_kma_equations(mesh):
-    """After a warmup that ends at step 1, step 1 of each group equals the KMA MuonW update for its group:
+    """Jitted on the mesh, as the recipe's optimizer tests (unjitted Newton-Schulz dots are ambiguous under explicit
+    sharding). After a warmup that ends at step 1, step 1 of each group equals the KMA MuonW update for its group:
     matrices -lr_m (O + wd_m W) with no sphere projection, head/Adam AdamW at the recipe LR with decay wd_a on logical
     matrices only."""
     model = _model(mesh)
@@ -58,9 +59,9 @@ def test_one_step_matches_the_kma_equations(mesh):
     labels = _leaves(cfg.create_mask(params))
     grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(7), p.shape, jnp.float32) * 0.01, params)
     with jax.set_mesh(mesh):
-        state = tx.init(params)
+        state = jax.jit(tx.init)(params)
         zero = jax.tree.map(jnp.zeros_like, params)
-        _, state = tx.update(zero, state, params)  # step 0 (warmup LR 0); moments stay 0 for zero grads
+        _, state = jax.jit(tx.update)(zero, state, params)  # step 0 (warmup LR 0); moments stay 0 for zero grads
         updates, state = jax.jit(tx.update)(grads, state, params)
         hyper = state.hyperparams
         lr, adam_lr = float(hyper["learning_rate"]), float(hyper["adam_lr"])
@@ -70,8 +71,8 @@ def test_one_step_matches_the_kma_equations(mesh):
             momentum=cfg.momentum, nesterov=cfg.nesterov, steps=cfg.backend_steps, muon_eps=cfg.muon_epsilon,
             coefficient_type=cfg.coefficient_type, pre_norm=cfg.muon_pre_norm,
         )  # fmt: skip
-        dstate = direction.init(params)
-        _, dstate = direction.update(zero, dstate, params)
+        dstate = jax.jit(direction.init)(params)
+        _, dstate = jax.jit(direction.update)(zero, dstate, params)
         o, _ = jax.jit(direction.update)(grads, dstate, params)
     decay = _leaves(logical_matrix_decay_mask(params))
     p_l, g_l, u_l, o_l = _leaves(params), _leaves(grads), _leaves(updates), _leaves(o)

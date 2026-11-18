@@ -895,7 +895,13 @@ def main() -> None:
     p.add_argument("--lr-mult", type=float, default=1.0)
     p.add_argument("--matrix-wd", type=float, default=0.1)
     p.add_argument("--aux-wd", type=float, default=0.1)
+    sub.add_parser("lad-read")
     args = parser.parse_args()
+    if args.command == "lad-read":
+        from experiments.belay_loop import ladder_read
+
+        ladder_read.main()
+        return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
     commands[args.command](args)
 
