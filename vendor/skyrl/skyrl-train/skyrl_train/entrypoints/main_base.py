@@ -644,7 +644,10 @@ class BasePPOExp:
             if distillation_runtime is not None:
                 trainer.configure_distillation(distillation_runtime)
         except BaseException:
-            asyncio.run(trainer.shutdown())
+            try:
+                asyncio.run(trainer.shutdown())
+            finally:
+                trainer.finish_shutdown()
             raise
         return trainer
 
@@ -685,11 +688,14 @@ class BasePPOExp:
                     trainer = self._setup_trainer(tracker)
                     asyncio.run(trainer.train())
                 finally:
+                    # Release GPU actors before a Ray retry can start another attempt.
                     if trainer is not None:
                         try:
                             asyncio.run(trainer.shutdown())
                         except Exception as error:
                             logger.warning("Error shutting down trainer: {}", error)
+                        finally:
+                            trainer.finish_shutdown()
         finally:
             if trainer is not None:
                 elapsed = time.monotonic() - started - trainer.evaluation_wall_time

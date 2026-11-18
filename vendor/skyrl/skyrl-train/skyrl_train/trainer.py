@@ -589,6 +589,13 @@ class RayPPOTrainer:
                 await self._teardown()
                 self._shutdown_complete = True
 
+    def finish_shutdown(self) -> None:
+        """Disarm the process guard after the caller has joined the event-loop executor."""
+        watchdog = getattr(self, "_exit_watchdog", None)
+        if watchdog is not None:
+            watchdog.cancel()
+            self._exit_watchdog = None
+
     @staticmethod
     def _start_exit_watchdog(timeout: int = 300) -> threading.Timer:
         """Return a cancellable process-failure timer for stalled cleanup."""
