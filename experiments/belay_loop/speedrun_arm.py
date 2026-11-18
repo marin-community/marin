@@ -321,12 +321,13 @@ def run_one(args) -> None:
         os.environ.setdefault(name, value)
     log(f"XLA_FLAGS={os.environ.get('XLA_FLAGS')}")
 
-    import jax
-
-    devices = jax.devices()
-    log(f"devices: {[str(d) for d in devices]}")
-    if len(devices) != 8 or devices[0].platform != "gpu":
-        raise RuntimeError(f"the speedrun needs one 8-GPU H100 node, got {devices}")
+    # No JAX device call here: the trainer runs jax.distributed.initialize(), which must precede any backend use
+    # (smoke r0579). Count the GPUs with nvidia-smi instead.
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True)
+    gpu_names = [line.strip() for line in smi.stdout.splitlines() if line.strip()]
+    log(f"GPUs: {gpu_names}")
+    if len(gpu_names) != 8 or not all("H100" in name for name in gpu_names):
+        raise RuntimeError(f"the speedrun needs one 8xH100 node, got {gpu_names}")
 
     recorder = Recorder()
     install_recorder(recorder, args.num_steps, args.fraction_base, args.fraction_span, sub)
@@ -377,7 +378,7 @@ def run_one(args) -> None:
         },
         "model": facts,
         "train_cache": kwargs.get("train_cache_dir"),
-        "hardware": [str(d.device_kind) for d in devices][:1],
+        "hardware": gpu_names[:1],
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
     }
     if not recorder.url:
