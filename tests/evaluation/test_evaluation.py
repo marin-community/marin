@@ -1,0 +1,1763 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Behavior of the endpoint-oriented evaluation loop and durable records."""
+
+import hashlib
+import json
+import logging
+from collections.abc import Mapping
+from dataclasses import asdict, replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import click
+import pytest
+from click.testing import CliRunner
+from finestore.eval import (
+    ARCHIVE_ROLLOUTS_TABLE,
+    EvalSample,
+    EvaluationStore,
+    Grading,
+    SampleKind,
+    sample_from_archive_row,
+)
+from finestore.reader import ReadView
+from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
+from iris.rpc import job_pb2
+from marin.evaluation.evalchemy.runner import EvalchemyExecutor, EvalchemyRunConfig
+from marin.evaluation.evalchemy.runtime import EVALCHEMY_REQUIRED_EXTRAS
+from marin.evaluation.evaluation_config import EvalTaskConfig
+from marin.evaluation.harbor.driver_config import (
+    HARBOR_RUNTIME,
+    HarborDatasetKind,
+    HarborErrorTaxonomy,
+    ValidatedHarborConfig,
+)
+from marin.evaluation.hardware import AcceleratorChoice, Platform
+from marin.evaluation.lm_eval_samples import samples_from_lm_eval
+from marin.evaluation.model_config import GenerationConfig, ModelConfig, ResourceHint, ServeConfig
+from marin.evaluation.records import (
+    EVALCHEMY_INFRASTRUCTURE_ERROR,
+    BenchmarkMetadataRef,
+    BenchmarkMetricRef,
+    EvalRef,
+    MetricKind,
+    RunStatus,
+    TaskCoverage,
+    read_record,
+)
+from marin.evaluation.runner import (
+    Evaluation,
+    EvaluationBatch,
+    EvaluationError,
+    EvaluationIdentity,
+    EvaluationOutcome,
+    HostedJudge,
+    LaunchProvenance,
+    evaluate_batch,
+    run_evaluation_batch,
+    submit_evaluation_batch,
+)
+from marin.evaluation.serving_config import inference_config_for_model
+from marin.external_dependencies import EVALCHEMY
+from marin.inference.config import (
+    EffectiveServing,
+    ResolvedModelLocator,
+    SpeculativeMethod,
+    SpeculativeServingConfig,
+)
+from marin.inference.iris import RemoteInferenceSession, RemoteInferenceStartupError
+from marin.inference.types import OpenAIEndpoint, RunningModel
+from prometheus_client.parser import text_string_to_metric_families
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.evaluation.cli import cli, resolve_model_config
+from experiments.evaluation.evals import (
+    EVALS,
+    EvalchemyDefinition,
+    HarborDefinition,
+    resolve_eval_keys,
+)
+from experiments.evaluation.launch import (
+    LaunchSpec,
+    build_evaluation_batch,
+)
+from experiments.evaluation.models import models
+from experiments.evaluation.pipeline import (
+    EvalStepConfig,
+    run_eval_pipeline_step,
+)
+
+# Stand-in agent limits the fake driver reports back. They match neither Harbor's defaults nor any
+# model in these tests, so an assertion on them can only be satisfied by the preflight result.
+_PREFLIGHT_MAX_INPUT_TOKENS = 262144
+_PREFLIGHT_MAX_OUTPUT_TOKENS = 65536
+
+
+def _install_fake_harbor_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    verifier_env_keys: tuple[str, ...] = (),
+) -> list[Mapping[str, object]]:
+    received: list[Mapping[str, object]] = []
+
+    def preflight(requests):
+        configs = []
+        for path, model_agent_kwargs in requests:
+            received.append(model_agent_kwargs)
+            policy = json.dumps({"source": path.name}, separators=(",", ":"))
+            configs.append(
+                ValidatedHarborConfig(
+                    stable_policy_json=policy,
+                    digest=f"sha256:{hashlib.sha256(policy.encode()).hexdigest()}",
+                    dataset_kind=HarborDatasetKind.HARBOR_REGISTRY,
+                    dataset_selector="aime",
+                    dataset_revision="1.0",
+                    workspace_dataset_path=None,
+                    agent="opencode",
+                    environment="daytona",
+                    verifier_env_keys=verifier_env_keys,
+                    error_taxonomy=HarborErrorTaxonomy(
+                        infrastructure=frozenset({"InfrastructureError"}),
+                        agent=frozenset({"AgentError"}),
+                        passthrough=frozenset({"PassthroughError"}),
+                        undecided=frozenset({"VerifierTimeoutError"}),
+                        commit="1" * 40,
+                    ),
+                    max_input_tokens=_PREFLIGHT_MAX_INPUT_TOKENS,
+                    max_output_tokens=_PREFLIGHT_MAX_OUTPUT_TOKENS,
+                    benchmark=BenchmarkMetadataRef(
+                        schema_version=1,
+                        task="aime",
+                        primary_metric="reward",
+                        metric_kind=MetricKind.CONTINUOUS,
+                        metrics=(
+                            BenchmarkMetricRef(
+                                name="reward",
+                                source_name="reward",
+                                kind=MetricKind.CONTINUOUS,
+                                higher_is_better=True,
+                            ),
+                        ),
+                        n_benchmark=1,
+                        n_attempted=1,
+                    ),
+                    trials_per_task=1,
+                )
+            )
+        return tuple(configs)
+
+    monkeypatch.setattr("experiments.evaluation.launch.preflight_harbor_configs", preflight)
+    return received
+
+
+def _write_harbor_config(path: Path) -> Path:
+    path.write_text("{}")
+    return path
+
+
+def _write_model_config(path: Path) -> Path:
+    path.write_text(
+        """\
+name: fresh-rl-checkpoint
+location: s3://marin-us-east-02a/marin/exports/rl/fresh-checkpoint/
+tokenizer: Qwen/Qwen3-8B
+resource_hint:
+  gpu:
+    H100: 8
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 8
+  auto_overrides: false
+"""
+    )
+    return path
+
+
+def _successful_evaluation(
+    session: RemoteInferenceSession,
+    output_dir: str,
+    _env_vars: Mapping[str, str],
+    *,
+    judge: RemoteInferenceSession | None = None,
+) -> EvaluationOutcome:
+    output = StoragePath(output_dir)
+    output.mkdirs()
+    (output / "endpoint.txt").write_text(session.model.endpoint.base_url)
+    return EvaluationOutcome(metrics={"task": {"accuracy": 0.75}}, jobs={"eval": "/eval/success"})
+
+
+def _failed_evaluation(
+    _session: RemoteInferenceSession,
+    _output_dir: str,
+    _env_vars: Mapping[str, str],
+    *,
+    judge: RemoteInferenceSession | None = None,
+) -> EvaluationOutcome:
+    raise EvaluationError(
+        "evaluation failed",
+        status=RunStatus.FAILED,
+        jobs={"eval": "/eval/failure"},
+        log_tails={"eval": ("failure detail",)},
+    )
+
+
+def _evaluation(root: Path, name: str, executor) -> Evaluation:
+    return Evaluation(
+        identity=EvaluationIdentity(
+            run_id=f"run-{name}",
+            created_at="2026-07-24T00:00:00+00:00",
+            output_dir=str(root / name),
+            eval_ref=EvalRef(name=name, mechanism="test"),
+            eval_runtime="test-runtime",
+        ),
+        executor=executor,
+    )
+
+
+def _remote_session(endpoint: str = "https://inference.example/v1") -> RemoteInferenceSession:
+    return RemoteInferenceSession(
+        model=RunningModel(
+            endpoint=OpenAIEndpoint(base_url=endpoint, model="model"),
+            tokenizer="tokenizer",
+        ),
+        jobs=(),
+        endpoint_name="/serve/test",
+        endpoint_health_timeout_seconds=1800.0,
+        streaming=True,
+        tensor_parallel_size=1,
+        backend_name="vllm",
+    )
+
+
+def _patch_inference_runtime(monkeypatch: pytest.MonkeyPatch, remote) -> None:
+    """Point the batch runner at a fake inference runtime with ``remote`` as its session factory."""
+    monkeypatch.setattr("marin.evaluation.runner.configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr("marin.evaluation.runner.iris_ctx", lambda: SimpleNamespace(job_id="/orchestrator"))
+    monkeypatch.setattr("marin.evaluation.runner.remote_inference", remote)
+    monkeypatch.setattr(
+        "marin.evaluation.runner.inference_config_for_model",
+        lambda model, *_args, **_kwargs: SimpleNamespace(model=SimpleNamespace(model_id=model.name)),
+    )
+
+
+def _hosted_judge_batch(tmp_path, evaluations: tuple[Evaluation, ...]) -> EvaluationBatch:
+    """One GPU batch with a co-hosted judge session beside the candidate model."""
+    accelerator = AcceleratorChoice(platform=Platform.GPU, gpu_type="H100", gpu_count=1, target_cluster="cw-rno2a")
+    return EvaluationBatch(
+        group_id="group",
+        user="tester",
+        version=None,
+        description=None,
+        records_prefix=str(tmp_path / "records"),
+        model=ModelConfig(name="candidate", location="org/candidate", resource_hint=ResourceHint(hbm_gb=3)),
+        accelerator=accelerator,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+        capability_origin="https://iris.example",
+        api_model="candidate",
+        evaluations=evaluations,
+        provenance=LaunchProvenance(git_sha="abc", launch_host="host"),
+        submission_cluster="marin",
+        judge=HostedJudge(
+            model=ModelConfig(name="judge", location="org/judge", resource_hint=ResourceHint(hbm_gb=3)),
+            accelerator=accelerator,
+            api_model="judge",
+        ),
+    )
+
+
+def test_run_evaluation_batch_shares_one_hosted_judge_across_evaluations(tmp_path, monkeypatch):
+    opened_models: list[str] = []
+    observed_judges: list[RemoteInferenceSession | None] = []
+
+    class InferenceContext:
+        def __init__(self, session: RemoteInferenceSession):
+            self.session = session
+
+        def __enter__(self) -> RemoteInferenceSession:
+            return self.session
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+    def remote(config):
+        model = config.model.model_id
+        opened_models.append(model)
+        return InferenceContext(_remote_session(f"https://{model}.example/v1"))
+
+    def executor(
+        _session: RemoteInferenceSession,
+        _output_dir: str,
+        _env_vars: Mapping[str, str],
+        *,
+        judge: RemoteInferenceSession | None = None,
+    ) -> EvaluationOutcome:
+        observed_judges.append(judge)
+        return EvaluationOutcome(metrics={"task": {"accuracy": 1.0}})
+
+    _patch_inference_runtime(monkeypatch, remote)
+    batch = _hosted_judge_batch(
+        tmp_path,
+        (_evaluation(tmp_path, "one", executor), _evaluation(tmp_path, "two", executor)),
+    )
+
+    run_evaluation_batch(batch)
+
+    assert opened_models == ["candidate", "judge"]
+    assert len(observed_judges) == 2
+    assert observed_judges[0] is observed_judges[1]
+    assert observed_judges[0] is not None
+    assert observed_judges[0].model.endpoint.base_url == "https://judge.example/v1"
+    record = read_record(str(tmp_path / "records" / "run-one" / "record.json"))
+    assert record.judge is not None
+    assert record.judge.model.name == "judge"
+    assert record.judge.hardware.accelerator == "H100x1"
+
+
+def test_run_evaluation_batch_records_every_eval_when_hosted_judge_fails_to_start(tmp_path, monkeypatch):
+    class InferenceContext:
+        def __init__(self, model_name: str):
+            self.model_name = model_name
+
+        def __enter__(self) -> RemoteInferenceSession:
+            if self.model_name == "judge":
+                raise RemoteInferenceStartupError("judge did not become ready", jobs=())
+            return _remote_session("https://candidate.example/v1")
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+    evaluations = (
+        _evaluation(tmp_path, "one", _successful_evaluation),
+        _evaluation(tmp_path, "two", _successful_evaluation),
+    )
+    batch = _hosted_judge_batch(tmp_path, evaluations)
+    _patch_inference_runtime(monkeypatch, lambda config: InferenceContext(config.model.model_id))
+
+    with pytest.raises(RuntimeError, match="judge inference failed"):
+        run_evaluation_batch(batch)
+
+    for evaluation in evaluations:
+        record = read_record(str(tmp_path / "records" / evaluation.identity.run_id / "record.json"))
+        assert record.status is RunStatus.INFRA_FAILED
+        assert record.jobs == {"orchestrator": "/orchestrator"}
+        assert "judge did not become ready" in (record.error or "")
+
+
+def _lm_eval_generation(doc_id: int, metric: str, score: float, response: str) -> dict:
+    return {
+        "doc_id": doc_id,
+        "doc": {"question": "2+2?"},
+        "target": "4",
+        "arguments": [["Question: 2+2?"]],
+        "resps": [[response]],
+        "filtered_resps": [response],
+        "filter": "none",
+        "metrics": [metric],
+        metric: score,
+        "schema_version": 1,
+    }
+
+
+def _write_evalchemy_output(
+    output_dir: str, task_dir: str, results: dict[str, dict[str, float]], samples: dict[str, list[dict]]
+) -> None:
+    sample_counts = {task: max((int(row["doc_id"]) for row in rows), default=-1) + 1 for task, rows in samples.items()}
+    benchmark_metadata = {}
+    canonical_results = {}
+    primary_sources = {}
+    for task, count in sample_counts.items():
+        source_name = next(name.split(",", 1)[0] for name in results[task] if "stderr" not in name)
+        canonical_name = "accuracy" if source_name in {"acc", "exact_match"} else source_name
+        primary_sources[task] = source_name
+        benchmark_metadata[task] = {
+            "schema_version": 1,
+            "task": task,
+            "primary_metric": canonical_name,
+            "metric_kind": "binary",
+            "metrics": [
+                {
+                    "name": canonical_name,
+                    "source_name": source_name,
+                    "kind": "binary",
+                    "higher_is_better": True,
+                }
+            ],
+            "n_benchmark": count,
+            "n_attempted": count,
+        }
+        canonical_results[task] = {canonical_name: next(iter(results[task].values()))}
+
+    store = EvaluationStore.open(output_dir, writer_id="evalchemy-test")
+    try:
+        store.add_source_artifact(
+            f"evalchemy/{task_dir}/native/results_test.json",
+            json.dumps(
+                {
+                    "results": results,
+                    "benchmark_metadata": benchmark_metadata,
+                    "canonical_results": canonical_results,
+                }
+            ).encode(),
+            content_type="application/json",
+        )
+        for task, rows in samples.items():
+            normalized_task = task_dir if len(samples) == 1 else f"{task_dir}/{task}"
+            payload = ("\n".join(json.dumps(row) for row in rows) + "\n").encode()
+            store.add_source_artifact(
+                f"evalchemy/{task_dir}/native/samples_{task}_native.jsonl",
+                payload,
+                content_type="application/x-ndjson",
+            )
+            for row in rows:
+                for sample in samples_from_lm_eval(normalized_task, row, primary_sources[task]):
+                    store.add_sample(sample)
+        store.seal()
+    finally:
+        store.close()
+
+
+def test_evaluate_batch_persists_failures_and_continues_on_the_same_endpoint(tmp_path, monkeypatch):
+    records = tmp_path / "records"
+    endpoint = "https://iris.example/proxy/t/token/inference/v1"
+    session = _remote_session(endpoint)
+    session = replace(session, effective_serving=EffectiveServing(2, 1, 1, 1, 4096))
+    batch = EvaluationBatch(
+        group_id="group",
+        user="tester",
+        version="v1",
+        description=None,
+        records_prefix=str(records),
+        model=ModelConfig(
+            name="model",
+            location="org/model",
+            tokenizer="tokenizer",
+            resource_hint=ResourceHint(hbm_gb=3),
+        ),
+        accelerator=AcceleratorChoice(platform=Platform.TPU, tpu_type="v6e-4", region="us-central1"),
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+        capability_origin="https://iris.example",
+        api_model="model",
+        evaluations=(
+            _evaluation(tmp_path, "failure", _failed_evaluation),
+            _evaluation(tmp_path, "success", _successful_evaluation),
+        ),
+        provenance=LaunchProvenance(git_sha="abc", launch_host="host"),
+        submission_cluster="marin",
+    )
+    catalog_rows = []
+    monkeypatch.setattr("marin.evaluation.runner.record_rollout_run", catalog_rows.append)
+
+    with pytest.raises(RuntimeError, match="1 of 2 evals failed"):
+        evaluate_batch(batch, session, orchestrator_job_id="/orchestrator", env_vars={})
+
+    failed = read_record(str(records / "run-failure" / "record.json"))
+    succeeded = read_record(str(records / "run-success" / "record.json"))
+    assert failed.status is RunStatus.FAILED
+    assert failed.jobs == {"orchestrator": "/orchestrator", "eval": "/eval/failure"}
+    assert failed.log_tails == {"eval": ("failure detail",)}
+    assert succeeded.status is RunStatus.SUCCEEDED
+    assert succeeded.metrics == {"task": {"accuracy": 0.75}}
+    assert succeeded.serving is not None
+    assert succeeded.serving.effective
+    assert succeeded.serving.tensor_parallel_size == 2
+    assert succeeded.serving.max_model_len == 4096
+    assert failed.serving == succeeded.serving
+    assert succeeded.provenance.eval_runtime == "test-runtime"
+    assert succeeded.model.config is not None
+    assert succeeded.model.config.model_dump(mode="json") == json.loads(json.dumps(asdict(batch.model)))
+    assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
+    assert [(row.run_id, row.status) for row in catalog_rows] == [
+        ("run-failure", "failed"),
+        ("run-success", "succeeded"),
+    ]
+    assert all(row.storage_format == "finestore" for row in catalog_rows)
+
+
+def test_evaluate_batch_persists_run_scoped_speculative_metrics(tmp_path, monkeypatch):
+    def scrape(prompt: int, generated: int, drafts: int, draft_tokens: int, accepted: int):
+        return tuple(
+            text_string_to_metric_families(
+                f"""
+# TYPE vllm:prompt_tokens_total counter
+vllm:prompt_tokens_total {prompt}
+# TYPE vllm:generation_tokens_total counter
+vllm:generation_tokens_total {generated}
+# TYPE vllm:spec_decode_num_drafts_total counter
+vllm:spec_decode_num_drafts_total {drafts}
+# TYPE vllm:spec_decode_num_draft_tokens_total counter
+vllm:spec_decode_num_draft_tokens_total {draft_tokens}
+# TYPE vllm:spec_decode_num_accepted_tokens_total counter
+vllm:spec_decode_num_accepted_tokens_total {accepted}
+"""
+            )
+        )
+
+    scrapes = [scrape(10, 20, 3, 9, 4), scrape(30, 120, 13, 39, 19)]
+    monkeypatch.setattr(
+        "marin.evaluation.inference_metrics.PrometheusScraper.scrape",
+        lambda _self: scrapes.pop(0),
+    )
+    clock = iter((10.0, 12.0))
+    monkeypatch.setattr("marin.evaluation.inference_metrics.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("marin.evaluation.runner.record_rollout_run", lambda _row: None)
+    speculative = SpeculativeServingConfig(
+        method=SpeculativeMethod.EAGLE3,
+        model=ResolvedModelLocator(uri="s3://models/draft", identity="draft@2026.09.23:abc123"),
+        num_speculative_tokens=3,
+    )
+    batch = EvaluationBatch(
+        group_id="group",
+        user="tester",
+        version="v1",
+        description=None,
+        records_prefix=str(tmp_path / "records"),
+        model=ModelConfig(
+            name="model",
+            location="s3://models/target",
+            identity="target@2026.09.23:def456",
+            tokenizer="org/tokenizer",
+            tokenizer_revision="tokenizer-revision",
+            resource_hint=ResourceHint(gpu={"H100": 1}),
+            serve=ServeConfig(speculative=speculative),
+        ),
+        accelerator=AcceleratorChoice(platform=Platform.GPU, gpu_type="H100", gpu_count=1),
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+        capability_origin="https://iris.example",
+        api_model="model",
+        evaluations=(_evaluation(tmp_path, "measured", _successful_evaluation),),
+        provenance=LaunchProvenance(git_sha="abc", launch_host="host"),
+        submission_cluster="marin",
+    )
+    session = replace(_remote_session(), metrics_url="https://inference.example/metrics")
+
+    evaluate_batch(batch, session, orchestrator_job_id="/orchestrator", env_vars={})
+
+    record = read_record(str(tmp_path / "records" / "run-measured" / "record.json"))
+    assert record.model.config is not None
+    assert record.model.config.identity == "target@2026.09.23:def456"
+    assert record.inference_metrics is not None
+    assert record.inference_metrics.prompt_tokens == 20
+    assert record.inference_metrics.generation_tokens == 100
+    assert record.inference_metrics.wall_time_seconds == 2.0
+    assert record.inference_metrics.generation_tokens_per_second == 50.0
+    assert record.inference_metrics.speculative_decoding is not None
+    assert record.inference_metrics.speculative_decoding.model_dump() == {
+        "drafts": 10,
+        "draft_tokens": 30,
+        "accepted_tokens": 15,
+        "mean_acceptance_length": 2.5,
+        "draft_acceptance_rate": 0.5,
+    }
+    assert record.model.config.serve.speculative is not None
+    assert record.model.config.serve.speculative.model.identity == "draft@2026.09.23:abc123"
+
+
+def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
+    model = ModelConfig(
+        name="target",
+        location="s3://models/target",
+        tokenizer="org/tokenizer",
+        resource_hint=ResourceHint(hbm_gb=40),
+    )
+    speculative = SpeculativeServingConfig(
+        method=SpeculativeMethod.EAGLE3,
+        model=ResolvedModelLocator(uri="s3://models/draft", identity="draft@2026.09.23:abc123"),
+        num_speculative_tokens=3,
+    )
+    control_config = EvalStepConfig(
+        model=model,
+        evals="gsm8k-smoke",
+        limit=1,
+        artifact_path=str(tmp_path / "control"),
+        accelerator=None,
+        submission_cluster="marin",
+        federated_cluster=None,
+        version="2026.09.23",
+    )
+    drafted_config = replace(
+        control_config,
+        model=replace(model, serve=replace(model.serve, speculative=speculative)),
+        version="2026.09.23.1",
+    )
+
+    submitted_batches: list[EvaluationBatch] = []
+
+    def launch(batch: EvaluationBatch, _client: object):
+        submitted_batches.append(batch)
+        return SimpleNamespace(
+            group_id=batch.group_id,
+            records_prefix=batch.records_prefix,
+            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in batch.evaluations),
+            job=SimpleNamespace(wait=lambda *, timeout: None),
+        )
+
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    monkeypatch.setattr("experiments.evaluation.pipeline.launch_group", launch)
+    monkeypatch.setattr(
+        "experiments.evaluation.pipeline.iris_ctx",
+        lambda: SimpleNamespace(client=object()),
+    )
+    monkeypatch.setattr(
+        "experiments.evaluation.pipeline.read_record",
+        lambda path: SimpleNamespace(results_path=f"{path.removesuffix('/record.json')}/results"),
+    )
+
+    run_eval_pipeline_step(control_config)
+    run_eval_pipeline_step(drafted_config)
+
+    assert submitted_batches[0].accelerator.platform is Platform.TPU
+    assert submitted_batches[1].accelerator.platform is Platform.GPU
+
+
+def test_evalchemy_executor_classifies_missing_native_archive(tmp_path, monkeypatch):
+    output_dir = str(StoragePath("memory://evalchemy-export-failure") / tmp_path.name)
+    monkeypatch.setattr(
+        "marin.evaluation.evalchemy.runner._run_evalchemy_child",
+        lambda _model, _config, _output_dir, _env_vars: "/eval/completed",
+    )
+    session = _remote_session()
+    executor = EvalchemyExecutor(
+        EvalchemyRunConfig(
+            name="gsm8k",
+            tasks=(EvalTaskConfig(name="gsm8k", num_fewshot=5),),
+        )
+    )
+
+    with pytest.raises(EvaluationError) as exc_info:
+        executor(session, output_dir, {})
+
+    assert exc_info.value.status is RunStatus.ARTIFACT_FAILED
+    assert exc_info.value.jobs == {"eval": "/eval/completed"}
+
+
+def test_evalchemy_executor_excludes_infrastructure_failures(tmp_path, monkeypatch):
+    marker = f"[{EVALCHEMY_INFRASTRUCTURE_ERROR}] request failed"
+    partial_output_dir = f"file://{tmp_path / 'partial'}"
+    _write_evalchemy_output(
+        partial_output_dir,
+        "mmlu_5shot",
+        {
+            "mmlu": {"acc,none": 0.0},
+            "mmlu_anatomy": {"acc,none": 0.5},
+            "mmlu_astronomy": {"acc,none": 1.0},
+        },
+        {
+            "mmlu_anatomy": [
+                _lm_eval_generation(0, "acc", 1.0, "4"),
+                _lm_eval_generation(1, "acc", 0.0, marker),
+            ],
+            "mmlu_astronomy": [_lm_eval_generation(0, "acc", 1.0, "4")],
+        },
+    )
+    monkeypatch.setattr(
+        "marin.evaluation.evalchemy.runner._run_evalchemy_child",
+        lambda _model, _config, _output_dir, _env_vars: "/eval/completed",
+    )
+    executor = EvalchemyExecutor(
+        EvalchemyRunConfig(
+            name="mmlu",
+            tasks=(EvalTaskConfig(name="mmlu", num_fewshot=5),),
+        )
+    )
+
+    outcome = executor(_remote_session(), partial_output_dir, {})
+
+    assert outcome.metrics == {
+        "mmlu_5shot/mmlu_anatomy": {"acc,none": 1.0, "sample_len": 1.0},
+        "mmlu_5shot/mmlu_astronomy": {"acc,none": 1.0},
+    }
+    assert outcome.coverage == {
+        "mmlu_5shot/mmlu_anatomy": TaskCoverage(
+            n_benchmark=2,
+            n_attempted=2,
+            n_scored=1,
+            n_correct=1,
+            errors={EVALCHEMY_INFRASTRUCTURE_ERROR: 1},
+        ),
+        "mmlu_5shot/mmlu_astronomy": TaskCoverage(n_benchmark=1, n_attempted=1, n_scored=1, n_correct=1),
+    }
+
+    failed_output_dir = f"file://{tmp_path / 'failed'}"
+    _write_evalchemy_output(
+        failed_output_dir,
+        "mmlu_5shot",
+        {
+            "mmlu": {"acc,none": 0.0},
+            "mmlu_anatomy": {"acc,none": 0.0},
+            "mmlu_astronomy": {"acc,none": 0.0},
+        },
+        {
+            "mmlu_anatomy": [_lm_eval_generation(0, "acc", 0.0, marker)],
+            "mmlu_astronomy": [_lm_eval_generation(0, "acc", 0.0, marker)],
+        },
+    )
+
+    with pytest.raises(EvaluationError) as exc_info:
+        executor(_remote_session(), failed_output_dir, {})
+
+    assert exc_info.value.status is RunStatus.INFRA_FAILED
+    assert exc_info.value.coverage == {
+        "mmlu_5shot/mmlu_anatomy": TaskCoverage(
+            n_benchmark=1,
+            n_attempted=1,
+            n_scored=0,
+            errors={EVALCHEMY_INFRASTRUCTURE_ERROR: 1},
+        ),
+        "mmlu_5shot/mmlu_astronomy": TaskCoverage(
+            n_benchmark=1,
+            n_attempted=1,
+            n_scored=0,
+            errors={EVALCHEMY_INFRASTRUCTURE_ERROR: 1},
+        ),
+    }
+
+
+def test_evalchemy_executor_uses_aggregate_count_when_custom_task_omits_sample_scores(tmp_path, monkeypatch):
+    output_dir = f"file://{tmp_path / 'custom-with-aggregate-grades'}"
+    rows = []
+    for doc_id in range(3):
+        row = _lm_eval_generation(doc_id, "accuracy", float(doc_id > 0), "4")
+        row.pop("metrics")
+        row.pop("accuracy")
+        row.update({"source_id": doc_id, "sample_ordinal": doc_id})
+        rows.append(row)
+    _write_evalchemy_output(
+        output_dir,
+        "mmlu-pro",
+        {"MMLUPro": {"accuracy_avg": 2 / 3, "total_examples": 3}},
+        {"MMLUPro": rows},
+    )
+    monkeypatch.setattr(
+        "marin.evaluation.evalchemy.runner._run_evalchemy_child",
+        lambda _model, _config, _output_dir, _env_vars: "/eval/completed",
+    )
+    executor = EvalchemyExecutor(
+        EvalchemyRunConfig(name="mmlu-pro", tasks=(EvalTaskConfig(name="MMLUPro", num_fewshot=0),))
+    )
+
+    outcome = executor(_remote_session(), output_dir, {})
+
+    assert outcome.coverage == {
+        "mmlu-pro": TaskCoverage(n_benchmark=3, n_attempted=3, n_scored=3, n_correct=None, n_unanswered=0)
+    }
+    [archived] = ReadView(output_dir).scan("samples").to_pylist(maps_as_pydicts="strict")[:1]
+    assert sample_from_archive_row(archived).metrics == {}
+
+
+def test_evalchemy_executor_rebuilds_native_prompts_before_normalizing_rollouts(tmp_path, monkeypatch):
+    output_dir = f"file://{tmp_path / 'native-prompt'}"
+    prompt = json.dumps([{"role": "user", "content": "Question: 2+2?"}])
+    raw = _lm_eval_generation(0, "exact_match", 1.0, "4")
+    raw["arguments"] = [[[prompt], {"temperature": 1.0}]]
+    _write_evalchemy_output(
+        output_dir,
+        "gsm8k_5shot",
+        {"gsm8k": {"exact_match,none": 1.0}},
+        {"gsm8k": [raw]},
+    )
+    with EvaluationStore.open(output_dir, writer_id="evalchemy-without-prompt") as store:
+        store.add_sample(
+            EvalSample(
+                task="gsm8k_5shot",
+                doc_id="0",
+                kind=SampleKind.GENERATION,
+                output="4",
+                grading=Grading(
+                    method="lm-eval:exact_match",
+                    metric="exact_match",
+                    filter="none",
+                    score=1.0,
+                    passed=True,
+                ),
+                metrics={"exact_match": 1.0},
+                correct=True,
+            )
+        )
+        store.seal()
+    monkeypatch.setattr(
+        "marin.evaluation.evalchemy.runner._run_evalchemy_child",
+        lambda _model, _config, _output_dir, _env_vars: "/eval/completed",
+    )
+    executor = EvalchemyExecutor(
+        EvalchemyRunConfig(
+            name="gsm8k",
+            tasks=(EvalTaskConfig(name="gsm8k", num_fewshot=5, generation=True),),
+            apply_chat_template=True,
+        )
+    )
+
+    executor(_remote_session(), output_dir, {})
+
+    rows = list(ReadView(output_dir).iter_rows(ARCHIVE_ROLLOUTS_TABLE))
+    assert [(row["participant_type"], row["content"]) for row in rows] == [
+        ("user", "Question: 2+2?"),
+        ("assistant", "4"),
+    ]
+
+
+def test_submit_evaluation_batch_resolves_declared_secrets_outside_the_pickled_batch(tmp_path, monkeypatch):
+    captured: dict = {}
+    resolved_value = "resolved-evaluation-secret"
+
+    class Client:
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="/eval/job")
+
+    monkeypatch.setenv("MARIN_TEST_EVAL_SECRET", resolved_value)
+    evaluation = Evaluation(
+        identity=EvaluationIdentity(
+            run_id="run-secret",
+            created_at="2026-07-24T00:00:00+00:00",
+            output_dir=str(tmp_path / "secret"),
+            eval_ref=EvalRef(name="secret", mechanism="test"),
+            eval_runtime="test-runtime",
+        ),
+        executor=_successful_evaluation,
+    )
+    batch = EvaluationBatch(
+        group_id="group",
+        user="tester",
+        version=None,
+        description=None,
+        records_prefix=str(tmp_path / "records"),
+        model=ModelConfig(
+            name="model",
+            location="org/model",
+            tokenizer="tokenizer",
+            resource_hint=ResourceHint(hbm_gb=3),
+        ),
+        accelerator=AcceleratorChoice(platform=Platform.TPU, tpu_type="v6e-4", region="us-central1"),
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+        capability_origin="https://iris.example",
+        api_model="model",
+        evaluations=(evaluation,),
+        provenance=LaunchProvenance(git_sha="abc", launch_host="host"),
+        submission_cluster="marin",
+        secret_env={"DAYTONA_API_KEY": ("env:MARIN_TEST_EVAL_SECRET",)},
+    )
+
+    submit_evaluation_batch(batch, Client())
+
+    assert captured["environment"].env_vars["DAYTONA_API_KEY"] == resolved_value
+    assert resolved_value.encode() not in captured["entrypoint"].workdir_files["_callable.pkl"]
+
+
+@pytest.mark.parametrize(
+    ("submission_cluster", "expects_federation"),
+    (("cw-us-east-08a", False), ("marin", True)),
+)
+def test_submit_evaluation_batch_only_federates_to_a_different_cluster(tmp_path, submission_cluster, expects_federation):
+    captured: dict = {}
+
+    class Client:
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="/eval/job")
+
+    batch = EvaluationBatch(
+        group_id="group",
+        user="tester",
+        version=None,
+        description=None,
+        records_prefix=str(tmp_path / "records"),
+        model=ModelConfig(name="model", location="org/model", tokenizer="tokenizer"),
+        accelerator=AcceleratorChoice(
+            platform=Platform.GPU,
+            gpu_type="GB200",
+            gpu_count=1,
+            target_cluster="cw-us-east-08a",
+        ),
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+        capability_origin="https://iris.example",
+        api_model="model",
+        evaluations=(_evaluation(tmp_path, "eval", _successful_evaluation),),
+        provenance=LaunchProvenance(git_sha="abc", launch_host="host"),
+        submission_cluster=submission_cluster,
+    )
+
+    submit_evaluation_batch(batch, Client())
+
+    constraints = captured["constraints"]
+    if expects_federation:
+        assert constraints[0].key == "cluster"
+    else:
+        assert constraints is None
+
+
+def test_submit_evaluation_batch_uses_resolved_federated_cluster_and_priority(monkeypatch):
+    captured: dict = {}
+
+    class Client:
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="/eval/job")
+
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-32b"],
+        evals=("mmlu-smoke",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.GPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+    submit_evaluation_batch(batch, Client())
+
+    assert captured["constraints"] == [
+        Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value="cw-rno2a")
+    ]
+    assert captured["priority_band"] == job_pb2.PRIORITY_BAND_INTERACTIVE
+
+
+def test_build_evaluation_batch_places_hosted_judge_with_candidate(monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("aime-harbor",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.GPU,
+        accelerator="H100x1",
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        judge_model=models()["qwen3.5-122b-a10b-fp8"],
+        judge_accelerator="H100x8",
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    assert batch.accelerator.target_cluster == "cw-rno2a"
+    assert batch.judge is not None
+    assert batch.judge.accelerator.label == "H100x8"
+    assert batch.judge.accelerator.target_cluster == "cw-rno2a"
+    assert batch.judge.api_model == "qwen3.5-122b-a10b-fp8"
+
+
+def test_build_evaluation_batch_rejects_hosted_judge_for_evalchemy_evaluations(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("mmlu-smoke",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.GPU,
+        accelerator="H100x1",
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        judge_model=models()["qwen3.5-122b-a10b-fp8"],
+        judge_accelerator="H100x8",
+    )
+
+    with pytest.raises(ValueError, match="serves Harbor verifiers only"):
+        build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+
+def test_build_evaluation_batch_uses_submission_cluster_for_direct_endpoint(monkeypatch):
+    monkeypatch.setattr(
+        "experiments.evaluation.launch._capability_origin",
+        lambda cluster: f"https://{cluster}.example",
+    )
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("mmlu-smoke",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="custom-controller",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    assert batch.capability_origin == "https://custom-controller.example"
+
+
+def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("aime-harbor", "tb2"),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(
+        spec,
+        LaunchProvenance(git_sha="abc", launch_host="host"),
+        "tester",
+    )
+
+    assert batch.secret_env == {
+        "DAYTONA_API_KEY": (
+            "env:DAYTONA_API_KEY",
+            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
+        )
+    }
+    assert {evaluation.identity.eval_runtime for evaluation in batch.evaluations} == {HARBOR_RUNTIME}
+    assert all(evaluation.identity.eval_ref.harbor.config_digest for evaluation in batch.evaluations)
+    assert all(evaluation.identity.eval_ref.harbor.task_limit == 1 for evaluation in batch.evaluations)
+
+
+def test_build_evaluation_batch_routes_declared_verifier_host_secrets(monkeypatch, tmp_path):
+    _install_fake_harbor_preflight(monkeypatch, verifier_env_keys=("TOGETHER_API_KEY",))
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    config_path = _write_harbor_config(tmp_path / "simpleqa.yaml")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=(),
+        evalchemy_definitions=(),
+        harbor_definitions=(HarborDefinition("simpleqa", config_path),),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    assert batch.secret_env == {
+        "DAYTONA_API_KEY": (
+            "env:DAYTONA_API_KEY",
+            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
+        ),
+        "TOGETHER_API_KEY": (
+            "env:TOGETHER_API_KEY",
+            "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
+        ),
+    }
+    assert batch.evaluations[0].secret_env_keys == ("DAYTONA_API_KEY", "TOGETHER_API_KEY")
+
+
+def test_resolve_eval_keys_validates_programmatic_selections() -> None:
+    assert resolve_eval_keys("gsm8k-smoke,aime-smoke") == ("gsm8k-smoke", "aime-smoke")
+    with pytest.raises(ValueError):
+        resolve_eval_keys("gsm8k-smoke,missing")
+
+
+def test_build_evaluation_batch_records_evalchemy_benchmark_extras(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("math500",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(
+        spec,
+        LaunchProvenance(git_sha="abc", launch_host="host"),
+        "tester",
+    )
+
+    assert batch.evaluations[0].identity.eval_runtime == EVALCHEMY.requirement((*EVALCHEMY_REQUIRED_EXTRAS, "math500"))
+
+
+def test_build_evaluation_batch_routes_and_records_financebench_judge(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    definition = EvalchemyDefinition(
+        name="financebench",
+        config_path=Path("experiments/evaluation/configs/evalchemy/financebench.yaml"),
+    )
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=(),
+        evalchemy_definitions=(definition,),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    evaluation = batch.evaluations[0]
+    assert batch.secret_env == {
+        "JUDGE_API_KEY": (
+            "env:TOGETHER_API_KEY",
+            "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
+        )
+    }
+    assert evaluation.secret_env_keys == ("JUDGE_API_KEY",)
+    assert evaluation.identity.eval_ref.evalchemy.judge.model_dump() == {
+        "base_url": "https://api.together.xyz/v1",
+        "model": "openai/gpt-oss-120b",
+    }
+    assert "TOGETHER_API_KEY" not in evaluation.identity.eval_ref.model_dump_json()
+
+
+def test_file_evalchemy_chat_template_overrides_model_default(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    definition = EvalchemyDefinition(
+        name="ifeval",
+        config_path=Path("experiments/evaluation/configs/evalchemy/ifeval.yaml"),
+    )
+    spec = LaunchSpec(
+        model=models()["llama-3.1-8b-base"],
+        evals=(),
+        evalchemy_definitions=(definition,),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(
+        spec,
+        LaunchProvenance(git_sha="abc", launch_host="host"),
+        "tester",
+    )
+
+    evalchemy = batch.evaluations[0].identity.eval_ref.evalchemy
+    assert evalchemy is not None
+    assert evalchemy.apply_chat_template is True
+
+
+def test_seed_override_replaces_the_evalchemy_config_seed_in_records(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    definition = EvalchemyDefinition(
+        name="ifeval",
+        config_path=Path("experiments/evaluation/configs/evalchemy/ifeval.yaml"),
+    )
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=(),
+        evalchemy_definitions=(definition,),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        seed=51,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    evalchemy = batch.evaluations[0].identity.eval_ref.evalchemy
+    assert evalchemy is not None
+    assert evalchemy.seed == 51
+
+
+def test_registry_family_travels_into_the_record_the_launcher_writes(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=(),
+        evalchemy_definitions=(
+            EvalchemyDefinition(
+                name="gsm8k-0shot",
+                config_path=Path("experiments/evaluation/configs/evalchemy/gsm8k-0shot.yaml"),
+                family="gsm8k",
+            ),
+            EvalchemyDefinition(
+                name="ifeval",
+                config_path=Path("experiments/evaluation/configs/evalchemy/ifeval.yaml"),
+            ),
+        ),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    families = {
+        evaluation.identity.eval_ref.name: evaluation.identity.eval_ref.family for evaluation in batch.evaluations
+    }
+    assert families == {"gsm8k-0shot": "gsm8k", "ifeval": None}
+
+
+@pytest.mark.parametrize(
+    ("benchmark_limit", "model_limit", "expected_limit", "expected_warnings"),
+    [
+        (128, 8192, 128, 1),
+        (8192, 2048, 2048, 0),
+        (None, 8192, 8192, 0),
+        (None, None, None, 0),
+    ],
+)
+def test_evalchemy_generation_budget_preserves_benchmark_protocol(
+    tmp_path,
+    monkeypatch,
+    caplog,
+    benchmark_limit,
+    model_limit,
+    expected_limit,
+    expected_warnings,
+):
+    config_path = tmp_path / "generation.yaml"
+    max_tokens = "" if benchmark_limit is None else f"max_tokens: {benchmark_limit}\n"
+    config_path.write_text(f"tasks: [triviaqa]\n{max_tokens}")
+    model = replace(models()["qwen3-8b"], generation=GenerationConfig(max_gen_toks=model_limit))
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    caplog.set_level(logging.WARNING, logger="experiments.evaluation.evals")
+    spec = LaunchSpec(
+        model=model,
+        evals=(),
+        evalchemy_definitions=(EvalchemyDefinition(name="generation", config_path=config_path),),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    evalchemy = batch.evaluations[0].identity.eval_ref.evalchemy
+    assert evalchemy is not None
+    assert evalchemy.max_gen_toks == expected_limit
+    warnings = [record for record in caplog.records if record.name == "experiments.evaluation.evals"]
+    assert len(warnings) == expected_warnings
+
+
+def test_build_evaluation_batch_rejects_conflicting_secret_specs(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    first = replace(
+        EVALS["math500"],
+        secret_env={"EVAL_TOKEN": ("env:FIRST_EVAL_TOKEN",)},
+    )
+    second = replace(
+        EVALS["math500"],
+        secret_env={"EVAL_TOKEN": ("env:SECOND_EVAL_TOKEN",)},
+    )
+    monkeypatch.setitem(EVALS, "secret-first", first)
+    monkeypatch.setitem(EVALS, "secret-second", second)
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("secret-first", "secret-second"),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    with pytest.raises(ValueError, match="conflicting secret specifications for EVAL_TOKEN"):
+        build_evaluation_batch(
+            spec,
+            LaunchProvenance(git_sha="abc", launch_host="host"),
+            "tester",
+        )
+
+
+def test_build_evaluation_batch_combines_registry_evalchemy_and_harbor_configs(tmp_path, monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    evalchemy_config_path = tmp_path / "ifeval.yaml"
+    evalchemy_config_path.write_text(Path("experiments/evaluation/configs/evalchemy/ifeval.yaml").read_text())
+    config_path = _write_harbor_config(tmp_path / "aime-policy.yaml")
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("mmlu-smoke",),
+        evalchemy_definitions=(EvalchemyDefinition(name="ifeval", config_path=evalchemy_config_path),),
+        harbor_definitions=(HarborDefinition(name="aime-policy", config_path=config_path),),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=2,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(
+        spec,
+        LaunchProvenance(git_sha="abc", launch_host="host"),
+        "tester",
+    )
+
+    assert [evaluation.identity.eval_ref.name for evaluation in batch.evaluations] == [
+        "mmlu-smoke",
+        "ifeval",
+        "aime-policy",
+    ]
+    ifeval = batch.evaluations[1].identity.eval_ref
+    assert batch.evaluations[1].identity.eval_runtime == EVALCHEMY.requirement((*EVALCHEMY_REQUIRED_EXTRAS, "ifeval"))
+    assert ifeval.model_dump(mode="json", exclude_none=True) == {
+        "name": "ifeval",
+        "mechanism": "evalchemy",
+        "tasks": [
+            {
+                "name": "ifeval",
+                "num_fewshot": 0,
+                "task_alias": "ifeval_0shot",
+                "generation": True,
+                "unsafe_code": False,
+                "completion_only": False,
+            }
+        ],
+        "evalchemy": {
+            "apply_chat_template": True,
+            "max_eval_instances": 2,
+            "num_concurrent": 16,
+            "batch_size": "1",
+            "seed": 1234,
+            "extra_gen_kwargs": {},
+            "extra_model_args": {},
+        },
+    }
+
+    evaluation = batch.evaluations[2]
+    assert evaluation.identity.eval_ref.model_dump(mode="json", exclude_none=True) == {
+        "name": "aime-policy",
+        "mechanism": "harbor",
+        "tasks": [
+            {
+                "name": "aime",
+                "generation": False,
+                "unsafe_code": False,
+                "completion_only": False,
+                "benchmark": {
+                    "schema_version": 1,
+                    "task": "aime",
+                    "primary_metric": "reward",
+                    "metric_kind": "continuous",
+                    "metrics": [
+                        {
+                            "name": "reward",
+                            "source_name": "reward",
+                            "kind": "continuous",
+                            "higher_is_better": True,
+                        }
+                    ],
+                    "n_benchmark": 1,
+                    "n_attempted": 1,
+                },
+            }
+        ],
+        "harbor": {
+            "dataset": "aime",
+            "version": "1.0",
+            "agent": "opencode",
+            "env": "daytona",
+            "task_limit": 2,
+            "config_digest": evaluation.identity.eval_ref.harbor.config_digest,
+            "harbor_config_commit": "1" * 40,
+            "max_input_tokens": _PREFLIGHT_MAX_INPUT_TOKENS,
+            "max_output_tokens": _PREFLIGHT_MAX_OUTPUT_TOKENS,
+        },
+    }
+    assert batch.secret_env == {
+        "DAYTONA_API_KEY": (
+            "env:DAYTONA_API_KEY",
+            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
+        )
+    }
+
+    captured: dict = {}
+
+    def run_driver(config, overlay, driver_env, _backend_state) -> None:
+        assert driver_env["DAYTONA_API_KEY"] == "daytona-key"
+        captured["config"] = config
+        captured["overlay"] = overlay
+        job_dir = Path(overlay.jobs_dir) / overlay.job_name
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "result.json").write_text(
+            json.dumps(
+                {
+                    "n_total_trials": 1,
+                    "benchmark_metadata": [config.benchmark.model_dump(mode="json")],
+                }
+            )
+        )
+        trial_dir = Path(overlay.jobs_dir) / overlay.job_name / "trial-one"
+        trial_dir.mkdir(parents=True, exist_ok=True)
+        (trial_dir / "result.json").write_text('{"task_name":"trial-one","verifier_result":{"rewards":{"reward":1}}}')
+
+    monkeypatch.setattr("marin.evaluation.harbor.runner.run_harbor_driver", run_driver)
+    output_dir = tmp_path / "results"
+    output_dir.mkdir()
+    outcome = evaluation.executor(
+        RemoteInferenceSession(
+            model=RunningModel(
+                endpoint=OpenAIEndpoint(
+                    base_url="https://iris.example/capability/v1",
+                    model="served-qwen3-8b",
+                )
+            ),
+            jobs=(),
+            endpoint_name="/serve/test",
+            endpoint_health_timeout_seconds=1800.0,
+            streaming=True,
+            tensor_parallel_size=1,
+            backend_name="vllm",
+        ),
+        str(output_dir),
+        {"DAYTONA_API_KEY": "daytona-key"},
+    )
+
+    assert outcome.canonical_metrics["aime"]["reward"] == 1.0
+    assert captured["overlay"].task_limit == 2
+    assert captured["overlay"].served_model == "served-qwen3-8b"
+    assert captured["overlay"].endpoint_url == "https://iris.example/capability/v1"
+    assert captured["overlay"].model_agent_kwargs["extra_body"] == ('{"chat_template_kwargs":{"enable_thinking":true}}')
+
+
+def test_build_evaluation_batch_gives_harbor_the_served_context_limits(tmp_path, monkeypatch):
+    preflight_requests = _install_fake_harbor_preflight(monkeypatch)
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    config_path = _write_harbor_config(tmp_path / "aime-policy.yaml")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    checkpoint_config = checkpoint / "config.json"
+    checkpoint_config.write_text(json.dumps({"max_position_embeddings": 131072}))
+    spec = LaunchSpec(
+        model=replace(
+            models()["qwen3-8b"],
+            location=str(checkpoint),
+            resource_hint=ResourceHint(hbm_gb=21, memory="32g"),
+            serve=ServeConfig(max_model_len=1048576),
+            generation=GenerationConfig(max_gen_toks=8192),
+        ),
+        evals=(),
+        evalchemy_definitions=(),
+        harbor_definitions=(HarborDefinition(name="aime-policy", config_path=config_path),),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=None,
+        records_prefix="memory://records",
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    served_limits = {"max_input_tokens": 131072, "max_output_tokens": 8192}
+    (evaluation,) = batch.evaluations
+    assert [request["model_info"] for request in preflight_requests] == [served_limits]
+    assert evaluation.executor.model_agent_kwargs["model_info"] == served_limits
+    harbor = evaluation.identity.eval_ref.harbor
+    assert (harbor.max_input_tokens, harbor.max_output_tokens) == (
+        _PREFLIGHT_MAX_INPUT_TOKENS,
+        _PREFLIGHT_MAX_OUTPUT_TOKENS,
+    )
+    checkpoint_config.unlink()
+    inference = inference_config_for_model(batch.model, batch.accelerator, env_vars={}, priority=batch.priority_band)
+    assert inference.model.max_model_len == served_limits["max_input_tokens"]
+
+
+def test_launch_dry_run_prints_the_resolved_harbor_agent_context(tmp_path, monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    config_path = _write_harbor_config(tmp_path / "aime-policy.yaml")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-8b",
+            "--harbor-config",
+            str(config_path),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert f"max_input_tokens={_PREFLIGHT_MAX_INPUT_TOKENS}" in result.output
+    assert f"max_output_tokens={_PREFLIGHT_MAX_OUTPUT_TOKENS}" in result.output
+
+
+@pytest.mark.parametrize(
+    ("overrides", "target_cluster", "priority"),
+    [
+        ((), "cw-us-east-02a", "inherit"),
+        (("--federated_cluster", "cw-rno2a", "--priority", "interactive"), "cw-rno2a", "interactive"),
+    ],
+)
+def test_launch_dry_run_prints_resolved_federated_cluster_and_priority(
+    overrides,
+    target_cluster,
+    priority,
+    monkeypatch,
+):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-32b",
+            "--evals",
+            "mmlu-smoke",
+            *overrides,
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "controller_cluster=marin" in result.output
+    assert f"target_cluster={target_cluster}" in result.output
+    assert f"priority={priority}" in result.output
+
+
+def test_launch_dry_run_accepts_file_backed_model_config(tmp_path, monkeypatch):
+    config_path = _write_model_config(tmp_path / "fresh-checkpoint.yaml")
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+
+    model = resolve_model_config(None, config_path)
+    assert model.name == "fresh-rl-checkpoint"
+    assert model.location == "s3://marin-us-east-02a/marin/exports/rl/fresh-checkpoint/"
+    assert model.resource_hint.gpu == {"H100": 8}
+    assert model.serve.data_parallel_size == 8
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model-config",
+            str(config_path),
+            "--evals",
+            "mmlu-smoke",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+
+
+def test_launch_dry_run_accepts_hosted_judge(monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-0.6b",
+            "--judge-model",
+            "qwen3.5-122b-a10b-fp8",
+            "--judge-accelerator",
+            "H100x8",
+            "--harbor-config",
+            "experiments/evaluation/configs/harbor/simpleqa-hosted-judge.yaml",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--federated_cluster",
+            "cw-rno2a",
+            "--limit",
+            "2",
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "judge: qwen3.5-122b-a10b-fp8" in result.output
+    assert "accel=H100x8" in result.output
+    assert "region_or_cluster=cw-rno2a" in result.output
+
+
+def test_resolve_model_config_rejects_registry_and_file_selectors_together(tmp_path):
+    config_path = _write_model_config(tmp_path / "fresh-checkpoint.yaml")
+
+    with pytest.raises(click.BadParameter):
+        resolve_model_config("qwen3-8b", config_path)
+
+
+def test_resolve_model_config_requires_one_selector():
+    with pytest.raises(click.BadParameter):
+        resolve_model_config(None, None)
+
+
+def test_launch_rejects_invalid_harbor_config_before_iris_submission(tmp_path, monkeypatch):
+    config_path = tmp_path / "invalid.yaml"
+    config_path.write_text("{}")
+    iris_opened = False
+    error = "Harbor config must declare exactly one agent"
+
+    def reject_preflight(_requests):
+        raise ValueError(error)
+
+    def open_iris_client(**_kwargs):
+        nonlocal iris_opened
+        iris_opened = True
+        raise AssertionError("Iris must not be opened for an invalid evaluator config")
+
+    monkeypatch.setattr("experiments.evaluation.launch.preflight_harbor_configs", reject_preflight)
+    monkeypatch.setattr("experiments.evaluation.cli.open_iris_client", open_iris_client)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-8b",
+            "--harbor-config",
+            str(config_path),
+            "--no-wait",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert not iris_opened
+
+
+def test_launch_rejects_malformed_evalchemy_yaml_before_iris_submission(tmp_path, monkeypatch):
+    config_path = tmp_path / "invalid.yaml"
+    config_path.write_text("tasks: ifeval\n")
+    iris_opened = False
+
+    def open_iris_client(**_kwargs):
+        nonlocal iris_opened
+        iris_opened = True
+        raise AssertionError("Iris must not be opened for a malformed evaluator config")
+
+    monkeypatch.setattr("experiments.evaluation.cli.open_iris_client", open_iris_client)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-8b",
+            "--evalchemy-config",
+            str(config_path),
+            "--no-wait",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert not iris_opened
+
+
+def test_launch_defers_evalchemy_task_validation_to_external_cli(tmp_path, monkeypatch):
+    config_path = tmp_path / "external-task.yaml"
+    config_path.write_text("tasks: [task_added_after_marin_release]\n")
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-8b",
+            "--evalchemy-config",
+            str(config_path),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "eval=external-task" in result.output
+
+
+def test_launch_accepts_registry_ifeval_and_repeated_harbor_configs(tmp_path, monkeypatch):
+    _install_fake_harbor_preflight(monkeypatch)
+    ifeval = Path("experiments/evaluation/configs/evalchemy/ifeval.yaml")
+    first = _write_harbor_config(tmp_path / "first-policy.yaml")
+    second = _write_harbor_config(tmp_path / "second-policy.yaml")
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "qwen3-8b",
+            "--evals",
+            "mmlu-smoke",
+            "--evalchemy-config",
+            str(ifeval),
+            "--harbor-config",
+            str(first),
+            "--harbor-config",
+            str(second),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "eval=mmlu-smoke" in result.output
+    assert "eval=ifeval" in result.output
+    assert "eval=first-policy" in result.output
+    assert "eval=second-policy" in result.output
+
+
+def test_build_evaluation_batch_defaults_results_to_eval_root(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    spec = LaunchSpec(
+        model=models()["qwen3-8b"],
+        evals=("mmlu-smoke",),
+        evalchemy_definitions=(),
+        harbor_definitions=(),
+        platform=Platform.TPU,
+        accelerator=None,
+        limit=1,
+        records_prefix=None,
+        submission_cluster="marin",
+        federated_cluster=None,
+        priority_band=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
+
+    assert batch.records_prefix == "gs://marin-eval-metadata/evals"
+    evaluation = batch.evaluations[0]
+    assert evaluation.identity.output_dir == f"{batch.records_prefix}/{evaluation.identity.run_id}/results"

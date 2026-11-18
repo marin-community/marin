@@ -1,0 +1,95 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import logging
+import re
+from typing import NotRequired, TypedDict
+
+from bs4 import BeautifulSoup
+from resiliparse.extract.html2text import extract_simplified_dom
+from resiliparse.parse.html import HTMLTree
+
+from marin.markdown import to_markdown
+from marin.schemas.web.convert import HtmlToMarkdownConfig, ResiliparseConfig
+
+logger = logging.getLogger(__name__)
+
+
+class ConvertedPage(TypedDict):
+    """Result of converting an HTML page to text/markdown.
+
+    ``title`` is None when the source page has no title; ``content`` and ``html``
+    are always present. ``url`` is included only when a URL was supplied.
+    """
+
+    title: str | None
+    content: str
+    html: str
+    url: NotRequired[str]
+
+
+def extract_content_from_dom(
+    html: str,
+    kwargs: dict,
+    markdownify_config: HtmlToMarkdownConfig,
+) -> str:
+    """
+    This function extracts the main content DOM from the HTML content. We have a custom fork of Resiliparse at
+    https://github.com/krypticmouse/chatnoir-resiliparse/tree/develop/resiliparse which modifies the `extract_plain_text`
+    method to return the main content DOM instead of plain text.
+
+    This method then converts the main content DOM to markdown using the `to_markdown` method via markdownify.
+
+    Parameters:
+        html (str): HTML content to extract.
+        kwargs (dict): Keyword arguments to pass to the `extract_plain_text` method.
+        markdownify_config (HtmlToMarkdownConfig): Configuration for markdownify.
+
+    Returns:
+        str: Markdown content of the main content DOM.
+
+    NOTE: This method is using as custom fork of Resiliparse that is not meant to be merged into the main repository of
+    Resiliparse. This is a custom modification for the purpose of this experiment. So, this method will not work with
+    the main Resiliparse package. No plans to merge this into the main Resiliparse package yet.
+    """
+
+    tree = extract_simplified_dom(html, preserve_formatting=True, main_content=True, **kwargs)
+    tree = BeautifulSoup(str(tree), "html.parser")
+    markdown = to_markdown(tree, markdownify_config)
+    return markdown.replace("\x00", "").strip()
+
+
+def convert_page(
+    html: str,
+    url: str | None = None,
+    config: ResiliparseConfig = ResiliparseConfig(),
+) -> ConvertedPage:
+    """
+    Convert HTML to markdown: Resiliparse selects the main-content DOM, `marin.markdown` renders it.
+
+    Parameters:
+        html (str): HTML content to convert.
+        url (str | None): URL of the page.
+        config (ResiliparseConfig): Configuration for Resiliparse.
+
+    Returns:
+        ConvertedPage: Title, content, and HTML of the page. The title may be None
+            when the page has no title.
+    """
+    tree = HTMLTree.parse(html)
+    title = tree.title or None
+
+    content = extract_content_from_dom(html, config.resiliparse_kwargs, config.markdownify_config)
+
+    if title and config.prepend_title:
+        # remove html tags from title
+        title = re.sub(r"<[^>]*>", "", title).strip()
+
+        content = f"# {title}\n\n{content}"
+
+    out: ConvertedPage = {"title": title, "content": content, "html": html}
+
+    if url:
+        out["url"] = url
+
+    return out

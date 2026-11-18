@@ -1,0 +1,4 @@
+input_path: gs://marin-us-central2/documents/hello_world_fw/v1.0/quickstart/
+output_path: gs://marin-us-central2/attributes/hello_world_fw/v1.0/quickstart_duplicatesv4/
+attribute_name: duplicate_text
+processes: 1

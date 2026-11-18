@@ -1,0 +1,85 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+This scripts performs a simple html to md conversion using marin. Given an input directory with some jsonl.gz files
+containing html content, it will convert them to markdown and save them in a new directory.
+
+"""
+
+import logging
+from dataclasses import dataclass, field
+
+from zephyr.context import ZephyrContext
+from zephyr.dataset import Dataset
+from zephyr.readers import load_jsonl
+
+from marin.schemas.web.convert import ExtractionConfig, HtmlToMarkdownConfig
+from marin.web.convert import convert_page
+
+logger = logging.getLogger(__name__)
+
+
+def _html_to_md(data: dict, config: ExtractionConfig):
+    """Convert a single HTML record to markdown.
+
+    Args:
+        data: Record from JSONL file
+        config: Configuration for the extraction method
+
+    Returns:
+        Transformed record with markdown content
+    """
+    data_id = data["id"]
+    html = data["text"]
+    source = data["source"]
+
+    # Since the input jsonl.gz files were extracted from fineweb, we have fineweb_metadata in the metadata.
+    fw_metadata = data["metadata"]["fineweb_metadata"]
+    url = fw_metadata["url"]
+
+    # Convert page can throw exception based on the html content (e.g. invalid html, Empty page)
+    try:
+        logger.debug(f"Converting {data_id} {url}")
+        md = convert_page(html, url, config)["content"]
+        error = None
+    except ImportError:
+        # Configuration errors should fail the job, not be caught
+        raise
+    except Exception as e:
+        # Failed to convert - content-level errors are logged and recorded
+        logger.exception(f"{e} in processing {data_id = }, {url = }")
+        md = None
+        error = e
+
+    record = {
+        "id": data_id,
+        "source": source,
+        "format": "md",
+        "metadata": {key: value for key, value in fw_metadata.items()},
+    }
+    if md:
+        record["text"] = md
+    if error:
+        record["error"] = str(error)
+
+    return record
+
+
+@dataclass(frozen=True)
+class SimpleHtmlToMdConfig:
+    input_path: str  # Input directory containing jsonl.gz files
+    output_path: str  # Output directory containing md files
+    config: ExtractionConfig = field(default_factory=HtmlToMarkdownConfig)
+
+
+def html_to_md(cfg: SimpleHtmlToMdConfig):
+    """Transform HTML content to markdown."""
+    pipeline = (
+        Dataset.from_files(f"{cfg.input_path}/**/*.jsonl.gz")
+        .flat_map(load_jsonl)
+        .map(lambda data: _html_to_md(data, cfg.config))
+        .write_jsonl(f"{cfg.output_path}/data-{{shard:05d}}-of-{{total:05d}}.jsonl.gz")
+    )
+    ctx = ZephyrContext(name="html-to-md")
+    ctx.execute(pipeline)

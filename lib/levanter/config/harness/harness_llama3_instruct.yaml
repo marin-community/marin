@@ -1,0 +1,21 @@
+eval_harness:
+  task_spec:
+  - gsm8k_cot_llama
+  apply_chat_template: true
+  fewshot_as_multiturn: true
+  generation_kwargs:
+    max_gen_toks: 1024
+    temperature: 0.0
+    n: 1
+    seed: 42
+  max_length: 4096
+tokenizer: meta-llama/Meta-Llama-3.1-8B-Instruct
+model:
+  type: llama
+checkpoint_path: meta-llama/Meta-Llama-3.1-8B-Instruct
+checkpoint_is_hf: true
+trainer:
+  mp: p=bfloat16,c=bfloat16
+  mesh:
+    axes:
+      model: 4

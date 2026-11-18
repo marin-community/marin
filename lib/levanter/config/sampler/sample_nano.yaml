@@ -1,0 +1,18 @@
+hf_checkpoint: meta-llama/Llama-3.2-1B
+tokenizer: meta-llama/Llama-3.2-1B
+trainer:
+  mp: p=bfloat16,c=bfloat16
+prompts:
+- Four score and seven years ago, our
+- In a hole in the ground there lived a hobbit, not a nasty, dirty, wet hole
+max_new_tokens: 32
+engine:
+  max_pages: 256
+  max_seqs: 8
+  page_size: 8
+  max_seq_len: 256
+  max_queued_tokens: 16
+  max_seqs_in_prefill: 8
+  max_prefill_size: 128
+  max_tokens_per_round: 8
+  max_rounds: 16

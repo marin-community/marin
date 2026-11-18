@@ -1,0 +1,14 @@
+eval_harness:
+  task_spec:
+  - gsm8k
+  max_length: 2048
+tokenizer: meta-llama/Meta-Llama-3-8B
+model:
+  type: llama
+checkpoint_path: meta-llama/Meta-Llama-3-8B
+checkpoint_is_hf: true
+trainer:
+  mp: p=bfloat16,c=bfloat16
+  mesh:
+    axes:
+      model: 4

@@ -1,0 +1,143 @@
+import type { ImportedGitCommit, ServingInfo } from './types'
+import type { ToolDefinition } from './python_tools'
+import type { SharedChatSnapshot } from './shared_chat'
+
+/** Resolve a path relative to the page URL. The dashboard is served under the
+ * Iris controller proxy at /proxy/<name>/, and the proxy does not rewrite
+ * bodies — an absolute path like /v1/chat/completions would escape the prefix. */
+export const api = (path: string) => new URL(path, location.href).toString()
+
+export async function fetchInfo(): Promise<ServingInfo> {
+  const response = await fetch(api('info'))
+  if (!response.ok) throw new Error(`info returned ${response.status}`)
+  return response.json()
+}
+
+export interface HealthResult {
+  ok: boolean
+  model: string | null
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
+export async function fetchHealth(): Promise<HealthResult> {
+  const response = await fetch(api('health'))
+  const body = await response.json().catch(() => ({}))
+  return { ok: response.ok, model: body.model ?? null }
+}
+
+export async function fetchToolDefinitions(source: string, signal: AbortSignal): Promise<ToolDefinition[]> {
+  return postJsonResult('tools', { source }, signal, 'tool definitions')
+}
+
+export async function invokeTool(
+  name: string,
+  source: string,
+  arguments_: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<unknown> {
+  return postJsonResult(`tools/${encodeURIComponent(name)}`, { source, arguments: arguments_ }, signal, 'tool')
+}
+
+export interface ShellCommandResult {
+  exit_code: number
+  stdout: string
+  stderr: string
+  stop_reason: string | null
+  unsupported: string[]
+  partial_commands: string[]
+}
+
+export async function invokeShell(
+  files: Record<string, string>,
+  commits: ImportedGitCommit[],
+  history: string[],
+  command: string,
+  signal: AbortSignal,
+): Promise<ShellCommandResult> {
+  return postJsonResult('shell', { files, commits, history, command }, signal, 'shell command')
+}
+
+export interface RepositorySnapshot {
+  files: Record<string, string>
+  commits: ImportedGitCommit[]
+  skipped_files: number
+  truncated_history: boolean
+}
+
+export async function importRepository(url: string, signal: AbortSignal): Promise<RepositorySnapshot> {
+  return postJsonResult('shell/repository', { url }, signal, 'repository import')
+}
+
+export async function createChatShare(snapshot: SharedChatSnapshot): Promise<string> {
+  const result = await postJsonResult<{ id: string }>('chat-shares', snapshot, undefined, 'chat share')
+  if (typeof result.id !== 'string') throw new Error('chat share returned an invalid ID')
+  return result.id
+}
+
+export async function fetchChatShare(shareId: string): Promise<unknown> {
+  const response = await fetch(api(`chat-shares/${encodeURIComponent(shareId)}`))
+  if (response.ok) return response.json()
+  throw new Error(`chat share returned ${response.status}: ${await response.text()}`)
+}
+
+/** POST an OpenAI request and invoke onData for either buffered JSON or SSE events. */
+export async function requestCompletion(
+  path: string,
+  body: Record<string, unknown>,
+  streaming: boolean,
+  signal: AbortSignal,
+  onData: (data: any) => void,
+): Promise<void> {
+  const response = await postJson(path, body, signal)
+  if (!response.ok || !response.body) {
+    throw new Error(`${response.status} — ${await response.text()}`)
+  }
+  if (!streaming) {
+    onData(await response.json())
+    return
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) continue
+      const payload = trimmed.slice(5).trim()
+      if (payload === '[DONE]') return
+      try {
+        onData(JSON.parse(payload))
+      } catch {
+        // Skip keepalives and partial frames.
+      }
+    }
+  }
+}
+
+function postJson(path: string, body: object, signal: AbortSignal | undefined): Promise<Response> {
+  return fetch(api(path), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+async function postJsonResult<T>(
+  path: string,
+  body: object,
+  signal: AbortSignal | undefined,
+  label: string,
+): Promise<T> {
+  const response = await postJson(path, body, signal)
+  if (response.ok) return response.json()
+  throw new Error(`${label} returned ${response.status}: ${await response.text()}`)
+}

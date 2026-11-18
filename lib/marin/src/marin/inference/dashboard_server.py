@@ -1,0 +1,270 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Browser dashboard and OpenAI-compatible reverse proxy for local inference.
+
+The dashboard is a single self-contained HTML file served at ``/``, built from
+the Vue app in the sibling ``dashboard/`` directory (``npm run build`` there
+regenerates the committed artifact). It and every ``/v1/*`` request resolve
+through the Iris controller proxy's ``/proxy/<encoded-name>/`` prefix, so all
+browser fetches use relative URLs (``new URL(path, location.href)``) — the proxy
+does not rewrite HTML bodies, so an absolute path like ``/v1/chat/completions``
+would escape the prefix.
+
+``/v1/*`` requests are reverse-proxied to whichever serving backend runs on the
+slice (see :mod:`marin.inference.backend`). Direct sessions preserve server-sent
+events end to end; brokered sessions return buffered JSON and reject streaming.
+``/tools`` returns model-facing JSON schemas for dashboard-authored Python,
+``/tools/{name}`` validates and runs one function, and ``/shell`` executes a
+command in a reconstructed ShellSim agent workspace. ``/chat-shares`` stores
+bounded, process-local snapshots for short chat links.
+"""
+
+import dataclasses
+import importlib.resources
+import json
+import logging
+import secrets
+import socket
+import threading
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, field
+
+import httpx
+import uvicorn
+from rigging.timing import Duration, ExponentialBackoff
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from marin.inference.chat_template_protocol import ChatTemplateProtocol
+from marin.inference.http_proxy import forwardable_request_headers, forwardable_response_headers
+from marin.inference.python_tool_routes import (
+    invoke_tool_response,
+    python_tool_definitions_response,
+    shell_workspace_response,
+)
+from marin.inference.repository_snapshot import repository_snapshot_response
+
+logger = logging.getLogger(__name__)
+
+MAX_SHARED_CHAT_BYTES = 512 * 1024
+MAX_SHARED_CHATS = 128
+SHARED_CHAT_ID_BYTES = 12
+
+
+@dataclass(frozen=True)
+class ServingInfo:
+    """Static serving metadata surfaced at ``/info`` and rendered by the dashboard."""
+
+    model: str
+    backend: str
+    tensor_parallel_size: int
+    max_model_len: int | None
+    dtype: str
+    has_chat_template: bool
+    endpoint: str
+    streaming: bool = True
+    chat_template_protocol: ChatTemplateProtocol = field(default_factory=ChatTemplateProtocol)
+
+
+@dataclass
+class _ChatShareStore:
+    max_bytes: int = MAX_SHARED_CHAT_BYTES
+    max_chats: int = MAX_SHARED_CHATS
+    id_bytes: int = SHARED_CHAT_ID_BYTES
+    chats: OrderedDict[str, bytes] = field(default_factory=OrderedDict)
+
+    async def create_response(self, request: Request) -> Response:
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > self.max_bytes:
+                return JSONResponse({"error": "shared chat is too large"}, status_code=413)
+        try:
+            payload = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JSONResponse({"error": "shared chat must be valid JSON"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "shared chat must be a JSON object"}, status_code=400)
+
+        share_id = secrets.token_urlsafe(self.id_bytes)
+        while share_id in self.chats:
+            share_id = secrets.token_urlsafe(self.id_bytes)
+        self.chats[share_id] = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(self.chats) > self.max_chats:
+            self.chats.popitem(last=False)
+        return JSONResponse({"id": share_id}, status_code=201, headers={"cache-control": "no-store"})
+
+    async def get_response(self, request: Request) -> Response:
+        payload = self.chats.get(request.path_params["share_id"])
+        if payload is None:
+            return JSONResponse({"error": "shared chat not found"}, status_code=404)
+        return Response(payload, media_type="application/json", headers={"cache-control": "no-store"})
+
+
+def build_dashboard_app(
+    *,
+    upstream_base_url: str,
+    model_id: str,
+    info: ServingInfo,
+    request_timeout_seconds: float = 600.0,
+) -> Starlette:
+    """Build the Starlette app fronting a local serving backend.
+
+    Args:
+        upstream_base_url: Root URL of the backend's OpenAI server (without ``/v1``).
+        model_id: The model id the backend reports; surfaced to the dashboard.
+        info: Static serving metadata returned from ``/info``.
+        request_timeout_seconds: Per-request timeout for upstream proxying.
+    """
+    state: dict[str, httpx.AsyncClient] = {}
+    chat_shares = _ChatShareStore()
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        state["client"] = httpx.AsyncClient(
+            base_url=upstream_base_url,
+            timeout=httpx.Timeout(request_timeout_seconds, connect=10.0),
+        )
+        try:
+            yield
+        finally:
+            await state.pop("client").aclose()
+
+    async def index(_request: Request) -> Response:
+        return HTMLResponse(DASHBOARD_HTML)
+
+    async def serving_info(_request: Request) -> Response:
+        return JSONResponse(dataclasses.asdict(info))
+
+    async def health(_request: Request) -> Response:
+        client = state["client"]
+        try:
+            response = await client.get("/health")
+            ready = response.status_code == 200
+        except httpx.HTTPError:
+            ready = False
+        return JSONResponse(
+            {"status": "ok" if ready else "loading", "model": model_id},
+            status_code=200 if ready else 503,
+        )
+
+    async def proxy(request: Request) -> Response:
+        client = state["client"]
+        body = await request.body()
+        fwd_headers = forwardable_request_headers(request.headers)
+        upstream_request = client.build_request(
+            request.method,
+            request.url.path,
+            params=dict(request.query_params),
+            content=body,
+            headers=fwd_headers,
+        )
+        try:
+            upstream_response = await client.send(upstream_request, stream=True)
+        except httpx.HTTPError as exc:
+            return JSONResponse({"error": f"upstream request failed: {exc}"}, status_code=502)
+
+        resp_headers = forwardable_response_headers(upstream_response.headers)
+
+        async def body_iter() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream_response.aiter_raw():
+                    yield chunk
+            finally:
+                await upstream_response.aclose()
+
+        return StreamingResponse(
+            body_iter(),
+            status_code=upstream_response.status_code,
+            headers=resp_headers,
+            media_type=upstream_response.headers.get("content-type"),
+        )
+
+    return Starlette(
+        routes=[
+            Route("/", index),
+            Route("/dashboard", index),
+            Route("/info", serving_info),
+            Route("/health", health),
+            Route("/chat-shares", chat_shares.create_response, methods=["POST"]),
+            Route("/chat-shares/{share_id}", chat_shares.get_response),
+            Route("/tools", python_tool_definitions_response, methods=["POST"]),
+            Route("/tools/{name}", invoke_tool_response, methods=["POST"]),
+            Route("/shell", shell_workspace_response, methods=["POST"]),
+            Route("/shell/repository", repository_snapshot_response, methods=["POST"]),
+            Route("/metrics", proxy, methods=["GET"]),
+            Route("/v1/{path:path}", proxy, methods=["GET", "POST", "OPTIONS"]),
+        ],
+        lifespan=lifespan,
+    )
+
+
+def bind_serving_socket(host: str, port: int) -> socket.socket:
+    """Bind a listening socket up front so the port is claimed before serving.
+
+    Iris allocates the task's named port from a range (default 12000-13999)
+    kept below the kernel ephemeral floor so no other socket can be assigned
+    it (marin-community/marin#7392). Binding before the backend starts claims
+    the port ahead of any listener the backend might open.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    return sock
+
+
+@dataclass(frozen=True)
+class BackgroundServer:
+    """A uvicorn server running on a daemon thread, for as long as the thread is up."""
+
+    thread: threading.Thread
+
+    def is_alive(self) -> bool:
+        return self.thread.is_alive()
+
+
+@contextmanager
+def serve_app_background(
+    app: Starlette,
+    sock: socket.socket,
+    *,
+    name: str = "serve-dashboard",
+    start_timeout_seconds: float = 30.0,
+) -> Iterator[BackgroundServer]:
+    """Run ``app`` under uvicorn on an already-bound ``sock`` in a daemon thread.
+
+    The caller owns the listening socket (see :func:`bind_serving_socket`) so it can
+    be claimed before any competing socket in the process can take the port.
+    """
+    host, port = sock.getsockname()[:2]
+    config = uvicorn.Config(app, log_level="info", log_config=None, workers=1)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name=name, daemon=True)
+    logger.info("Starting %s on %s:%d", name, host, port)
+    thread.start()
+    started = ExponentialBackoff(initial=0.02, maximum=1, jitter=0).wait_until(
+        lambda: server.started or not thread.is_alive(),
+        timeout=Duration.from_seconds(start_timeout_seconds),
+    )
+    if not started or not server.started:
+        server.should_exit = True
+        thread.join()
+        raise RuntimeError(f"{name} failed to start")
+    try:
+        yield BackgroundServer(thread=thread)
+    finally:
+        logger.info("Stopping %s on %s:%d", name, host, port)
+        server.should_exit = True
+        thread.join()
+
+
+# Single-file Vue dashboard served at /, read from a sibling .html file. The file
+# is the committed build artifact of the dashboard/ Vue app: fully self-contained
+# (scripts and styles inlined, no CDN), so it works from both the bundled
+# workspace and the PyPI wheel, on networks that reach only the controller proxy.
+DASHBOARD_HTML = (importlib.resources.files(__package__) / "serve_dashboard.html").read_text(encoding="utf-8")
