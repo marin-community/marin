@@ -353,3 +353,113 @@ def main_lwh() -> None:
     missing = [name for name in required if name not in metrics]
     if missing:
         sys.exit(f"required metrics missing (rungs unfinished?): {missing}")
+
+
+# ---------------------------------------------------------------- node lmc (head-scaled MuonC on every rung, seed 1)
+
+LMC_DEFAULT = "muonc-m1-w0.1-a0.05"  # lad4's MuonC at matrix decay 0.1 (the d768 KMA best lambda), default head
+LMC_HEAD = LMC_DEFAULT + "-h0.35"  # the same with its AdamW head LR x0.35 (lwh's head flag)
+LMC_CANDIDATES = ("softcap", "nonsi", "tld")  # the weight-normalized ladder candidates (tld: node ltd's tl-d)
+
+
+def main_lmc() -> None:
+    """Per rung, seed 1, full length. The MuonC bar is the lower final Paloma macro loss of lad4's default-head MuonC
+    (``LMC_DEFAULT``) and the head-scaled MuonC (``LMC_HEAD``), since the KMA head multiplier does not transfer by
+    construction (revision 248's rule, applied to MuonC). The MuonW-family bar is the lowest of those two, lad4's
+    default-head MuonW and lwh's head x0.35 MuonW. Metrics (negative diffs: the candidate is better):
+
+    - ``<rung>/<label>/paloma_macro_loss`` for every seed-1 label; ``<rung>/muonc_bar``, ``<rung>/muonc_bar_is_head_scaled``,
+      ``<rung>/muonw_family_bar`` and ``<rung>/muonw_family_bar_label_is_muonc``.
+    - ``paloma_macro_loss_diff_C035_minus_Cdefault_<rung>``; ``paloma_macro_loss_diff_Cbar_vs_Wbar_<rung>`` (MuonC bar
+      minus the better of the two MuonW runs); ``paloma_macro_loss_diff_Cbar_vs_muonh_<rung>``.
+    - ``paloma_macro_loss_diff_<cand>_vs_Cbar_<rung>`` and ``..._vs_Wfamily_<rung>`` for softcap, nonsi, tld, with
+      ``/outside_band`` (sign of the diff when |diff| > 0.005) and ``/compute_multiplier`` by Belay's fit.
+    - ``wn_best_vs_Cbar_<rung>``: the best weight-normalized candidate on the rung minus the MuonC bar; and over rungs
+      ``wn_leads_Cbar_beyond_band_rungs`` / ``rungs_with_Cbar_and_wn`` (the node's outcome: a lead beyond the band on
+      most rungs), and the same count per candidate."""
+    wait_for_tags()
+    rows = load()
+    by = {}
+    for row in rows:
+        if row.get("num_steps") != row.get("rung_steps") or int(row["seed"]) != LAD4_SEED:
+            continue
+        by.setdefault(row["rung"], {})[row["label"]] = row
+    print(f"{len(rows)} ladder summaries in {LAD_INDEX}; seed-{LAD4_SEED} full-length: "
+          f"{ {rung: sorted(labels) for rung, labels in by.items()} }")  # fmt: skip
+    metrics, state, report = {}, {}, {}
+    leads, compared = {c: 0 for c in LMC_CANDIDATES + ("wn",)}, {c: 0 for c in LMC_CANDIDATES + ("wn",)}
+    last_bar = None
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        labels = by.get(rung, {})
+        loss = {label: row["paloma_macro_loss"] for label, row in labels.items()}
+        report[rung] = {
+            label: {"paloma_macro_loss": row["paloma_macro_loss"], "hardware": row.get("hardware"),
+                    "tracking_url": row.get("tracking_url"), "loop_run_id": row.get("loop_run_id"),
+                    "step_time_s": row.get("step_time_s")}
+            for label, row in sorted(labels.items())
+        }  # fmt: skip
+        for label, value in loss.items():
+            metrics[f"{rung}/{label}/paloma_macro_loss"] = value
+        cs = {k: loss[k] for k in (LMC_DEFAULT, LMC_HEAD) if k in loss}
+        if not cs:
+            continue
+        if len(cs) == 2:
+            metrics[f"paloma_macro_loss_diff_C035_minus_Cdefault_{rung}"] = loss[LMC_HEAD] - loss[LMC_DEFAULT]
+        bar_label = min(cs, key=cs.get)
+        bar = cs[bar_label]
+        last_bar = bar
+        metrics[f"{rung}/muonc_bar"] = bar
+        metrics[f"{rung}/muonc_bar_is_head_scaled"] = float(bar_label == LMC_HEAD)
+        metrics[f"{rung}/muonc_bar_from_both"] = float(len(cs) == 2)
+        ws = {k: loss[k] for k in (LAD4_MUONW, LWH_MUONW) if k in loss}
+        family = {**cs, **ws}
+        fam_label = min(family, key=family.get)
+        metrics[f"{rung}/muonw_family_bar"] = family[fam_label]
+        metrics[f"{rung}/muonw_family_bar_label_is_muonc"] = float(fam_label.startswith("muonc-"))
+        report[rung]["bars"] = {"muonc": bar_label, "muonw_family": fam_label, "muonw_runs": sorted(ws)}
+        if ws:
+            metrics[f"paloma_macro_loss_diff_Cbar_vs_Wbar_{rung}"] = bar - min(ws.values())
+        if "control" in loss:
+            metrics[f"paloma_macro_loss_diff_Cbar_vs_muonh_{rung}"] = bar - loss["control"]
+        best_wn = None
+        for cand in LMC_CANDIDATES:
+            if cand not in loss:
+                continue
+            best_wn = cand if best_wn is None or loss[cand] < loss[best_wn] else best_wn
+            for ref_name, ref in (("Cbar", bar), ("Wfamily", family[fam_label])):
+                d = loss[cand] - ref
+                key = f"paloma_macro_loss_diff_{cand}_vs_{ref_name}_{rung}"
+                metrics[key] = d
+                metrics[f"{key}/outside_band"] = float(abs(d) > NOISE_BAND) * (1.0 if d > 0 else -1.0)
+                metrics[f"{key}/compute_multiplier"] = compute_multiplier(loss[cand], ref)
+            compared[cand] += 1
+            leads[cand] += int(loss[cand] - bar < -NOISE_BAND)
+        if best_wn is not None:
+            d = loss[best_wn] - bar
+            metrics[f"wn_best_vs_Cbar_{rung}"] = d
+            report[rung]["best_wn"] = best_wn
+            compared["wn"] += 1
+            leads["wn"] += int(d < -NOISE_BAND)
+        for label in (LMC_HEAD, LMC_DEFAULT, LAD4_MUONW, LWH_MUONW):
+            for fam, value in ((labels.get(label) or {}).get("family_radius_ratio") or {}).items():
+                state[f"{rung}/{label}/weight_norm_ratio/{fam}"] = value
+    metrics["wn_leads_Cbar_beyond_band_rungs"] = float(leads["wn"])
+    metrics["rungs_with_Cbar_and_wn"] = float(compared["wn"])
+    for cand in LMC_CANDIDATES:
+        metrics[f"{cand}_leads_Cbar_beyond_band_rungs"] = float(leads[cand])
+        metrics[f"{cand}_rungs_with_Cbar"] = float(compared[cand])
+    if last_bar is not None:
+        metrics["validation_loss"] = last_bar  # the MuonC bar at the largest rung that has one
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lmc_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lmc_report.json"}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(json.dumps(metrics, indent=1, sort_keys=True))
+    if "validation_loss" not in metrics:
+        sys.exit(f"no seed-1 MuonC ({LMC_DEFAULT} or {LMC_HEAD}) ladder result found: nothing to read")
+    required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
+    missing = [name for name in required if name not in metrics]
+    if missing:
+        sys.exit(f"required metrics missing (rungs unfinished?): {missing}")

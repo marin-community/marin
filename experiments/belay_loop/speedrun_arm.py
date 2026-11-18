@@ -783,17 +783,23 @@ def lwh_diffs(rung: str, seed: int, summary: dict) -> dict:
         log(f"lwh: could not list {LAD_INDEX}: {exc!r}")
         return out
     mine = summary["paloma_macro_loss"]
+    # Node lmc: a head-scaled MuonC run names its diffs C<head> against its own default-head MuonC point (the label
+    # without ``-h<mult>``); head-scaled MuonW keeps lwh's names (W035 vs lad4's default-head MuonW) exactly.
+    label = summary["label"]
+    default_label, _, head = label.rpartition("-h")
+    family = "C" if label.startswith("muonc-") else "W"
+    me = f"{family}{head.replace('.', '')}"
     for row in rows:
         if row.get("rung") != rung or int(row.get("seed", -1)) != seed or row.get("num_steps") != row.get("rung_steps"):
             continue
-        if row.get("label") == summary["label"]:
+        if row.get("label") == label:
             continue
         other = row["paloma_macro_loss"]
-        if row.get("label") == ladder_read.LAD4_MUONW:
-            out["paloma_macro_loss_diff_W035_minus_Wdefault"] = mine - other
-            out[f"paloma_macro_loss_diff_W035_minus_Wdefault_{rung}"] = mine - other
+        if row.get("label") == default_label:
+            out[f"paloma_macro_loss_diff_{me}_minus_{family}default"] = mine - other
+            out[f"paloma_macro_loss_diff_{me}_minus_{family}default_{rung}"] = mine - other
         else:
-            out[f"paloma_macro_loss_diff_{row.get('label')}_minus_W035_{rung}"] = other - mine
+            out[f"paloma_macro_loss_diff_{row.get('label')}_minus_{me}_{rung}"] = other - mine
     log(f"lwh diffs at {rung} seed {seed}: {out}")
     return out
 
@@ -923,25 +929,30 @@ def lad4_config_check() -> dict:
     return out
 
 
-def lwh_config_check() -> dict:
+def lwh_config_check(variant: str = "muonw", matrix_wd: float = 0.05) -> dict:
     """Node lwh: every rung's MuonW at lad4's point (1x, 0.05, 0.05) with head x0.35, built as the ladder arm builds
     it, differs from lad4's default-head MuonW config only in ``muonw_head_lr_mult``; model, batch, steps and layout
-    unchanged; default-head label and extras are lad4's exactly."""
-    from experiments.belay_loop.ladder_read import LAD4_MUONW
+    unchanged; default-head label and extras are lad4's exactly. Node lmc: the same for MuonC at matrix decay 0.1
+    (``variant="muonc", matrix_wd=0.1``: lad4's ``muonc-m1-w0.1-a0.05`` and its x0.35 head)."""
+    from experiments.belay_loop.ladder_read import LAD4_MUONW, LMC_DEFAULT
     from experiments.grug.fast_track import belay_s7
 
+    expected = {"muonw": LAD4_MUONW, "muonc": LMC_DEFAULT}[variant]
     out = {}
     for rung in ("d512", "d768", "d1024", "d1280"):
         steps = belay_s7.RUNGS[rung][1]
         configs = {}
         for head in (1.0, 0.35):
-            label, extra = ladder_label("muonw", 1.0, 0.05, 0.05, head)
-            config, _ = build_config("muonw", 1, steps, f"checkh-{rung}-{label}", f"{store()}/checkh/{rung}/{label}", rung, extra)
+            label, extra = ladder_label(variant, 1.0, matrix_wd, 0.05, head)
+            config, _ = build_config(variant, 1, steps, f"checkh-{rung}-{label}", f"{store()}/checkh/{rung}/{label}", rung, extra)
             check_recipe_assumptions(config)
             configs[head] = (label, config)
         (l1, c1), (l35, c35) = configs[1.0], configs[0.35]
-        if l1 != LAD4_MUONW or l35 != LAD4_MUONW + "-h0.35":
+        if l1 != expected or l35 != expected + "-h0.35":
             raise RuntimeError(f"{rung}: labels {l1}, {l35}")
+        if variant == "muonc" and not (c35.optimizer.muonc and c35.optimizer.muonw
+                                       and c35.optimizer.muonw_matrix_weight_decay == matrix_wd):  # fmt: skip
+            raise RuntimeError(f"{rung}: MuonC flags did not reach the optimizer")
         diff = {f.name for f in dataclasses.fields(c1.optimizer)
                 if getattr(c1.optimizer, f.name) != getattr(c35.optimizer, f.name)}  # fmt: skip
         if diff != {"muonw_head_lr_mult"} or c35.optimizer.muonw_head_lr_mult != 0.35 or c1.optimizer.muonw_head_lr_mult != 1.0:
@@ -1017,6 +1028,8 @@ def check(args) -> None:
         report["lad4"] = lad4_config_check()
     if getattr(args, "lwh", False):
         report["lwh"] = lwh_config_check()
+    if getattr(args, "lmc", False):
+        report["lmc"] = lwh_config_check("muonc", 0.1)
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -1058,6 +1071,7 @@ def main() -> None:
     p.add_argument("--lad", action="store_true", help="node lad: also build the ladder rungs' configs")
     p.add_argument("--lad4", action="store_true", help="node lad4: also build all four rungs' lad4 configs")
     p.add_argument("--lwh", action="store_true", help="node lwh: also build every rung's head-tuned MuonW config")
+    p.add_argument("--lmc", action="store_true", help="node lmc: also build every rung's head-scaled MuonC config")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument("--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc"), required=True)
@@ -1070,11 +1084,13 @@ def main() -> None:
     sub.add_parser("lad-read")
     sub.add_parser("lad4-read")
     sub.add_parser("lwh-read")
+    sub.add_parser("lmc-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read", "lwh-read"):
+    if args.command in ("lad-read", "lad4-read", "lwh-read", "lmc-read"):
         from experiments.belay_loop import ladder_read
 
-        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "lwh-read": ladder_read.main_lwh}[args.command]()
+        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "lwh-read": ladder_read.main_lwh,
+         "lmc-read": ladder_read.main_lmc}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
     commands[args.command](args)
