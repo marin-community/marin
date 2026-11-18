@@ -946,8 +946,13 @@ def lwh_config_check() -> dict:
                 if getattr(c1.optimizer, f.name) != getattr(c35.optimizer, f.name)}  # fmt: skip
         if diff != {"muonw_head_lr_mult"} or c35.optimizer.muonw_head_lr_mult != 0.35 or c1.optimizer.muonw_head_lr_mult != 1.0:
             raise RuntimeError(f"{rung}: head-tuned MuonW differs in {diff}")
-        if c1.model != c35.model or c1.trainer != c35.trainer or c1.data != c35.data:
-            raise RuntimeError(f"{rung}: head-tuned MuonW changes model, trainer or data")
+        # The trainer also holds each run's own W&B id and checkpoint path (r1184), so compare what training uses.
+        layout = ("grad_accum_microbatches", "expert_axis_size", "replica_axis_size")
+        t1, t35 = c1.trainer.trainer, c35.trainer.trainer
+        if (c1.model != c35.model or any(getattr(c1.trainer, k) != getattr(c35.trainer, k) for k in layout)
+                or t1.train_batch_size != t35.train_batch_size or t1.num_train_steps != t35.num_train_steps
+                or t35.num_train_steps != steps or sorted(c1.data.components) != sorted(c35.data.components)):  # fmt: skip
+            raise RuntimeError(f"{rung}: head-tuned MuonW changes the model, batch, steps, layout or eval sets")
         out[rung] = {"steps": steps, "batch": c35.trainer.trainer.train_batch_size, "label": l35,
                      "muonh_lr": c35.optimizer.learning_rate, "head_lr_peak": c35.optimizer.learning_rate * 0.35,
                      "grad_accum": c35.trainer.grad_accum_microbatches}  # fmt: skip
