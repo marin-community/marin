@@ -52,6 +52,9 @@ VARIANTS = {
     "nonsi": (("radial_muonh=nonsi",), ()),
     "control-lqk": ((), LQK),
     "softcap-lqk": (SOFTCAP, LQK),
+    # node lad: the KMA MuonW port behind the recipe's ``muonw`` flag; its LR multiplier and decays come from
+    # ``ladder --lr-mult/--matrix-wd/--aux-wd`` as extra --opt-set settings.
+    "muonw": (("muonw=true",), ()),
 }
 VARIANT_OPT_SETS = {name: opt for name, (opt, _) in VARIANTS.items()}
 TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
@@ -105,13 +108,15 @@ def write_json(url: str, value) -> None:
 # ---------------------------------------------------------------- building the recipe's run
 
 
-def recipe_args(variant: str, seed: int, num_steps: int, run_id: str) -> list[str]:
+def recipe_args(
+    variant: str, seed: int, num_steps: int, run_id: str, rung: str = "d512", extra_opt: tuple[str, ...] = ()
+) -> list[str]:
     from experiments.grug.fast_track import belay_s7
 
-    args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, "d512"), "--num-steps", str(num_steps)]
+    args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, rung), "--num-steps", str(num_steps)]
     args += ["--run-id", run_id, "--seed", str(seed)]
     opt_sets, model_sets = VARIANTS[variant]
-    for setting in opt_sets:
+    for setting in (*opt_sets, *extra_opt):
         args += ["--opt-set", setting]
     for setting in model_sets:
         args += ["--model-set", setting]
@@ -145,10 +150,12 @@ def build_step(args: list[str]):
     return captured["step"], captured["kwargs"]
 
 
-def build_config(variant: str, seed: int, num_steps: int, run_id: str, out: str):
+def build_config(
+    variant: str, seed: int, num_steps: int, run_id: str, out: str, rung: str = "d512", extra_opt: tuple[str, ...] = ()
+):
     from marin.execution.lazy import StepContext
 
-    step, kwargs = build_step(recipe_args(variant, seed, num_steps, run_id))
+    step, kwargs = build_step(recipe_args(variant, seed, num_steps, run_id, rung, extra_opt))
     ctx = StepContext.for_run(output_path=out, prefix=DATA_PREFIX, runtime_args=step.runtime_args, deps=step.deps)
     return step.build_config(ctx), kwargs
 
@@ -184,7 +191,7 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir
         project=os.environ.get("WANDB_PROJECT") or "research-loop-belay-wn",
         name=wandb_name,
         id=wandb_id,
-        group=os.environ.get("WANDB_RUN_GROUP") or "belay-wn-bs2",
+        group=os.environ.get("WANDB_RUN_GROUP") or f"belay-wn-{os.environ.get('LOOP_NODE') or 'bs2'}",
         tags=["belay-speedrun", "belay-wn", os.environ.get("LOOP_NODE") or "bs2", *trainer.tracker.tags],
         mode="online",
         replicate_path=f"{store()}/{sub}/wandb",
@@ -222,6 +229,7 @@ class Recorder:
         self.norm_steps = []
         self.early_loss = {}
         self.step0_reference = None
+        self.norms_first_url = None
 
     def gate(self, step: int, loss: float) -> None:
         bad = not math.isfinite(loss)
@@ -269,6 +277,11 @@ class Recorder:
         if norms:
             if self.norms_first is None:
                 self.norms_first = (step, norms)
+                if self.norms_first_url and step is not None:
+                    try:  # kept in the store so a resumed run's radii stay relative to step 0
+                        write_json(self.norms_first_url, {"step": step, "norms": norms})
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"could not save the first weight norms: {exc!r}")
             self.norms_last = (step, norms)
             self.norm_steps.append(step)
 
@@ -359,7 +372,8 @@ def run_one(args) -> None:
     os.environ.setdefault("MARIN_TEMP_PREFIX", f"{store()}/tmp")
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
 
-    config, kwargs = build_config(args.variant, args.seed, args.num_steps, wandb_id, out)
+    extra_opt = tuple(args.opt_extra or ())
+    config, kwargs = build_config(args.variant, args.seed, args.num_steps, wandb_id, out, args.rung, extra_opt)
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}")
@@ -376,6 +390,8 @@ def run_one(args) -> None:
         f"{sub}: variant={args.variant} seed={args.seed} steps={config.trainer.trainer.num_train_steps} "
         f"batch={config.trainer.trainer.train_batch_size} lr={opt.learning_rate} adam_lr={opt.adam_lr} "
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
+        f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
+        f"muonw_aux_wd={opt.muonw_aux_weight_decay} rung={args.rung} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
     )
@@ -395,6 +411,13 @@ def run_one(args) -> None:
 
     recorder = Recorder()
     recorder.step0_reference = math.log(config.model.vocab_size)
+    norms_first_url = f"{store()}/{sub}/norms_first.json"
+    saved = read_json(norms_first_url) if kind == "H100" else None  # GB200 restarts from scratch per attempt
+    if saved:
+        recorder.norms_first = (saved["step"], saved["norms"])
+        log(f"{sub}: first weight norms from step {saved['step']} restored from {norms_first_url}")
+    else:
+        recorder.norms_first_url = norms_first_url
     install_recorder(recorder, args.num_steps, args.fraction_base, args.fraction_span, sub)
     begin = time.time()
     fast_train._run_grug_local(config)
@@ -442,7 +465,17 @@ def run_one(args) -> None:
             "radial_muonh_cap": opt.radial_muonh_cap,
             "muonh_decay_power": opt.muonh_decay_power,
             "lr_schedule": opt.lr_schedule,
+            "muonw": opt.muonw,
+            "muonw_lr_mult": opt.muonw_lr_mult,
+            "muonw_matrix_weight_decay": opt.muonw_matrix_weight_decay,
+            "muonw_aux_weight_decay": opt.muonw_aux_weight_decay,
+            "beta2": opt.beta2,
+            "warmup": opt.warmup,
+            "min_lr_ratio": opt.min_lr_ratio,
         },
+        "rung": args.rung,
+        "opt_extra": list(extra_opt),
+        "train_batch_size": config.trainer.trainer.train_batch_size,
         "model": facts,
         "train_cache": kwargs.get("train_cache_dir"),
         "hardware": kind,
@@ -465,12 +498,14 @@ def run_one(args) -> None:
     os._exit(0)
 
 
-def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span) -> dict:
+def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=()) -> dict:
     command = [
         sys.executable, "-m", "experiments.belay_loop.speedrun_arm", "run-one",
         "--variant", variant, "--seed", str(seed), "--num-steps", str(num_steps), "--tag", tag,
-        "--fraction-base", repr(fraction_base), "--fraction-span", repr(fraction_span),
+        "--fraction-base", repr(fraction_base), "--fraction-span", repr(fraction_span), "--rung", rung,
     ]  # fmt: skip
+    for setting in extra_opt:
+        command += ["--opt-extra", setting]
     log(f"launch {tag}: {' '.join(command)}")
     begin = time.time()
     path = run_dir() / f"{tag}.json"
@@ -498,7 +533,11 @@ def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span) -> 
 
 
 def accelerator_hours() -> float:
-    return 8 * (time.time() - STARTED) / 3600
+    try:
+        count = HARDWARE[detect_hardware()[0]]
+    except Exception:  # noqa: BLE001
+        count = 8
+    return count * (time.time() - STARTED) / 3600
 
 
 def write_result(metrics: dict, state: dict, tracking_url: str, extra: dict) -> None:
@@ -644,18 +683,67 @@ def seedset(args) -> None:
     )
 
 
+LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research-loop/index-lad")
+"""Where every ``ladder`` arm also leaves its summary, so the node's read can pair arms without knowing run ids."""
+
+
+def ladder_label(variant: str, lr_mult: float, matrix_wd: float, aux_wd: float) -> tuple[str, tuple[str, ...]]:
+    if variant != "muonw":
+        return variant, ()
+    extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
+    return f"muonw-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}", extra
+
+
+def ladder(args) -> None:
+    """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
+    unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
+    --aux-wd). The summary goes to this arm's store, its run dir and ``LAD_INDEX`` for the node's read."""
+    from experiments.grug.fast_track import belay_s7
+
+    rung_steps = belay_s7.RUNGS[args.rung][1]
+    steps = args.num_steps or rung_steps
+    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd)
+    tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
+    summary = train_child(args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra)
+    summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
+    try:
+        write_json(f"{LAD_INDEX}/{tag}.json", summary)
+        log(f"index: {LAD_INDEX}/{tag}.json")
+    except Exception as exc:  # noqa: BLE001
+        log(f"could not write the lad index entry: {exc!r}")
+    metrics = {
+        "paloma_macro_loss": summary["paloma_macro_loss"],
+        "validation_loss": summary["paloma_macro_loss"],
+        "paloma_macro_bpb": summary["paloma_macro_bpb"],
+        "step_time_s": summary["step_time_s"],
+        "tokens_per_second": summary["tokens_per_second"],
+        "train_loss_final": summary["train_loss_final"],
+        "train_loss_last50": summary["train_loss_last50"],
+        "steps": steps,
+        "seed": args.seed,
+        "hardware_h100": float(summary["hardware"] == "H100"),
+        "resumed": float(bool(summary.get("resumed"))),
+    }
+    if steps == BASELINE_STEPS and args.rung == "d512":
+        metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
+    if args.variant == "muonw":
+        metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd)
+    state = radius_state(summary)
+    write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
+
+
 def unit_tests() -> dict:
     """The radial_muonh unit tests on CPU (routing, the numeric scale-invariance check of the frozen set, the rule)."""
     if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pytest"], check=False)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
-         "experiments/grug/fast_track/test_radial_muonh.py"],
+         "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
-    for marker in ("radial_muonh routing", "relative output change"):
+    for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -670,6 +758,40 @@ def unit_tests() -> dict:
         "passed": int(passed.group(1)) if passed else 0,
         "failed": int(failed.group(1)) if failed else 0,
     }
+
+
+def lad_config_check() -> dict:
+    """Node lad: each rung's MuonH, softcap and MuonW configs as the ladder arms build them; MuonW and softcap must
+    differ from MuonH only in their own fields, and every run keeps the rung's steps, batch and model."""
+    from experiments.grug.fast_track import belay_s7
+
+    out = {}
+    own = {"muonw", "muonw_lr_mult", "muonw_matrix_weight_decay", "muonw_aux_weight_decay", "radial_muonh", "radial_muonh_cap"}
+    for rung in ("d512", "d768"):
+        steps = belay_s7.RUNGS[rung][1]
+        configs = {}
+        for variant, mult, wd, aux in (("control", 1, 0.1, 0.1), ("softcap", 1, 0.1, 0.1), ("muonw", 1.41, 0.05, 0.1)):
+            label, extra = ladder_label(variant, mult, wd, aux)
+            config, kwargs = build_config(variant, 0, steps, f"check-{rung}-{label}", f"{store()}/check/{rung}/{label}", rung, extra)
+            check_recipe_assumptions(config)
+            configs[label] = config
+        base = configs["control"]
+        row = {"steps": steps, "batch": base.trainer.trainer.train_batch_size, "hidden": base.model.hidden_dim,
+               "num_layers": base.model.num_layers, "muonh_lr": base.optimizer.learning_rate,
+               "adam_lr": base.optimizer.adam_lr, "beta2": base.optimizer.beta2,
+               "schedule": base.optimizer.lr_schedule, "decay_power": base.optimizer.muonh_decay_power}  # fmt: skip
+        for label, config in configs.items():
+            opt = config.optimizer
+            diff = {f.name for f in dataclasses.fields(opt) if getattr(opt, f.name) != getattr(base.optimizer, f.name)}
+            if diff - own:
+                raise RuntimeError(f"{rung} {label} changes more than its own optimizer fields: {diff - own}")
+            if config.model != base.model or config.trainer.trainer.num_train_steps != steps:
+                raise RuntimeError(f"{rung} {label} changes the model or the step count")
+            row[label] = {name: getattr(opt, name) for name in sorted(own)}
+        if not (configs["muonw-m1.41-w0.05-a0.1"].optimizer.muonw and configs["softcap"].optimizer.radial_muonh == "softcap"):
+            raise RuntimeError(f"{rung}: flags did not reach the optimizer")
+        out[rung] = row
+    return out
 
 
 def check(args) -> None:
@@ -724,6 +846,8 @@ def check(args) -> None:
         other = {k: v for k, v in report[variant]["optimizer"].items() if not k.startswith("radial_muonh")}
         if other != base:
             raise RuntimeError(f"{variant} changes more than radial_muonh: {set(other.items()) ^ set(base.items())}")
+    if getattr(args, "lad", False):
+        report["lad"] = lad_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -755,13 +879,25 @@ def main() -> None:
     p.add_argument("--tag", required=True)
     p.add_argument("--fraction-base", type=float, default=0.0)
     p.add_argument("--fraction-span", type=float, default=1.0)
+    p.add_argument("--rung", default="d512")
+    p.add_argument("--opt-extra", action="append", default=[])
     p = sub.add_parser("seedset")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--variants", default=",".join(VARIANTS))
     p.add_argument("--stage-b", action="store_true")
-    sub.add_parser("check")
+    p = sub.add_parser("check")
+    p.add_argument("--lad", action="store_true", help="node lad: also build the ladder rungs' configs")
+    p = sub.add_parser("ladder")
+    p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
+    p.add_argument("--variant", choices=("control", "softcap", "muonw"), required=True)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--num-steps", type=int, default=None, help="default: the rung's own step count")
+    p.add_argument("--lr-mult", type=float, default=1.0)
+    p.add_argument("--matrix-wd", type=float, default=0.1)
+    p.add_argument("--aux-wd", type=float, default=0.1)
     args = parser.parse_args()
-    {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check}[args.command](args)
+    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
+    commands[args.command](args)
 
 
 if __name__ == "__main__":

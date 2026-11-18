@@ -279,6 +279,47 @@ def scale_with_grug_muonh(
     return optax.GradientTransformation(muon_transform.init, update_fn)
 
 
+def muonw_step(
+    *, learning_rate, weight_decay, momentum, nesterov, steps, muon_eps, coefficient_type, pre_norm="none"
+) -> optax.GradientTransformation:
+    """MuonW matrix step (KMA ``muon_mup_tpu.optimizer.muon_step``): ``-lr (O + weight_decay W)``. The Muon direction
+    ``O`` already carries sqrt(max(1, fan_out/fan_in)); the decoupled decay uses the group LR without it."""
+    direction = _grug_scale_with_muon(
+        momentum=momentum,
+        nesterov=nesterov,
+        steps=steps,
+        muon_eps=muon_eps,
+        coefficient_type=coefficient_type,
+        pre_norm=pre_norm,
+    )
+
+    def update_fn(updates, state, params=None):
+        if params is None:
+            raise ValueError("muonw_step requires params for decoupled decay")
+        updates, state = direction.update(updates, state, params)
+        updates = _match_named_sharding_to_params(updates, params)
+
+        def step(u, p):
+            if u is None:
+                return None
+            return -learning_rate * (u + weight_decay * p)
+
+        return jax.tree.map(step, updates, params, is_leaf=lambda x: x is None), state
+
+    return optax.GradientTransformation(direction.init, update_fn)
+
+
+def logical_matrix_decay_mask(params):
+    """AdamW decay mask of MuonW's head and Adam groups (KMA): logical matrices only, a stacked layer axis dropped."""
+
+    def decay(param, path):
+        path = ".".join(path) if isinstance(path, (tuple, list)) else str(path)
+        logical_rank = param.ndim - int(".stacked." in path)
+        return logical_rank >= 2
+
+    return jax.tree.map(decay, params, leaf_key_paths(params))
+
+
 def _is_matrix_stack(x) -> bool:
     return hasattr(x, "ndim") and x.ndim >= 2
 
@@ -350,6 +391,21 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``|s| < radial_muonh_cap``, on the ``muonh`` group except ``RADIAL_FROZEN`` (``kda_beta`` stays plain MuonH)."""
     radial_muonh_cap: float = 0.0
     """The softcap bound c on the log-radius (radius within ``r0 e^{+-c}``); only with ``radial_muonh=softcap``."""
+    muonw: bool = False
+    """MuonW baseline (belay-wn node lad), ported from the KMA d768 code (``muon_mup_tpu.MuonWComparisonConfig`` with
+    ``aux_weight_decay``, commit 8e2406d30). Off: the recipe's MuonH. On, with the same groups, LR schedules and
+    Muon direction (Newton-Schulz with sqrt(max(1, fan_out/fan_in))):
+
+    - ``muonh`` / ``kda_beta`` matrices: ``W <- W - lr_m (O + muonw_matrix_weight_decay W)``, ``O`` the Muon
+      direction, ``lr_m = muonw_lr_mult x`` the MuonH schedule (x ``KDA_BETA_LR_MULT`` for ``kda_beta``); no sphere.
+    - ``adamh`` head: AdamW at the (unmultiplied) MuonH schedule, decay ``muonw_aux_weight_decay``.
+    - every Adam group (``adam``, ``router``, ``attn_res_query``, KDA gates, ``embed``, ...): AdamW at its own recipe
+      LR, decay ``muonw_aux_weight_decay``. AdamW decay is masked to logical matrices (rank >= 2 once a stacked
+      layer axis is dropped), as in KMA; it replaces the recipe's annealed gate/router decay."""
+    muonw_lr_mult: float = 1.0
+    """MuonW matrix LR as a multiple of the recipe's MuonH LR (the head and Adam LRs stay at the recipe's)."""
+    muonw_matrix_weight_decay: float = 0.1
+    muonw_aux_weight_decay: float = 0.1
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -425,6 +481,55 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             decay = (_fixed_decoupled_decay(self.embed_weight_decay),) if self.embed_weight_decay else ()
             return optax.chain(moments, *decay, optax.scale(-lr))
 
+        def muonw_matrix_at(lr):
+            return optax.chain(
+                muonw_step(
+                    learning_rate=lr,
+                    weight_decay=self.muonw_matrix_weight_decay,
+                    momentum=self.momentum,
+                    nesterov=self.nesterov,
+                    steps=self.backend_steps,
+                    muon_eps=self.muon_epsilon,
+                    coefficient_type=self.coefficient_type,
+                    pre_norm=self.muon_pre_norm,
+                ),
+                _match_named_update_sharding(),
+            )
+
+        def adamw_at(lr):
+            return optax.adamw(
+                lr,
+                b1=self.beta1,
+                b2=self.beta2,
+                eps=self.epsilon,
+                weight_decay=self.muonw_aux_weight_decay,
+                mask=logical_matrix_decay_mask,
+            )
+
+        def muonw_optimizer(learning_rate, adam_lr):
+            matrix_lr = learning_rate * self.muonw_lr_mult
+            transforms = {
+                "muonh": muonw_matrix_at(matrix_lr),
+                "kda_beta": muonw_matrix_at(matrix_lr * KDA_BETA_LR_MULT),
+                "adamh": adamw_at(learning_rate),
+                "adam": adamw_at(adam_lr),
+                "attn_res_query": adamw_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
+                "kda_beta_adam": adamw_at(adam_lr),
+                "kda_decay": adamw_at(adam_lr),
+                "null_gain": adamw_at(adam_lr),
+                "embed2": adamw_at(adam_lr),
+                "router": adamw_at(adam_lr * self.router_lr_mult),
+                "embed": adamw_at(adam_lr),
+            }
+            return optax.multi_transform(
+                {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
+            )
+
+        if self.muonw:
+            return optax.inject_hyperparams(muonw_optimizer)(
+                learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
+            )
+
         def optimizer(learning_rate, adam_lr):
             transforms = {
                 "muonh": muonh_at(learning_rate),
@@ -463,6 +568,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_muonh=softcap needs radial_muonh_cap > 0")
         if self.radial_muonh_cap and self.radial_muonh != "softcap":
             raise ValueError("radial_muonh_cap is used only with radial_muonh=softcap")
+        if self.muonw and self.radial_muonh is not None:
+            raise ValueError("muonw and radial_muonh are separate optimizers; set one")
+        if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
+            raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
 
     def create_mask(self, params):
         mask = self._base_mask(params)
