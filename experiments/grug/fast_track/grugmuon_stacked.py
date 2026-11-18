@@ -54,7 +54,11 @@ def _target_named_sharding(array) -> NamedSharding | None:
     sharding = getattr(array, "sharding", None)
     if sharding is None:
         sharding = getattr(jax.typeof(array), "sharding", None)
-    return sharding if isinstance(sharding, NamedSharding) else None
+    # A traced array under jit with no mesh carries a NamedSharding on an empty AbstractMesh; there is nothing
+    # to reshard to (wnx: jitted CPU unit tests). Training always runs under a non-empty mesh.
+    if not isinstance(sharding, NamedSharding) or sharding.mesh.empty:
+        return None
+    return sharding
 
 
 def _is_matrix_stack(x) -> bool:
