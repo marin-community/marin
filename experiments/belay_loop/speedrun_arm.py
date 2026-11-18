@@ -829,7 +829,73 @@ def ladder(args) -> None:
                 metrics[f"paloma_macro_loss_diff_{name}_vs_{ref}"] = summary["paloma_macro_loss"] - other["paloma_macro_loss"]
                 metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
     state = radius_state(summary)
+    if args.variant in TLD_VARIANTS:
+        metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
+
+
+def tld_schedule_report(rung: str, variant: str, seed: int, steps: int) -> dict:
+    """Node ltd2 (revision 241): the realized schedule numbers of this rung's tl-d run, from the optimizer's own
+    schedules, computed after training in a CPU-only child so it cannot touch the GPUs or the result's training path.
+    A failure here only drops these metrics."""
+    out = run_dir() / "tld-schedule.json"
+    command = [sys.executable, "-m", "experiments.belay_loop.speedrun_arm", "tld-stats", "--rung", rung,
+               "--variant", variant, "--seed", str(seed), "--num-steps", str(steps)]  # fmt: skip
+    env = {**os.environ, "JAX_PLATFORMS": "cpu", "CUDA_VISIBLE_DEVICES": ""}
+    try:
+        subprocess.run(command, env=env, check=True, timeout=1800)
+        report = json.loads(out.read_text())
+        log(f"tl-d schedule report: {report}")
+        return report
+    except Exception as exc:  # noqa: BLE001
+        log(f"tl-d schedule report failed (training result unaffected): {exc!r}")
+        return {}
+
+
+def tld_stats(args) -> None:
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from experiments.grug.fast_track.optimizer import power_anneal_schedule
+
+    os.environ.setdefault("MARIN_PREFIX", DATA_PREFIX)
+    steps = args.num_steps
+    label, extra = ladder_label(args.variant, 1, 0.1, 0.1, steps)
+    config, _ = build_config(
+        args.variant, args.seed, steps, f"stats-{args.rung}-{label}", f"{store()}/stats/{args.rung}/{label}", args.rung, extra
+    )
+    opt = config.optimizer
+    lr = opt.muonh_schedule(steps)
+    peak = float(opt.learning_rate)
+    start = int(opt.matrix_anneal_start)
+    head = power_anneal_schedule(lr, peak, opt.head_anneal_power)
+    angle = power_anneal_schedule(lr, peak, opt.matrix_anneal_power, start, opt.matrix_anneal_continuous)
+    ts = jnp.arange(steps)
+
+    def evaluate(fn):
+        try:
+            return np.asarray(jax.jit(jax.vmap(fn))(ts), dtype=np.float64)
+        except Exception as exc:  # noqa: BLE001
+            log(f"vectorized schedule failed ({exc!r}); evaluating step by step")
+            return np.array([float(fn(t)) for t in range(steps)], dtype=np.float64)
+
+    lr_v, head_v, angle_v = evaluate(lr), evaluate(head), evaluate(angle)
+    s = lr_v / peak
+    factor = np.where(lr_v > 0, angle_v / np.where(lr_v > 0, lr_v, 1.0), 1.0)
+    report = {
+        "tld_mean_s": float(s.mean()),
+        "tld_mean_head_multiplier": float((head_v / peak).mean()),
+        "tld_mean_head_multiplier_vs_softcap": float((head_v / np.where(lr_v > 0, lr_v, 1.0))[lr_v > 0].mean()),
+        "tld_s_at_anneal_start": float(s[start]),
+        "tld_mean_matrix_factor": float(factor.mean()),
+        "tld_matrix_factor_final": float(factor[-1]),
+        "tld_s_final": float(s[-1]),
+        "tld_kma_linear_mean_s_reference": 0.53,
+        "tld_muonh_decay_power": float(opt.muonh_decay_power),
+    }
+    (run_dir() / "tld-schedule.json").write_text(json.dumps(report, indent=1, sort_keys=True))
+    print(json.dumps(report, indent=1, sort_keys=True))
 
 
 def unit_tests() -> dict:
@@ -1139,6 +1205,11 @@ def main() -> None:
     p.add_argument("--matrix-wd", type=float, default=0.1)
     p.add_argument("--aux-wd", type=float, default=0.1)
     p.add_argument("--twin", action="store_true", help="node ltd: stop when the other copy of this run has finished")
+    p = sub.add_parser("tld-stats")
+    p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
+    p.add_argument("--variant", choices=TLD_VARIANTS, required=True)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
     sub.add_parser("lad4-read")
     sub.add_parser("ltd-read")
@@ -1150,7 +1221,8 @@ def main() -> None:
             args.command
         ]()
         return
-    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
+    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
+                "tld-stats": tld_stats}
     commands[args.command](args)
 
 
