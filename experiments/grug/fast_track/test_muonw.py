@@ -44,23 +44,34 @@ def _leaves(tree):
     return {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(tree)[0]}
 
 
-@pytest.mark.timeout(1200)
-def test_one_step_matches_the_kma_equations(mesh):
-    """Jitted on the mesh, as the recipe's optimizer tests (unjitted Newton-Schulz dots are ambiguous under explicit
-    sharding). After a warmup that ends at step 1, step 1 of each group equals the KMA MuonW update for its group:
+def check_muonw_one_step() -> None:
+    """After a warmup that ends at step 1, step 1 of each group equals the KMA MuonW update for its group:
     matrices -lr_m (O + wd_m W) with no sphere projection, head/Adam AdamW at the recipe LR with decay wd_a on logical
-    matrices only."""
-    model = _model(mesh)
+    matrices only. Run like the recipe train-step checks: two CPU devices, dense MLPs, jitted on the mesh (r0876/r0937:
+    the MoE expert stacks on a size-1 mesh hit an ambiguous sharded Newton-Schulz contraction; the experts'
+    distributed Newton-Schulz needs a GPU kernel)."""
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track.model import Transformer
+
+    mesh = Mesh(
+        np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)),
+        ("replica_dcn", "data", "expert", "model"),
+        axis_types=(AxisType.Explicit,) * 4,
+    )
+    with jax.set_mesh(mesh):
+        model = Transformer.init(_config(dense=True), key=jax.random.key(0))
     params = eqx.filter(model, eqx.is_array)
     cfg = _optimizer(**_MUONW)
     cfg = dataclasses.replace(cfg, warmup=1, muonh_decay_power=0.7, lr_schedule="cosine")
     total = 100
     tx = cfg.build(total)
     labels = _leaves(cfg.create_mask(params))
-    grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(7), p.shape, jnp.float32) * 0.01, params)
     with jax.set_mesh(mesh):
+        # Gradients with the parameters' own shardings, varied per entry.
+        grads = jax.jit(lambda ps: jax.tree.map(lambda p: 0.01 * jnp.sin(37.0 * p + 1.0), ps))(params)
         state = jax.jit(tx.init)(params)
-        zero = jax.tree.map(jnp.zeros_like, params)
+        zero = jax.jit(lambda ps: jax.tree.map(jnp.zeros_like, ps))(params)
         _, state = jax.jit(tx.update)(zero, state, params)  # step 0 (warmup LR 0); moments stay 0 for zero grads
         updates, state = jax.jit(tx.update)(grads, state, params)
         hyper = state.hyperparams
@@ -148,6 +159,18 @@ def check_muonw_train_steps() -> None:
     print(f"muonw train steps: losses {losses}; matrix norm changes max {max(changed):.2e}")
     assert all(np.isfinite(a).all() for a in after)
     assert max(changed) > 1e-5, changed
+
+
+@pytest.mark.timeout(1800)
+def test_one_step_matches_the_kma_equations():
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_muonw as t; t.check_muonw_one_step()",
+        device_count=2,
+    )
 
 
 @pytest.mark.timeout(1800)
