@@ -100,6 +100,20 @@ def main() -> None:
             for key in ("mean", "n", "sd", "upper95", "compute_multiplier"):
                 if key in value:
                     metrics[f"{rung}/{name}/{key}"] = value[key]
+        if muonw and "softcap" in loss and {0, 1} <= set(loss["softcap"]) and {0, 1} <= set(loss[muonw]):
+            # node ladw: tuned MuonW minus softcap on the seed 0-1 means only (revision 219's selection seeds).
+            gap = statistics.fmean(loss[muonw][s] - loss["softcap"][s] for s in (0, 1))
+            metrics[f"paloma_macro_loss_best_W_minus_softcap_{rung}"] = gap
+            report[f"{rung}/best_W_minus_softcap_seed01"] = {
+                "tuned": muonw,
+                "per_seed": {s: loss[muonw][s] - loss["softcap"][s] for s in (0, 1)},
+            }
+            aux_values = {
+                label: (labels[label][0].get("optimizer") or {}).get("muonw_aux_weight_decay") for label in both
+            }
+            report[f"{rung}/muonw_seed01_means"] = {
+                label: {"mean": (v[0] + v[1]) / 2, "aux_wd": aux_values.get(label)} for label, v in both.items()
+            }
         if "softcap" in loss:
             baselines = {"muonh": "control", "muonw": muonw}
             means = {
@@ -132,6 +146,10 @@ def main() -> None:
     print(json.dumps(metrics, indent=1, sort_keys=True))
     if "validation_loss" not in metrics:
         sys.exit("no softcap ladder result found: nothing to read")
+    required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
+    missing = [name for name in required if name not in metrics]
+    if missing:
+        sys.exit(f"required metrics missing (seed 0-1 pairs incomplete?): {missing}")
 
 
 if __name__ == "__main__":
