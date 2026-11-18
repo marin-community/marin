@@ -285,3 +285,91 @@ def main_ltd() -> None:
     """Node ltd: lad4's per-rung seed-1 read with tl-d (``tld``) and its power-1 control (``tld-p1``) added; tl-d is
     also compared with softcap (``paloma_macro_loss_diff_tld_vs_softcap_<rung>``)."""
     main_lad4(extra=("tld", "tld-p1"), node="ltd")
+
+
+# ---------------------------------------------------------------- node lmca (tl-d's matched MuonC + anneals bar)
+
+LMCA_LABEL = "muonc-tld-m1-w0.1-a0.05"  # lad4's MuonC (lambda 0.1, aux 0.05) with tl-d's head and matrix anneals
+
+
+def main_lmca() -> None:
+    """Node lmca, per rung, seed 1: tl-d minus MuonC + the same anneals (the prediction lmcap1, its median over the
+    rungs and how many rungs are beyond the 0.005 band either way); the anneal gain on MuonC (MuonC+anneal - lad4's
+    MuonC at lambda 0.1) beside the anneal gain on softcap (tl-d - softcap, ltd); the weight-normalization-specific
+    part of tl-d's anneal gain (their difference); MuonC+anneal against MuonW and MuonH; compute multipliers by
+    Belay's fit; step times; MuonC+anneal's per-family final weight-norm ratios."""
+    wait_for_tags()
+    rows = load()
+    by = {}
+    for row in rows:
+        if row.get("num_steps") != row.get("rung_steps") or int(row["seed"]) != LAD4_SEED:
+            continue
+        by.setdefault(row["rung"], {})[row["label"]] = row
+    names = {"mca": LMCA_LABEL, "tld": "tld", "muonc": "muonc-m1-w0.1-a0.05", "softcap": "softcap",
+             "muonw": LAD4_MUONW, "muonh": "control"}  # fmt: skip
+    pairs = (("tld", "mca"), ("mca", "muonc"), ("tld", "softcap"), ("mca", "muonw"), ("mca", "muonh"),
+             ("muonc", "muonw"), ("tld", "muonw"))  # fmt: skip
+    metrics, state, report, headline = {}, {}, {}, {}
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        labels = by.get(rung, {})
+        present = {short: labels[label] for short, label in names.items() if label in labels}
+        rung_report = {}
+        for short, row in present.items():
+            metrics[f"{rung}/{short}/paloma_macro_loss"] = row["paloma_macro_loss"]
+            metrics[f"{rung}/{short}/step_time_s"] = row["step_time_s"]
+            rung_report[short] = {
+                "label": names[short], "paloma_macro_loss": row["paloma_macro_loss"], "step_time_s": row["step_time_s"],
+                "hardware": row.get("hardware"), "tracking_url": row.get("tracking_url"),
+                "loop_run_id": row.get("loop_run_id"),
+            }  # fmt: skip
+        if "mca" in present:
+            for family, value in (present["mca"].get("family_radius_ratio") or {}).items():
+                state[f"{rung}/muonc_anneal_weight_norm_ratio/{family}"] = value
+            if present["mca"].get("family_radius_ratio"):
+                state[f"{rung}/weight_matrix_norm"] = statistics.median(present["mca"]["family_radius_ratio"].values())
+            state[f"{rung}/tokens_per_second"] = present["mca"]["tokens_per_second"]
+        for a, b in pairs:
+            if a in present and b in present:
+                la, lb = present[a]["paloma_macro_loss"], present[b]["paloma_macro_loss"]
+                key = f"paloma_macro_loss_diff_{a}_minus_{b}_{rung}"
+                metrics[key] = la - lb
+                metrics[f"{key}/compute_multiplier"] = compute_multiplier(la, lb)
+                metrics[f"{key}/outside_band"] = float(abs(la - lb) > NOISE_BAND) * (1.0 if la > lb else -1.0)
+        if "tld" in present and "mca" in present:
+            headline[rung] = present["tld"]["paloma_macro_loss"] - present["mca"]["paloma_macro_loss"]
+            metrics[f"paloma_macro_loss_diff_tld_minus_muonc_anneal_{rung}"] = headline[rung]
+        if all(k in present for k in ("tld", "softcap", "mca", "muonc")):
+            # tl-d's anneal gain on softcap minus the same anneals' gain on MuonC (negative: WN-specific gain).
+            metrics[f"anneal_gain_wn_specific_{rung}"] = (
+                present["tld"]["paloma_macro_loss"] - present["softcap"]["paloma_macro_loss"]
+            ) - (present["mca"]["paloma_macro_loss"] - present["muonc"]["paloma_macro_loss"])
+        report[rung] = rung_report
+    if headline:
+        metrics["paloma_macro_loss_diff_tld_minus_muonc_anneal"] = statistics.median(headline.values())
+        metrics["tld_minus_muonc_anneal/rungs"] = len(headline)
+        metrics["tld_minus_muonc_anneal/rungs_tld_better_beyond_band"] = sum(v < -NOISE_BAND for v in headline.values())
+        metrics["tld_minus_muonc_anneal/rungs_muonc_anneal_better_beyond_band"] = sum(
+            v > NOISE_BAND for v in headline.values()
+        )
+        metrics["tld_minus_muonc_anneal/rungs_muonc_anneal_matches_or_beats"] = sum(
+            v >= -NOISE_BAND for v in headline.values()
+        )
+        report["tld_minus_muonc_anneal"] = headline
+    for rung in ("d1280", "d1024", "d768", "d512"):
+        if f"{rung}/mca/paloma_macro_loss" in metrics:
+            metrics["validation_loss"] = metrics[f"{rung}/mca/paloma_macro_loss"]
+            metrics["validation_loss_rung"] = float(rung.removeprefix("d"))
+            break
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lmca_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lmca_report.json"}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(json.dumps(metrics, indent=1, sort_keys=True))
+    if "validation_loss" not in metrics or not headline:
+        sys.exit("no seed-1 MuonC + anneal ladder result paired with tl-d: nothing to read")
+    required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
+    missing = [name for name in required if name not in metrics]
+    if missing:
+        sys.exit(f"required metrics missing (rungs unfinished?): {missing}")

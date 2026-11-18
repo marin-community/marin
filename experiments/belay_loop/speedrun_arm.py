@@ -63,6 +63,13 @@ VARIANTS = {
     # node ltd's control: the same flags at power 1, which must be softcap bitwise (anneal_on is False).
     "tld-p1": (SOFTCAP + ("head_anneal_power=1.0", "matrix_anneal_power=1.0", "matrix_anneal_continuous=true"), ()),
 }
+# node lmca: lad4's MuonC port with tl-d's identical head s(t)^2 and late continuous s^2 matrix anneal (the same start
+# fraction), as KMA's AnnealMuonCConfig (mcs-ii); ``-p1``: the same flags at power 1, which must be lad4's MuonC bitwise.
+LMCA_ANNEAL = ("head_anneal_power=2.0", "matrix_anneal_power=2.0", "matrix_anneal_continuous=true")
+LMCA_P1 = ("head_anneal_power=1.0", "matrix_anneal_power=1.0", "matrix_anneal_continuous=true")
+VARIANTS["muonc-tld"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL), ())
+VARIANTS["muonc-tld-p1"] = (("muonw=true", "muonc=true", *LMCA_P1), ())
+LMCA_VARIANTS = ("muonc-tld", "muonc-tld-p1")
 TLD_START_FRACTION = 5500 / 6930  # tl's late-anneal start at KMA d768 (update 5500 of 6930) = 0.79365
 TLD_VARIANTS = ("tld", "tld-p1")
 
@@ -770,9 +777,13 @@ def ladder_label(
         if steps is None:
             raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
         return variant, (f"matrix_anneal_start={tld_start(steps)}",)
-    if variant not in ("muonw", "muonc"):
+    if variant not in ("muonw", "muonc", *LMCA_VARIANTS):
         return variant, ()
     extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
+    if variant in LMCA_VARIANTS:
+        if steps is None:
+            raise ValueError("lmca variants need the run's step count for matrix_anneal_start")
+        extra += (f"matrix_anneal_start={tld_start(steps)}",)
     return f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}", extra
 
 
@@ -810,7 +821,7 @@ def ladder(args) -> None:
     }
     if steps == BASELINE_STEPS and args.rung == "d512":
         metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
-    if args.variant in ("muonw", "muonc"):
+    if args.variant in ("muonw", "muonc", *LMCA_VARIANTS):
         metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd)
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
     if args.variant in TLD_VARIANTS:
@@ -828,8 +839,31 @@ def ladder(args) -> None:
                 name = "tld" if args.variant == "tld" else "tldp1"
                 metrics[f"paloma_macro_loss_diff_{name}_vs_{ref}"] = summary["paloma_macro_loss"] - other["paloma_macro_loss"]
                 metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
+    if args.variant in LMCA_VARIANTS:
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        # Node lmca's references, when they have finished (the node's read, ``lmca-read``, waits for any missing):
+        # tl-d (the prediction lmcap1: tl-d minus this run), lad4's default MuonC at the same lambda, MuonW, MuonH,
+        # softcap.
+        refs = (("tld", "tld"), ("muonc", f"muonc-m{args.lr_mult:g}-w{args.matrix_wd:g}-a{args.aux_wd:g}"),
+                ("muonw", "muonw-m1-w0.05-a0.05"), ("muonh", "control"), ("softcap", "softcap"))  # fmt: skip
+        mine = summary["paloma_macro_loss"]
+        for ref, ref_label in refs:
+            try:
+                other = read_json(f"{LAD_INDEX}/{args.rung}-{ref_label}-s{args.seed}.json")
+            except Exception as exc:  # noqa: BLE001
+                log(f"reference {ref_label} unreadable now: {exc!r}")
+                other = None
+            if not (other and other.get("num_steps") == other.get("rung_steps") == steps):
+                log(f"reference {ref_label} not finished yet; the node's read reports it")
+                continue
+            metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
+            if ref == "tld":
+                metrics["paloma_macro_loss_diff_tld_minus_muonc_anneal"] = other["paloma_macro_loss"] - mine
+            else:
+                metrics[f"paloma_macro_loss_diff_muonc_anneal_vs_{ref}"] = mine - other["paloma_macro_loss"]
     state = radius_state(summary)
-    if args.variant in TLD_VARIANTS:
+    if args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS:
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
 
@@ -905,13 +939,13 @@ def unit_tests() -> dict:
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
          "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py",
-         "experiments/grug/fast_track/test_tld_anneal.py"],
+         "experiments/grug/fast_track/test_tld_anneal.py", "experiments/grug/fast_track/test_lmca_anneal.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
     for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
-                   "tl-d schedule", "tl-d updates"):
+                   "tl-d schedule", "tl-d updates", "lmca schedule", "lmca updates"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -1097,6 +1131,51 @@ def ltd_config_check() -> dict:
     return out
 
 
+def lmca_config_check() -> dict:
+    """Node lmca: every rung's MuonC + tl-d anneals (``muonc-tld``) and its power-1 control as the ladder arms build
+    them, against lad4's MuonC at lambda 0.1 (lr 1x, aux 0.05) and ltd2's tl-d. ``muonc-tld`` differs from lad4's
+    MuonC only in the anneal fields, which equal tl-d's exactly (same powers, form and per-rung start); the power-1
+    control is lad4's MuonC with ``anneal_on`` False; steps, batch, model and layout are the rung's."""
+    from experiments.grug.fast_track import belay_s7
+
+    anneal = {"head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous"}
+    out = {}
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        steps = belay_s7.RUNGS[rung][1]
+        if (tld_start(steps), steps) != LTD_EXPECTED_START[rung]:
+            raise RuntimeError(f"{rung}: start {tld_start(steps)} of {steps} is not the node's {LTD_EXPECTED_START[rung]}")
+        configs = {}
+        for variant in ("muonc", "muonc-tld", "muonc-tld-p1", "tld"):
+            label, extra = ladder_label(variant, 1.0, 0.1, 0.05, steps)
+            config, _ = build_config(variant, 1, steps, f"checklmca-{rung}-{label}", f"{store()}/checklmca/{rung}/{label}", rung, extra)
+            configs[variant] = config
+        base = configs["muonc"]
+        for variant in ("muonc-tld", "muonc-tld-p1"):
+            config = configs[variant]
+            opt = config.optimizer
+            diff = {f.name for f in dataclasses.fields(opt) if getattr(opt, f.name) != getattr(base.optimizer, f.name)}
+            if diff - anneal:
+                raise RuntimeError(f"{rung} {variant} changes more than the anneal fields: {diff - anneal}")
+            layout = ("grad_accum_microbatches", "expert_axis_size", "replica_axis_size")
+            if config.model != base.model or any(getattr(config.trainer, k) != getattr(base.trainer, k) for k in layout):
+                raise RuntimeError(f"{rung} {variant} changes the model or the trainer layout")
+            if (config.trainer.trainer.train_batch_size != base.trainer.trainer.train_batch_size
+                    or config.trainer.trainer.num_train_steps != steps):  # fmt: skip
+                raise RuntimeError(f"{rung} {variant} changes the batch or the step count")
+        mca, p1, tld = (configs[v].optimizer for v in ("muonc-tld", "muonc-tld-p1", "tld"))
+        if not (mca.muonw and mca.muonc and mca.anneal_on and not p1.anneal_on and p1.muonc
+                and mca.muonw_matrix_weight_decay == 0.1 and mca.muonw_aux_weight_decay == 0.05
+                and mca.muonw_lr_mult == 1.0
+                and all(getattr(mca, k) == getattr(tld, k) for k in anneal)
+                and mca.muonh_schedule(steps)(steps - 1) == tld.muonh_schedule(steps)(steps - 1)):  # fmt: skip
+            raise RuntimeError(f"{rung}: lmca flags did not reach the optimizer: {mca}")
+        out[rung] = {"steps": steps, "start": mca.matrix_anneal_start, "start_fraction": mca.matrix_anneal_start / steps,
+                     **{k: getattr(mca, k) for k in sorted(anneal)}, "muonc": mca.muonc,
+                     "lambda": mca.muonw_matrix_weight_decay, "aux_wd": mca.muonw_aux_weight_decay,
+                     "batch": base.trainer.trainer.train_batch_size, "grad_accum": base.trainer.grad_accum_microbatches}  # fmt: skip
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -1155,6 +1234,8 @@ def check(args) -> None:
         report["lad4"] = lad4_config_check()
     if getattr(args, "ltd", False):
         report["ltd"] = ltd_config_check()
+    if getattr(args, "lmca", False):
+        report["lmca"] = lmca_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -1196,9 +1277,12 @@ def main() -> None:
     p.add_argument("--lad", action="store_true", help="node lad: also build the ladder rungs' configs")
     p.add_argument("--lad4", action="store_true", help="node lad4: also build all four rungs' lad4 configs")
     p.add_argument("--ltd", action="store_true", help="node ltd: also build all four rungs' tl-d configs")
+    p.add_argument("--lmca", action="store_true", help="node lmca: also build all four rungs' MuonC + anneal configs")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS), required=True)
+    p.add_argument(
+        "--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS), required=True
+    )
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, default=None, help="default: the rung's own step count")
     p.add_argument("--lr-mult", type=float, default=1.0)
@@ -1207,19 +1291,19 @@ def main() -> None:
     p.add_argument("--twin", action="store_true", help="node ltd: stop when the other copy of this run has finished")
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=TLD_VARIANTS, required=True)
+    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
     sub.add_parser("lad4-read")
     sub.add_parser("ltd-read")
+    sub.add_parser("lmca-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read", "ltd-read"):
+    if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read"):
         from experiments.belay_loop import ladder_read
 
-        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd}[
-            args.command
-        ]()
+        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
+         "lmca-read": ladder_read.main_lmca}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats}

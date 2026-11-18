@@ -441,14 +441,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
     cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
     head_anneal_power: float = 1.0
-    """tl-d (belay-wn node ltd; tl at KMA d768, commit dcf8950c9), MuonH path only: the AdamH head's relative step is
+    """tl-d (belay-wn node ltd; tl at KMA d768, commit dcf8950c9): the AdamH head's relative step is
     ``peak * s(t)**head_anneal_power`` over the whole run, ``s(t) = lr_t / peak`` the MuonH schedule's fraction
-    (2: the head step multiplied by s(t) once more; 1: the recipe, bitwise)."""
+    (2: the head step multiplied by s(t) once more; 1: the recipe, bitwise). With ``muonw`` (node lmca, as KMA's
+    mw/mcs): the AdamW head's LR follows the same schedule (its lr-scaled decoupled decay with it)."""
     matrix_anneal_power: float = 1.0
-    """tl-d, MuonH path only: every Muon matrix's angular (sphere) step -- ``muonh``, ``kda_beta`` and the sphere part
-    of ``muonh_radial`` / ``kda_beta_radial`` -- follows ``power_anneal_schedule(lr, peak, power, matrix_anneal_start,
+    """tl-d: every Muon matrix's angular (sphere) step -- ``muonh``, ``kda_beta`` and the sphere part of
+    ``muonh_radial`` / ``kda_beta_radial`` -- follows ``power_anneal_schedule(lr, peak, power, matrix_anneal_start,
     matrix_anneal_continuous)``. The learned log-radius keeps its rate at the unannealed ``lr_t``; Adam groups are
-    unchanged. 1: the recipe, bitwise."""
+    unchanged. 1: the recipe, bitwise. With ``muonw`` (node lmca, KMA's AnnealMuonCConfig): the Muon matrices' LR
+    ``lr_m`` is ``muonw_lr_mult`` x this annealed schedule, so the step ``-lr_m (O + lambda_t W)`` anneals with it,
+    and MuonC's ratio is the annealed LR over the peak (``lambda_t = lambda lr'_t / lr_max``)."""
     matrix_anneal_start: int = 0
     """First update of the matrix angle anneal (0: the whole run)."""
     matrix_anneal_continuous: bool = True
@@ -562,14 +565,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 mask=logical_matrix_decay_mask,
             )
 
-        def muonw_optimizer(learning_rate, adam_lr):
-            matrix_lr = learning_rate * self.muonw_lr_mult
+        def muonw_transforms(learning_rate, adam_lr, head_lr, angle_lr):
+            """MuonW/MuonC groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal rules
+            are on (node lmca): then the AdamW head runs at ``head_lr`` and the Muon matrices at ``angle_lr`` (x
+            ``muonw_lr_mult``), and MuonC's ratio reads the annealed matrix LR, as KMA's AnnealMuonCConfig (mcs)."""
+            matrix_lr = angle_lr * self.muonw_lr_mult
             # MuonC: lambda_t = lambda * lr_t / lr_max on the Muon matrices only (1.0: MuonW).
-            ratio = learning_rate / self.learning_rate if self.muonc else 1.0
+            ratio = angle_lr / self.learning_rate if self.muonc else 1.0
             transforms = {
                 "muonh": muonw_matrix_at(matrix_lr, ratio),
                 "kda_beta": muonw_matrix_at(matrix_lr * KDA_BETA_LR_MULT, ratio),
-                "adamh": adamw_at(learning_rate),
+                "adamh": adamw_at(head_lr),
                 "adam": adamw_at(adam_lr),
                 "attn_res_query": adamw_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
                 "kda_beta_adam": adamw_at(adam_lr),
@@ -583,9 +589,35 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
 
+        def annealed_schedules():
+            """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
+            return dict(
+                head_lr=power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power),
+                angle_lr=power_anneal_schedule(
+                    learning_rate_schedule,
+                    self.learning_rate,
+                    self.matrix_anneal_power,
+                    self.matrix_anneal_start,
+                    self.matrix_anneal_continuous,
+                ),
+            )
+
         if self.muonw:
-            return optax.inject_hyperparams(muonw_optimizer)(
-                learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
+            if not self.anneal_on:
+                # lad4's MuonW / MuonC exactly as before: one schedule for head and matrices.
+                def muonw_optimizer(learning_rate, adam_lr):
+                    return muonw_transforms(learning_rate, adam_lr, learning_rate, learning_rate)
+
+                return optax.inject_hyperparams(muonw_optimizer)(
+                    learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
+                )
+
+            # node lmca: MuonW / MuonC with tl-d's head and late matrix anneals as their own injected hyperparameters.
+            def annealed_muonw_optimizer(learning_rate, adam_lr, head_lr, angle_lr):
+                return muonw_transforms(learning_rate, adam_lr, head_lr, angle_lr)
+
+            return optax.inject_hyperparams(annealed_muonw_optimizer)(
+                learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule, **annealed_schedules()
             )
 
         def transforms_at(learning_rate, adam_lr, head_lr, angle_lr):
@@ -635,16 +667,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             return transforms_at(learning_rate, adam_lr, head_lr, angle_lr)
 
         return optax.inject_hyperparams(annealed_optimizer)(
-            learning_rate=learning_rate_schedule,
-            adam_lr=adam_lr_schedule,
-            head_lr=power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power),
-            angle_lr=power_anneal_schedule(
-                learning_rate_schedule,
-                self.learning_rate,
-                self.matrix_anneal_power,
-                self.matrix_anneal_start,
-                self.matrix_anneal_continuous,
-            ),
+            learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule, **annealed_schedules()
         )
 
     def __post_init__(self):
@@ -664,8 +687,6 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
             raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
-        if self.anneal_on and self.muonw:
-            raise ValueError("tl-d's anneal rules are defined on the MuonH path only, not with muonw")
         if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
             raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
 
