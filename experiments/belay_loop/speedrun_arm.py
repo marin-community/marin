@@ -489,7 +489,7 @@ def unit_tests() -> dict:
     if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pytest"], check=False)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-s", "-o", "addopts=", "-p", "no:cacheprovider",
+        [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
          "experiments/grug/fast_track/test_radial_muonh.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
@@ -499,6 +499,9 @@ def unit_tests() -> dict:
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
+    for line in output.splitlines():
+        if line.startswith(("FAILED", "ERROR", "E  ")) or " passed" in line or " failed" in line:
+            print(line[:400])
     print(output[-6000:])
     passed = re.search(r"(\d+) passed", output)
     failed = re.search(r"(\d+) failed", output)

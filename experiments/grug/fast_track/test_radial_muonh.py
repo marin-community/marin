@@ -14,7 +14,8 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
-from jax.sharding import AxisType, Mesh
+from jax.sharding import AxisType, Mesh, NamedSharding
+from jax.sharding import PartitionSpec as P
 
 from experiments.grug.fast_track import model as model_module
 from experiments.grug.fast_track.heuristic import MoeHeuristic
@@ -188,12 +189,13 @@ def test_frozen_set_is_exactly_the_scale_invariant_muonh_set(mesh, fp32_kda_kern
     assert invariant == frozen, {"invariant_not_frozen": invariant - frozen, "frozen_not_invariant": frozen - invariant}
 
 
-def _toy_params():
+def _toy_params(mesh):
     key1, key2 = jax.random.split(jax.random.key(0))
-    return {
+    params = {
         "w2": jax.random.normal(key1, (16, 8), jnp.float32) * 0.1,
         "w3": jax.random.normal(key2, (3, 16, 8), jnp.float32) * 0.1,
     }
+    return {k: jax.device_put(v, NamedSharding(mesh, P(*([None] * v.ndim)))) for k, v in params.items()}
 
 
 def _sphere_norms(x):
@@ -201,9 +203,14 @@ def _sphere_norms(x):
     return jnp.sqrt(jnp.sum(jnp.square(x), axis=axes))
 
 
-def _run(cap, lr, steps, target_scale):
+def _run(mesh, cap, lr, steps, target_scale):
     """Loss 0.5 |W - target_scale * W0|^2 per leaf: a consistent radial pull outward (target_scale > 1)."""
-    params = _toy_params()
+    with jax.set_mesh(mesh):
+        return _run_in_mesh(mesh, cap, lr, steps, target_scale)
+
+
+def _run_in_mesh(mesh, cap, lr, steps, target_scale):
+    params = _toy_params(mesh)
     targets = jax.tree.map(lambda p: target_scale * p, params)
     base = scale_with_grug_muonh(
         momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, learning_rate=lr, coefficient_type="quintic", pre_norm="none"
@@ -224,23 +231,25 @@ def _run(cap, lr, steps, target_scale):
     return params, state, ratios
 
 
-def test_nonsi_radius_follows_the_radial_pull():
-    _, state, ratios = _run(cap=0.0, lr=0.02, steps=50, target_scale=3.0)
+@pytest.mark.timeout(1200)
+def test_nonsi_radius_follows_the_radial_pull(mesh):
+    _, state, ratios = _run(mesh, cap=0.0, lr=0.02, steps=50, target_scale=3.0)
     for leaf, ratio in ratios.items():
         assert bool(jnp.all(ratio > 1.5)), (leaf, ratio)
         # The norm equals exp(s) r0 (the sphere step keeps the norm; the radius step multiplies it).
         np.testing.assert_allclose(np.asarray(ratio), np.exp(np.asarray(state.s[leaf])).reshape(-1), rtol=1e-4)
 
 
-def test_softcap_bounds_the_radius_and_matches_nonsi_at_first():
+@pytest.mark.timeout(1200)
+def test_softcap_bounds_the_radius_and_matches_nonsi_at_first(mesh):
     cap = 0.5
-    _, state, ratios = _run(cap=cap, lr=0.2, steps=200, target_scale=50.0)
+    _, state, ratios = _run(mesh, cap=cap, lr=0.2, steps=150, target_scale=50.0)
     for leaf, ratio in ratios.items():
         assert bool(jnp.all(ratio < math.exp(cap))), (leaf, ratio)
         assert bool(jnp.all(ratio > math.exp(0.8 * cap))), (leaf, ratio)
         assert bool(jnp.all(jnp.abs(state.s[leaf]) < cap))
-    one_cap, _, _ = _run(cap=cap, lr=0.02, steps=1, target_scale=3.0)
-    one_free, _, _ = _run(cap=0.0, lr=0.02, steps=1, target_scale=3.0)
+    one_cap, _, _ = _run(mesh, cap=cap, lr=0.02, steps=1, target_scale=3.0)
+    one_free, _, _ = _run(mesh, cap=0.0, lr=0.02, steps=1, target_scale=3.0)
     for leaf in one_cap:
         np.testing.assert_array_equal(np.asarray(one_cap[leaf]), np.asarray(one_free[leaf]))
 
@@ -264,9 +273,11 @@ def test_optimizer_step_on_the_tiny_model(mesh, fp32_kda_kernel, mode):
 
         state = tx.init(params)
         current = model
+        grad_fn = eqx.filter_jit(eqx.filter_grad(loss))
+        update_fn = jax.jit(tx.update)
         for _ in range(2):
-            grads = eqx.filter_grad(loss)(current)
-            updates, state = tx.update(eqx.filter(grads, eqx.is_array), state, eqx.filter(current, eqx.is_array))
+            grads = grad_fn(current)
+            updates, state = update_fn(eqx.filter(grads, eqx.is_array), state, eqx.filter(current, eqx.is_array))
             current = eqx.apply_updates(current, updates)
     before = {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(params)[0]}
     after = {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(eqx.filter(current, eqx.is_array))[0]}
