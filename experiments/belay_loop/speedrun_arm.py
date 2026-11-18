@@ -474,7 +474,7 @@ def unit_tests() -> dict:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pytest"], check=False)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "-o", "addopts=", "-p", "no:cacheprovider",
-         "tests/grug/test_fast_track_radial_muonh.py"],
+         "experiments/grug/fast_track/test_radial_muonh.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr

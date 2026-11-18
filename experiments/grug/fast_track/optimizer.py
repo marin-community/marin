@@ -293,7 +293,7 @@ _ADAM_LEAVES = re.compile(r"(?:^|\.)(value_embed|ve_lambda|ve_gate|qk_mult)$")
 # ``mla_q_norm`` and ``mla_k_norm`` on, ``qk_norm`` off; latent MoE) these are the MLA KV down-projection (into
 # ``kv_latent_norm``), the MLA query (per-head RMSNorm) and key up-projection (linear SConv, then per-head RMSNorm),
 # and the MoE latent down-projection (into ``latent_norm``). KDA's q/k/v pass a SiLU before their norm, so they are
-# not scale invariant and keep a radius. tests/grug/test_fast_track_radial_muonh.py checks this set numerically.
+# not scale invariant and keep a radius. experiments/grug/fast_track/test_radial_muonh.py checks this set numerically.
 RADIAL_FROZEN = re.compile(r"(?:^|\.)(?:stacked_blocks\.stacked\.attn\.(?:w_dkv|w_q|w_uk)|mlp\.w_latent_down)$")
 RADIAL_MODES = ("nonsi", "softcap")
 
