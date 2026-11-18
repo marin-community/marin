@@ -263,3 +263,93 @@ def main_lad4() -> None:
     missing = [name for name in required if name not in metrics]
     if missing:
         sys.exit(f"required metrics missing (rungs unfinished?): {missing}")
+
+
+# ---------------------------------------------------------------- node lwh (head-tuned MuonW on every rung, seed 1)
+
+LWH_MUONW = LAD4_MUONW + "-h0.35"  # lad4's MuonW point with its AdamW head LR x0.35 (the best measured d768 head, L84)
+LWH_CLOSE_THRESHOLD = -0.003  # prediction lwhp1: W035 - Wdefault <= -0.003 on a majority of rungs
+
+
+def main_lwh() -> None:
+    """Per rung, seed 1, full length: head-tuned MuonW (``LWH_MUONW``, the primary MuonW reference) against lad4's
+    default-head MuonW (``LAD4_MUONW``, secondary), and every other seed-1 label in the index (MuonH ``control``,
+    softcap, nonsi, tl-d, MuonC ...) against both. Metrics:
+
+    - ``paloma_macro_loss_diff_W035_minus_Wdefault_<rung>`` and, over the rungs present, its mean as
+      ``paloma_macro_loss_diff_W035_minus_Wdefault`` with ``.../rungs_le_-0.003`` and ``.../rungs`` (majority rule).
+    - ``paloma_macro_loss_diff_<label>_vs_W035_<rung>`` and ``..._vs_Wdefault_<rung>`` (negative: the label is
+      better), with ``/outside_band`` (sign of the diff when |diff| > 0.005) and ``/compute_multiplier``.
+    - ``<rung>/<label>_margin_closed_fraction``: for a label that beats default-head MuonW, the share of that margin
+      the head-tuned MuonW removes, (Wdefault - W035) / (Wdefault - label)."""
+    wait_for_tags()
+    rows = load()
+    by = {}
+    for row in rows:
+        if row.get("num_steps") != row.get("rung_steps") or int(row["seed"]) != LAD4_SEED:
+            continue
+        by.setdefault(row["rung"], {})[row["label"]] = row
+    print(f"{len(rows)} ladder summaries in {LAD_INDEX}; seed-{LAD4_SEED} full-length: "
+          f"{ {rung: sorted(labels) for rung, labels in by.items()} }")  # fmt: skip
+    metrics, state, report, closes = {}, {}, {}, []
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        labels = by.get(rung, {})
+        w35, wdef = labels.get(LWH_MUONW), labels.get(LAD4_MUONW)
+        rung_report = {
+            label: {"paloma_macro_loss": row["paloma_macro_loss"], "hardware": row.get("hardware"),
+                    "tracking_url": row.get("tracking_url"), "loop_run_id": row.get("loop_run_id"),
+                    "step_time_s": row.get("step_time_s")}
+            for label, row in sorted(labels.items())
+        }  # fmt: skip
+        report[rung] = rung_report
+        for label, row in labels.items():
+            metrics[f"{rung}/{label}/paloma_macro_loss"] = row["paloma_macro_loss"]
+        if w35 is None:
+            continue
+        if wdef is not None:
+            d = w35["paloma_macro_loss"] - wdef["paloma_macro_loss"]
+            metrics[f"paloma_macro_loss_diff_W035_minus_Wdefault_{rung}"] = d
+            closes.append(d)
+        refs = {"W035": w35, "Wdefault": wdef}
+        for label, row in labels.items():
+            if label in (LWH_MUONW, LAD4_MUONW):
+                continue
+            for ref_name, ref in refs.items():
+                if ref is None:
+                    continue
+                d = row["paloma_macro_loss"] - ref["paloma_macro_loss"]
+                key = f"paloma_macro_loss_diff_{label}_vs_{ref_name}_{rung}"
+                metrics[key] = d
+                metrics[f"{key}/outside_band"] = float(abs(d) > NOISE_BAND) * (1.0 if d > 0 else -1.0)
+                metrics[f"{key}/compute_multiplier"] = compute_multiplier(row["paloma_macro_loss"], ref["paloma_macro_loss"])
+            if wdef is not None and row["paloma_macro_loss"] < wdef["paloma_macro_loss"]:
+                margin = wdef["paloma_macro_loss"] - row["paloma_macro_loss"]
+                metrics[f"{rung}/{label}_margin_closed_fraction"] = (
+                    wdef["paloma_macro_loss"] - w35["paloma_macro_loss"]
+                ) / margin
+        for family, value in (w35.get("family_radius_ratio") or {}).items():
+            state[f"{rung}/W035_weight_norm_ratio/{family}"] = value
+    if closes:
+        metrics["paloma_macro_loss_diff_W035_minus_Wdefault"] = statistics.fmean(closes)
+        metrics["paloma_macro_loss_diff_W035_minus_Wdefault/rungs"] = float(len(closes))
+        metrics["paloma_macro_loss_diff_W035_minus_Wdefault/rungs_le_-0.003"] = float(
+            sum(d <= LWH_CLOSE_THRESHOLD for d in closes)
+        )
+    for rung in ("d1280", "d1024", "d768", "d512"):
+        if f"{rung}/{LWH_MUONW}/paloma_macro_loss" in metrics:
+            metrics["validation_loss"] = metrics[f"{rung}/{LWH_MUONW}/paloma_macro_loss"]
+            metrics["validation_loss_rung"] = float(rung.removeprefix("d"))
+            break
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lwh_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lwh_report.json"}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(json.dumps(metrics, indent=1, sort_keys=True))
+    if "validation_loss" not in metrics:
+        sys.exit(f"no seed-1 {LWH_MUONW} ladder result found: nothing to read")
+    required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
+    missing = [name for name in required if name not in metrics]
+    if missing:
+        sys.exit(f"required metrics missing (rungs unfinished?): {missing}")

@@ -270,3 +270,85 @@ def test_muonc_matches_muonw_with_scheduled_matrix_decay():
         f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_muonw as t; t.check_muonc_steps()",
         device_count=2,
     )
+
+
+_MUONW_LAD4 = dict(muonw=True, muonw_lr_mult=1.0, muonw_matrix_weight_decay=0.05, muonw_aux_weight_decay=0.05)
+_HEAD_MULT = 0.35
+
+
+def check_muonw_head_lr_mult() -> None:
+    """Node lwh: MuonW with ``muonw_head_lr_mult`` (lad4's point 1x / 0.05 / 0.05, head x0.35). Over a whole short
+    schedule (warmup, then the recipe's cosine with decay power 0.7), with the same parameters and gradients every
+    step: on the ``adamh`` head the update is 0.35 x default MuonW's (AdamW's step -lr (m/(sqrt v + eps) + wd W) is
+    linear in lr); every other leaf's update is bitwise default MuonW's. ``muonw_head_lr_mult=1.0`` given explicitly
+    builds the same config as leaving it out. Two CPU devices, dense MLPs, jitted on the mesh, as the other checks."""
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track.model import Transformer
+
+    mesh = Mesh(
+        np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)),
+        ("replica_dcn", "data", "expert", "model"),
+        axis_types=(AxisType.Explicit,) * 4,
+    )
+    with jax.set_mesh(mesh):
+        model = Transformer.init(_config(dense=True), key=jax.random.key(0))
+    params = eqx.filter(model, eqx.is_array)
+    total = 12
+    sched = dict(warmup=2, muonh_decay_power=0.7, lr_schedule="cosine")
+    configs = {
+        "w": dataclasses.replace(_optimizer(**_MUONW_LAD4), **sched),
+        "h": dataclasses.replace(_optimizer(**_MUONW_LAD4, muonw_head_lr_mult=_HEAD_MULT), **sched),
+    }
+    assert dataclasses.replace(_optimizer(**_MUONW_LAD4, muonw_head_lr_mult=1.0), **sched) == configs["w"]
+    diff = {f.name for f in dataclasses.fields(configs["w"])
+            if getattr(configs["w"], f.name) != getattr(configs["h"], f.name)}  # fmt: skip
+    assert diff == {"muonw_head_lr_mult"}, diff
+    with pytest.raises(ValueError):
+        _optimizer(muonw_head_lr_mult=0.35)  # needs muonw
+    with pytest.raises(ValueError):
+        _optimizer(**_MUONW_LAD4, muonw_head_lr_mult=0.0)
+    labels = _leaves(configs["w"].create_mask(params))
+    assert labels == _leaves(configs["h"].create_mask(params))
+    assert "adamh" in set(labels.values()), sorted(set(labels.values()))
+    with jax.set_mesh(mesh):
+        grads = jax.jit(lambda ps: jax.tree.map(lambda p: 0.01 * jnp.sin(37.0 * p + 1.0), ps))(params)
+        txs = {name: cfg.build(total) for name, cfg in configs.items()}
+        states = {name: jax.jit(tx.init)(params) for name, tx in txs.items()}
+        steps = {name: jax.jit(tx.update) for name, tx in txs.items()}
+        worst_ratio_err, head_leaves, other_leaves, head_nonzero = 0.0, set(), set(), 0
+        for k in range(total):
+            out = {}
+            for name in ("w", "h"):
+                upd, states[name] = steps[name](grads, states[name], params)
+                out[name] = (_leaves(upd), float(states[name].hyperparams["learning_rate"]))
+            (u_w, lr_w), (u_h, lr_h) = out["w"], out["h"]
+            assert lr_w == lr_h, (k, lr_w, lr_h)
+            for name, label in labels.items():
+                uw, uh = np.asarray(u_w[name]), np.asarray(u_h[name])
+                if label == "adamh":
+                    np.testing.assert_allclose(uh, _HEAD_MULT * uw, rtol=1e-5, atol=1e-12, err_msg=f"step {k} {name}")
+                    nz = np.abs(uw) > 1e-20
+                    if nz.any():
+                        head_nonzero += 1
+                        worst_ratio_err = max(worst_ratio_err, float(np.abs(uh[nz] / uw[nz] - _HEAD_MULT).max()))
+                    head_leaves.add(name)
+                else:
+                    np.testing.assert_array_equal(uh, uw, err_msg=f"step {k} {name} ({label}) not bitwise default")
+                    other_leaves.add(name)
+    print(f"MuonW head LR mult checked: head x{_HEAD_MULT} on {sorted(head_leaves)} over {total} steps "
+          f"(max |ratio - {_HEAD_MULT}| {worst_ratio_err:.2e}, {head_nonzero} nonzero head steps); "
+          f"{len(other_leaves)} other leaves bitwise default MuonW; groups {sorted(set(labels.values()))}")
+    assert head_leaves and other_leaves and head_nonzero > 0
+
+
+@pytest.mark.timeout(1800)
+def test_muonw_head_lr_mult_scales_the_head_alone():
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_muonw as t; t.check_muonw_head_lr_mult()",
+        device_count=2,
+    )

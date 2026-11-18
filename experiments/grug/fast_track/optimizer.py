@@ -412,6 +412,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``-lr_m (O + lambda_t W)`` and the decay term ``(lr_m lr_t / lr_max) lambda W``. ``lr_t / lr_max`` is the MuonH
     schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
     cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
+    muonw_head_lr_mult: float = 1.0
+    """MuonW's ``adamh`` head AdamW LR as a multiple of its default (the unmultiplied MuonH schedule); belay-wn node
+    lwh (the best measured d768 MuonW head, x0.35). Only with ``muonw``. At 1.0 the optimizer is built exactly as
+    before (no multiplication is traced), so default-head MuonW runs are unchanged."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -514,12 +518,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def muonw_optimizer(learning_rate, adam_lr):
             matrix_lr = learning_rate * self.muonw_lr_mult
+            # node lwh: the head's AdamW LR alone scaled; at 1.0 nothing is multiplied (default MuonW unchanged).
+            head_lr = learning_rate if self.muonw_head_lr_mult == 1.0 else learning_rate * self.muonw_head_lr_mult
             # MuonC: lambda_t = lambda * lr_t / lr_max on the Muon matrices only (1.0: MuonW).
             ratio = learning_rate / self.learning_rate if self.muonc else 1.0
             transforms = {
                 "muonh": muonw_matrix_at(matrix_lr, ratio),
                 "kda_beta": muonw_matrix_at(matrix_lr * KDA_BETA_LR_MULT, ratio),
-                "adamh": adamw_at(learning_rate),
+                "adamh": adamw_at(head_lr),
                 "adam": adamw_at(adam_lr),
                 "attn_res_query": adamw_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
                 "kda_beta_adam": adamw_at(adam_lr),
@@ -582,6 +588,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
             raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
+        if self.muonw_head_lr_mult != 1.0 and not self.muonw:
+            raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
+        if self.muonw_head_lr_mult <= 0:
+            raise ValueError("muonw_head_lr_mult must be positive")
 
     def create_mask(self, params):
         mask = self._base_mask(params)

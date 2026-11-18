@@ -403,7 +403,8 @@ def run_one(args) -> None:
         f"batch={config.trainer.trainer.train_batch_size} lr={opt.learning_rate} adam_lr={opt.adam_lr} "
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
         f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
-        f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} rung={args.rung} "
+        f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} muonw_head_lr_mult={opt.muonw_head_lr_mult} "
+        f"rung={args.rung} "
         f"grad_accum={config.trainer.grad_accum_microbatches} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
@@ -483,6 +484,7 @@ def run_one(args) -> None:
             "muonw_matrix_weight_decay": opt.muonw_matrix_weight_decay,
             "muonw_aux_weight_decay": opt.muonw_aux_weight_decay,
             "muonc": opt.muonc,
+            "muonw_head_lr_mult": opt.muonw_head_lr_mult,
             "beta2": opt.beta2,
             "warmup": opt.warmup,
             "min_lr_ratio": opt.min_lr_ratio,
@@ -702,11 +704,21 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 """Where every ``ladder`` arm also leaves its summary, so the node's read can pair arms without knowing run ids."""
 
 
-def ladder_label(variant: str, lr_mult: float, matrix_wd: float, aux_wd: float) -> tuple[str, tuple[str, ...]]:
+def ladder_label(
+    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, head_lr_mult: float = 1.0
+) -> tuple[str, tuple[str, ...]]:
+    """Index label and --opt-set extras. Node lwh: a head LR multiplier other than 1 adds ``-h<mult>`` and
+    ``muonw_head_lr_mult``; at 1 the label and extras are lad4's exactly."""
     if variant not in ("muonw", "muonc"):
+        if head_lr_mult != 1.0:
+            raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
         return variant, ()
     extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
-    return f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}", extra
+    label = f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}"
+    if head_lr_mult != 1.0:
+        extra += (f"muonw_head_lr_mult={head_lr_mult}",)
+        label += f"-h{head_lr_mult:g}"
+    return label, extra
 
 
 def ladder(args) -> None:
@@ -717,13 +729,20 @@ def ladder(args) -> None:
 
     rung_steps = belay_s7.RUNGS[args.rung][1]
     steps = args.num_steps or rung_steps
-    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd)
+    head_lr_mult = getattr(args, "head_lr_mult", 1.0)
+    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, head_lr_mult)
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
     summary = train_child(args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra)
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
+    index_url = f"{LAD_INDEX}/{tag}.json"
     try:
-        write_json(f"{LAD_INDEX}/{tag}.json", summary)
-        log(f"index: {LAD_INDEX}/{tag}.json")
+        # Node lwh: the first copy (H100 or GB200) to finish counts; a later copy goes beside the index, not over it.
+        first = read_json(index_url) if head_lr_mult != 1.0 else None
+        if first is not None and first.get("loop_run_id") != summary["loop_run_id"]:
+            index_url = f"{LAD_INDEX}-later-copies/{tag}-{summary['loop_run_id']}.json"
+            log(f"index entry already written by {first.get('loop_run_id')} (first copy counts)")
+        write_json(index_url, summary)
+        log(f"index: {index_url}")
     except Exception as exc:  # noqa: BLE001
         log(f"could not write the lad index entry: {exc!r}")
     metrics = {
@@ -742,10 +761,41 @@ def ladder(args) -> None:
     if steps == BASELINE_STEPS and args.rung == "d512":
         metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
     if args.variant in ("muonw", "muonc"):
-        metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd)
+        metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, head_lr_mult=head_lr_mult)
+    if head_lr_mult != 1.0:
+        metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
+        metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
     state = radius_state(summary)
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
+
+
+def lwh_diffs(rung: str, seed: int, summary: dict) -> dict:
+    """Node lwh: this head-tuned MuonW run minus each same-rung, same-seed, full-length summary already in
+    ``LAD_INDEX`` (default-head MuonW at lad4's point, MuonH, softcap, nonsi, tl-d, ...), as far as they have finished.
+    The node's read (``lwh-read``) is the complete version."""
+    from experiments.belay_loop import ladder_read
+
+    out = {}
+    try:
+        rows = ladder_read.load()
+    except Exception as exc:  # noqa: BLE001
+        log(f"lwh: could not list {LAD_INDEX}: {exc!r}")
+        return out
+    mine = summary["paloma_macro_loss"]
+    for row in rows:
+        if row.get("rung") != rung or int(row.get("seed", -1)) != seed or row.get("num_steps") != row.get("rung_steps"):
+            continue
+        if row.get("label") == summary["label"]:
+            continue
+        other = row["paloma_macro_loss"]
+        if row.get("label") == ladder_read.LAD4_MUONW:
+            out["paloma_macro_loss_diff_W035_minus_Wdefault"] = mine - other
+            out[f"paloma_macro_loss_diff_W035_minus_Wdefault_{rung}"] = mine - other
+        else:
+            out[f"paloma_macro_loss_diff_{row.get('label')}_minus_W035_{rung}"] = other - mine
+    log(f"lwh diffs at {rung} seed {seed}: {out}")
+    return out
 
 
 def unit_tests() -> dict:
@@ -759,7 +809,8 @@ def unit_tests() -> dict:
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
-    for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps"):
+    for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
+                   "MuonW head LR mult checked"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -872,6 +923,37 @@ def lad4_config_check() -> dict:
     return out
 
 
+def lwh_config_check() -> dict:
+    """Node lwh: every rung's MuonW at lad4's point (1x, 0.05, 0.05) with head x0.35, built as the ladder arm builds
+    it, differs from lad4's default-head MuonW config only in ``muonw_head_lr_mult``; model, batch, steps and layout
+    unchanged; default-head label and extras are lad4's exactly."""
+    from experiments.belay_loop.ladder_read import LAD4_MUONW
+    from experiments.grug.fast_track import belay_s7
+
+    out = {}
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        steps = belay_s7.RUNGS[rung][1]
+        configs = {}
+        for head in (1.0, 0.35):
+            label, extra = ladder_label("muonw", 1.0, 0.05, 0.05, head)
+            config, _ = build_config("muonw", 1, steps, f"checkh-{rung}-{label}", f"{store()}/checkh/{rung}/{label}", rung, extra)
+            check_recipe_assumptions(config)
+            configs[head] = (label, config)
+        (l1, c1), (l35, c35) = configs[1.0], configs[0.35]
+        if l1 != LAD4_MUONW or l35 != LAD4_MUONW + "-h0.35":
+            raise RuntimeError(f"{rung}: labels {l1}, {l35}")
+        diff = {f.name for f in dataclasses.fields(c1.optimizer)
+                if getattr(c1.optimizer, f.name) != getattr(c35.optimizer, f.name)}  # fmt: skip
+        if diff != {"muonw_head_lr_mult"} or c35.optimizer.muonw_head_lr_mult != 0.35 or c1.optimizer.muonw_head_lr_mult != 1.0:
+            raise RuntimeError(f"{rung}: head-tuned MuonW differs in {diff}")
+        if c1.model != c35.model or c1.trainer != c35.trainer or c1.data != c35.data:
+            raise RuntimeError(f"{rung}: head-tuned MuonW changes model, trainer or data")
+        out[rung] = {"steps": steps, "batch": c35.trainer.trainer.train_batch_size, "label": l35,
+                     "muonh_lr": c35.optimizer.learning_rate, "head_lr_peak": c35.optimizer.learning_rate * 0.35,
+                     "grad_accum": c35.trainer.grad_accum_microbatches}  # fmt: skip
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -928,6 +1010,8 @@ def check(args) -> None:
         report["lad"] = lad_config_check()
     if getattr(args, "lad4", False):
         report["lad4"] = lad4_config_check()
+    if getattr(args, "lwh", False):
+        report["lwh"] = lwh_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -968,6 +1052,7 @@ def main() -> None:
     p = sub.add_parser("check")
     p.add_argument("--lad", action="store_true", help="node lad: also build the ladder rungs' configs")
     p.add_argument("--lad4", action="store_true", help="node lad4: also build all four rungs' lad4 configs")
+    p.add_argument("--lwh", action="store_true", help="node lwh: also build every rung's head-tuned MuonW config")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument("--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc"), required=True)
@@ -976,13 +1061,15 @@ def main() -> None:
     p.add_argument("--lr-mult", type=float, default=1.0)
     p.add_argument("--matrix-wd", type=float, default=0.1)
     p.add_argument("--aux-wd", type=float, default=0.1)
+    p.add_argument("--head-lr-mult", type=float, default=1.0, help="node lwh: MuonW's AdamW head LR multiplier")
     sub.add_parser("lad-read")
     sub.add_parser("lad4-read")
+    sub.add_parser("lwh-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read"):
+    if args.command in ("lad-read", "lad4-read", "lwh-read"):
         from experiments.belay_loop import ladder_read
 
-        ladder_read.main() if args.command == "lad-read" else ladder_read.main_lad4()
+        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "lwh-read": ladder_read.main_lwh}[args.command]()
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
     commands[args.command](args)
