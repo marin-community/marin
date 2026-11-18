@@ -440,6 +440,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``-lr_m (O + lambda_t W)`` and the decay term ``(lr_m lr_t / lr_max) lambda W``. ``lr_t / lr_max`` is the MuonH
     schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
     cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
+    muonw_head_lr_mult: float = 1.0
+    """MuonW's ``adamh`` head AdamW LR as a multiple of its default (the unmultiplied MuonH schedule); belay-wn node
+    lwh (the best measured d768 MuonW head, x0.35). Only with ``muonw``. At 1.0 the optimizer is built exactly as
+    before (no multiplication is traced), so default-head MuonW runs are unchanged."""
     head_anneal_power: float = 1.0
     """tl-d (belay-wn node ltd; tl at KMA d768, commit dcf8950c9): the AdamH head's relative step is
     ``peak * s(t)**head_anneal_power`` over the whole run, ``s(t) = lr_t / peak`` the MuonH schedule's fraction
@@ -570,6 +574,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             are on (node lmca): then the AdamW head runs at ``head_lr`` and the Muon matrices at ``angle_lr`` (x
             ``muonw_lr_mult``), and MuonC's ratio reads the annealed matrix LR, as KMA's AnnealMuonCConfig (mcs)."""
             matrix_lr = angle_lr * self.muonw_lr_mult
+            # node lwh: the head's AdamW LR alone scaled; at 1.0 nothing is multiplied (default MuonW unchanged).
+            if self.muonw_head_lr_mult != 1.0:
+                head_lr = head_lr * self.muonw_head_lr_mult
             # MuonC: lambda_t = lambda * lr_t / lr_max on the Muon matrices only (1.0: MuonW).
             ratio = angle_lr / self.learning_rate if self.muonc else 1.0
             transforms = {
@@ -689,6 +696,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
         if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
             raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
+        if self.muonw_head_lr_mult != 1.0 and not self.muonw:
+            raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
+        if self.muonw_head_lr_mult <= 0:
+            raise ValueError("muonw_head_lr_mult must be positive")
 
     def create_mask(self, params):
         mask = self._base_mask(params)
