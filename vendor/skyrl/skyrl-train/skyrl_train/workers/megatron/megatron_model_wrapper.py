@@ -163,9 +163,11 @@ class MegatronModelWrapper:
         logprob_chunk_size: Any = _UNSET,
         vocabulary_size: int | None = None,
         output_projection_chunk_size: int | None = None,
+        fp32_lm_head: bool = False,
     ):
         self.cfg = config
         self.vocabulary_size = vocabulary_size
+        self.fp32_lm_head = fp32_lm_head
         self.actor_module = actor_module
         self.actor_optimizer = actor_optimizer
         self.policy_loss_fn = policy_loss_fn
@@ -463,7 +465,7 @@ class MegatronModelWrapper:
             # Only the mixed-precision wrapper consumes the precision kwarg; a raw fp32
             # module (equivalence experiments) already returns module-precision outputs.
             inner = model.module if isinstance(model, MegatronDDP) else model
-            precision_kwargs = {"fp32_output": False} if isinstance(inner, Float16Module) else {}
+            precision_kwargs = {"fp32_output": self.fp32_lm_head} if isinstance(inner, Float16Module) else {}
             if self._output_projection_chunk_size is not None:
                 precision_kwargs.update(
                     output_processor=self._output_statistics,
