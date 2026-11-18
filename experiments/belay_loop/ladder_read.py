@@ -59,7 +59,34 @@ def load() -> list[dict]:
     return rows
 
 
+def wait_for_tags() -> None:
+    """``LAD_WAIT_FOR=tag1,tag2``: poll the index until ``<tag>.json`` exists for each, up to ``LAD_WAIT_H`` hours.
+
+    A node's read is released when its own arms end, but it may pair them with another node's arms (ladw r1012: lad's
+    softcap d512 seed 0, r0890, was still queued on H100), which the scheduler cannot see."""
+    import time
+
+    from rigging.filesystem.storage_path import StoragePath
+
+    tags = [t for t in os.environ.get("LAD_WAIT_FOR", "").split(",") if t]
+    if not tags:
+        return
+    deadline = time.time() + float(os.environ.get("LAD_WAIT_H", "8")) * 3600
+    root = StoragePath(LAD_INDEX)
+    while True:
+        present = {Path(str(p)).name for p in root.ls()}
+        missing = [t for t in tags if f"{t}.json" not in present]
+        if not missing:
+            print(f"index has every awaited entry: {tags}", flush=True)
+            return
+        if time.time() > deadline:
+            sys.exit(f"gave up waiting for index entries {missing} in {LAD_INDEX}")
+        print(f"waiting for index entries {missing}", flush=True)
+        time.sleep(300)
+
+
 def main() -> None:
+    wait_for_tags()
     rows = load()
     print(f"{len(rows)} ladder summaries in {LAD_INDEX}")
     by = {}  # rung -> label -> seed -> summary
