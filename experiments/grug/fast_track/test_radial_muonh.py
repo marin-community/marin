@@ -30,19 +30,19 @@ _BATCH = 2
 _MUONH_LABELS = {"muonh", "muonh_radial", "kda_beta", "kda_beta_radial"}
 
 
-def _config() -> GrugModelConfig:
+def _config(dense: bool = False) -> GrugModelConfig:
     """Tiny model with the recipe's switches that decide scale invariance: MLA global layers with weightless q/k
     norms (``mla_q_norm``, ``mla_k_norm``, no ``qk_norm``) and SConv on k, KDA local layers, latent MoE, GatedNorms."""
     return GrugModelConfig(
         vocab_size=128,
         hidden_dim=_HIDDEN,
-        intermediate_dim=_HIDDEN // 2,
+        intermediate_dim=3 * _HIDDEN if dense else _HIDDEN // 2,
         shared_expert_intermediate_dim=_HIDDEN // 2,
         num_shared_experts=1,
         num_experts=4,
         num_experts_per_token=2,
-        latent_dim=_HIDDEN // 2,
-        dense_mlp=False,
+        latent_dim=None if dense else _HIDDEN // 2,
+        dense_mlp=dense,
         num_layers=4,
         num_heads=2,
         num_kv_heads=2,
@@ -245,48 +245,80 @@ def test_softcap_bounds_the_radius_and_matches_nonsi_at_first(mesh):
     cap = 0.5
     _, state, ratios = _run(mesh, cap=cap, lr=0.2, steps=150, target_scale=50.0)
     for leaf, ratio in ratios.items():
-        assert bool(jnp.all(ratio < math.exp(cap))), (leaf, ratio)
+        # s approaches c geometrically and never passes it; float32 rounding may land exactly on it.
+        assert bool(jnp.all(ratio <= math.exp(cap) * (1 + 1e-5))), (leaf, ratio)
         assert bool(jnp.all(ratio > math.exp(0.8 * cap))), (leaf, ratio)
-        assert bool(jnp.all(jnp.abs(state.s[leaf]) < cap))
+        assert bool(jnp.all(jnp.abs(state.s[leaf]) <= cap * (1 + 1e-6)))
     one_cap, _, _ = _run(mesh, cap=cap, lr=0.02, steps=1, target_scale=3.0)
     one_free, _, _ = _run(mesh, cap=0.0, lr=0.02, steps=1, target_scale=3.0)
     for leaf in one_cap:
         np.testing.assert_array_equal(np.asarray(one_cap[leaf]), np.asarray(one_free[leaf]))
 
 
-@pytest.mark.timeout(1200)
-@pytest.mark.parametrize("mode", ["nonsi", "softcap"])
-def test_optimizer_step_on_the_tiny_model(mesh, fp32_kda_kernel, mode):
-    """Two steps of the built optimizer: frozen spheres keep their norm, radius spheres move, all finite."""
+def check_radial_train_steps(mode: str) -> None:
+    """Three steps of the recipe's own train step (forward, backward, optimizer) with the flag on: losses and
+    params finite, frozen spheres keep their norm, radius spheres move theirs. As the recipe's
+    ``check_kma_train_steps``: two CPU devices (the Newton-Schulz stack shards over a mesh axis of size > 1) and
+    dense MLPs (the MoE experts' distributed Newton-Schulz needs a GPU-only kernel), so ``w_latent_down`` is absent."""
+    import jmp
+    from levanter.data.text.examples import GrugLmExample
+    from levanter.grug.attention import AttentionMask
+
+    from experiments.grug.fast_track.train import _make_train_step, initial_state
+
+    mesh = Mesh(
+        np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)),
+        ("replica_dcn", "data", "expert", "model"),
+        axis_types=(AxisType.Explicit,) * 4,
+    )
+    cfg = _config(dense=True)
     settings = {"radial_muonh": mode, **({"radial_muonh_cap": 2.0} if mode == "softcap" else {})}
     optimizer = _optimizer(**settings)
-    model = _model(mesh)
-    params = eqx.filter(model, eqx.is_array)
-    labels = _labels(optimizer, params)
-    tokens = jax.random.randint(jax.random.key(2), (_BATCH, _SEQ), 0, _config().vocab_size)
-    cotangent = jax.random.normal(jax.random.key(3), (_BATCH, _SEQ, _HIDDEN), jnp.float32)
+    tx = optimizer.build(100)
+    mp = jmp.get_policy("params=float32,compute=float32,output=float32")
+    step = _make_train_step(tx, mp, z_loss_weight=1e-4)
+    tokens = jax.random.randint(jax.random.key(1), (_BATCH, _SEQ), 0, cfg.vocab_size)
+    segment_ids = jnp.asarray(np.repeat([0, 1], [_SEQ // 2 - 5, _SEQ // 2 + 5])[None].repeat(_BATCH, 0), jnp.int32)
     with jax.set_mesh(mesh):
-        tx = optimizer.build(100)
-
-        def loss(m):
-            return jnp.sum(m(tokens)[0].astype(jnp.float32) * cotangent) / cotangent.size
-
-        state = tx.init(params)
-        current = model
-        grad_fn = eqx.filter_jit(eqx.filter_grad(loss))
-        update_fn = jax.jit(tx.update)
-        for _ in range(2):
-            grads = grad_fn(current)
-            updates, state = update_fn(eqx.filter(grads, eqx.is_array), state, eqx.filter(current, eqx.is_array))
-            current = eqx.apply_updates(current, updates)
-    before = {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(params)[0]}
-    after = {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(eqx.filter(current, eqx.is_array))[0]}
-    moved = 0
-    for name, label in labels.items():
-        assert bool(jnp.all(jnp.isfinite(after[name]))), name
+        batch = GrugLmExample(
+            tokens=tokens,
+            loss_weight=jnp.ones(tokens.shape, jnp.float32),
+            attn_mask=AttentionMask(is_causal=True, segment_ids=(segment_ids, segment_ids)),
+        )
+        state = initial_state(cfg, optimizer=tx, mp=mp, key=jax.random.key(0))
+        before = eqx.filter(state.params, eqx.is_array)
+        labels = optimizer.create_mask(before)
+        before = jax.tree.map(np.asarray, before)
+        for _ in range(4):  # step 0 runs at the warmup LR of 0
+            state, metrics, _ = step(state, batch)
+            assert np.isfinite(float(metrics["train/loss"]))
+    after = jax.tree_util.tree_flatten_with_path(eqx.filter(state.params, eqx.is_array))[0]
+    moved = []
+    for (path, new), old, label in zip(
+        after, jax.tree_util.tree_leaves(before), jax.tree_util.tree_leaves(labels), strict=True
+    ):
+        name = jax.tree_util.keystr(path)
+        new = np.asarray(new)
+        assert np.isfinite(new).all(), name
         if label == "muonh":
-            np.testing.assert_allclose(_sphere_norms(after[name]), _sphere_norms(before[name]), rtol=1e-4, err_msg=name)
+            assert RADIAL_FROZEN.search(_dotted(name)), name
+            np.testing.assert_allclose(_sphere_norms(new), _sphere_norms(old), rtol=1e-4, err_msg=name)
         if label in ("muonh_radial", "kda_beta_radial"):
-            change = float(jnp.max(jnp.abs(_sphere_norms(after[name]) / _sphere_norms(before[name]) - 1)))
-            moved += change > 1e-4
-    assert moved > 0
+            change = float(np.max(np.abs(np.asarray(_sphere_norms(new)) / np.asarray(_sphere_norms(old)) - 1)))
+            moved.append((name, change))
+    print(f"{mode}: radius change after 4 steps: {moved}")
+    assert any(change > 1e-4 for _, change in moved), moved
+
+
+@pytest.mark.timeout(1800)
+@pytest.mark.parametrize("mode", ["nonsi", "softcap"])
+def test_recipe_train_steps_with_the_flag(mode):
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); "
+        f"import test_radial_muonh as t; t.check_radial_train_steps({mode!r})",
+        device_count=2,
+    )
