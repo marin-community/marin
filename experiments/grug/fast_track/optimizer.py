@@ -458,16 +458,20 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     def anneal_on(self) -> bool:
         return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0
 
+    def muonh_schedule(self, num_train_steps):
+        """The MuonH LR schedule (also the AdamH head's): the shared schedule, or the power decay when set."""
+        if self.muonh_decay_power is None:
+            return self.lr_scheduler(num_train_steps)
+        return _power_decay_schedule(
+            self.learning_rate,
+            self.learning_rate * self.min_lr_ratio,
+            _convert_frac_or_steps(self.warmup, num_train_steps),
+            num_train_steps,
+            self.muonh_decay_power,
+        )
+
     def build(self, num_train_steps):
-        learning_rate_schedule = self.lr_scheduler(num_train_steps)
-        if self.muonh_decay_power is not None:
-            learning_rate_schedule = _power_decay_schedule(
-                self.learning_rate,
-                self.learning_rate * self.min_lr_ratio,
-                _convert_frac_or_steps(self.warmup, num_train_steps),
-                num_train_steps,
-                self.muonh_decay_power,
-            )
+        learning_rate_schedule = self.muonh_schedule(num_train_steps)
         adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=self.adam_lr)
 
         def muonh_at(lr):

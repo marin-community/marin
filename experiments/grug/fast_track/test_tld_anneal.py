@@ -131,9 +131,9 @@ def check_tld_updates() -> None:
         for k, label in labels.items():
             same = bool(np.array_equal(u2[k], u0[k]))
             if label in ("muonh", "muonh_radial", "kda_beta"):
-                expect_same = t <= _START or factor == 1.0
+                expect_same = t <= _START or abs(factor - 1.0) < 1e-6
             elif label == "adamh":
-                expect_same = s in (0.0, 1.0) or not np.any(u0[k])
+                expect_same = s == 0.0 or abs(s - 1.0) < 1e-6 or not np.any(u0[k])  # float32 s at warmup end
             else:
                 expect_same = True
             if expect_same:

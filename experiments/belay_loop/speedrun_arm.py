@@ -1002,13 +1002,14 @@ def ltd_config_check() -> dict:
         # The schedules the optimizer injects, at the rung's real step count.
         from experiments.grug.fast_track.optimizer import power_anneal_schedule
 
-        lr = tld.lr_scheduler(steps)
+        lr = tld.muonh_schedule(steps)  # the schedule build() anneals (the recipe's power decay, muonh_decay_power)
         peak = tld.learning_rate
         head = power_anneal_schedule(lr, peak, tld.head_anneal_power)
         angle = power_anneal_schedule(lr, peak, tld.matrix_anneal_power, tld.matrix_anneal_start, True)
         start = tld.matrix_anneal_start
         s_start = float(lr(start)) / peak
         row = {"steps": steps, "start": start, "start_fraction": start / steps, "muonh_lr": peak, "s_start": s_start,
+               "muonh_decay_power": tld.muonh_decay_power, "min_lr_ratio": tld.min_lr_ratio, "warmup": tld.warmup,
                "batch": base.trainer.trainer.train_batch_size, "grad_accum": base.trainer.grad_accum_microbatches}  # fmt: skip
         worst = 0.0
         for t in sorted({0, 1, 10, start // 2, start - 1, start, start + 1, (start + steps) // 2, steps - 1}):
