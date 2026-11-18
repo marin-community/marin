@@ -181,3 +181,85 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------- node lad4 (the person's four-rung ladder, seed 1)
+
+LAD4_SEED = 1
+LAD4_MUONW = "muonw-m1-w0.05-a0.05"  # the best measured MuonW (d512 seed 0-1 mean 2.87699); no new grid
+NOISE_BAND = 0.005
+
+
+def main_lad4() -> None:
+    """Per rung, seed 1 only: Paloma macro loss of MuonH (``control``), softcap, nonsi, MuonW at ``LAD4_MUONW`` and
+    every MuonC point; the single-seed differences candidate - MuonH and candidate - MuonW (``outside_band`` when
+    |diff| > 0.005, sign kept), each as a compute multiplier by Belay's fit; step times; per-family final radii of the
+    radial families. Metric names: ``paloma_macro_loss_diff_<cand>_vs_<muonh|muonw>_<rung>`` (MuonC: ``muonc`` for
+    the point named by ``LAD4_MUONC`` or, when unset, every point as ``muonc-w<wd>``)."""
+    wait_for_tags()
+    rows = load()
+    by = {}  # rung -> label -> summary (seed 1, full rung length)
+    for row in rows:
+        if row.get("num_steps") != row.get("rung_steps") or int(row["seed"]) != LAD4_SEED:
+            continue
+        by.setdefault(row["rung"], {})[row["label"]] = row
+    print(f"{len(rows)} ladder summaries in {LAD_INDEX}; seed-{LAD4_SEED} full-length: "
+          f"{ {rung: sorted(labels) for rung, labels in by.items()} }")  # fmt: skip
+    chosen_muonc = os.environ.get("LAD4_MUONC")  # e.g. muonc-m1-w0.1-a0.05 once mcd picks its setting
+    metrics, state, report = {}, {}, {}
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        labels = by.get(rung, {})
+        if not labels:
+            continue
+        names = {"muonh": "control", "softcap": "softcap", "nonsi": "nonsi", "muonw": LAD4_MUONW}
+        for label in sorted(labels):
+            if label.startswith("muonc-"):
+                short = "muonc" if label == chosen_muonc else "muonc-w" + label.split("-w")[1].split("-")[0]
+                names[short] = label
+        present = {short: labels[label] for short, label in names.items() if label in labels}
+        rung_report = {"labels": {short: names[short] for short in present}}
+        for short, row in present.items():
+            metrics[f"{rung}/{short}/paloma_macro_loss"] = row["paloma_macro_loss"]
+            metrics[f"{rung}/{short}/step_time_s"] = row["step_time_s"]
+            rung_report[short] = {
+                "paloma_macro_loss": row["paloma_macro_loss"], "step_time_s": row["step_time_s"],
+                "hardware": row.get("hardware"), "tracking_url": row.get("tracking_url"),
+                "loop_run_id": row.get("loop_run_id"), "grad_accum": row.get("grad_accum_microbatches"),
+            }  # fmt: skip
+            if short in ("softcap", "nonsi"):
+                for family, value in (row.get("family_radius_ratio") or {}).items():
+                    state[f"{rung}/{short}_radius_ratio/{family}"] = value
+        for cand in [c for c in present if c not in ("muonh", "muonw")]:
+            for base in ("muonh", "muonw"):
+                if base not in present:
+                    continue
+                diff = present[cand]["paloma_macro_loss"] - present[base]["paloma_macro_loss"]
+                key = f"paloma_macro_loss_diff_{cand}_vs_{base}_{rung}"
+                metrics[key] = diff
+                metrics[f"{key}/compute_multiplier"] = compute_multiplier(
+                    present[cand]["paloma_macro_loss"], present[base]["paloma_macro_loss"]
+                )
+                metrics[f"{key}/outside_band"] = float(abs(diff) > NOISE_BAND) * (1.0 if diff > 0 else -1.0)
+                metrics[f"{key}/step_time_change"] = present[cand]["step_time_s"] / present[base]["step_time_s"] - 1
+        if "muonw" in present and "muonh" in present:
+            diff = present["muonw"]["paloma_macro_loss"] - present["muonh"]["paloma_macro_loss"]
+            metrics[f"paloma_macro_loss_diff_muonw_vs_muonh_{rung}"] = diff
+        report[rung] = rung_report
+    for rung in ("d1280", "d1024", "d768", "d512"):
+        if f"{rung}/softcap/paloma_macro_loss" in metrics:
+            metrics["validation_loss"] = metrics[f"{rung}/softcap/paloma_macro_loss"]
+            metrics["validation_loss_rung"] = float(rung.removeprefix("d"))
+            break
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lad4_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lad4_report.json"}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(json.dumps(metrics, indent=1, sort_keys=True))
+    if "validation_loss" not in metrics:
+        sys.exit("no seed-1 softcap ladder result found: nothing to read")
+    required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
+    missing = [name for name in required if name not in metrics]
+    if missing:
+        sys.exit(f"required metrics missing (rungs unfinished?): {missing}")

@@ -193,3 +193,80 @@ def test_recipe_train_steps_with_muonw():
         f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_muonw as t; t.check_muonw_train_steps()",
         device_count=2,
     )
+
+
+_MUONC = dict(_MUONW, muonc=True)
+
+
+def check_muonc_steps() -> None:
+    """MuonC (belay-wn nodes mcd/lad4): over a whole short schedule (warmup, then the recipe's cosine with decay power
+    0.7 down to ``min_lr_ratio``), with the same parameters and gradients every step, MuonC's update equals MuonW's
+    except on the Muon matrices, where ``u_C - u_W = lr_m * lambda * (1 - lr_t / lr_max) * W``
+    (MuonW ``-lr_m (O + lambda W)``, MuonC ``-lr_m (O + lambda lr_t/lr_max W)``). The head and every Adam group are
+    MuonW's (to float32 rounding). Two CPU devices, dense MLPs, jitted on the mesh, as ``check_muonw_one_step``."""
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track.model import Transformer
+
+    mesh = Mesh(
+        np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)),
+        ("replica_dcn", "data", "expert", "model"),
+        axis_types=(AxisType.Explicit,) * 4,
+    )
+    with jax.set_mesh(mesh):
+        model = Transformer.init(_config(dense=True), key=jax.random.key(0))
+    params = eqx.filter(model, eqx.is_array)
+    total = 12
+    configs = {
+        name: dataclasses.replace(_optimizer(**kw), warmup=2, muonh_decay_power=0.7, lr_schedule="cosine")
+        for name, kw in (("w", _MUONW), ("c", _MUONC))
+    }
+    assert configs["c"].muonc and not configs["w"].muonc
+    with pytest.raises(ValueError):
+        _optimizer(muonc=True)  # MuonC needs muonw
+    labels = _leaves(configs["w"].create_mask(params))
+    assert labels == _leaves(configs["c"].create_mask(params))
+    p_l = _leaves(params)
+    with jax.set_mesh(mesh):
+        grads = jax.jit(lambda ps: jax.tree.map(lambda p: 0.01 * jnp.sin(37.0 * p + 1.0), ps))(params)
+        txs = {name: cfg.build(total) for name, cfg in configs.items()}
+        states = {name: jax.jit(tx.init)(params) for name, tx in txs.items()}
+        steps = {name: jax.jit(tx.update) for name, tx in txs.items()}
+        cfg = configs["c"]
+        ratios, max_gap = [], 0.0
+        for k in range(total):
+            out = {}
+            for name in ("w", "c"):
+                upd, states[name] = steps[name](grads, states[name], params)
+                out[name] = (_leaves(upd), float(states[name].hyperparams["learning_rate"]))
+            (u_w, lr_w), (u_c, lr_c) = out["w"], out["c"]
+            assert lr_w == lr_c, (k, lr_w, lr_c)
+            ratio = lr_c / cfg.learning_rate
+            ratios.append(ratio)
+            for name, label in labels.items():
+                uw, uc, p = np.asarray(u_w[name]), np.asarray(u_c[name]), np.asarray(p_l[name])
+                if label in ("muonh", "kda_beta"):
+                    lr_m = lr_c * cfg.muonw_lr_mult * (KDA_BETA_LR_MULT if label == "kda_beta" else 1.0)
+                    expect = uw + lr_m * cfg.muonw_matrix_weight_decay * (1.0 - ratio) * p
+                    np.testing.assert_allclose(uc, expect, rtol=1e-4, atol=1e-9, err_msg=f"step {k} {name}")
+                    max_gap = max(max_gap, float(np.abs(uc - uw).max()))
+                else:
+                    # Same AdamW on the same inputs (separately jitted programs, so allow float32 rounding).
+                    np.testing.assert_allclose(uc, uw, rtol=1e-6, atol=1e-12, err_msg=f"step {k} {name} ({label})")
+    print(f"MuonC steps checked: lr_t/lr_max over the schedule {[round(r, 4) for r in ratios]}; max |u_C - u_W| "
+          f"on matrices {max_gap:.3e}; groups {sorted(set(labels.values()))}")
+    # The schedule moved through warmup, the peak and the decay: MuonC differs from MuonW where lr_t < lr_max.
+    assert max(ratios) == pytest.approx(1.0, abs=1e-6) and min(ratios[3:]) < 0.5, ratios
+    assert max_gap > 0
+
+
+@pytest.mark.timeout(1800)
+def test_muonc_matches_muonw_with_scheduled_matrix_decay():
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_muonw as t; t.check_muonc_steps()",
+        device_count=2,
+    )

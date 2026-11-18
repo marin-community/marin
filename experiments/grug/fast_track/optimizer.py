@@ -406,6 +406,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """MuonW matrix LR as a multiple of the recipe's MuonH LR (the head and Adam LRs stay at the recipe's)."""
     muonw_matrix_weight_decay: float = 0.1
     muonw_aux_weight_decay: float = 0.1
+    muonc: bool = False
+    """MuonC (Defazio, arXiv 2506.02285; belay-wn nodes mcd/lad4), only with ``muonw``: the ``muonh`` / ``kda_beta``
+    matrices decay with ``lambda_t = muonw_matrix_weight_decay * lr_t / lr_max``, so their step is
+    ``-lr_m (O + lambda_t W)`` and the decay term ``(lr_m lr_t / lr_max) lambda W``. ``lr_t / lr_max`` is the MuonH
+    schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
+    cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -481,11 +487,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             decay = (_fixed_decoupled_decay(self.embed_weight_decay),) if self.embed_weight_decay else ()
             return optax.chain(moments, *decay, optax.scale(-lr))
 
-        def muonw_matrix_at(lr):
+        def muonw_matrix_at(lr, decay_ratio=1.0):
             return optax.chain(
                 muonw_step(
                     learning_rate=lr,
-                    weight_decay=self.muonw_matrix_weight_decay,
+                    weight_decay=self.muonw_matrix_weight_decay * decay_ratio,
                     momentum=self.momentum,
                     nesterov=self.nesterov,
                     steps=self.backend_steps,
@@ -508,9 +514,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def muonw_optimizer(learning_rate, adam_lr):
             matrix_lr = learning_rate * self.muonw_lr_mult
+            # MuonC: lambda_t = lambda * lr_t / lr_max on the Muon matrices only (1.0: MuonW).
+            ratio = learning_rate / self.learning_rate if self.muonc else 1.0
             transforms = {
-                "muonh": muonw_matrix_at(matrix_lr),
-                "kda_beta": muonw_matrix_at(matrix_lr * KDA_BETA_LR_MULT),
+                "muonh": muonw_matrix_at(matrix_lr, ratio),
+                "kda_beta": muonw_matrix_at(matrix_lr * KDA_BETA_LR_MULT, ratio),
                 "adamh": adamw_at(learning_rate),
                 "adam": adamw_at(adam_lr),
                 "attn_res_query": adamw_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
@@ -572,6 +580,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw and radial_muonh are separate optimizers; set one")
         if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
+        if self.muonc and not self.muonw:
+            raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
 
     def create_mask(self, params):
         mask = self._base_mask(params)
