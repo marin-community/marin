@@ -288,6 +288,14 @@ ATTN_RES_QUERY_LR_SCALE = 0.1
 KDA_BETA_LR_MULT = 2.0
 """MuonH LR multiple of the ``kda_beta`` group (the KDA write-strength projection)."""
 _ADAM_LEAVES = re.compile(r"(?:^|\.)(value_embed|ve_lambda|ve_gate|qk_mult)$")
+# ``radial_muonh``: the MuonH matrices whose output feeds a normalization through linear maps only, so the loss does
+# not depend on their scale (Euler: <dL/dW, W> = 0) and they learn no radius. In the recipe (MLA global layers with
+# ``mla_q_norm`` and ``mla_k_norm`` on, ``qk_norm`` off; latent MoE) these are the MLA KV down-projection (into
+# ``kv_latent_norm``), the MLA query (per-head RMSNorm) and key up-projection (linear SConv, then per-head RMSNorm),
+# and the MoE latent down-projection (into ``latent_norm``). KDA's q/k/v pass a SiLU before their norm, so they are
+# not scale invariant and keep a radius. tests/grug/test_fast_track_radial_muonh.py checks this set numerically.
+RADIAL_FROZEN = re.compile(r"(?:^|\.)(?:stacked_blocks\.stacked\.attn\.(?:w_dkv|w_q|w_uk)|mlp\.w_latent_down)$")
+RADIAL_MODES = ("nonsi", "softcap")
 
 
 @OptimizerConfig.register_subclass("grug_fast_track_muonh_v1")
@@ -335,6 +343,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     embed_weight_decay: float = 0.0
     """Fixed (not annealed) decoupled decay of ``token_embed``, ``p <- p (1 - adam_lr_t wd) - adam_lr_t u``; needs
     ``embed_optimizer`` ``ademamix`` or ``adam``."""
+    radial_muonh: str | None = None
+    """Learned log-radius per MuonH sphere (``radial_muonh.py``): ``W = exp(s) r0 W_hat``, ``s`` stepped by Adam on
+    ``<G, W>`` at the group's MuonH LR. None: off. ``nonsi``: no bound, on every MuonH sphere except the scale-invariant
+    ``RADIAL_FROZEN`` (the ``kda_beta`` group included, at its own LR). ``softcap``: an outward-only barrier keeps
+    ``|s| < radial_muonh_cap``, on the ``muonh`` group except ``RADIAL_FROZEN`` (``kda_beta`` stays plain MuonH)."""
+    radial_muonh_cap: float = 0.0
+    """The softcap bound c on the log-radius (radius within ``r0 e^{+-c}``); only with ``radial_muonh=softcap``."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -361,6 +376,20 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 ),
                 _match_named_update_sharding(),
             )
+
+        def radial_at(lr, cap):
+            from experiments.grug.fast_track.radial_muonh import radial_muonh
+
+            base = scale_with_grug_muonh(
+                momentum=self.momentum,
+                nesterov=self.nesterov,
+                steps=self.backend_steps,
+                muon_eps=self.muon_epsilon,
+                learning_rate=lr,
+                coefficient_type=self.coefficient_type,
+                pre_norm=self.muon_pre_norm,
+            )
+            return optax.chain(radial_muonh(base, learning_rate=lr, cap=cap), _match_named_update_sharding())
 
         def adam_moments(beta1, beta2):
             if not self.adam_ademamix_alpha:
@@ -412,6 +441,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
                 "embed": embed_at(adam_lr),
             }
+            if self.radial_muonh is not None:
+                cap = self.radial_muonh_cap if self.radial_muonh == "softcap" else 0.0
+                transforms["muonh_radial"] = radial_at(learning_rate, cap)
+                if self.radial_muonh == "nonsi":
+                    transforms["kda_beta_radial"] = radial_at(learning_rate * KDA_BETA_LR_MULT, 0.0)
             return optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -423,8 +457,30 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"kda_beta_group must be kda_beta or adam, got {self.kda_beta_group!r}")
         if self.embed_weight_decay and self.embed_optimizer not in (EmbedOptimizer.ADEMAMIX, EmbedOptimizer.ADAM):
             raise ValueError("embed_weight_decay needs embed_optimizer ademamix or adam")
+        if self.radial_muonh is not None and self.radial_muonh not in RADIAL_MODES:
+            raise ValueError(f"radial_muonh must be None or one of {RADIAL_MODES}, got {self.radial_muonh!r}")
+        if self.radial_muonh == "softcap" and not self.radial_muonh_cap > 0:
+            raise ValueError("radial_muonh=softcap needs radial_muonh_cap > 0")
+        if self.radial_muonh_cap and self.radial_muonh != "softcap":
+            raise ValueError("radial_muonh_cap is used only with radial_muonh=softcap")
 
     def create_mask(self, params):
+        mask = self._base_mask(params)
+        if self.radial_muonh is None:
+            return mask
+        paths = leaf_key_paths(params)
+
+        def radial(label, path):
+            path_lower = (".".join(path) if isinstance(path, (list, tuple)) else str(path)).lower()
+            if label == "muonh" and not RADIAL_FROZEN.search(path_lower):
+                return "muonh_radial"
+            if label == "kda_beta" and self.radial_muonh == "nonsi":
+                return "kda_beta_radial"
+            return label
+
+        return jax.tree.map(radial, mask, paths)
+
+    def _base_mask(self, params):
         paths = leaf_key_paths(params)
 
         def mask_fn(param, path):

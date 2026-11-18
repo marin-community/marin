@@ -1,0 +1,37 @@
+#!/bin/bash
+# Research-loop entry point for the Belay speedrun arms (node bs).
+#   bash experiments/belay_loop/arm.sh gpu pair --variant softcap --seed 0   (one 8xH100 host)
+#   bash experiments/belay_loop/arm.sh cpu check                              (CPU host)
+# As experiments/grug/muon_mup_tpu/loop_arm.sh: Iris's default setup syncs the workspace without accelerator
+# extras, so a GPU arm adds the GPU extra and stages the CUDA toolchain the way Iris does for GPU jobs; the
+# campaign's CoreWeave keys reach the job as files and are exported for tensorstore.
+set -euo pipefail
+MODE="$1"; shift
+VENV="${IRIS_VENV:-}"
+if [ -z "$VENV" ]; then VENV="$(python3 -c 'import sys; print(sys.prefix)')"; fi
+export UV_PROJECT_ENVIRONMENT="$VENV"
+echo "[belay_loop/arm.sh] mode=$MODE venv=$VENV cwd=$PWD host=$(hostname)"
+if [ "$MODE" = "gpu" ]; then
+  if ! command -v uv >/dev/null 2>&1; then python3 -m pip install -q uv; fi
+  uv sync --frozen --inexact --link-mode copy --python 3.12 --all-packages --no-dev --extra gpu
+  "$VENV/bin/python" -c "from iris.cluster.setup_scripts import cuda_toolchain_setup_script as s; print(s())" > /tmp/loop-cuda-setup.sh
+  IRIS_VENV="$VENV" IRIS_WORKDIR="$PWD" bash /tmp/loop-cuda-setup.sh
+fi
+export PATH="$VENV/bin:$PATH"
+SECRETS=/run/rigging/secrets
+for name in CW_KEY_ID CW_KEY_SECRET; do
+  if [ -z "${!name:-}" ] && [ -f "$SECRETS/$name" ]; then export "$name=$(tr -d '\n' < "$SECRETS/$name")"; fi
+done
+if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${CW_KEY_ID:-}" ]; then
+  export AWS_ACCESS_KEY_ID="$CW_KEY_ID" AWS_SECRET_ACCESS_KEY="$CW_KEY_SECRET"
+fi
+present=""
+for v in CW_KEY_ID AWS_ACCESS_KEY_ID AWS_ENDPOINT_URL WANDB_API_KEY WANDB_ENTITY WANDB_PROJECT LOOP_GCS_DIR; do
+  if [ -n "${!v:-}" ]; then present="$present $v"; fi
+done
+echo "[belay_loop/arm.sh] variables set (names only):$present"
+if [ "$MODE" = "gpu" ] && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+  echo "[belay_loop/arm.sh] no S3 keys for tensorstore (env or $SECRETS); refusing to train" >&2
+  exit 2
+fi
+exec "$VENV/bin/python" -m experiments.belay_loop.speedrun_arm "$@"
