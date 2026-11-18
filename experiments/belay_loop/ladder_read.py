@@ -190,7 +190,7 @@ LAD4_MUONW = "muonw-m1-w0.05-a0.05"  # the best measured MuonW (d512 seed 0-1 me
 NOISE_BAND = 0.005
 
 
-def main_lad4() -> None:
+def main_lad4(extra: tuple[str, ...] = (), node: str = "lad4") -> None:
     """Per rung, seed 1 only: Paloma macro loss of MuonH (``control``), softcap, nonsi, MuonW at ``LAD4_MUONW`` and
     every MuonC point; the single-seed differences candidate - MuonH and candidate - MuonW (``outside_band`` when
     |diff| > 0.005, sign kept), each as a compute multiplier by Belay's fit; step times; per-family final radii of the
@@ -212,6 +212,7 @@ def main_lad4() -> None:
         if not labels:
             continue
         names = {"muonh": "control", "softcap": "softcap", "nonsi": "nonsi", "muonw": LAD4_MUONW}
+        names.update({label.replace("-", ""): label for label in extra})  # node ltd: tld, tld-p1 -> tldp1
         for label in sorted(labels):
             if label.startswith("muonc-"):
                 short = "muonc" if label == chosen_muonc else "muonc-w" + label.split("-w")[1].split("-")[0]
@@ -226,11 +227,11 @@ def main_lad4() -> None:
                 "hardware": row.get("hardware"), "tracking_url": row.get("tracking_url"),
                 "loop_run_id": row.get("loop_run_id"), "grad_accum": row.get("grad_accum_microbatches"),
             }  # fmt: skip
-            if short in ("softcap", "nonsi"):
+            if short in ("softcap", "nonsi") or short in names and names[short] in extra:
                 for family, value in (row.get("family_radius_ratio") or {}).items():
                     state[f"{rung}/{short}_radius_ratio/{family}"] = value
         for cand in [c for c in present if c not in ("muonh", "muonw")]:
-            for base in ("muonh", "muonw"):
+            for base in ("muonh", "muonw", *(("softcap",) if names[cand] in extra else ())):
                 if base not in present:
                     continue
                 diff = present[cand]["paloma_macro_loss"] - present[base]["paloma_macro_loss"]
@@ -245,21 +246,42 @@ def main_lad4() -> None:
             diff = present["muonw"]["paloma_macro_loss"] - present["muonh"]["paloma_macro_loss"]
             metrics[f"paloma_macro_loss_diff_muonw_vs_muonh_{rung}"] = diff
         report[rung] = rung_report
+    lead = "tld" if "tld" in extra else "softcap"
     for rung in ("d1280", "d1024", "d768", "d512"):
-        if f"{rung}/softcap/paloma_macro_loss" in metrics:
-            metrics["validation_loss"] = metrics[f"{rung}/softcap/paloma_macro_loss"]
+        if f"{rung}/{lead}/paloma_macro_loss" in metrics:
+            metrics["validation_loss"] = metrics[f"{rung}/{lead}/paloma_macro_loss"]
             metrics["validation_loss_rung"] = float(rung.removeprefix("d"))
             break
+    if "tld" in extra:
+        # node ltd's prediction ltdp1 (per-rung majority of tl-d - softcap <= -0.003): the per-rung values, how many
+        # rungs reach -0.003 and how many are beyond the 0.005 band either way, and their median.
+        for base in ("softcap", "muonh", "muonw"):
+            diffs = {r: metrics[f"paloma_macro_loss_diff_tld_vs_{base}_{r}"] for r in ("d512", "d768", "d1024", "d1280")
+                     if f"paloma_macro_loss_diff_tld_vs_{base}_{r}" in metrics}  # fmt: skip
+            if not diffs:
+                continue
+            metrics[f"paloma_macro_loss_diff_tld_vs_{base}"] = statistics.median(diffs.values())
+            metrics[f"tld_vs_{base}/rungs"] = len(diffs)
+            metrics[f"tld_vs_{base}/rungs_le_-0.003"] = sum(v <= -0.003 for v in diffs.values())
+            metrics[f"tld_vs_{base}/rungs_better_beyond_band"] = sum(v < -NOISE_BAND for v in diffs.values())
+            metrics[f"tld_vs_{base}/rungs_worse_beyond_band"] = sum(v > NOISE_BAND for v in diffs.values())
+            report[f"tld_vs_{base}"] = diffs
     out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
     out.mkdir(parents=True, exist_ok=True)
-    (out / "lad4_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    (out / f"{node}_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
-    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lad4_report.json"}
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": f"{node}_report.json"}
     (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
     print(json.dumps(metrics, indent=1, sort_keys=True))
     if "validation_loss" not in metrics:
-        sys.exit("no seed-1 softcap ladder result found: nothing to read")
+        sys.exit(f"no seed-1 {lead} ladder result found: nothing to read")
     required = [name for name in os.environ.get("LAD_REQUIRE", "").split(",") if name]
     missing = [name for name in required if name not in metrics]
     if missing:
         sys.exit(f"required metrics missing (rungs unfinished?): {missing}")
+
+
+def main_ltd() -> None:
+    """Node ltd: lad4's per-rung seed-1 read with tl-d (``tld``) and its power-1 control (``tld-p1``) added; tl-d is
+    also compared with softcap (``paloma_macro_loss_diff_tld_vs_softcap_<rung>``)."""
+    main_lad4(extra=("tld", "tld-p1"), node="ltd")

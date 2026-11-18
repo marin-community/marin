@@ -339,6 +339,34 @@ RADIAL_FROZEN = re.compile(r"(?:^|\.)(?:stacked_blocks\.stacked\.attn\.(?:w_dkv|
 RADIAL_MODES = ("nonsi", "softcap")
 
 
+def power_anneal_schedule(base, peak, power, start=0, continuous=True):
+    """tl's anneal rule (KMA ``muon_mup_tpu.optimizer.power_anneal_schedule``, commit dcf8950c9), ported for tl-d.
+
+    ``s(t) = base(t) / peak`` is the run's own LR fraction (warmup, then the decay to ``min_lr_ratio``).
+    start == 0 (whole run):  ``peak * s(t)**power``.
+    start > 0, continuous:   ``base(t)`` before ``start``, ``base(t) * (s(t) / s(start))**(power - 1)`` from it, so the
+                             step is continuous at ``start`` and falls as ``s**power`` from there.
+    start > 0, literal:      ``base(t)`` before ``start``, ``peak * s(t)**power`` from it (a jump of s(start)**(power-1)).
+    power == 1 returns ``base`` itself (bitwise the unannealed run).
+    """
+    if power == 1.0:
+        return base
+    peak = float(peak)
+    if start <= 0:
+        return lambda step: peak * jnp.power(jnp.maximum(base(step) / peak, 0.0), power)
+    s_start = float(base(int(start))) / peak
+    if s_start <= 0.0:
+        raise ValueError(f"LR fraction at anneal start {start} is {s_start}")
+
+    def schedule(step):
+        lr = base(step)
+        s = jnp.maximum(lr / peak, 0.0)
+        factor = jnp.power(s / s_start, power - 1.0) if continuous else jnp.power(s, power - 1.0)
+        return jnp.where(step >= start, lr * factor, lr)
+
+    return schedule
+
+
 @OptimizerConfig.register_subclass("grug_fast_track_muonh_v1")
 @dataclass(frozen=True)
 class GrugMoeMuonHConfig(OptimizerConfig):
@@ -412,6 +440,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``-lr_m (O + lambda_t W)`` and the decay term ``(lr_m lr_t / lr_max) lambda W``. ``lr_t / lr_max`` is the MuonH
     schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
     cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
+    head_anneal_power: float = 1.0
+    """tl-d (belay-wn node ltd; tl at KMA d768, commit dcf8950c9), MuonH path only: the AdamH head's relative step is
+    ``peak * s(t)**head_anneal_power`` over the whole run, ``s(t) = lr_t / peak`` the MuonH schedule's fraction
+    (2: the head step multiplied by s(t) once more; 1: the recipe, bitwise)."""
+    matrix_anneal_power: float = 1.0
+    """tl-d, MuonH path only: every Muon matrix's angular (sphere) step -- ``muonh``, ``kda_beta`` and the sphere part
+    of ``muonh_radial`` / ``kda_beta_radial`` -- follows ``power_anneal_schedule(lr, peak, power, matrix_anneal_start,
+    matrix_anneal_continuous)``. The learned log-radius keeps its rate at the unannealed ``lr_t``; Adam groups are
+    unchanged. 1: the recipe, bitwise."""
+    matrix_anneal_start: int = 0
+    """First update of the matrix angle anneal (0: the whole run)."""
+    matrix_anneal_continuous: bool = True
+    """Continuous form: ``lr_t (s(t) / s(start))**(power - 1)`` from ``start`` (no jump); literal: ``peak s(t)**power``."""
+
+    @property
+    def anneal_on(self) -> bool:
+        return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -439,7 +484,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 _match_named_update_sharding(),
             )
 
-        def radial_at(lr, cap):
+        def radial_at(lr, cap, sphere_lr=None):
+            # tl-d: ``sphere_lr`` (default ``lr``) is the angular step alone; the log-radius rate stays at ``lr``.
             from experiments.grug.fast_track.radial_muonh import radial_muonh
 
             base = scale_with_grug_muonh(
@@ -447,7 +493,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 nesterov=self.nesterov,
                 steps=self.backend_steps,
                 muon_eps=self.muon_epsilon,
-                learning_rate=lr,
+                learning_rate=lr if sphere_lr is None else sphere_lr,
                 coefficient_type=self.coefficient_type,
                 pre_norm=self.muon_pre_norm,
             )
@@ -538,13 +584,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
             )
 
-        def optimizer(learning_rate, adam_lr):
+        def transforms_at(learning_rate, adam_lr, head_lr, angle_lr):
+            """The recipe's MuonH groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal
+            rules are on (then the AdamH head and the Muon matrices' angular steps take their annealed schedules)."""
             transforms = {
-                "muonh": muonh_at(learning_rate),
-                "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
+                "muonh": muonh_at(angle_lr),
+                "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, head_lr)),
                 "adam": adam_at(adam_lr, decay=True),
                 "attn_res_query": adam_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
-                "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
+                "kda_beta": muonh_at(angle_lr * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
                 # The entropy head and the skip router: no decay pull. (Group names stay as the checkpoints
@@ -556,14 +604,44 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             }
             if self.radial_muonh is not None:
                 cap = self.radial_muonh_cap if self.radial_muonh == "softcap" else 0.0
-                transforms["muonh_radial"] = radial_at(learning_rate, cap)
+                if angle_lr is learning_rate:
+                    transforms["muonh_radial"] = radial_at(learning_rate, cap)
+                else:
+                    transforms["muonh_radial"] = radial_at(learning_rate, cap, angle_lr)
                 if self.radial_muonh == "nonsi":
-                    transforms["kda_beta_radial"] = radial_at(learning_rate * KDA_BETA_LR_MULT, 0.0)
+                    if angle_lr is learning_rate:
+                        transforms["kda_beta_radial"] = radial_at(learning_rate * KDA_BETA_LR_MULT, 0.0)
+                    else:
+                        transforms["kda_beta_radial"] = radial_at(
+                            learning_rate * KDA_BETA_LR_MULT, 0.0, angle_lr * KDA_BETA_LR_MULT
+                        )
             return optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
 
-        return optax.inject_hyperparams(optimizer)(learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule)
+        if not self.anneal_on:
+            # The recipe's MuonH (and lad's radial variants) exactly as before: one schedule for head and matrices.
+            def optimizer(learning_rate, adam_lr):
+                return transforms_at(learning_rate, adam_lr, learning_rate, learning_rate)
+
+            return optax.inject_hyperparams(optimizer)(learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule)
+
+        # tl-d: the head and matrix-angle schedules are their own injected hyperparameters (logged with the state).
+        def annealed_optimizer(learning_rate, adam_lr, head_lr, angle_lr):
+            return transforms_at(learning_rate, adam_lr, head_lr, angle_lr)
+
+        return optax.inject_hyperparams(annealed_optimizer)(
+            learning_rate=learning_rate_schedule,
+            adam_lr=adam_lr_schedule,
+            head_lr=power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power),
+            angle_lr=power_anneal_schedule(
+                learning_rate_schedule,
+                self.learning_rate,
+                self.matrix_anneal_power,
+                self.matrix_anneal_start,
+                self.matrix_anneal_continuous,
+            ),
+        )
 
     def __post_init__(self):
         if self.kda_beta_group not in ("kda_beta", "adam"):
@@ -582,6 +660,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
             raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
+        if self.anneal_on and self.muonw:
+            raise ValueError("tl-d's anneal rules are defined on the MuonH path only, not with muonw")
+        if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
+            raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
 
     def create_mask(self, params):
         mask = self._base_mask(params)
@@ -643,5 +725,6 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
 __all__ = [
     "GrugMoeMuonHConfig",
+    "power_anneal_schedule",
     "scale_with_grug_muonh",
 ]

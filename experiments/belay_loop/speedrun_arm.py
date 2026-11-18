@@ -57,7 +57,20 @@ VARIANTS = {
     "muonw": (("muonw=true",), ()),
     # node lad4: MuonC (Defazio 2506.02285) = the MuonW port with Muon-matrix decay lambda * lr_t / lr_max.
     "muonc": (("muonw=true", "muonc=true"), ()),
+    # node ltd: tl-d = softcap + the AdamH head step x s(t) once more (head s^2) + the Muon matrix angle falling as s^2
+    # (continuous) from round(TLD_START_FRACTION x the run's steps); ``ladder`` adds matrix_anneal_start per rung.
+    "tld": (SOFTCAP + ("head_anneal_power=2.0", "matrix_anneal_power=2.0", "matrix_anneal_continuous=true"), ()),
+    # node ltd's control: the same flags at power 1, which must be softcap bitwise (anneal_on is False).
+    "tld-p1": (SOFTCAP + ("head_anneal_power=1.0", "matrix_anneal_power=1.0", "matrix_anneal_continuous=true"), ()),
 }
+TLD_START_FRACTION = 5500 / 6930  # tl's late-anneal start at KMA d768 (update 5500 of 6930) = 0.79365
+TLD_VARIANTS = ("tld", "tld-p1")
+
+
+def tld_start(steps: int) -> int:
+    """tl-d's matrix-anneal start for a run of ``steps`` updates: the same fraction of the run as at KMA d768."""
+    return int(round(TLD_START_FRACTION * steps))
+
 VARIANT_OPT_SETS = {name: opt for name, (opt, _) in VARIANTS.items()}
 TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
 # bs2's built-in smoke gate. RUNBOOK.md records no step-0 loss, so the reference is the one the recipe's
@@ -404,6 +417,9 @@ def run_one(args) -> None:
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
         f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
         f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} rung={args.rung} "
+        f"head_anneal_power={opt.head_anneal_power} matrix_anneal_power={opt.matrix_anneal_power} "
+        f"matrix_anneal_start={opt.matrix_anneal_start} matrix_anneal_continuous={opt.matrix_anneal_continuous} "
+        f"anneal_on={opt.anneal_on} "
         f"grad_accum={config.trainer.grad_accum_microbatches} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
@@ -483,6 +499,11 @@ def run_one(args) -> None:
             "muonw_matrix_weight_decay": opt.muonw_matrix_weight_decay,
             "muonw_aux_weight_decay": opt.muonw_aux_weight_decay,
             "muonc": opt.muonc,
+            "head_anneal_power": opt.head_anneal_power,
+            "matrix_anneal_power": opt.matrix_anneal_power,
+            "matrix_anneal_start": opt.matrix_anneal_start,
+            "matrix_anneal_continuous": opt.matrix_anneal_continuous,
+            "anneal_on": opt.anneal_on,
             "beta2": opt.beta2,
             "warmup": opt.warmup,
             "min_lr_ratio": opt.min_lr_ratio,
@@ -513,7 +534,38 @@ def run_one(args) -> None:
     os._exit(0)
 
 
-def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=()) -> dict:
+TWIN_POLL_S = 300
+SUPERSEDED_EXIT = 3
+
+
+def twin_finished(tag: str) -> dict | None:
+    """node ltd: each tl-d rung is sent twice (H100 and GB200) with the same tag; the first copy to finish writes
+    ``LAD_INDEX/<tag>.json``. Returns that entry when another loop run wrote it, else None."""
+    try:
+        entry = read_json(f"{LAD_INDEX}/{tag}.json")
+    except Exception as exc:  # noqa: BLE001
+        log(f"twin check of {tag} failed (training continues): {exc!r}")
+        return None
+    if not entry or entry.get("loop_run_id") == os.environ.get("LOOP_RUN_ID"):
+        return None
+    if entry.get("num_steps") != entry.get("rung_steps") or entry.get("last_step") is None:
+        return None
+    return entry
+
+
+def superseded(tag: str, entry: dict) -> None:
+    message = (
+        f"SUPERSEDED: the other copy of {tag} (loop run {entry.get('loop_run_id')}, {entry.get('hardware')}) finished "
+        f"first with Paloma macro {entry.get('paloma_macro_loss')}; this copy stops and reports no result of its own"
+    )
+    log(message)
+    (run_dir() / "superseded.json").write_text(json.dumps({"tag": tag, "twin": entry}, indent=1, sort_keys=True))
+    raise SystemExit(SUPERSEDED_EXIT)
+
+
+def train_child(
+    variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=(), watch_twin=False
+) -> dict:
     command = [
         sys.executable, "-m", "experiments.belay_loop.speedrun_arm", "run-one",
         "--variant", variant, "--seed", str(seed), "--num-steps", str(num_steps), "--tag", tag,
@@ -524,10 +576,19 @@ def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span, run
     log(f"launch {tag}: {' '.join(command)}")
     begin = time.time()
     path = run_dir() / f"{tag}.json"
+    if watch_twin and (entry := twin_finished(tag)):
+        superseded(tag, entry)
     child = subprocess.Popen(command)
     summary_seen = None
+    last_twin_check = time.time()
     while (code := child.poll()) is None:
         time.sleep(5)
+        if watch_twin and summary_seen is None and time.time() - last_twin_check > TWIN_POLL_S:
+            last_twin_check = time.time()
+            if entry := twin_finished(tag):
+                child.kill()
+                child.wait()
+                superseded(tag, entry)
         if path.exists() and summary_seen is None:
             summary_seen = time.time()
         if summary_seen is not None and time.time() - summary_seen > CHILD_EXIT_GRACE_S:
@@ -702,7 +763,13 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 """Where every ``ladder`` arm also leaves its summary, so the node's read can pair arms without knowing run ids."""
 
 
-def ladder_label(variant: str, lr_mult: float, matrix_wd: float, aux_wd: float) -> tuple[str, tuple[str, ...]]:
+def ladder_label(
+    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None
+) -> tuple[str, tuple[str, ...]]:
+    if variant in TLD_VARIANTS:
+        if steps is None:
+            raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
+        return variant, (f"matrix_anneal_start={tld_start(steps)}",)
     if variant not in ("muonw", "muonc"):
         return variant, ()
     extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
@@ -717,9 +784,11 @@ def ladder(args) -> None:
 
     rung_steps = belay_s7.RUNGS[args.rung][1]
     steps = args.num_steps or rung_steps
-    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd)
+    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps)
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
-    summary = train_child(args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra)
+    summary = train_child(
+        args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra, watch_twin=args.twin
+    )
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
     try:
         write_json(f"{LAD_INDEX}/{tag}.json", summary)
@@ -744,6 +813,21 @@ def ladder(args) -> None:
     if args.variant in ("muonw", "muonc"):
         metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd)
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
+    if args.variant in TLD_VARIANTS:
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        # The same-rung, same-seed references other nodes' arms left in the index, when they have finished; the
+        # node's read (``ltd-read``) waits for any that are missing and reports every rung.
+        for ref, ref_label in (("softcap", "softcap"), ("muonh", "control"), ("muonw", "muonw-m1-w0.05-a0.05")):
+            try:
+                other = read_json(f"{LAD_INDEX}/{args.rung}-{ref_label}-s{args.seed}.json")
+            except Exception as exc:  # noqa: BLE001
+                log(f"reference {ref_label} unreadable now: {exc!r}")
+                other = None
+            if other and other.get("num_steps") == other.get("rung_steps") == steps:
+                name = "tld" if args.variant == "tld" else "tldp1"
+                metrics[f"paloma_macro_loss_diff_{name}_vs_{ref}"] = summary["paloma_macro_loss"] - other["paloma_macro_loss"]
+                metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
     state = radius_state(summary)
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
 
@@ -754,12 +838,14 @@ def unit_tests() -> dict:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pytest"], check=False)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
-         "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py"],
+         "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py",
+         "experiments/grug/fast_track/test_tld_anneal.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
-    for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps"):
+    for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
+                   "tl-d schedule", "tl-d updates"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -872,6 +958,75 @@ def lad4_config_check() -> dict:
     return out
 
 
+LTD_EXPECTED_START = {"d512": (8545, 10767), "d768": (24118, 30389), "d1024": (31119, 39210), "d1280": (15891, 20023)}
+
+
+def ltd_config_check() -> dict:
+    """Node ltd: every rung's tl-d (and its power-1 control) as the ladder arms build them. tl-d differs from lad4's
+    softcap only in the anneal fields; its matrix-anneal start is the node's table (round(0.7937 x steps)); the built
+    schedules give head = peak s^2 and matrix factor 1 before the start, (s/s_start) after; the power-1 control is
+    softcap with ``anneal_on`` False; steps, batch, model and layout are the rung's."""
+    import jax.numpy as jnp
+
+    from experiments.grug.fast_track import belay_s7
+
+    anneal = {"head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous"}
+    out = {}
+    for rung in ("d512", "d768", "d1024", "d1280"):
+        steps = belay_s7.RUNGS[rung][1]
+        if (tld_start(steps), steps) != LTD_EXPECTED_START[rung]:
+            raise RuntimeError(f"{rung}: start {tld_start(steps)} of {steps} is not the node's {LTD_EXPECTED_START[rung]}")
+        configs = {}
+        for variant in ("softcap", "tld", "tld-p1"):
+            label, extra = ladder_label(variant, 1, 0.1, 0.1, steps)
+            config, _ = build_config(variant, 1, steps, f"checkltd-{rung}-{label}", f"{store()}/checkltd/{rung}/{label}", rung, extra)
+            configs[label] = config
+        base = configs["softcap"]
+        for label in ("tld", "tld-p1"):
+            config = configs[label]
+            opt = config.optimizer
+            diff = {f.name for f in dataclasses.fields(opt) if getattr(opt, f.name) != getattr(base.optimizer, f.name)}
+            if diff - anneal:
+                raise RuntimeError(f"{rung} {label} changes more than the anneal fields: {diff - anneal}")
+            layout = ("grad_accum_microbatches", "expert_axis_size", "replica_axis_size")
+            if config.model != base.model or any(getattr(config.trainer, k) != getattr(base.trainer, k) for k in layout):
+                raise RuntimeError(f"{rung} {label} changes the model or the trainer layout")
+            if (config.trainer.trainer.train_batch_size != base.trainer.trainer.train_batch_size
+                    or config.trainer.trainer.num_train_steps != steps):  # fmt: skip
+                raise RuntimeError(f"{rung} {label} changes the batch or the step count")
+        tld, p1 = configs["tld"].optimizer, configs["tld-p1"].optimizer
+        if not (tld.anneal_on and tld.head_anneal_power == 2.0 and tld.matrix_anneal_power == 2.0
+                and tld.matrix_anneal_continuous and tld.matrix_anneal_start == tld_start(steps)
+                and tld.radial_muonh == "softcap" and tld.radial_muonh_cap == 2.0 and not p1.anneal_on):  # fmt: skip
+            raise RuntimeError(f"{rung}: tl-d flags did not reach the optimizer: {tld}")
+        # The schedules the optimizer injects, at the rung's real step count.
+        from experiments.grug.fast_track.optimizer import power_anneal_schedule
+
+        lr = tld.lr_scheduler(steps)
+        peak = tld.learning_rate
+        head = power_anneal_schedule(lr, peak, tld.head_anneal_power)
+        angle = power_anneal_schedule(lr, peak, tld.matrix_anneal_power, tld.matrix_anneal_start, True)
+        start = tld.matrix_anneal_start
+        s_start = float(lr(start)) / peak
+        row = {"steps": steps, "start": start, "start_fraction": start / steps, "muonh_lr": peak, "s_start": s_start,
+               "batch": base.trainer.trainer.train_batch_size, "grad_accum": base.trainer.grad_accum_microbatches}  # fmt: skip
+        worst = 0.0
+        for t in sorted({0, 1, 10, start // 2, start - 1, start, start + 1, (start + steps) // 2, steps - 1}):
+            s = float(lr(t)) / peak
+            expect_head = peak * s * s
+            factor = 1.0 if t < start else s / s_start
+            got_head, got_factor = float(head(t)), float(angle(t)) / max(float(lr(t)), 1e-30)
+            worst = max(worst, abs(got_head - expect_head) / max(expect_head, 1e-30), abs(got_factor - factor))
+            row[f"t{t}"] = {"s": s, "head_over_peak": got_head / peak, "matrix_factor": got_factor}
+        row["worst_rel_err"] = worst
+        if worst > 1e-5:
+            raise RuntimeError(f"{rung}: tl-d schedules do not match the stated rule (worst {worst}): {row}")
+        if not jnp.isfinite(angle(steps - 1)) or float(angle(steps - 1)) <= 0:
+            raise RuntimeError(f"{rung}: matrix angle at the end is not positive")
+        out[rung] = row
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -928,6 +1083,8 @@ def check(args) -> None:
         report["lad"] = lad_config_check()
     if getattr(args, "lad4", False):
         report["lad4"] = lad4_config_check()
+    if getattr(args, "ltd", False):
+        report["ltd"] = ltd_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -968,21 +1125,26 @@ def main() -> None:
     p = sub.add_parser("check")
     p.add_argument("--lad", action="store_true", help="node lad: also build the ladder rungs' configs")
     p.add_argument("--lad4", action="store_true", help="node lad4: also build all four rungs' lad4 configs")
+    p.add_argument("--ltd", action="store_true", help="node ltd: also build all four rungs' tl-d configs")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc"), required=True)
+    p.add_argument("--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, default=None, help="default: the rung's own step count")
     p.add_argument("--lr-mult", type=float, default=1.0)
     p.add_argument("--matrix-wd", type=float, default=0.1)
     p.add_argument("--aux-wd", type=float, default=0.1)
+    p.add_argument("--twin", action="store_true", help="node ltd: stop when the other copy of this run has finished")
     sub.add_parser("lad-read")
     sub.add_parser("lad4-read")
+    sub.add_parser("ltd-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read"):
+    if args.command in ("lad-read", "lad4-read", "ltd-read"):
         from experiments.belay_loop import ladder_read
 
-        ladder_read.main() if args.command == "lad-read" else ladder_read.main_lad4()
+        {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd}[
+            args.command
+        ]()
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder}
     commands[args.command](args)
