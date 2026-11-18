@@ -18,6 +18,12 @@ if [ "$MODE" = "gpu" ]; then
   IRIS_VENV="$VENV" IRIS_WORKDIR="$PWD" bash /tmp/loop-cuda-setup.sh
 fi
 export PATH="$VENV/bin:$PATH"
+# GB200 checkpoints: TensorStore copies staged buffers instead of referencing them (g2's copy_source fix; large
+# referenced writes came back zeroed on GB200). Ported into this branch's levanter for bs2.
+if [ "$MODE" = "gpu" ] && nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | grep -q GB200; then
+  export LEVANTER_TS_COPY_SOURCE=1
+  echo "[belay_loop/arm.sh] GB200 host: LEVANTER_TS_COPY_SOURCE=1"
+fi
 SECRETS=/run/rigging/secrets
 for name in CW_KEY_ID CW_KEY_SECRET; do
   if [ -z "${!name:-}" ] && [ -f "$SECRETS/$name" ]; then export "$name=$(tr -d '\n' < "$SECRETS/$name")"; fi

@@ -16,6 +16,10 @@ Commands:
         seed), stage A at the baseline's 3030 steps; stage B (equal time) when the variant's s/step differs from the
         control's by more than 1%: the variant again at round(3030 * control s/step / variant s/step) steps.
   single --variant V --seed S [--num-steps N] : one run (the control arm).
+  seedset --seed S [--variants a,b,...] [--stage-b] : node bs2: every variant at one seed on this host (control
+        included, so each seed's runs are paired on one hardware type), stage A at 3030 steps; with --stage-b
+        (H100 only) each candidate whose s/step differs from this host's control by more than 1% is rerun at equal
+        time.
   run-one ...                              : one training process (used by the two above).
   check                                    : CPU: build every variant's config (reads the eval sets' records).
 """
@@ -51,6 +55,15 @@ VARIANTS = {
 }
 VARIANT_OPT_SETS = {name: opt for name, (opt, _) in VARIANTS.items()}
 TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
+# bs2's built-in smoke gate. RUNBOOK.md records no step-0 loss, so the reference is the one the recipe's
+# initialization implies: near-uniform logits give ln(vocab) (9.704 at 16384; bs's smoke r0645 logged 9.7453 at step 0).
+# A step-0 loss further than STEP0_FLOOR from it, or a non-finite loss in steps 0-3, stops the arm as a harness defect.
+STEP0_FLOOR = 0.15
+GATE_EXIT = 97
+# Hardware the speedrun may run on: one 8xH100 node (the speedrun's shape) or one 4xGB200 tray (plan revision 167,
+# extra seeds; expert axis 4 instead of 8, which the 2026-11-17 ruling counts as hardware noise).
+HARDWARE = {"H100": 8, "GB200": 4}
+CHILD_EXIT_GRACE_S = 180
 STARTED = time.time()
 
 
@@ -159,8 +172,10 @@ def check_recipe_assumptions(config) -> dict:
     return facts
 
 
-def localize(config, *, sub: str, wandb_name: str, wandb_id: str):
-    """Point W&B at the campaign's project and checkpoints at this arm's store; leave the training recipe alone."""
+def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir: str = "checkpoints"):
+    """Point W&B at the campaign's project and checkpoints at this arm's store; leave the training recipe alone.
+    ``checkpoint_dir`` is per attempt on GB200, so a preempted GB200 run restarts from scratch (the 2026-11-17
+    ruling's safeguard) while an H100 run resumes from its latest checkpoint."""
     trainer_cfg = config.trainer
     trainer = trainer_cfg.trainer
     tracker = dataclasses.replace(
@@ -169,15 +184,15 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str):
         project=os.environ.get("WANDB_PROJECT") or "research-loop-belay-wn",
         name=wandb_name,
         id=wandb_id,
-        group=os.environ.get("WANDB_RUN_GROUP") or "belay-wn-bs",
-        tags=["belay-speedrun", "belay-wn", "bs", *trainer.tracker.tags],
+        group=os.environ.get("WANDB_RUN_GROUP") or "belay-wn-bs2",
+        tags=["belay-speedrun", "belay-wn", os.environ.get("LOOP_NODE") or "bs2", *trainer.tracker.tags],
         mode="online",
         replicate_path=f"{store()}/{sub}/wandb",
     )
     checkpointer = dataclasses.replace(
         trainer.checkpointer,
-        base_path=f"{store()}/{sub}/checkpoints",
-        temporary_base_path=f"{store()}/{sub}/checkpoints-tmp",
+        base_path=f"{store()}/{sub}/{checkpoint_dir}",
+        temporary_base_path=f"{store()}/{sub}/{checkpoint_dir}-tmp",
     )
     trainer = dataclasses.replace(
         trainer,
@@ -205,6 +220,26 @@ class Recorder:
         self.norms_first = None
         self.norms_last = None
         self.norm_steps = []
+        self.early_loss = {}
+        self.step0_reference = None
+
+    def gate(self, step: int, loss: float) -> None:
+        bad = not math.isfinite(loss)
+        if step == 0 and self.step0_reference is not None and abs(loss - self.step0_reference) > STEP0_FLOOR:
+            bad = True
+        if bad:
+            message = (
+                f"SMOKE GATE FAILED: step {step} train loss {loss!r} vs reference {self.step0_reference} "
+                f"(floor {STEP0_FLOOR}); stopping this arm as a harness defect"
+            )
+            log(message)
+            (run_dir() / "smoke_gate_failed.txt").write_text(message + "\n")
+            progress(0.0, smoke_gate="failed", step=step, train_loss=loss)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(GATE_EXIT)
+        if step == 3:
+            log(f"smoke gate passed: steps 0-3 train loss {self.early_loss} (reference {self.step0_reference})")
 
     def record(self, tracker, metrics, step):
         if self.url is None:
@@ -222,6 +257,9 @@ class Recorder:
                 continue
             if key == "train/loss":
                 self.loss[step] = number
+                if step is not None and step <= 3:
+                    self.early_loss[int(step)] = number
+                    self.gate(int(step), number)
             elif key == "throughput/duration":
                 self.duration[step] = number
             elif key.startswith("params/norm/"):
@@ -277,6 +315,30 @@ def family_radii(recorder: Recorder) -> dict:
     }
 
 
+def detect_hardware() -> tuple[str, list[str]]:
+    """The accelerator kind of this host, by nvidia-smi (no JAX backend use before the trainer's
+    jax.distributed.initialize, smoke r0579)."""
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True)
+    names = [line.strip() for line in smi.stdout.splitlines() if line.strip()]
+    for kind, count in HARDWARE.items():
+        if len(names) == count and all(kind in name for name in names):
+            return kind, names
+    raise RuntimeError(f"the speedrun needs one 8xH100 node or one 4xGB200 tray, got {names}")
+
+
+def fit_hardware(config, kind: str):
+    """On a 4xGB200 tray, shard the experts over its 4 GPUs (the recipe's default is every device of an 8xH100
+    node) and record GB200 resources. The global batch, model, schedule and data are unchanged."""
+    if kind == "H100":
+        return config
+    from fray.types import GpuConfig
+
+    count = HARDWARE[kind]
+    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=1)
+    resources = dataclasses.replace(config.resources, device=GpuConfig(variant=kind, count=count))
+    return dataclasses.replace(config, trainer=trainer_cfg, resources=resources)
+
+
 def run_one(args) -> None:
     """One training process: the recipe run, then its summary in the store (read by ``pair``/``single``)."""
     from experiments.grug.fast_track import launch
@@ -299,13 +361,23 @@ def run_one(args) -> None:
 
     config, kwargs = build_config(args.variant, args.seed, args.num_steps, wandb_id, out)
     facts = check_recipe_assumptions(config)
-    config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id)
+    kind, gpu_names = detect_hardware()
+    log(f"GPUs: {gpu_names} -> {kind}")
+    config = fit_hardware(config, kind)
+    config = localize(
+        config,
+        sub=sub,
+        wandb_name=wandb_name,
+        wandb_id=wandb_id,
+        checkpoint_dir="checkpoints" if kind == "H100" else f"checkpoints-attempt-{attempt}",
+    )
     opt = config.optimizer
     log(
         f"{sub}: variant={args.variant} seed={args.seed} steps={config.trainer.trainer.num_train_steps} "
         f"batch={config.trainer.trainer.train_batch_size} lr={opt.learning_rate} adam_lr={opt.adam_lr} "
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
-        f"schedule={opt.lr_schedule} model={facts}"
+        f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
+        f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
     )
 
     from experiments.grug.fast_track import train as fast_train
@@ -321,15 +393,8 @@ def run_one(args) -> None:
         os.environ.setdefault(name, value)
     log(f"XLA_FLAGS={os.environ.get('XLA_FLAGS')}")
 
-    # No JAX device call here: the trainer runs jax.distributed.initialize(), which must precede any backend use
-    # (smoke r0579). Count the GPUs with nvidia-smi instead.
-    smi = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True)
-    gpu_names = [line.strip() for line in smi.stdout.splitlines() if line.strip()]
-    log(f"GPUs: {gpu_names}")
-    if len(gpu_names) != 8 or not all("H100" in name for name in gpu_names):
-        raise RuntimeError(f"the speedrun needs one 8xH100 node, got {gpu_names}")
-
     recorder = Recorder()
+    recorder.step0_reference = math.log(config.model.vocab_size)
     install_recorder(recorder, args.num_steps, args.fraction_base, args.fraction_span, sub)
     begin = time.time()
     fast_train._run_grug_local(config)
@@ -343,6 +408,8 @@ def run_one(args) -> None:
         raise RuntimeError(f"{sub}: no {PALOMA_MACRO} was logged (eval keys: {sorted(recorder.eval)[:20]})")
     if not durations:
         raise RuntimeError(f"{sub}: no {SKIP_STEPS}+ step durations were logged")
+    if not recorder.loss or max(recorder.loss) < args.num_steps - 1:
+        raise RuntimeError(f"{sub}: training stopped early (last logged step {max(recorder.loss, default=None)})")
     s_step = statistics.median(durations)
     tokens_per_step = config.trainer.trainer.train_batch_size * launch.SEQ_LEN
     last_steps = sorted(recorder.loss)[-50:]
@@ -378,7 +445,12 @@ def run_one(args) -> None:
         },
         "model": facts,
         "train_cache": kwargs.get("train_cache_dir"),
-        "hardware": gpu_names[:1],
+        "hardware": kind,
+        "gpus": gpu_names,
+        "expert_axis_size": config.trainer.expert_axis_size,
+        "early_train_loss": recorder.early_loss,
+        "step0_reference": recorder.step0_reference,
+        "resumed": 0 not in recorder.loss,
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
     }
     if not recorder.url:
@@ -386,6 +458,11 @@ def run_one(args) -> None:
     write_json(summary_url, summary)
     (run_dir() / f"{sub}.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
     log(f"{sub}: paloma macro {summary['paloma_macro_loss']:.5f}, {s_step:.4f} s/step, {recorder.url}")
+    # The run, its W&B finish and its summary are complete. Leave without interpreter teardown: in bs's smoke
+    # r0645 the process hung for an hour in JAX's distributed shutdown after this point until it was killed.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span) -> dict:
@@ -396,9 +473,22 @@ def train_child(variant, seed, num_steps, tag, fraction_base, fraction_span) -> 
     ]  # fmt: skip
     log(f"launch {tag}: {' '.join(command)}")
     begin = time.time()
-    code = subprocess.run(command, check=False).returncode
-    log(f"{tag} exited {code} after {time.time() - begin:.0f}s")
     path = run_dir() / f"{tag}.json"
+    child = subprocess.Popen(command)
+    summary_seen = None
+    while (code := child.poll()) is None:
+        time.sleep(5)
+        if path.exists() and summary_seen is None:
+            summary_seen = time.time()
+        if summary_seen is not None and time.time() - summary_seen > CHILD_EXIT_GRACE_S:
+            log(f"{tag}: summary written but the process has not exited after {CHILD_EXIT_GRACE_S}s; killing it")
+            child.kill()
+            child.wait()
+            code = 0
+            break
+    log(f"{tag} exited {code} after {time.time() - begin:.0f}s")
+    if code == GATE_EXIT:
+        raise SystemExit(f"{tag}: smoke gate failed (step 0-3 loss); every arm of this node stops as a harness defect")
     if code != 0 or not path.exists():
         raise RuntimeError(f"{tag} failed (exit {code})")
     return json.loads(path.read_text())
@@ -485,6 +575,75 @@ def single(args) -> None:
     write_result(metrics, radius_state(summary), summary["tracking_url"], {"runs": {args.variant: summary}})
 
 
+def paired_metrics(name: str, cand: dict, control: dict) -> dict:
+    return {
+        f"{name}/paloma_macro_loss": cand["paloma_macro_loss"],
+        f"{name}/paloma_macro_loss_diff_vs_control": cand["paloma_macro_loss"] - control["paloma_macro_loss"],
+        f"{name}/paloma_macro_bpb": cand["paloma_macro_bpb"],
+        f"{name}/step_time_s": cand["step_time_s"],
+        f"{name}/step_time_change": cand["step_time_s"] / control["step_time_s"] - 1,
+        f"{name}/train_loss_last50_diff_vs_control": cand["train_loss_last50"] - control["train_loss_last50"],
+    }
+
+
+def seedset(args) -> None:
+    """Node bs2: every variant at one seed on this host; the control is in the same arm, so the pairs share hardware.
+    Top-level metrics are softcap's (the node's prediction bs2p1); every variant's are under ``<variant>/``."""
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    if "control" not in variants or any(v not in VARIANTS for v in variants):
+        raise SystemExit(f"--variants must name known variants including control, got {variants}")
+    order = ["control", *[v for v in variants if v != "control"]]
+    if args.seed % 2 == 1:
+        order = order[::-1]  # alternate the position of the control between seeds
+    kind, _ = detect_hardware()
+    if args.stage_b and kind != "H100":
+        raise SystemExit("stage B (equal time) needs H100 timing")
+    span = (0.85 if args.stage_b else 1.0) / len(order)
+    runs = {}
+    for i, name in enumerate(order):
+        runs[name] = train_child(name, args.seed, BASELINE_STEPS, f"{name}-s{args.seed}", span * i, span)
+    control = runs["control"]
+    head = "softcap" if "softcap" in runs else next(v for v in order if v != "control")
+    metrics = {
+        "paloma_macro_loss": runs[head]["paloma_macro_loss"],
+        "validation_loss": runs[head]["paloma_macro_loss"],
+        "paloma_macro_loss_diff_vs_control": runs[head]["paloma_macro_loss"] - control["paloma_macro_loss"],
+        "control_paloma_macro_loss": control["paloma_macro_loss"],
+        "control_paloma_macro_bpb": control["paloma_macro_bpb"],
+        "control_step_time_s": control["step_time_s"],
+        "control_diff_vs_belay_baseline": control["paloma_macro_loss"] - BASELINE_PALOMA_MACRO,
+        "step_time_s": runs[head]["step_time_s"],
+        "step_time_change": runs[head]["step_time_s"] / control["step_time_s"] - 1,
+        "tokens_per_second": runs[head]["tokens_per_second"],
+        "steps": BASELINE_STEPS,
+        "seed": args.seed,
+        "hardware_h100": float(kind == "H100"),
+    }
+    for name in order:
+        if name != "control":
+            metrics.update(paired_metrics(name, runs[name], control))
+    if args.stage_b:
+        for name in [v for v in order if v != "control"]:
+            change = runs[name]["step_time_s"] / control["step_time_s"] - 1
+            if abs(change) <= STEP_TIME_TOLERANCE:
+                continue
+            steps = round(BASELINE_STEPS * control["step_time_s"] / runs[name]["step_time_s"])
+            log(f"stage B: {name} s/step differs by {change:+.2%}; equal time at {steps} steps")
+            eq = train_child(name, args.seed, steps, f"{name}-s{args.seed}-eqtime{steps}", 0.85, 0.15)
+            runs[f"{name}-equal-time"] = eq
+            metrics[f"{name}/equal_time_steps"] = steps
+            metrics[f"{name}/equal_time_diff_vs_control"] = eq["paloma_macro_loss"] - control["paloma_macro_loss"]
+    state = {}
+    for name in order:
+        state.update(radius_state(runs[name], "" if name == head else f"{name}/"))
+    for name in order:
+        state[f"{name}/early_train_loss"] = runs[name].get("early_train_loss")
+    urls = {name: summary["tracking_url"] for name, summary in runs.items()}
+    write_result(
+        metrics, state, runs[head]["tracking_url"], {"tracking_urls": urls, "runs": runs, "order": order, "hardware": kind}
+    )
+
+
 def unit_tests() -> dict:
     """The radial_muonh unit tests on CPU (routing, the numeric scale-invariance check of the frozen set, the rule)."""
     if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
@@ -533,6 +692,33 @@ def check(args) -> None:
             "eval_components": sorted(config.data.components),
             "train_cache": kwargs.get("train_cache_dir"),
         }
+    # bs2: the GB200 layout override and the per-attempt checkpoint path, on the control's config.
+    config, _ = build_config("control", 0, BASELINE_STEPS, "check-gb200", f"{store()}/check/gb200")
+    gb = localize(fit_hardware(config, "GB200"), sub="check-gb200", wandb_name="x", wandb_id="x", checkpoint_dir="checkpoints-attempt-x")
+    same = fit_hardware(config, "H100")
+    gb_ok = (
+        gb.trainer.expert_axis_size == 4
+        and gb.trainer.replica_axis_size == 1
+        and gb.resources.device.count == 4
+        and gb.resources.device.variant == "GB200"
+        and gb.trainer.trainer.train_batch_size == config.trainer.trainer.train_batch_size
+        and gb.trainer.trainer.num_train_steps == config.trainer.trainer.num_train_steps
+        and gb.model == config.model
+        and gb.optimizer == config.optimizer
+        and gb.trainer.trainer.checkpointer.base_path.endswith("check-gb200/checkpoints-attempt-x")
+        and same is config
+    )
+    report["gb200_layout"] = {
+        "ok": gb_ok,
+        "h100_expert_axis": config.trainer.expert_axis_size,
+        "h100_replica_axis": config.trainer.replica_axis_size,
+        "gb200_expert_axis": gb.trainer.expert_axis_size,
+        "num_experts": getattr(config.model, "num_experts", None),
+        "vocab_size": config.model.vocab_size,
+        "step0_reference": math.log(config.model.vocab_size),
+    }
+    if not gb_ok:
+        raise RuntimeError(f"GB200 layout override is wrong: {report['gb200_layout']}")
     base = {k: v for k, v in report["control"]["optimizer"].items() if not k.startswith("radial_muonh")}
     for variant in ("softcap", "nonsi"):
         other = {k: v for k, v in report[variant]["optimizer"].items() if not k.startswith("radial_muonh")}
@@ -542,7 +728,8 @@ def check(args) -> None:
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
         **tests,
-        "configs_built": len(report),
+        "configs_built": len(VARIANT_OPT_SETS),
+        "gb200_layout_ok": float(report["gb200_layout"]["ok"]),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -568,9 +755,13 @@ def main() -> None:
     p.add_argument("--tag", required=True)
     p.add_argument("--fraction-base", type=float, default=0.0)
     p.add_argument("--fraction-span", type=float, default=1.0)
+    p = sub.add_parser("seedset")
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--variants", default=",".join(VARIANTS))
+    p.add_argument("--stage-b", action="store_true")
     sub.add_parser("check")
     args = parser.parse_args()
-    {"pair": pair, "single": single, "run-one": run_one, "check": check}[args.command](args)
+    {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check}[args.command](args)
 
 
 if __name__ == "__main__":

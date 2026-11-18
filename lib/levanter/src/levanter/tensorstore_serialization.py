@@ -294,6 +294,10 @@ def _tensorstore_write_context(config: TensorStoreWriteConfig) -> ts.Context:
     return ts.Context(spec)
 
 
+# Research-loop node g2 (ported to the Belay branch for bs2): LEVANTER_TS_COPY_SOURCE=1 makes TensorStore copy
+# each staged buffer instead of referencing it. Large referenced writes came back zeroed on GB200 (x1 r0238/r0255).
+_CAN_REFERENCE_SOURCE = os.environ.get("LEVANTER_TS_COPY_SOURCE", "") != "1"
+
 @dataclass(frozen=True)
 class _WritePlan:
     """Which bytes of one global array each process writes, and the chunk grid they land on.
@@ -767,7 +771,7 @@ def _serialize_arrays(
             try:
                 store = future.result()
                 target = store if region is None else store[region.index]
-                write = target.write(data, can_reference_source_data_indefinitely=True)
+                write = target.write(data, can_reference_source_data_indefinitely=_CAN_REFERENCE_SOURCE)
                 write.commit.add_done_callback(write_finished)
                 write.commit.force()
             except BaseException as error:
