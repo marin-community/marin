@@ -39,11 +39,18 @@ STEP_TIME_TOLERANCE = 0.01
 SKIP_STEPS = 5  # Belay's results.SKIP_STEPS: compile and warm-up steps left out of the median s/step
 PALOMA_MACRO = "eval/paloma/macro_loss"
 PALOMA_MACRO_BPB = "eval/paloma/macro_bpb"
-VARIANT_OPT_SETS = {
-    "control": (),
-    "softcap": ("radial_muonh=softcap", "radial_muonh_cap=2.0"),
-    "nonsi": ("radial_muonh=nonsi",),
+SOFTCAP = ("radial_muonh=softcap", "radial_muonh_cap=2.0")
+LQK = ("learnable_qk_mult=true",)
+# variant -> (--opt-set settings, --model-set settings). lqk: the recipe's learnable_qk_mult (plan revision 166).
+VARIANTS = {
+    "control": ((), ()),
+    "softcap": (SOFTCAP, ()),
+    "nonsi": (("radial_muonh=nonsi",), ()),
+    "control-lqk": ((), LQK),
+    "softcap-lqk": (SOFTCAP, LQK),
 }
+VARIANT_OPT_SETS = {name: opt for name, (opt, _) in VARIANTS.items()}
+TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
 STARTED = time.time()
 
 
@@ -90,8 +97,11 @@ def recipe_args(variant: str, seed: int, num_steps: int, run_id: str) -> list[st
 
     args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, "d512"), "--num-steps", str(num_steps)]
     args += ["--run-id", run_id, "--seed", str(seed)]
-    for setting in VARIANT_OPT_SETS[variant]:
+    opt_sets, model_sets = VARIANTS[variant]
+    for setting in opt_sets:
         args += ["--opt-set", setting]
+    for setting in model_sets:
+        args += ["--model-set", setting]
     return args
 
 
@@ -137,6 +147,7 @@ def check_recipe_assumptions(config) -> dict:
         "mla": model.mla,
         "mla_q_norm": model.mla_q_norm,
         "mla_k_norm": model.mla_k_norm,
+        "learnable_qk_mult": model.learnable_qk_mult,
         "qk_norm": model.qk_norm,
         "latent_dim": model.latent_dim,
         "local_mixer": str(model.local_mixer),
@@ -323,7 +334,10 @@ def run_one(args) -> None:
     fast_train._run_grug_local(config)
     wall = time.time() - begin
 
-    durations = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
+    durations = [d for s, d in sorted(recorder.duration.items()) if s >= TIMING_FROM_STEP]
+    if not durations:  # short smoke runs
+        durations = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
+    durations_skip5 = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
     if PALOMA_MACRO not in recorder.eval:
         raise RuntimeError(f"{sub}: no {PALOMA_MACRO} was logged (eval keys: {sorted(recorder.eval)[:20]})")
     if not durations:
@@ -343,6 +357,8 @@ def run_one(args) -> None:
         "eval": {k: v for k, v in recorder.eval.items() if k.count("/") <= 2},
         "step_time_s": s_step,
         "step_time_mean_s": statistics.fmean(durations),
+        "step_time_from_step": TIMING_FROM_STEP if len(recorder.duration) > TIMING_FROM_STEP else SKIP_STEPS,
+        "step_time_median_skip5_s": statistics.median(durations_skip5) if durations_skip5 else None,
         "train_wall_s": wall,
         "tokens_per_second": tokens_per_step / s_step,
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
@@ -535,7 +551,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("pair")
-    p.add_argument("--variant", choices=("softcap", "nonsi"), required=True)
+    p.add_argument("--variant", choices=tuple(v for v in VARIANTS if v != "control"), required=True)
     p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("single")
     p.add_argument("--variant", choices=tuple(VARIANT_OPT_SETS), required=True)
