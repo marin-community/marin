@@ -102,8 +102,9 @@ def check_tld_updates() -> None:
             update = jax.jit(tx.update)
             steps = []
             for _ in range(_TOTAL):
-                hyper = {k: float(v) for k, v in state.hyperparams.items()}
                 updates, state = update(grads, state, params)
+                # optax stores the hyperparameters an update used in the state it returns.
+                hyper = {k: float(v) for k, v in state.hyperparams.items()}
                 steps.append((hyper, {k: np.asarray(v) for k, v in _leaves(updates).items()}, _radial_s(state)))
             runs[name] = steps
     peak = base_cfg.learning_rate

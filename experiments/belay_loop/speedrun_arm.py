@@ -1015,7 +1015,10 @@ def ltd_config_check() -> dict:
             s = float(lr(t)) / peak
             expect_head = peak * s * s
             factor = 1.0 if t < start else s / s_start
-            got_head, got_factor = float(head(t)), float(angle(t)) / max(float(lr(t)), 1e-30)
+            got_head = float(head(t))
+            got_factor = float(angle(t)) / float(lr(t)) if float(lr(t)) > 0 else 1.0  # lr 0 (step 0): both 0
+            if float(lr(t)) == 0 and float(angle(t)) != 0:
+                raise RuntimeError(f"{rung}: matrix angle {float(angle(t))} at step {t} where the schedule is 0")
             worst = max(worst, abs(got_head - expect_head) / max(expect_head, 1e-30), abs(got_factor - factor))
             row[f"t{t}"] = {"s": s, "head_over_peak": got_head / peak, "matrix_factor": got_factor}
         row["worst_rel_err"] = worst
