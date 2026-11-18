@@ -23,6 +23,7 @@ from experiments.grug.fast_track.test_radial_muonh import (  # noqa: F401 (fixtu
     _BATCH,
     _SEQ,
     _config,
+    _dotted,
     _model,
     _optimizer,
     mesh,
@@ -108,9 +109,18 @@ def check_muonw_one_step() -> None:
         seen.add(label)
     print("MuonW groups checked:", sorted(seen))
     assert {"muonh", "adamh", "adam"} <= seen
-    # Decay is on logical matrices only: the token embedding decays, stacked norm gains do not.
-    assert any(decay[n] for n, lab in labels.items() if "token_embed" in n)
-    assert not any(decay[n] for n, lab in labels.items() if n.endswith(".weight") and ".stacked." in n.replace("'", "."))
+    # Decay is on logical matrices only (KMA's mask): the token embedding decays; vectors, including stacked per-layer
+    # norm gains, do not. Stacked ``.weight`` leaves of logical rank 2 (the SConv kernels) do decay, as in KMA's MuonW
+    # (r0981: the earlier assertion that no stacked ``.weight`` decays was wrong about that mask, not the port).
+    shapes = {n: np.shape(x) for n, x in p_l.items()}
+    aux = {n: lab for n, lab in labels.items() if lab not in ("muonh", "kda_beta")}
+    decayed = sorted(n for n in aux if decay[n])
+    print("MuonW AdamW-decayed leaves:", [(n, shapes[n]) for n in decayed])
+    assert any("token_embed" in n for n in decayed)
+    for n in aux:
+        logical_rank = len(shapes[n]) - int(".stacked." in _dotted(n))
+        assert decay[n] == (logical_rank >= 2), (n, shapes[n], decay[n])
+    assert any(not decay[n] for n in aux if n.endswith(".weight")), "no undecayed norm gain found"
 
 
 def check_muonw_train_steps() -> None:
