@@ -479,7 +479,11 @@ def unit_tests() -> dict:
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
-    print(output[-12000:])
+    for marker in ("radial_muonh routing", "relative output change"):
+        at = output.find(marker)
+        if at >= 0:
+            print(output[at : at + 4000])
+    print(output[-6000:])
     passed = re.search(r"(\d+) passed", output)
     failed = re.search(r"(\d+) failed", output)
     return {

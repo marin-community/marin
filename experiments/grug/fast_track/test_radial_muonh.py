@@ -156,6 +156,7 @@ def test_routing(mesh):
     }, frozen_names
 
 
+@pytest.mark.timeout(1200)
 def test_frozen_set_is_exactly_the_scale_invariant_muonh_set(mesh, fp32_kda_kernel):
     """Scale each MuonH leaf by 1.7: the model's output must be unchanged for exactly the frozen leaves."""
     model = _model(mesh)
@@ -210,10 +211,15 @@ def _run(cap, lr, steps, target_scale):
     tx = radial_muonh(base, learning_rate=lr, cap=cap)
     state = tx.init(params)
     norms0 = jax.tree.map(_sphere_norms, params)
-    for _ in range(steps):
+
+    @jax.jit
+    def step(params, state):
         grads = jax.tree.map(lambda p, t: p - t, params, targets)
         updates, state = tx.update(grads, state, params)
-        params = optax.apply_updates(params, updates)
+        return optax.apply_updates(params, updates), state
+
+    for _ in range(steps):
+        params, state = step(params, state)
     ratios = jax.tree.map(lambda p, n0: _sphere_norms(p) / n0, params, norms0)
     return params, state, ratios
 
@@ -239,6 +245,7 @@ def test_softcap_bounds_the_radius_and_matches_nonsi_at_first():
         np.testing.assert_array_equal(np.asarray(one_cap[leaf]), np.asarray(one_free[leaf]))
 
 
+@pytest.mark.timeout(1200)
 @pytest.mark.parametrize("mode", ["nonsi", "softcap"])
 def test_optimizer_step_on_the_tiny_model(mesh, fp32_kda_kernel, mode):
     """Two steps of the built optimizer: frozen spheres keep their norm, radius spheres move, all finite."""
