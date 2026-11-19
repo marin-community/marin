@@ -353,6 +353,10 @@ def main(argv=None) -> int:
         metrics["family_max_ratio_within_1pct"] = float(all(r["family_max_ratio_within_1pct"] for r in balls))
         metrics["all_final"] = float(all(r["is_final"] for r in balls))
         metrics["min_family_max_ratio"] = min(r["lowest_family_max_ratio"]["ratio_max"] for r in balls)
+        # the cap acted: every family's slices were projected back on some steps (lifetime count, not just the end)
+        fracs = [s["projected_frac_median"] for r in balls for s in r["per_family"].values()]
+        metrics["min_family_projected_frac"] = min((f for f in fracs if f is not None), default=0.0)
+        metrics["families_never_projected"] = sum(1 for f in fracs if not f)
     if controls:  # the reader must find no ball on a no-ball run
         metrics["control_capped_leaves"] = sum(r["capped_leaves"] for r in controls)
         metrics["control_bound_arrays"] = sum(r["bound_arrays_found"] for r in controls)
