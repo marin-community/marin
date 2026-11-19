@@ -98,9 +98,9 @@ def test_unreachable_cap_is_muon_without_decay():
         ball, _ = _drive(law_ball.law_ball_muon(learning_rate=0.02, kappa=1e30, **KW), w0, 6)
         plain, _ = _drive(muonw_step(learning_rate=0.02, weight_decay=0.0, **KW), w0, 6)
         for t, ((wb, ub, sb), (wp, up, _)) in enumerate(zip(ball, plain, strict=True)):
-            if t == 0:
-                np.testing.assert_array_equal(np.asarray(ub), np.asarray(up))
-            # Separately compiled programs: float32 rounding accepted after step 0 (lmca/ltd tolerance).
+            # Separately compiled programs: XLA CPU may fold Muon's sqrt(max(1, out/in)) scale and -lr into one
+            # multiply in one program and not the other, so float32 rounding (1 ulp, r1621) is accepted at every
+            # step (the lmca/ltd tolerance, below 1e-7 absolute).
             np.testing.assert_allclose(np.asarray(ub), np.asarray(up), rtol=1e-5, atol=1e-7)
             np.testing.assert_allclose(np.asarray(wb), np.asarray(wp), rtol=1e-5, atol=1e-7)
             assert float(jnp.sum(sb.projected)) == 0.0
