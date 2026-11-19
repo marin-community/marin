@@ -78,7 +78,9 @@ def muon_leaves(rung: str, kappa_mult: float) -> tuple[dict, dict]:
         "steps": steps, "lr_max": float(opt.learning_rate), "ball_kappa_mult": opt.ball_kappa_mult,
         "law_ball_kappa": opt.law_ball_kappa, "law_ball_kappa_star": opt.law_ball_kappa_star, "kappa_star_recomputed": star,
     }  # fmt: skip
-    if abs(opt.law_ball_kappa_star - KAPPA_STAR[rung]) > 1e-6 or abs(opt.law_ball_kappa - kappa_mult * star) > 1e-9:
+    # node lbx: d1024/d1280 have no earlier printed kappa*; there the config must equal the law recomputed here
+    if (abs(opt.law_ball_kappa_star - KAPPA_STAR.get(rung, star)) > 1e-6 or abs(opt.law_ball_kappa_star - star) > 1e-9
+            or abs(opt.law_ball_kappa - kappa_mult * star) > 1e-9):  # fmt: skip
         raise RuntimeError(f"{rung} k{kappa_mult}: config cap law differs from the expected one: {facts}")
     mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
                 axis_types=(AxisType.Explicit,) * 4)  # fmt: skip

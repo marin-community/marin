@@ -761,3 +761,151 @@ def main_lbt() -> None:
     print(json.dumps(metrics, indent=1, sort_keys=True))
     if missing:
         sys.exit(f"lbt entries missing from {LAD_INDEX}: {missing}")
+
+
+# Node lbx (q0143): lbt's design at the top two rungs. Same-commit pairs in this arm's LAD_INDEX (index-lbx); the
+# ladder's earlier MuonC + tl-d (lmca) and tl-d (ltd) runs at each rung are read from the main ladder index, as
+# cross-commit references. After the losses, j0004's / lbe's read-only cap check runs on each arm's final checkpoint.
+LBX_RUNGS = ("d1024", "d1280")
+LBX_MAIN_INDEX = "s3://marin-us-east-04a/kaiyuew/research-loop/index-lad"
+LBX_CAP_PASS = 0.97  # every family's max |W|/cap at the end (the node's pass rule)
+LBX_LAWBALL_MULT = 0.7071067811865476
+
+
+def lbx_caps(specs: list[str], wait_h: float) -> dict:
+    """Runs ``lbe_caps`` (read-only, CPU) in its own run dir and returns its result.json."""
+    import subprocess
+
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run")) / "caps"
+    out.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "LOOP_RUN_DIR": str(out), "JAX_PLATFORMS": "cpu"}
+    command = [sys.executable, "-m", "experiments.belay_loop.lbe_caps", *specs, "--wait-final-h", str(wait_h)]
+    print(f"cap check: {' '.join(command)}", flush=True)
+    code = subprocess.call(command, env=env)
+    if code != 0:
+        raise RuntimeError(f"the cap check exited {code}")
+    return json.loads((out / "result.json").read_text())
+
+
+def main_lbx() -> None:
+    """``<rung>/lawball_minus_muonc_tld`` (predictions lbxp1-3) = law-cap ball (kappa_mult 0.7071) - same-commit
+    MuonC + tl-d's anneals, d1024 and d1280, seed 1, with the 0.005 band, the pre-registered reading and the compute
+    multiplier; each ball against the ladder's earlier MuonC + anneals and tl-d at its rung (cross-commit); then the
+    cap check (39/39 Muon leaves capped, every family's max |W|/cap >= 0.97, controls 0 capped). A ball that fails the
+    cap check is void: its diffs are reported under ``void/`` and the arm exits non-zero."""
+    from experiments.belay_loop.speedrun_arm import read_json
+
+    tags = [f"{rung}-{label}-s1" for rung in LBX_RUNGS for label in ("lawball", LBT_CONTROL)]
+    os.environ.setdefault("LAD_WAIT_FOR", ",".join(tags))
+    wait_for_tags()
+    rows = {}
+    for row in load():
+        if int(row.get("seed", -1)) == 1 and row.get("num_steps") == row.get("rung_steps"):
+            rows[(row.get("rung"), row.get("label"))] = row
+    metrics, state, report, missing = {}, {}, {}, []
+    keys = ("paloma_macro_loss", "hardware", "layout", "tracking_url", "loop_run_id", "step_time_s", "source_commit",
+            "store_dir", "resumed")  # fmt: skip
+    for rung in LBX_RUNGS:
+        control, ball = rows.get((rung, LBT_CONTROL)), rows.get((rung, "lawball"))
+        if control is None or ball is None:
+            missing += [f"{rung}-{lab}" for lab, r in (("lawball", ball), (LBT_CONTROL, control)) if r is None]
+            continue
+        b, c = ball["paloma_macro_loss"], control["paloma_macro_loss"]
+        d = b - c
+        metrics[f"{rung}/lawball_paloma_macro_loss"] = b
+        metrics[f"{rung}/muonc_tld_paloma_macro_loss"] = c
+        metrics[f"{rung}/lawball_minus_muonc_tld"] = d
+        metrics[f"{rung}/lawball_minus_muonc_tld/outside_band"] = float(abs(d) > NOISE_BAND) * (1.0 if d > 0 else -1.0)
+        metrics[f"{rung}/lawball_minus_muonc_tld/compute_multiplier"] = compute_multiplier(b, c)
+        metrics[f"{rung}/prereg_holds"] = float(LBT_PREREG_LOW <= d <= LBT_PREREG_HIGH)
+        metrics[f"{rung}/refuted"] = float(d >= LBT_REFUTE or d <= -LBT_REFUTE)
+        opt = ball.get("optimizer") or {}
+        metrics[f"{rung}/lawball_cap_in_U"] = opt.get("law_ball_kappa")
+        metrics[f"{rung}/lawball_kappa_star_in_U"] = opt.get("law_ball_kappa_star")
+        metrics[f"{rung}/lawball_step_time_s"] = ball.get("step_time_s")
+        metrics[f"{rung}/muonc_tld_step_time_s"] = control.get("step_time_s")
+        report[f"{rung}/lawball"] = {k: ball.get(k) for k in keys}
+        report[f"{rung}/control"] = {k: control.get(k) for k in keys}
+        for name, row in (("lawball", ball), ("muonc_tld", control)):
+            series = row.get("hidden_series") or {}
+            for key, value in (series.get("final") or {}).items():
+                if key.count("/") == 1:
+                    state[f"{rung}/{name}/{key}_final"] = value
+            for frac, mark in (series.get("marks") or {}).items():
+                for key in ("lawball/occupancy_mean", "lawball/frac_slices_on_cap", "hidden/norm_total"):
+                    if key in mark:
+                        state[f"{rung}/{name}/{key}_at_{frac}"] = mark[key]
+            state[f"{rung}/{name}/tokens_per_second"] = row.get("tokens_per_second")
+            state[f"{rung}/{name}/validation_loss"] = row.get("paloma_macro_loss")
+        # Cross-commit: the ladder's earlier runs of MuonC + anneals (lmca) and tl-d (ltd) at this rung, seed 1.
+        for ref, label in (("lmca_muonc_tld", LBT_CONTROL), ("ltd_tld", "tld")):
+            try:
+                other = read_json(f"{LBX_MAIN_INDEX}/{rung}-{label}-s1.json")
+            except Exception as exc:  # noqa: BLE001
+                print(f"cross-commit reference {rung}-{label} unreadable: {exc!r}", flush=True)
+                other = None
+            if not (other and other.get("num_steps") == other.get("rung_steps") and other.get("paloma_macro_loss")):
+                print(f"cross-commit reference {rung}-{label} not finished; not reported", flush=True)
+                continue
+            o = other["paloma_macro_loss"]
+            metrics[f"{rung}/xcommit/{ref}_paloma_macro_loss"] = o
+            metrics[f"{rung}/xcommit/lawball_minus_{ref}"] = b - o
+            metrics[f"{rung}/xcommit/lawball_minus_{ref}/compute_multiplier"] = compute_multiplier(b, o)
+            if ref == "lmca_muonc_tld":
+                metrics[f"{rung}/xcommit/control_minus_lmca"] = c - o
+            report[f"{rung}/xcommit/{ref}"] = {k: other.get(k) for k in keys}
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    # The cap check on the final checkpoints (each arm's store from its index entry).
+    void = []
+    specs = []
+    for rung in LBX_RUNGS:
+        for label, suffix in (("lawball", ""), (LBT_CONTROL, ":control")):
+            row = rows.get((rung, label))
+            if row and row.get("store_dir"):
+                specs.append(f"{row.get('loop_run_id')}:{rung}:{LBX_LAWBALL_MULT!r}:{row['store_dir']}{suffix}")
+            elif row:
+                missing.append(f"{rung}-{label} store_dir")
+    caps = lbx_caps(specs, float(os.environ.get("LBX_CAP_WAIT_H", "2"))) if specs else {"metrics": {}, "state": {}}
+    cm = caps.get("metrics", {})
+    for rung in LBX_RUNGS:
+        ball, control = rows.get((rung, "lawball")), rows.get((rung, LBT_CONTROL))
+        if ball:
+            rid = ball.get("loop_run_id")
+            muon, capped = cm.get(f"{rid}_muon_leaves"), cm.get(f"{rid}_capped_leaves")
+            low = cm.get(f"{rid}_lowest_family_max_ratio")
+            metrics[f"{rung}/cap/muon_leaves"] = muon
+            metrics[f"{rung}/cap/capped_leaves"] = capped
+            metrics[f"{rung}/cap/lowest_family_max_ratio"] = low
+            metrics[f"{rung}/cap/is_final"] = cm.get(f"{rid}_is_final")
+            ok = bool(muon) and muon == capped and low is not None and low >= LBX_CAP_PASS and cm.get(f"{rid}_is_final")
+            metrics[f"{rung}/cap/pass"] = float(ok)
+            if not ok:
+                void.append(rung)
+        if control:
+            rid = control.get("loop_run_id")
+            metrics[f"{rung}/cap/control_capped_leaves"] = cm.get(f"{rid}_capped_leaves")
+            if cm.get(f"{rid}_capped_leaves") not in (0, 0.0):
+                void.append(f"{rung} (control reads as capped: the reader cannot tell a ball from no ball)")
+    for key, value in (caps.get("state") or {}).items():
+        state[f"cap/{key}"] = value
+    for rung in void:
+        r = rung.split(" ")[0]
+        for key in [k for k in metrics if k.startswith(f"{r}/lawball_minus") or k.startswith(f"{r}/xcommit/lawball")]:
+            metrics[f"void/{key}"] = metrics.pop(key)
+    diffs = [metrics[f"{r}/lawball_minus_muonc_tld"] for r in LBX_RUNGS if f"{r}/lawball_minus_muonc_tld" in metrics]
+    if diffs:
+        metrics["validation_loss_diff_vs_control"] = max(diffs)
+        metrics["prereg_holds_both"] = float(len(diffs) == 2 and all(LBT_PREREG_LOW <= d <= LBT_PREREG_HIGH for d in diffs))
+    if ("d1280", "lawball") in rows:
+        metrics["validation_loss"] = rows[("d1280", "lawball")]["paloma_macro_loss"]
+    report["void"] = void
+    report["missing"] = missing
+    (out / "lbx_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lbx_report.json",
+              "kind": "read-only (index entries and checkpoints; no training, so no W&B run)"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(metrics, indent=1, sort_keys=True, default=str))
+    if missing or void:
+        sys.exit(f"lbx: missing {missing}; void {void}")

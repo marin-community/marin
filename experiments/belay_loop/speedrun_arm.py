@@ -1017,7 +1017,8 @@ def ladder(args) -> None:
         args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra, watch_twin=args.twin,
         grad_accum=grad_accum, max_step_s=getattr(args, "max_step_s", None),
     )  # fmt: skip
-    summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
+    summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps,
+               "store_dir": f"{store()}/{tag}"}  # node lbx: where the read finds this run's checkpoints
     index_url = f"{LAD_INDEX}/{tag}.json"
     try:
         # Node lwh: the first copy (H100 or GB200) to finish counts; a later copy goes beside the index, not over it.
@@ -1727,8 +1728,8 @@ def l16_config_check() -> dict:
 LBT_KMA_CAP = 1.154  # lcb's best cap in |U_l| at KMA d768 (kappa_mult 0.7071 x kappa* 1.632)
 
 
-def lbt_config_check() -> dict:
-    """Node lbt: at d512 and d768, the law-cap ball (kappa_mult 0.5, 0.7071, 1) and the same-commit MuonC + tl-d's
+def lbt_config_check(rungs: tuple[str, ...] = ("d512", "d768")) -> dict:
+    """Node lbt (node lbx: ``rungs`` d1024, d1280): at each rung, the law-cap ball (kappa_mult 0.5, 0.7071, 1) and the same-commit MuonC + tl-d's
     anneals as the arms build them. The ball must be tl-d minus softcap plus the ball flag (same anneals, start, head,
     fallbacks), its anneal fields MuonC + tl-d's; the cap law must read the rung's own peak LR and MuonC's lambda.
     Prints each rung's kappa*, the cap in |U_l| units and in absolute units per Muon-matrix family (abstract shapes
@@ -1748,7 +1749,7 @@ def lbt_config_check() -> dict:
     ball_fields = {"ball_kappa_mult"}
     mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
                 axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
-    for rung in ("d512", "d768"):
+    for rung in rungs:
         steps = belay_s7.RUNGS[rung][1]
         built = {}
         for name, (variant, mult) in {"lawball": ("lawball", None), "lawball-k0.5": ("lawball", 0.5),
@@ -1893,6 +1894,8 @@ def check(args) -> None:
         report["l16"] = l16_config_check()
     if getattr(args, "lbt", False):
         report["lbt"] = lbt_config_check()
+    if getattr(args, "lbx", False):
+        report["lbx"] = lbt_config_check(("d1024", "d1280"))
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -1903,6 +1906,11 @@ def check(args) -> None:
         **({f"lbt_{rung}_{k}": report["lbt"][rung][k] for rung in ("d512", "d768")
             for k in ("lr_max", "kappa_star_in_U", "cap_in_U", "cap_ratio_vs_kma")} if "lbt" in report else {}),
         **({"lbt_kma_equivalent_cap_in_U": report["lbt"]["kma_equivalent_cap_in_U"]} if "lbt" in report else {}),
+        **({f"lbx_{rung}_{k}": report["lbx"][rung][k] for rung in ("d1024", "d1280")
+            for k in ("lr_max", "kappa_star_in_U", "cap_in_U", "cap_ratio_vs_kma", "steps", "anneal_start")}
+           if "lbx" in report else {}),
+        **({f"lbx_{rung}_muon_families": len(report["lbx"][rung]["families"]) for rung in ("d1024", "d1280")}
+           if "lbx" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -1947,6 +1955,7 @@ def main() -> None:
     p.add_argument("--d5s0", action="store_true", help="node d5s0: build the seven d512 seed-0 configs at this commit")
     p.add_argument("--l16", action="store_true", help="node l16: the nine d1280 configs on a 4-tray GB200 gang")
     p.add_argument("--lbt", action="store_true", help="node lbt: the law-cap ball and MuonC + tl-d configs, cap law")
+    p.add_argument("--lbx", action="store_true", help="node lbx: the same check at d1024 and d1280")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument(
@@ -1981,13 +1990,16 @@ def main() -> None:
     sub.add_parser("lmc-read")
     sub.add_parser("d5s0-read")
     sub.add_parser("lbt-read")
+    sub.add_parser("lbx-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read"):
+    if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
+                        "lbx-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
          "lmca-read": ladder_read.main_lmca, "lwh-read": ladder_read.main_lwh, "lmc-read": ladder_read.main_lmc,
-         "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt}[args.command]()  # fmt: skip
+         "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt,
+         "lbx-read": ladder_read.main_lbx}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats}
