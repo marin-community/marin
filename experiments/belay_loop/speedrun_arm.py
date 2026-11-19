@@ -632,6 +632,20 @@ def run_one(args) -> None:
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
     )
 
+    # summary.json (checked above) is this arm's completion record. A train.py completion marker without it means an
+    # earlier attempt finished its final eval but was preempted before the summary was written (r1967); the marker
+    # would make _run_grug_local return at once with no eval logged. Remove it so this attempt trains and evaluates
+    # (a single GB200 tray restarts from scratch anyway; an H100 host resumes from its last checkpoint). Not for a gang,
+    # whose trays would race on the marker.
+    marker = config.trainer.completion_marker_path
+    if marker is not None and not gang and stop_after is None:
+        import fsspec
+
+        fs, path = fsspec.core.url_to_fs(marker)
+        if fs.exists(path):
+            log(f"{sub}: stale completion marker {marker} without {summary_url}; removing it and training")
+            fs.rm(path)
+
     from experiments.grug.fast_track import train as fast_train
     from marin.training.training import resolve_training_env
 
