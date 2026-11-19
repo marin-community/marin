@@ -40,4 +40,5 @@ if [ "$MODE" = "gpu" ] && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
   echo "[belay_loop/arm.sh] no S3 keys for tensorstore (env or $SECRETS); refusing to train" >&2
   exit 2
 fi
-exec "$VENV/bin/python" -m experiments.belay_loop.speedrun_arm "$@"
+# node lbe: ARM_MODULE runs another read module (default: the speedrun arm).
+exec "$VENV/bin/python" -m "${ARM_MODULE:-experiments.belay_loop.speedrun_arm}" "$@"
