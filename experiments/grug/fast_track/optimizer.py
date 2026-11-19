@@ -460,10 +460,34 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """First update of the matrix angle anneal (0: the whole run)."""
     matrix_anneal_continuous: bool = True
     """Continuous form: ``lr_t (s(t) / s(start))**(power - 1)`` from ``start`` (no jump); literal: ``peak s(t)**power``."""
+    ball_kappa_mult: float | None = None
+    """belay-wn node lbt (t0065): the law-cap no-decay ball (``law_ball.py``, KMA lcb). None: off (nothing changes).
+    Set: on the recipe's MuonH path, the ``muonh`` and ``kda_beta`` matrices take Muon's step with no decay at
+    ``ball_lr_mult`` x their (tl-d-annealed) MuonH schedule as an absolute LR, projected onto
+    |W|_F <= ``law_ball_kappa`` |U_l|_typ per slice when a step leaves it; the AdamH head and the Adam groups are the
+    recipe's (tl-d's head anneal when on)."""
+    ball_lr_mult: float = 1.0
+    """The ball's matrix LR as a multiple of the recipe's MuonH LR (MuonC's ladder multiplier, 1)."""
+    ball_law_weight_decay: float = 0.1
+    """MuonC's matrix decay lambda, used only in the cap law (the ball itself has no decay)."""
+    ball_law_tau: float = 39.0
+    """The law's momentum-noise factor tau (L13)."""
 
     @property
     def anneal_on(self) -> bool:
         return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0
+
+    @property
+    def law_ball_kappa_star(self) -> float:
+        """MuonC's plateau law sqrt(tau e_max / (2 lambda)) at this config's own peak LR (x ``ball_lr_mult``)."""
+        from experiments.grug.fast_track.law_ball import law_kappa_star
+
+        return law_kappa_star(self.learning_rate * self.ball_lr_mult, self.ball_law_weight_decay, self.ball_law_tau)
+
+    @property
+    def law_ball_kappa(self) -> float | None:
+        """The ball's cap in units of |U_l|_typ: ``ball_kappa_mult`` x kappa*; None when the ball is off."""
+        return None if self.ball_kappa_mult is None else self.ball_kappa_mult * self.law_ball_kappa_star
 
     def muonh_schedule(self, num_train_steps):
         """The MuonH LR schedule (also the AdamH head's): the shared schedule, or the power decay when set."""
@@ -627,6 +651,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule, **annealed_schedules()
             )
 
+        def ball_at(lr):
+            from experiments.grug.fast_track.law_ball import law_ball_muon
+
+            return optax.chain(
+                law_ball_muon(
+                    learning_rate=lr,
+                    kappa=self.law_ball_kappa,
+                    momentum=self.momentum,
+                    nesterov=self.nesterov,
+                    steps=self.backend_steps,
+                    muon_eps=self.muon_epsilon,
+                    coefficient_type=self.coefficient_type,
+                    pre_norm=self.muon_pre_norm,
+                ),
+                _match_named_update_sharding(),
+            )
+
         def transforms_at(learning_rate, adam_lr, head_lr, angle_lr):
             """The recipe's MuonH groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal
             rules are on (then the AdamH head and the Muon matrices' angular steps take their annealed schedules)."""
@@ -658,6 +699,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                         transforms["kda_beta_radial"] = radial_at(
                             learning_rate * KDA_BETA_LR_MULT, 0.0, angle_lr * KDA_BETA_LR_MULT
                         )
+            if self.ball_kappa_mult is not None:
+                # node lbt: every Muon matrix on the law-cap ball (one kappa for both groups, as KMA lcb).
+                transforms["muonh"] = ball_at(angle_lr * self.ball_lr_mult)
+                transforms["kda_beta"] = ball_at(angle_lr * self.ball_lr_mult * KDA_BETA_LR_MULT)
             return optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -700,6 +745,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:
             raise ValueError("muonw_head_lr_mult must be positive")
+        if self.ball_kappa_mult is not None:
+            if self.muonw or self.radial_muonh is not None:
+                raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")
+            if not self.ball_kappa_mult > 0 or not self.ball_lr_mult > 0:
+                raise ValueError("ball_kappa_mult and ball_lr_mult must be positive")
+            if not self.ball_law_weight_decay > 0 or not self.ball_law_tau > 0:
+                raise ValueError("the cap law needs a positive lambda and tau")
 
     def create_mask(self, params):
         mask = self._base_mask(params)

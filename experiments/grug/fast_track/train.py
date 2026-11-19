@@ -1256,6 +1256,12 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if train_dataset is not None:
             state_callbacks.add_hook(_make_mixture_stage_callback(train_dataset, batch_schedule), every=1)
         state_callbacks.add_hook(log_device_memory, every=1)
+        # belay-wn node lbt: logging-only Muon-matrix norm totals (and the law-cap ball's |W|/cap and occupancy).
+        hidden_every = int(os.environ.get("LOOP_HIDDEN_NORM_EVERY") or 0)
+        if hidden_every > 0:
+            from experiments.grug.fast_track.law_ball import make_hidden_norm_hook
+
+            state_callbacks.add_hook(make_hidden_norm_hook(config.optimizer, hidden_every), every=hidden_every)
         if eval_cfg is not None:
             interval = eval_cfg.steps_per_eval
             eval_hooks: list[Callable[..., None]] = []

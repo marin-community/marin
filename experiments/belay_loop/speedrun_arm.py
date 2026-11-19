@@ -72,6 +72,13 @@ VARIANTS["muonc-tld-p1"] = (("muonw=true", "muonc=true", *LMCA_P1), ())
 LMCA_VARIANTS = ("muonc-tld", "muonc-tld-p1")
 TLD_START_FRACTION = 5500 / 6930  # tl's late-anneal start at KMA d768 (update 5500 of 6930) = 0.79365
 TLD_VARIANTS = ("tld", "tld-p1")
+# node lbt (t0065): the law-cap no-decay ball (fast_track/law_ball.py, KMA lcb) on tl-d's head and matrix anneals: every
+# Muon matrix takes Muon's step with no decay at MuonC's LR multiplier (1) and is projected onto
+# |W| <= kappa_mult x sqrt(39 e_max / (2 x 0.1)) |U_l| per slice; AdamH head and Adam groups as tl-d. ``ladder
+# --ball-kappa-mult`` sets kappa_mult (default 0.70711, lcb's best; label ``lawball-k<mult>`` otherwise).
+LAWBALL_KAPPA_MULT = 0.7071067811865476
+VARIANTS["lawball"] = ((*LMCA_ANNEAL,), ())
+LAWBALL_VARIANTS = ("lawball",)
 
 
 def tld_start(steps: int) -> int:
@@ -284,7 +291,7 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir
 class Recorder:
     """Every value the run logs to W&B that this arm reports, captured at the tracker's ``log`` call."""
 
-    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/)")
+    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/)")
 
     def __init__(self):
         self.url = None
@@ -298,6 +305,7 @@ class Recorder:
         self.step0_reference = None
         self.norms_first_url = None
         self.max_step_s = None  # node l16: stop a run whose steps 10-60 are slower than this (median)
+        self.series = {}  # node lbt: hidden/ and lawball/ rows (law_ball.HiddenNormLog), key -> {step: value}
 
     def speed_gate(self, step: int) -> None:
         if self.max_step_s is None or step != STEP_GATE_AT:
@@ -363,6 +371,9 @@ class Recorder:
                     self.speed_gate(int(step))
             elif key.startswith("params/norm/"):
                 norms[key] = number
+            elif key.startswith(("hidden/", "lawball/")):
+                if step is not None:
+                    self.series.setdefault(key, {})[int(step)] = number
             else:
                 self.eval[key] = number
         if norms:
@@ -417,6 +428,59 @@ def family_radii(recorder: Recorder) -> dict:
         for family in sorted(fam_first)
         if fam_first[family] > 0
     }
+
+
+HIDDEN_NORM_EVERY = 100
+HIDDEN_MARKS = (0.1, 0.3, 0.5, TLD_START_FRACTION, 1.0)
+
+
+def hidden_series_summary(recorder: Recorder, num_steps: int) -> dict:
+    """Node lbt: the hidden/ and lawball/ rows at the reads nearest 10/30/50/79.37/100% of the run (scalar totals),
+    each per-family row at its last read, and the peak of the hidden-norm total."""
+    if not recorder.series:
+        return {}
+    out: dict = {"marks": {}, "final": {}, "reads": max(len(v) for v in recorder.series.values())}
+    totals = [k for k in recorder.series if k.count("/") == 1]
+    for key, rows in recorder.series.items():
+        last = max(rows)
+        out["final"][key] = rows[last]
+    for frac in HIDDEN_MARKS:
+        target = frac * num_steps
+        row = {}
+        for key in totals:
+            rows = recorder.series[key]
+            step = min(rows, key=lambda s: abs(s - target))
+            row[key] = rows[step]
+            row["read_step"] = step
+        out["marks"][f"{frac:.4f}"] = row
+    total = recorder.series.get("hidden/norm_total") or {}
+    if total:
+        out["hidden_norm_total_peak"] = max(total.values())
+    return out
+
+
+def hidden_state(summary: dict) -> dict:
+    """The run's internal state variables from ``hidden_series`` (hidden-norm totals, cap occupancy)."""
+    series = summary.get("hidden_series") or {}
+    final, marks = series.get("final") or {}, series.get("marks") or {}
+    state = {}
+    if "hidden/norm_total" in final:
+        state["hidden_norm_total_final"] = final["hidden/norm_total"]
+        state["hidden_norm_total_peak"] = series.get("hidden_norm_total_peak")
+    for key in ("lawball/occupancy_mean", "lawball/w_over_cap_mean", "lawball/w_over_cap_min", "lawball/frac_slices_on_cap",
+                "lawball/cap_total"):  # fmt: skip
+        if key in final:
+            state[key.replace("/", "_") + "_final"] = final[key]
+        for frac, row in marks.items():
+            if key in row:
+                state[f"{key.replace('/', '_')}_at_{frac}"] = row[key]
+    for frac, row in marks.items():
+        if "hidden/norm_total" in row:
+            state[f"hidden_norm_total_at_{frac}"] = row["hidden/norm_total"]
+    for key, value in final.items():
+        if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/")):
+            state[key] = value
+    return state
 
 
 def detect_hardware() -> tuple[str, list[str]]:
@@ -484,6 +548,7 @@ def run_one(args) -> None:
     os.environ.setdefault("MARIN_PREFIX", DATA_PREFIX)
     os.environ.setdefault("MARIN_TEMP_PREFIX", f"{store()}/tmp")
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
+    os.environ.setdefault("LOOP_HIDDEN_NORM_EVERY", str(HIDDEN_NORM_EVERY))  # node lbt (logging only)
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -514,7 +579,7 @@ def run_one(args) -> None:
         f"rung={args.rung} "
         f"head_anneal_power={opt.head_anneal_power} matrix_anneal_power={opt.matrix_anneal_power} "
         f"matrix_anneal_start={opt.matrix_anneal_start} matrix_anneal_continuous={opt.matrix_anneal_continuous} "
-        f"anneal_on={opt.anneal_on} "
+        f"anneal_on={opt.anneal_on} ball_kappa_mult={opt.ball_kappa_mult} law_ball_kappa={opt.law_ball_kappa} "
         f"grad_accum={config.trainer.grad_accum_microbatches} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
         f"replica_axis={config.trainer.replica_axis_size} tasks={tasks} stop_after={config.stop_after_steps} "
@@ -592,6 +657,7 @@ def run_one(args) -> None:
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
         "family_radius_ratio": family_radii(recorder),
+        "hidden_series": hidden_series_summary(recorder, args.num_steps),
         "norm_steps": [recorder.norm_steps[0], recorder.norm_steps[-1]] if recorder.norm_steps else [],
         "tracking_url": recorder.url,
         "wandb_id": wandb_id,
@@ -613,6 +679,10 @@ def run_one(args) -> None:
             "matrix_anneal_continuous": opt.matrix_anneal_continuous,
             "anneal_on": opt.anneal_on,
             "muonw_head_lr_mult": opt.muonw_head_lr_mult,
+            "ball_kappa_mult": opt.ball_kappa_mult,
+            "ball_lr_mult": opt.ball_lr_mult,
+            "law_ball_kappa": opt.law_ball_kappa,
+            "law_ball_kappa_star": opt.law_ball_kappa_star,
             "beta2": opt.beta2,
             "warmup": opt.warmup,
             "min_lr_ratio": opt.min_lr_ratio,
@@ -892,7 +962,8 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 
 
 def ladder_label(
-    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None, head_lr_mult: float = 1.0
+    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None, head_lr_mult: float = 1.0,
+    ball_kappa_mult: float | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Index label and --opt-set extras. Node lwh: a head LR multiplier other than 1 adds ``-h<mult>`` and
     ``muonw_head_lr_mult`` (muonw/muonc only); at 1 the label and extras are lad4's / ltd's / lmca's exactly."""
@@ -902,6 +973,14 @@ def ladder_label(
         if steps is None:
             raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
         return variant, (f"matrix_anneal_start={tld_start(steps)}",)
+    if ball_kappa_mult is not None and variant not in LAWBALL_VARIANTS:
+        raise ValueError("--ball-kappa-mult is the law-cap ball's cap multiplier; only for lawball")
+    if variant in LAWBALL_VARIANTS:
+        if steps is None:
+            raise ValueError("lawball needs the run's step count for matrix_anneal_start")
+        mult = LAWBALL_KAPPA_MULT if ball_kappa_mult is None else float(ball_kappa_mult)
+        label = variant if abs(mult - LAWBALL_KAPPA_MULT) < 1e-9 else f"{variant}-k{mult:g}"
+        return label, (f"matrix_anneal_start={tld_start(steps)}", f"ball_kappa_mult={mult!r}")
     if variant not in ("muonw", "muonc", *LMCA_VARIANTS):
         return variant, ()
     extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
@@ -925,7 +1004,9 @@ def ladder(args) -> None:
     rung_steps = belay_s7.RUNGS[args.rung][1]
     steps = args.num_steps or rung_steps
     head_lr_mult = getattr(args, "head_lr_mult", 1.0)
-    label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult)
+    label, extra = ladder_label(
+        args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult, getattr(args, "ball_kappa_mult", None)
+    )
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
@@ -1007,8 +1088,28 @@ def ladder(args) -> None:
                 metrics["paloma_macro_loss_diff_tld_minus_muonc_anneal"] = other["paloma_macro_loss"] - mine
             else:
                 metrics[f"paloma_macro_loss_diff_muonc_anneal_vs_{ref}"] = mine - other["paloma_macro_loss"]
+    if args.variant in LAWBALL_VARIANTS:
+        opt = summary.get("optimizer") or {}
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        for key in ("ball_kappa_mult", "law_ball_kappa", "law_ball_kappa_star", "ball_lr_mult", "learning_rate"):
+            if opt.get(key) is not None:
+                metrics[f"lawball_{key}"] = opt[key]
+        # Node lbt's references in this arm's LAD_INDEX, when finished (the node's read, ``lbt-read``, is complete):
+        # the same-commit MuonC + tl-d's anneals (the pre-registered control) and tl-d.
+        mine = summary["paloma_macro_loss"]
+        for ref, ref_label in (("muonc_tld", f"muonc-tld-m1-w0.1-a0.05"), ("tld", "tld")):
+            try:
+                other = read_json(f"{LAD_INDEX}/{args.rung}-{ref_label}-s{args.seed}.json")
+            except Exception as exc:  # noqa: BLE001
+                log(f"reference {ref_label} unreadable now: {exc!r}")
+                other = None
+            if other and other.get("num_steps") == other.get("rung_steps") == steps:
+                metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
+                metrics[f"paloma_macro_loss_diff_{label.replace('-', '_')}_vs_{ref}"] = mine - other["paloma_macro_loss"]
     state = radius_state(summary)
-    if args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS:
+    state.update(hidden_state(summary))
+    if args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS:
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
 
@@ -1115,6 +1216,8 @@ def tld_stats(args) -> None:
     os.environ.setdefault("MARIN_PREFIX", DATA_PREFIX)
     steps = args.num_steps
     label, extra = ladder_label(args.variant, 1, 0.1, 0.1, steps)
+    if args.variant in LAWBALL_VARIANTS:  # the schedules do not depend on the cap
+        extra = tuple(e for e in extra if not e.startswith("ball_kappa_mult="))
     config, _ = build_config(
         args.variant, args.seed, steps, f"stats-{args.rung}-{label}", f"{store()}/stats/{args.rung}/{label}", args.rung, extra
     )
@@ -1192,13 +1295,15 @@ def unit_tests() -> dict:
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
          "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py",
-         "experiments/grug/fast_track/test_tld_anneal.py", "experiments/grug/fast_track/test_lmca_anneal.py"],
+         "experiments/grug/fast_track/test_tld_anneal.py", "experiments/grug/fast_track/test_lmca_anneal.py",
+         "experiments/grug/fast_track/test_law_ball.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
     for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
-                   "tl-d schedule", "tl-d updates", "lmca schedule", "lmca updates", "MuonW head LR mult checked"):
+                   "tl-d schedule", "tl-d updates", "lmca schedule", "lmca updates", "MuonW head LR mult checked",
+                   "cap law:", "|U| (", "lawball recipe updates", "lawball log"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -1619,6 +1724,105 @@ def l16_config_check() -> dict:
     return out
 
 
+LBT_KMA_CAP = 1.154  # lcb's best cap in |U_l| at KMA d768 (kappa_mult 0.7071 x kappa* 1.632)
+
+
+def lbt_config_check() -> dict:
+    """Node lbt: at d512 and d768, the law-cap ball (kappa_mult 0.5, 0.7071, 1) and the same-commit MuonC + tl-d's
+    anneals as the arms build them. The ball must be tl-d minus softcap plus the ball flag (same anneals, start, head,
+    fallbacks), its anneal fields MuonC + tl-d's; the cap law must read the rung's own peak LR and MuonC's lambda.
+    Prints each rung's kappa*, the cap in |U_l| units and in absolute units per Muon-matrix family (abstract shapes
+    under a one-device grug mesh), and the KMA-equivalent point (1.154)."""
+    import jax
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track import belay_s7, law_ball
+    from experiments.grug.fast_track.model import Transformer
+
+    kma = LAWBALL_KAPPA_MULT * law_ball.law_kappa_star(law_ball.KMA_D768_MUONC_PEAK_LR, 0.1)
+    if abs(kma - LBT_KMA_CAP) > 0.002:
+        raise RuntimeError(f"the KMA-equivalent cap is {kma}, not {LBT_KMA_CAP}")
+    out = {"kma_equivalent_cap_in_U": kma, "kma_muonc_peak_lr": law_ball.KMA_D768_MUONC_PEAK_LR}
+    anneal = {"head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous"}
+    ball_fields = {"ball_kappa_mult"}
+    mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+    for rung in ("d512", "d768"):
+        steps = belay_s7.RUNGS[rung][1]
+        built = {}
+        for name, (variant, mult) in {"lawball": ("lawball", None), "lawball-k0.5": ("lawball", 0.5),
+                                      "lawball-k1": ("lawball", 1.0), "tld": ("tld", None),
+                                      "muonc-tld": ("muonc-tld", None)}.items():  # fmt: skip
+            if variant == "muonc-tld":
+                label, extra = ladder_label(variant, 1.0, 0.1, 0.05, steps)
+            else:
+                label, extra = ladder_label(variant, 1.0, 0.1, 0.1, steps, 1.0, mult)
+            if label != name and not (name == "muonc-tld" and label == "muonc-tld-m1-w0.1-a0.05"):
+                raise RuntimeError(f"label {label} for {name}")
+            config, _ = build_config(variant, 1, steps, f"checklbt-{rung}-{label}", f"{store()}/checklbt/{rung}/{label}",
+                                     rung, extra)  # fmt: skip
+            check_recipe_assumptions(config)
+            built[name] = config
+        base = built["muonc-tld"]
+        for name, config in built.items():
+            t, tb = config.trainer.trainer, base.trainer.trainer
+            if (config.model != base.model or t.train_batch_size != tb.train_batch_size or t.num_train_steps != steps
+                    or t.seed != tb.seed or sorted(config.data.components) != sorted(base.data.components)):  # fmt: skip
+                raise RuntimeError(f"{rung} {name} changes the model, batch, steps, seed or eval sets")
+        ball, tl, mca = built["lawball"].optimizer, built["tld"].optimizer, built["muonc-tld"].optimizer
+
+        def differs(a, b):
+            return {f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)}
+
+        lr_max = float(ball.learning_rate)
+        star = law_ball.law_kappa_star(lr_max * 1.0, 0.1)
+        checks = {
+            "ball_is_tld_minus_softcap_plus_ball": differs(ball, tl) == {"radial_muonh", "radial_muonh_cap"} | ball_fields
+            and ball.radial_muonh is None and ball.ball_kappa_mult == LAWBALL_KAPPA_MULT,
+            "ball_anneals_equal_muonc_tld": all(getattr(ball, k) == getattr(mca, k) for k in anneal)
+            and ball.matrix_anneal_start == tld_start(steps) and ball.head_anneal_power == 2.0,
+            "ball_lr_is_muonc_lr": ball.ball_lr_mult == mca.muonw_lr_mult == 1.0 and ball.learning_rate == mca.learning_rate,
+            "law_reads_lr_max_and_muonc_lambda": abs(ball.law_ball_kappa_star - star) < 1e-12
+            and ball.ball_law_weight_decay == mca.muonw_matrix_weight_decay == 0.1,
+            "ball_no_muonw_no_decay": not ball.muonw and not ball.muonc,
+            "k_points_differ_only_in_mult": differs(built["lawball-k0.5"].optimizer, ball) == ball_fields
+            and differs(built["lawball-k1"].optimizer, ball) == ball_fields,
+        }  # fmt: skip
+        if not all(checks.values()):
+            raise RuntimeError(f"lbt config check failed at {rung}: {checks}")
+        with jax.set_mesh(mesh):
+            shapes = jax.eval_shape(lambda: Transformer.init(built["lawball"].model, key=jax.random.key(0)))
+        import equinox as eqx
+        from levanter.utils.jax_utils import leaf_key_paths
+
+        params = eqx.filter(shapes, eqx.is_array_like)
+        labels = jax.tree.leaves(ball.create_mask(params))
+        names = jax.tree.leaves(leaf_key_paths(params))
+        leaves = jax.tree.leaves(params)
+        fams = {}
+        for name, lab, leaf in zip(names, labels, leaves, strict=True):
+            if lab not in ("muonh", "kda_beta"):
+                continue
+            u = law_ball.muon_update_norm(leaf.shape)
+            fams[law_ball.family(name)] = {"group": lab, "shape": list(leaf.shape), "U_typ": round(u, 4),
+                                           "cap_abs": round(ball.law_ball_kappa * u, 4),
+                                           "cap_in_U": round(ball.law_ball_kappa, 6)}  # fmt: skip
+        if not fams:
+            raise RuntimeError(f"{rung}: no Muon-matrix leaves found")
+        out[rung] = {
+            "steps": steps, "anneal_start": tld_start(steps), "lr_max": lr_max, "muonc_lambda": mca.muonw_matrix_weight_decay,
+            "kappa_star_in_U": ball.law_ball_kappa_star, "cap_in_U": ball.law_ball_kappa,
+            "cap_in_U_k0.5": built["lawball-k0.5"].optimizer.law_ball_kappa,
+            "cap_in_U_k1": built["lawball-k1"].optimizer.law_ball_kappa,
+            "cap_in_U_at_kma_lr": kma, "cap_ratio_vs_kma": ball.law_ball_kappa / kma,
+            "checks": checks, "families": fams,
+        }  # fmt: skip
+        log(f"lbt {rung}: lr_max {lr_max:.6g}, kappa* {ball.law_ball_kappa_star:.4f}, cap {ball.law_ball_kappa:.4f} |U_l| "
+            f"(KMA-equivalent point {kma:.4f}); {len(fams)} Muon families")  # fmt: skip
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -1687,6 +1891,8 @@ def check(args) -> None:
         report["d5s0"] = d5s0_config_check()
     if getattr(args, "l16", False):
         report["l16"] = l16_config_check()
+    if getattr(args, "lbt", False):
+        report["lbt"] = lbt_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -1694,6 +1900,9 @@ def check(args) -> None:
         "configs_built": len(VARIANT_OPT_SETS),
         "gb200_layout_ok": float(report["gb200_layout"]["ok"]),
         **({"l16_configs_ok": float(len(report["l16"]) == len(L16_POINTS))} if "l16" in report else {}),
+        **({f"lbt_{rung}_{k}": report["lbt"][rung][k] for rung in ("d512", "d768")
+            for k in ("lr_max", "kappa_star_in_U", "cap_in_U", "cap_ratio_vs_kma")} if "lbt" in report else {}),
+        **({"lbt_kma_equivalent_cap_in_U": report["lbt"]["kma_equivalent_cap_in_U"]} if "lbt" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -1737,11 +1946,15 @@ def main() -> None:
     p.add_argument("--lmc", action="store_true", help="node lmc: also build every rung's head-scaled MuonC config")
     p.add_argument("--d5s0", action="store_true", help="node d5s0: build the seven d512 seed-0 configs at this commit")
     p.add_argument("--l16", action="store_true", help="node l16: the nine d1280 configs on a 4-tray GB200 gang")
+    p.add_argument("--lbt", action="store_true", help="node lbt: the law-cap ball and MuonC + tl-d configs, cap law")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument(
-        "--variant", choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS), required=True
+        "--variant",
+        choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS),
+        required=True,
     )
+    p.add_argument("--ball-kappa-mult", type=float, default=None, help="node lbt: the law-cap ball's kappa multiplier")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, default=None, help="default: the rung's own step count")
     p.add_argument("--lr-mult", type=float, default=1.0)
@@ -1757,7 +1970,7 @@ def main() -> None:
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS), required=True)
+    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
@@ -1767,13 +1980,14 @@ def main() -> None:
     sub.add_parser("lwh-read")
     sub.add_parser("lmc-read")
     sub.add_parser("d5s0-read")
+    sub.add_parser("lbt-read")
     args = parser.parse_args()
-    if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read"):
+    if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
          "lmca-read": ladder_read.main_lmca, "lwh-read": ladder_read.main_lwh, "lmc-read": ladder_read.main_lmc,
-         "d5s0-read": ladder_read.main_d5s0}[args.command]()  # fmt: skip
+         "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats}

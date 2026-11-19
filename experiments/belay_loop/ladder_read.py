@@ -671,3 +671,90 @@ def main_d5s0() -> None:
         sys.exit(f"seed-0 d512 entries missing from {LAD_INDEX}: {missing}")
     if len(commits) != 1:
         sys.exit(f"seed-0 arms ran at more than one commit: {commits}")
+
+
+# Node lbt (t0065): the law-cap no-decay ball against the same-commit MuonC + tl-d's anneals, d512 and d768, seed 1.
+LBT_CONTROL = "muonc-tld-m1-w0.1-a0.05"
+LBT_BALLS = ("lawball", "lawball-k0.5", "lawball-k1")
+LBT_RUNGS = ("d512", "d768")
+# The same setting's earlier run (lmca, commit f2d0445118, GB200): the control arms' reproduction target.
+LBT_LMCA = {"d512": 2.856248378753662, "d768": 2.6060054302215576}
+LBT_PREREG_LOW, LBT_PREREG_HIGH, LBT_REFUTE = -0.004, 0.004, 0.006
+
+
+def main_lbt() -> None:
+    """``validation_loss_diff_vs_control`` = max over d512, d768 of (law-cap ball at kappa_mult 0.7071) - (same-commit
+    MuonC + tl-d), the prediction lbtp1; each rung's diff with its band reading (revision 271: |d| <= 0.005 a tie) and
+    t0065's pre-registered reading ([-0.004, +0.004] holds; >= +0.006 or <= -0.006 refutes); the cap bracket (k0.5,
+    k1) against the same control; each control against its lmca run; cap occupancy and hidden-norm totals as state."""
+    tags = [f"{rung}-{label}-s1" for rung in LBT_RUNGS for label in ("lawball", LBT_CONTROL)]
+    os.environ.setdefault("LAD_WAIT_FOR", ",".join(tags))
+    wait_for_tags()
+    rows = {}
+    for row in load():
+        if int(row.get("seed", -1)) == 1 and row.get("num_steps") == row.get("rung_steps"):
+            rows[(row.get("rung"), row.get("label"))] = row
+    metrics, state, report = {}, {}, {}
+    diffs, missing = [], []
+    for rung in LBT_RUNGS:
+        control = rows.get((rung, LBT_CONTROL))
+        if control is None:
+            missing.append(f"{rung}-{LBT_CONTROL}")
+            continue
+        c = control["paloma_macro_loss"]
+        metrics[f"{rung}/muonc_tld_paloma_macro_loss"] = c
+        metrics[f"{rung}/control_minus_lmca"] = c - LBT_LMCA[rung]
+        report[f"{rung}/control"] = {k: control.get(k) for k in ("paloma_macro_loss", "hardware", "tracking_url",
+                                                                  "loop_run_id", "step_time_s", "source_commit")}  # fmt: skip
+        for label in LBT_BALLS:
+            ball = rows.get((rung, label))
+            if ball is None:
+                if label == "lawball":
+                    missing.append(f"{rung}-{label}")
+                continue
+            name = label.replace("-", "_")
+            b = ball["paloma_macro_loss"]
+            d = b - c
+            metrics[f"{rung}/{name}_paloma_macro_loss"] = b
+            metrics[f"{rung}/{name}_minus_muonc_tld"] = d
+            metrics[f"{rung}/{name}_minus_muonc_tld/outside_band"] = float(abs(d) > NOISE_BAND) * (1.0 if d > 0 else -1.0)
+            metrics[f"{rung}/{name}_minus_muonc_tld/compute_multiplier"] = compute_multiplier(b, c)
+            opt = ball.get("optimizer") or {}
+            metrics[f"{rung}/{name}_cap_in_U"] = opt.get("law_ball_kappa")
+            report[f"{rung}/{label}"] = {k: ball.get(k) for k in ("paloma_macro_loss", "hardware", "tracking_url",
+                                                                   "loop_run_id", "step_time_s", "source_commit")}  # fmt: skip
+            series = ball.get("hidden_series") or {}
+            for key, value in (series.get("final") or {}).items():
+                if key.count("/") == 1:
+                    state[f"{rung}/{name}/{key}_final"] = value
+            for frac, row in (series.get("marks") or {}).items():
+                for key in ("lawball/occupancy_mean", "lawball/frac_slices_on_cap", "hidden/norm_total"):
+                    if key in row:
+                        state[f"{rung}/{name}/{key}_at_{frac}"] = row[key]
+            if label == "lawball":
+                diffs.append(d)
+                metrics[f"{rung}/prereg_holds"] = float(LBT_PREREG_LOW <= d <= LBT_PREREG_HIGH)
+                metrics[f"{rung}/refuted"] = float(d >= LBT_REFUTE or d <= -LBT_REFUTE)
+        cser = control.get("hidden_series") or {}
+        if "hidden/norm_total" in (cser.get("final") or {}):
+            state[f"{rung}/muonc_tld/hidden/norm_total_final"] = cser["final"]["hidden/norm_total"]
+            state[f"{rung}/muonc_tld/hidden_norm_total_peak"] = cser.get("hidden_norm_total_peak")
+        best = min((rows[(rung, lab)]["paloma_macro_loss"], lab) for lab in LBT_BALLS if (rung, lab) in rows) if any(
+            (rung, lab) in rows for lab in LBT_BALLS) else None  # fmt: skip
+        if best:
+            metrics[f"{rung}/best_cap_label_is_default"] = float(best[1] == "lawball")
+            metrics[f"{rung}/best_cap_minus_muonc_tld"] = best[0] - c
+    if diffs:
+        metrics["validation_loss_diff_vs_control"] = max(diffs)
+        metrics["prereg_holds_both"] = float(len(diffs) == 2 and all(LBT_PREREG_LOW <= d <= LBT_PREREG_HIGH for d in diffs))
+    if ("d768", "lawball") in rows:
+        metrics["validation_loss"] = rows[("d768", "lawball")]["paloma_macro_loss"]
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lbt_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lbt_report.json"}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(json.dumps(metrics, indent=1, sort_keys=True))
+    if missing:
+        sys.exit(f"lbt entries missing from {LAD_INDEX}: {missing}")
