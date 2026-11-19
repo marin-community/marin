@@ -16,6 +16,8 @@ Commands:
         seed), stage A at the baseline's 3030 steps; stage B (equal time) when the variant's s/step differs from the
         control's by more than 1%: the variant again at round(3030 * control s/step / variant s/step) steps.
   single --variant V --seed S [--num-steps N] : one run (the control arm).
+  bsn-eqtime --seed S                      : node bsn Stage B: five arms at 3030 steps, then each at round(480 s / its
+        own s/step) steps with its whole schedule refitted (one 8xH100 node).
   seedset --seed S [--variants a,b,...] [--stage-b] : node bs2: every variant at one seed on this host (control
         included, so each seed's runs are paired on one hardware type), stage A at 3030 steps; with --stage-b
         (H100 only) each candidate whose s/step differs from this host's control by more than 1% is rerun at equal
@@ -1933,6 +1935,187 @@ def lna_config_check() -> dict:
     return out
 
 
+# ---------------------------------------------------------------- node bsn (the person's speedrun test, L113)
+
+# The five speedrun arms (plan revision 350): the recipe's MuonH control, nonsi + tl-d's schedule, plain nonsi, MuonC
+# (lambda 0.1) + the same schedule, plain MuonC. MuonC's point is lna's same-commit control (lr mult 1, matrix decay
+# 0.1, aux decay 0.05, default head). The schedule (head step x s(t) once more, Muon matrix angle falling as s^2 from
+# round(0.79365 x steps)) is lna's / tl-d's code; at the speedrun's 3030 steps the anneal starts at update 2405, and
+# at an equal-time count N it starts at round(0.79365 x N).
+BSN_ARMS = ("control", "nonsi-tld", "nonsi", "muonc-tld", "muonc")
+BSN_MUONC = (1.0, 0.1, 0.05)  # lr mult, matrix decay lambda, aux decay
+SPEEDRUN_BUDGET_S = 480.0  # RUNBOOK.md stage 4: equal time = 480 s / the run's own s/step
+
+
+def bsn_label(variant: str, steps: int) -> tuple[str, tuple[str, ...]]:
+    """The arm's label and --opt-set extras, exactly as ``ladder`` builds them for this variant at ``steps``."""
+    return ladder_label(variant, *BSN_MUONC, steps)
+
+
+def bsn_config_check() -> dict:
+    """Node bsn: the five speedrun arms as the arms build them, at the speedrun's 3030 steps and at two equal-time
+    counts. nonsi + schedule may differ from plain nonsi only in the anneal fields, with the same group routing leaf by
+    leaf (which MuonH spheres learn a radius, which stay frozen: nonsi's frozen set and radius rule unchanged); MuonC
+    + schedule may differ from plain MuonC only in the same fields, with identical values; plain nonsi differs from
+    the recipe's MuonH control only in radial_muonh*; model, batch, seed, steps and eval sets are the control's."""
+    import equinox as eqx
+    import jax
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+    from levanter.utils.jax_utils import leaf_key_paths
+
+    from experiments.grug.fast_track.model import Transformer
+    from experiments.grug.fast_track.optimizer import RADIAL_FROZEN
+
+    anneal = {"head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous"}
+    mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+
+    def differs(a, b):
+        return {f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)}
+
+    out = {}
+    for steps in (BASELINE_STEPS, 3010, 3050):
+        built, labels = {}, {}
+        for variant in BSN_ARMS:
+            label, extra = bsn_label(variant, steps)
+            config, _ = build_config(variant, 0, steps, f"checkbsn-{label}-n{steps}", f"{store()}/checkbsn/{label}-n{steps}",
+                                     "d512", extra)  # fmt: skip
+            check_recipe_assumptions(config)
+            built[variant], labels[variant] = config, label
+        base = built["control"]
+        for name, config in built.items():
+            t, tb = config.trainer.trainer, base.trainer.trainer
+            if (config.model != base.model or t.train_batch_size != tb.train_batch_size or t.num_train_steps != steps
+                    or t.seed != tb.seed or sorted(config.data.components) != sorted(base.data.components)):  # fmt: skip
+                raise RuntimeError(f"bsn n{steps} {name} changes the model, batch, steps, seed or eval sets")
+        ctrl, ns, nt, mc, mct = (built[v].optimizer for v in BSN_ARMS[:1] + ("nonsi", "nonsi-tld", "muonc", "muonc-tld"))
+        with jax.set_mesh(mesh):
+            shapes = jax.eval_shape(lambda: Transformer.init(built["nonsi"].model, key=jax.random.key(0)))
+        params = eqx.filter(shapes, lambda x: isinstance(x, jax.ShapeDtypeStruct))
+        names = [".".join(n) if isinstance(n, (list, tuple)) else str(n) for n in jax.tree.leaves(leaf_key_paths(params))]
+        ns_labels, nt_labels = jax.tree.leaves(ns.create_mask(params)), jax.tree.leaves(nt.create_mask(params))
+        radial = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "muonh_radial"]
+        frozen = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "muonh"]
+        kda_radial = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "kda_beta_radial"]
+        checks = {
+            "control_is_recipe_muonh": not ctrl.muonw and not ctrl.muonc and not ctrl.anneal_on
+            and not ctrl.radial_muonh,
+            "nonsi_differs_from_control_only_in_radial": all(k.startswith("radial_muonh") for k in differs(ns, ctrl))
+            and bool(differs(ns, ctrl)),
+            "nonsi_tld_differs_from_nonsi_only_in_anneals": anneal >= differs(nt, ns) >= {
+                "head_anneal_power", "matrix_anneal_power", "matrix_anneal_start"},
+            "nonsi_radius_rule_unchanged": nt.radial_muonh == ns.radial_muonh == "nonsi"
+            and nt.radial_muonh_cap == ns.radial_muonh_cap == 0.0,
+            "routing_equals_nonsi": ns_labels == nt_labels,
+            "frozen_set_is_radial_frozen": bool(frozen) and all(RADIAL_FROZEN.search(n.lower()) for n in frozen)
+            and not any(RADIAL_FROZEN.search(n.lower()) for n in radial),
+            "radial_and_kda_radial_present": bool(radial) and bool(kda_radial),
+            "muonc_tld_differs_from_muonc_only_in_anneals": anneal >= differs(mct, mc) >= {
+                "head_anneal_power", "matrix_anneal_power", "matrix_anneal_start"},
+            "muonc_point_is_lna_control": mc.muonw and mc.muonc and mct.muonw and mct.muonc
+            and mc.muonw_lr_mult == 1.0 and mc.muonw_matrix_weight_decay == 0.1 and mc.muonw_aux_weight_decay == 0.05
+            and mc.muonw_head_lr_mult == 1.0 and labels["muonc-tld"] == LNA_CONTROL_LABEL,
+            "anneals_identical_nonsi_vs_muonc": all(getattr(nt, k) == getattr(mct, k) for k in anneal)
+            and nt.matrix_anneal_start == tld_start(steps) and nt.head_anneal_power == nt.matrix_anneal_power == 2.0
+            and nt.matrix_anneal_continuous and nt.anneal_on and mct.anneal_on,
+            "unscheduled_arms_have_anneals_off": not ns.anneal_on and not mc.anneal_on,
+            "peak_lr_shared": nt.learning_rate == ns.learning_rate == ctrl.learning_rate == mct.learning_rate,
+        }  # fmt: skip
+        if not all(checks.values()):
+            raise RuntimeError(f"bsn config check failed at {steps} steps: {checks}; nonsi-tld vs nonsi "
+                               f"{differs(nt, ns)}; muonc-tld vs muonc {differs(mct, mc)}; nonsi vs control "
+                               f"{differs(ns, ctrl)}")  # fmt: skip
+        out[str(steps)] = {"anneal_start": tld_start(steps), "lr_max": float(nt.learning_rate), "labels": labels,
+                           "radial_leaves": len(radial), "frozen_leaves": len(frozen),
+                           "kda_beta_radial_leaves": len(kda_radial), "frozen": frozen, "checks": checks,
+                           "nonsi_tld_vs_nonsi": sorted(differs(nt, ns)), "muonc_tld_vs_muonc": sorted(differs(mct, mc)),
+                           "nonsi_vs_control": sorted(differs(ns, ctrl))}  # fmt: skip
+        log(f"bsn n{steps}: anneal start {tld_start(steps)}, {len(radial)} radial + {len(kda_radial)} kda_beta radial "
+            f"leaves, frozen {frozen}")  # fmt: skip
+    return out
+
+
+def bsn_eqtime(args) -> None:
+    """Node bsn Stage B on one 8xH100 node, back to back: the five arms at equal data (3030 steps, the speedrun's
+    baseline command), then each arm again at equal time, N = round(480 s / its own s/step on this node) with its
+    whole schedule (LR decay, and for the scheduled arms the anneal start) fitted to N; an arm whose N is 3030 reuses
+    its equal-data run. This is bse's revision-230 rule (every arm, the control included, read at the step reached at
+    480 s of its own measured time), RUNBOOK.md stage 4's count. The comparison is against the recipe's MuonH control,
+    not MuonW. The node's read (``bsn-read``) pairs the seeds; this arm leaves its summary in ``LAD_INDEX``."""
+    kind, _ = detect_hardware()
+    if kind != "H100":
+        raise SystemExit("bsn's equal-time stage needs H100 timing (one 8xH100 node)")
+    seed = args.seed
+    shift = seed % len(BSN_ARMS)
+    order = list(BSN_ARMS[shift:] + BSN_ARMS[:shift])  # rotate the control's position across seeds
+    span = 1.0 / (2 * len(order))
+    eqdata, eqtime, counts = {}, {}, {}
+    for i, name in enumerate(order):
+        label, extra = bsn_label(name, BASELINE_STEPS)
+        eqdata[name] = train_child(name, seed, BASELINE_STEPS, f"bse-{label}-s{seed}-n{BASELINE_STEPS}", span * i, span,
+                                   rung="d512", extra_opt=extra)  # fmt: skip
+    for i, name in enumerate(order):
+        n = int(round(SPEEDRUN_BUDGET_S / eqdata[name]["step_time_s"]))
+        counts[name] = n
+        log(f"equal time: {name} {eqdata[name]['step_time_s']:.5f} s/step on this node -> {n} steps in 480 s")
+        if n == BASELINE_STEPS:
+            eqtime[name] = eqdata[name]
+            continue
+        label, extra = bsn_label(name, n)
+        eqtime[name] = train_child(name, seed, n, f"bse-{label}-s{seed}-n{n}", 0.5 + span * i, span, rung="d512",
+                                   extra_opt=extra)  # fmt: skip
+    keep = ("paloma_macro_loss", "paloma_macro_bpb", "step_time_s", "train_wall_s", "tokens_per_second", "num_steps",
+            "train_loss_last50", "family_radius_ratio", "tracking_url", "wandb_id", "hardware", "resumed", "tag",
+            "early_train_loss", "optimizer")  # fmt: skip
+    entry = {
+        "seed": seed, "order": order, "hardware": kind, "loop_run_id": os.environ.get("LOOP_RUN_ID"),
+        "budget_s": SPEEDRUN_BUDGET_S, "equal_time_steps": counts,
+        "equal_data": {k: {f: v.get(f) for f in keep} for k, v in eqdata.items()},
+        "equal_time": {k: {f: v.get(f) for f in keep} for k, v in eqtime.items()},
+    }  # fmt: skip
+    try:
+        write_json(f"{LAD_INDEX}/bsn-eqtime-s{seed}.json", entry)
+    except Exception as exc:  # noqa: BLE001
+        log(f"could not write the bsn index entry: {exc!r}")
+        raise
+    c_d, c_t = eqdata["control"], eqtime["control"]
+    metrics = {
+        "seed": seed, "hardware_h100": 1.0,
+        "control_paloma_macro_loss": c_d["paloma_macro_loss"],
+        "control_equal_time_paloma_macro_loss": c_t["paloma_macro_loss"],
+        "control_step_time_s": c_d["step_time_s"],
+        "control_diff_vs_belay_baseline": c_d["paloma_macro_loss"] - BASELINE_PALOMA_MACRO,
+    }  # fmt: skip
+    for name in order:
+        d, t = eqdata[name], eqtime[name]
+        metrics[f"{name}/equal_data_paloma_macro_loss"] = d["paloma_macro_loss"]
+        metrics[f"{name}/equal_time_paloma_macro_loss"] = t["paloma_macro_loss"]
+        metrics[f"{name}/equal_time_steps"] = counts[name]
+        metrics[f"{name}/step_time_s"] = d["step_time_s"]
+        metrics[f"{name}/equal_time_step_time_s"] = t["step_time_s"]
+        metrics[f"{name}/equal_time_train_time_s"] = counts[name] * t["step_time_s"]
+        if name != "control":
+            metrics[f"{name}/equal_data_diff_vs_control"] = d["paloma_macro_loss"] - c_d["paloma_macro_loss"]
+            metrics[f"{name}/equal_time_diff_vs_control"] = t["paloma_macro_loss"] - c_t["paloma_macro_loss"]
+            metrics[f"{name}/step_time_change"] = d["step_time_s"] / c_d["step_time_s"] - 1
+    for when, runs in (("equal_data", eqdata), ("equal_time", eqtime)):
+        gain_n = runs["nonsi-tld"]["paloma_macro_loss"] - runs["nonsi"]["paloma_macro_loss"]
+        gain_c = runs["muonc-tld"]["paloma_macro_loss"] - runs["muonc"]["paloma_macro_loss"]
+        metrics[f"{when}/schedule_gain_on_nonsi"] = gain_n
+        metrics[f"{when}/schedule_gain_on_muonc"] = gain_c
+        metrics[f"{when}/schedule_gain_muonc_minus_nonsi"] = gain_c - gain_n
+    metrics["paloma_macro_loss"] = metrics["validation_loss"] = eqtime["nonsi-tld"]["paloma_macro_loss"]
+    metrics["paloma_macro_loss_diff_nonsi_tld_vs_control_equal_time"] = metrics["nonsi-tld/equal_time_diff_vs_control"]
+    metrics["tokens_per_second"] = eqdata["nonsi-tld"]["tokens_per_second"]
+    state = {}
+    for name in order:
+        state.update(radius_state(eqdata[name], "" if name == "nonsi-tld" else f"{name}/"))
+    urls = {f"{k}-equal-data": v["tracking_url"] for k, v in eqdata.items()}
+    urls.update({f"{k}-equal-time": v["tracking_url"] for k, v in eqtime.items()})
+    write_result(metrics, state, eqtime["nonsi-tld"]["tracking_url"], {"tracking_urls": urls, "bsn_entry": entry})
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -2007,6 +2190,8 @@ def check(args) -> None:
         report["lbx"] = lbt_config_check(("d1024", "d1280"))
     if getattr(args, "lna", False):
         report["lna"] = lna_config_check()
+    if getattr(args, "bsn", False):
+        report["bsn"] = bsn_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -2027,6 +2212,10 @@ def check(args) -> None:
            if "lna" in report else {}),
         **({"lna_checks_pass": float(all(all(report["lna"][r]["checks"].values()) for r in LNA_CONTROL_INDEX))}
            if "lna" in report else {}),
+        **({f"bsn_n{n}_{k}": report["bsn"][n][k] for n in report["bsn"]
+            for k in ("anneal_start", "radial_leaves", "frozen_leaves", "kda_beta_radial_leaves")} if "bsn" in report else {}),
+        **({"bsn_checks_pass": float(all(all(v["checks"].values()) for v in report["bsn"].values()))}
+           if "bsn" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -2073,6 +2262,9 @@ def main() -> None:
     p.add_argument("--lbt", action="store_true", help="node lbt: the law-cap ball and MuonC + tl-d configs, cap law")
     p.add_argument("--lbx", action="store_true", help="node lbx: the same check at d1024 and d1280")
     p.add_argument("--lna", action="store_true", help="node lna: nonsi + tl-d's schedule at all four rungs")
+    p.add_argument("--bsn", action="store_true", help="node bsn: the five speedrun arms at 3030 and equal-time counts")
+    p = sub.add_parser("bsn-eqtime")
+    p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument(
@@ -2111,18 +2303,20 @@ def main() -> None:
     sub.add_parser("lbt-read")
     sub.add_parser("lbx-read")
     sub.add_parser("lna-read")
+    sub.add_parser("bsn-read")
     args = parser.parse_args()
     if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
-                        "lbx-read", "lna-read"):
+                        "lbx-read", "lna-read", "bsn-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
          "lmca-read": ladder_read.main_lmca, "lwh-read": ladder_read.main_lwh, "lmc-read": ladder_read.main_lmc,
          "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt,
-         "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna}[args.command]()  # fmt: skip
+         "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna,
+         "bsn-read": ladder_read.main_bsn}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
-                "tld-stats": tld_stats}
+                "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}
     commands[args.command](args)
 
 

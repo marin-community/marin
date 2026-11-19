@@ -1041,3 +1041,200 @@ def main_lna() -> None:
     print(json.dumps(metrics, indent=1, sort_keys=True, default=str))
     if missing:
         sys.exit(f"lna: missing {missing}")
+
+
+# ---------------------------------------------------------------- node bsn (the person's speedrun test, L113)
+
+BSN_SEEDS_A = (0, 1, 2, 3, 4, 5)  # Stage A, equal data, GB200 (one hardware type for every arm of a seed)
+BSN_SEEDS_B = (0, 1, 2)  # Stage B, equal time, one 8xH100 node per seed
+# bs2's same-seed GB200 MuonH controls (r0767-r0772, commit 5258c5425): this node's control arms must reproduce them.
+BSN_BS2_CONTROL = {0: 3.0460667610168457, 1: 3.0406413078308105, 2: 3.0457425117492676, 3: 3.040236473083496,
+                   4: 3.0413382053375244, 5: 3.044593572616577}  # fmt: skip
+BSN_BS2_NONSI = {0: 3.038231372833252, 1: 3.031423568725586, 2: 3.037456512451172, 3: 3.0361552238464355,
+                 4: 3.0305275917053223, 5: 3.0319814682006836}  # fmt: skip
+BSN_PREREG = {"nonsi_tld_minus_control_equal_data": -0.010, "schedule_gain_on_nonsi": -0.004,
+              "schedule_gain_muonc_minus_nonsi": 0.0}  # fmt: skip
+
+
+def _paired_full(a: dict, b: dict) -> dict:
+    """``paired`` plus the one-sided 95% lower bound and the reading against the 0.005 band."""
+    out = paired(a, b)
+    if out.get("sd") is not None:
+        half = out["upper95"] - out["mean"]
+        out["lower95"] = out["mean"] - half
+        out["beyond_band_better"] = float(out["upper95"] < -NOISE_BAND)  # the whole one-sided interval below -0.005
+        out["beyond_zero_better"] = float(out["upper95"] < 0)
+        out["beyond_zero_worse"] = float(out["lower95"] > 0)
+    return out
+
+
+def _put(metrics: dict, name: str, stats: dict) -> None:
+    for k in ("mean", "sd", "upper95", "lower95", "n", "beyond_band_better", "beyond_zero_better", "beyond_zero_worse"):
+        if stats.get(k) is not None:
+            metrics[name if k == "mean" else f"{name}/{k}"] = stats[k]
+    for seed, d in zip(stats.get("seeds", []), stats.get("diffs", []), strict=True):
+        metrics[f"{name}/s{seed}"] = d
+
+
+def _contrasts(loss: dict, prefix: str, metrics: dict, report: dict) -> None:
+    """Every contrast the node asks for, from ``loss[arm][seed]``."""
+    ctrl = loss.get("control", {})
+    for arm in ("nonsi-tld", "nonsi", "muonc-tld", "muonc"):
+        stats = _paired_full(loss.get(arm, {}), ctrl)
+        _put(metrics, f"{prefix}{arm.replace('-', '_')}_minus_control", stats)
+        report[f"{prefix}{arm}_minus_control"] = stats
+    gain_n = {s: loss["nonsi-tld"][s] - loss["nonsi"][s] for s in set(loss.get("nonsi-tld", {})) & set(loss.get("nonsi", {}))}
+    gain_c = {s: loss["muonc-tld"][s] - loss["muonc"][s] for s in set(loss.get("muonc-tld", {})) & set(loss.get("muonc", {}))}
+    for name, a, b in (("schedule_gain_on_nonsi", loss.get("nonsi-tld", {}), loss.get("nonsi", {})),
+                       ("schedule_gain_on_muonc", loss.get("muonc-tld", {}), loss.get("muonc", {})),
+                       ("schedule_gain_muonc_minus_nonsi", gain_c, gain_n),
+                       ("nonsi_tld_minus_muonc_tld", loss.get("nonsi-tld", {}), loss.get("muonc-tld", {})),
+                       ("nonsi_minus_muonc", loss.get("nonsi", {}), loss.get("muonc", {}))):  # fmt: skip
+        stats = _paired_full(a, b)
+        _put(metrics, f"{prefix}{name}", stats)
+        report[f"{prefix}{name}"] = stats
+    for arm, by_seed in loss.items():
+        if by_seed:
+            metrics[f"{prefix}{arm.replace('-', '_')}/paloma_macro_loss_mean"] = statistics.fmean(by_seed.values())
+
+
+def main_bsn() -> None:
+    """Node bsn. Stage A (equal data, the speedrun's 3030 steps, GB200, seeds 0-5): the five arms' ``ladder`` index
+    entries ``d512-<label>-s<seed>-n3030``. Stage B (equal time, one 8xH100 node per seed, seeds 0-2): ``bsn_eqtime``'s
+    entries ``bsn-eqtime-s<seed>``, whose equal-data half is also an H100 replicate of Stage A. Reports, per seed and
+    as means with one-sided 95% t intervals against the 0.005 band: each arm minus the recipe's MuonH control,
+    nonsi+schedule minus nonsi, MuonC+schedule minus MuonC, and the difference of those gains; step times; per-family
+    final radii; the control's reproduction of bs2. The pre-registered metrics (bsnp1-3) are Stage A's six-seed means."""
+    from experiments.belay_loop.speedrun_arm import BASELINE_STEPS, BSN_ARMS, bsn_label, read_json
+
+    wait_h = float(os.environ.get("LAD_WAIT_H", "4"))
+    labels = {arm: bsn_label(arm, BASELINE_STEPS)[0] for arm in BSN_ARMS}
+    urls_a = {(arm, s): f"{LAD_INDEX}/d512-{labels[arm]}-s{s}-n{BASELINE_STEPS}.json" for arm in BSN_ARMS for s in BSN_SEEDS_A}
+    urls_b = {s: f"{LAD_INDEX}/bsn-eqtime-s{s}.json" for s in BSN_SEEDS_B}
+    import time
+
+    deadline = time.time() + wait_h * 3600
+    found: dict = {}
+    while True:
+        for url in [*urls_a.values(), *urls_b.values()]:
+            if url in found:
+                continue
+            try:
+                row = read_json(url)
+            except Exception as exc:  # noqa: BLE001
+                print(f"{url} unreadable now: {exc!r}", flush=True)
+                row = None
+            if row:
+                found[url] = row
+        missing = [u for u in [*urls_a.values(), *urls_b.values()] if u not in found]
+        if not missing or time.time() > deadline:
+            break
+        print(f"waiting for {len(missing)} entries: {missing}", flush=True)
+        time.sleep(300)
+    metrics, state, report = {}, {}, {"missing": missing, "labels": labels}
+    keys = ("paloma_macro_loss", "hardware", "layout", "tracking_url", "loop_run_id", "step_time_s", "source_commit",
+            "resumed", "num_steps", "early_train_loss")  # fmt: skip
+    # Stage A
+    loss_a, step_a, rows_a = {}, {}, {}
+    for (arm, s), url in urls_a.items():
+        row = found.get(url)
+        if not row or row.get("num_steps") != BASELINE_STEPS or row.get("paloma_macro_loss") is None:
+            continue
+        loss_a.setdefault(arm, {})[s] = row["paloma_macro_loss"]
+        step_a.setdefault(arm, {})[s] = row["step_time_s"]
+        rows_a[(arm, s)] = row
+        report[f"A/{arm}/s{s}"] = {k: row.get(k) for k in keys}
+        metrics[f"A/{arm.replace('-', '_')}/s{s}/paloma_macro_loss"] = row["paloma_macro_loss"]
+    hw = {row.get("hardware") for row in rows_a.values()}
+    report["A/hardware"] = sorted(str(h) for h in hw)
+    for s in BSN_SEEDS_A:
+        kinds = {rows_a[(a, s)].get("hardware") for a in BSN_ARMS if (a, s) in rows_a}
+        metrics[f"A/s{s}/one_hardware_type"] = float(len(kinds) == 1)
+    _contrasts(loss_a, "A/", metrics, report)
+    for arm, by_seed in step_a.items():
+        metrics[f"A/{arm.replace('-', '_')}/step_time_s_mean"] = statistics.fmean(by_seed.values())
+        ctrl = step_a.get("control", {})
+        common = sorted(set(by_seed) & set(ctrl))
+        if arm != "control" and common:
+            metrics[f"A/{arm.replace('-', '_')}/step_time_change_mean"] = statistics.fmean(
+                by_seed[s] / ctrl[s] - 1 for s in common)
+    # the control's reproduction of bs2 (same seed, GB200), and plain nonsi's
+    for s, v in loss_a.get("control", {}).items():
+        metrics[f"A/control_minus_bs2/s{s}"] = v - BSN_BS2_CONTROL[s]
+    for s, v in loss_a.get("nonsi", {}).items():
+        metrics[f"A/nonsi_minus_bs2/s{s}"] = v - BSN_BS2_NONSI[s]
+    if loss_a.get("control"):
+        metrics["A/control_minus_bs2_mean"] = statistics.fmean(
+            v - BSN_BS2_CONTROL[s] for s, v in loss_a["control"].items())
+    # per-family final/initial radius, mean over Stage A seeds, and the scheduled arm over its unscheduled one
+    for arm in BSN_ARMS:
+        fams: dict = {}
+        for s in BSN_SEEDS_A:
+            for fam, r in ((rows_a.get((arm, s)) or {}).get("family_radius_ratio") or {}).items():
+                fams.setdefault(fam, []).append(r)
+        for fam, rs in fams.items():
+            state[f"A/{arm}/radius_ratio/{fam}"] = statistics.fmean(rs)
+        if fams:
+            state[f"A/{arm}/weight_matrix_norm"] = statistics.median(statistics.fmean(rs) for rs in fams.values())
+        tps = [(rows_a.get((arm, s)) or {}).get("tokens_per_second") for s in BSN_SEEDS_A]
+        tps = [t for t in tps if t]
+        if tps:
+            state[f"A/{arm}/tokens_per_second"] = statistics.fmean(tps)
+        if loss_a.get(arm):
+            state[f"A/{arm}/validation_loss"] = statistics.fmean(loss_a[arm].values())
+    for sched, plain in (("nonsi-tld", "nonsi"), ("muonc-tld", "muonc"), ("nonsi-tld", "muonc-tld")):
+        for key in [k for k in state if k.startswith(f"A/{sched}/radius_ratio/")]:
+            fam = key.removeprefix(f"A/{sched}/radius_ratio/")
+            other = state.get(f"A/{plain}/radius_ratio/{fam}")
+            if other:
+                state[f"A/radius_ratio_{sched}_over_{plain}/{fam}"] = state[key] / other
+    # Stage B
+    loss_d, loss_t = {}, {}
+    for s, url in urls_b.items():
+        entry = found.get(url)
+        if not entry:
+            continue
+        report[f"B/s{s}"] = {"order": entry.get("order"), "equal_time_steps": entry.get("equal_time_steps"),
+                             "loop_run_id": entry.get("loop_run_id")}  # fmt: skip
+        for arm in BSN_ARMS:
+            d, t = (entry.get("equal_data") or {}).get(arm), (entry.get("equal_time") or {}).get(arm)
+            if d:
+                loss_d.setdefault(arm, {})[s] = d["paloma_macro_loss"]
+                metrics[f"B/{arm.replace('-', '_')}/s{s}/step_time_s"] = d["step_time_s"]
+            if t:
+                loss_t.setdefault(arm, {})[s] = t["paloma_macro_loss"]
+                n = (entry.get("equal_time_steps") or {}).get(arm)
+                metrics[f"B/{arm.replace('-', '_')}/s{s}/equal_time_steps"] = n
+                metrics[f"B/{arm.replace('-', '_')}/s{s}/equal_time_train_time_s"] = n * t["step_time_s"] if n else None
+                metrics[f"B/{arm.replace('-', '_')}/s{s}/equal_time_paloma_macro_loss"] = t["paloma_macro_loss"]
+                report[f"B/{arm}/s{s}"] = {k: t.get(k) for k in ("paloma_macro_loss", "num_steps", "step_time_s",
+                                                                  "tracking_url", "train_wall_s")}  # fmt: skip
+    _contrasts(loss_t, "B_equal_time/", metrics, report)
+    _contrasts(loss_d, "B_h100_equal_data/", metrics, report)
+    # the predictions (bsnp1-3): Stage A's six-seed means
+    for name, src in (("nonsi_tld_minus_control_equal_data", "A/nonsi_tld_minus_control"),
+                      ("schedule_gain_on_nonsi", "A/schedule_gain_on_nonsi"),
+                      ("schedule_gain_muonc_minus_nonsi", "A/schedule_gain_muonc_minus_nonsi")):  # fmt: skip
+        if src in metrics:
+            metrics[name] = metrics[src]
+            metrics[f"{name}/n_seeds"] = metrics.get(f"{src}/n")
+            metrics[f"{name}/prereg_holds"] = float(metrics[src] <= BSN_PREREG[name])
+    for name, src in (("nonsi_tld_minus_control_equal_time", "B_equal_time/nonsi_tld_minus_control"),
+                      ("schedule_gain_on_nonsi_equal_time", "B_equal_time/schedule_gain_on_nonsi"),
+                      ("schedule_gain_on_muonc", "A/schedule_gain_on_muonc")):  # fmt: skip
+        if src in metrics:
+            metrics[name] = metrics[src]
+    if "A/nonsi_tld/paloma_macro_loss_mean" in metrics:
+        metrics["validation_loss"] = metrics["A/nonsi_tld/paloma_macro_loss_mean"]
+    report["control_is"] = "the recipe's MuonH (flags off), not MuonW"
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "bsn_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "bsn_report.json",
+              "kind": "read-only (index entries; no training, so no W&B run)",
+              "note": "control = the recipe's MuonH (flags off), not MuonW"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(metrics, indent=1, sort_keys=True, default=str))
+    if missing:
+        sys.exit(f"bsn: missing {missing}")
