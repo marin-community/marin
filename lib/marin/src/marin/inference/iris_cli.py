@@ -57,6 +57,8 @@ from iris.cluster.types import (
     EnvironmentSpec,
     is_job_finished,
 )
+from iris.rpc import job_pb2
+from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_value
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
 from rigging.secrets import resolve_secret_spec
@@ -452,6 +454,12 @@ def _wait_and_report_endpoint(
 @click.option("--memory", default="64g")
 @click.option("--disk", default="100g")
 @click.option("--max-retries-preemption", type=int, default=10)
+@click.option(
+    "--priority",
+    type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
+    default=None,
+    help="Priority band for the serving job and its model-preparation and worker jobs (default: inherit).",
+)
 @click.option("--instances", type=click.IntRange(min=1), default=1, help="Number of Iris inference instances.")
 @click.option(
     "--broker",
@@ -540,6 +548,7 @@ def main(
     memory: str,
     disk: str,
     max_retries_preemption: int,
+    priority: str | None,
     instances: int,
     broker: bool,
     vllm_args: tuple[str, ...],
@@ -674,6 +683,7 @@ def main(
         extras=plan.worker_extras,
         setup_scripts=setup_scripts,
     )
+    priority_band = job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority)
     model_config = ServedModelConfig(
         weights=model,
         dtype=dtype,
@@ -686,6 +696,7 @@ def main(
         worker_environment=worker_environment,
         cache_ttl_days=0 if no_cache else cache_ttl_days,
         endpoint_ready_timeout_seconds=wait_timeout,
+        priority=priority_band,
         max_retries_preemption=max_retries_preemption,
         serving_geometry=geometry,
     )
@@ -759,6 +770,7 @@ def main(
                 constraints=constraints or None,
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
+                priority_band=priority_band,
                 task_image=None if brokered else task_image,
             )
             proxy_url = client.resolve_endpoint(endpoint)
