@@ -90,6 +90,24 @@ GATE_EXIT = 97
 HARDWARE = {"H100": 8, "GB200": 4}
 CHILD_EXIT_GRACE_S = 180
 STARTED = time.time()
+# Node l16: a d1280 run may span several 4xGB200 trays as one gang-scheduled Iris job, one JAX process per tray
+# (iris.runtime.jax_init builds the world from IRIS_NUM_TASKS; the loop's host script sets LOOP_TASK_INDEX and
+# LOOP_NUM_TASKS). Experts stay sharded over each tray's 4 GPUs and the trays are data-parallel replicas, as
+# Belay's own d1280 shards experts within each 8xH100 node. Only task 0 writes the arm's records and the store.
+SLOW_EXIT = 96
+STEP_GATE_FROM, STEP_GATE_AT = 10, 60  # a run with --max-step-s stops if the median of steps 10-60 is slower
+
+
+def task_index() -> int:
+    return int(os.environ.get("LOOP_TASK_INDEX") or 0)
+
+
+def num_tasks() -> int:
+    return int(os.environ.get("LOOP_NUM_TASKS") or 1)
+
+
+def primary() -> bool:
+    return task_index() == 0
 
 
 def log(message: str) -> None:
@@ -139,13 +157,23 @@ SINGLE_NODE_D1280 = ("--nodes", "1", "--grad-accum", "4")
 
 
 def recipe_args(
-    variant: str, seed: int, num_steps: int, run_id: str, rung: str = "d512", extra_opt: tuple[str, ...] = ()
+    variant: str,
+    seed: int,
+    num_steps: int,
+    run_id: str,
+    rung: str = "d512",
+    extra_opt: tuple[str, ...] = (),
+    grad_accum: int | None = None,
 ) -> list[str]:
+    """``grad_accum`` (node l16) overrides d1280's 4 microbatches, for a run that spans several trays; the global
+    batch is unchanged. None keeps every rung exactly as before."""
     from experiments.grug.fast_track import belay_s7
 
     args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, rung), "--num-steps", str(num_steps)]
     if rung == "d1280":
-        args += SINGLE_NODE_D1280
+        args += SINGLE_NODE_D1280 if grad_accum is None else ("--nodes", "1", "--grad-accum", str(grad_accum))
+    elif grad_accum not in (None, 1):
+        raise ValueError(f"--grad-accum is only for d1280, got {grad_accum} at {rung}")
     args += ["--run-id", run_id, "--seed", str(seed)]
     opt_sets, model_sets = VARIANTS[variant]
     for setting in (*opt_sets, *extra_opt):
@@ -183,11 +211,18 @@ def build_step(args: list[str]):
 
 
 def build_config(
-    variant: str, seed: int, num_steps: int, run_id: str, out: str, rung: str = "d512", extra_opt: tuple[str, ...] = ()
+    variant: str,
+    seed: int,
+    num_steps: int,
+    run_id: str,
+    out: str,
+    rung: str = "d512",
+    extra_opt: tuple[str, ...] = (),
+    grad_accum: int | None = None,
 ):
     from marin.execution.lazy import StepContext
 
-    step, kwargs = build_step(recipe_args(variant, seed, num_steps, run_id, rung, extra_opt))
+    step, kwargs = build_step(recipe_args(variant, seed, num_steps, run_id, rung, extra_opt, grad_accum))
     ctx = StepContext.for_run(output_path=out, prefix=DATA_PREFIX, runtime_args=step.runtime_args, deps=step.deps)
     return step.build_config(ctx), kwargs
 
@@ -262,6 +297,28 @@ class Recorder:
         self.early_loss = {}
         self.step0_reference = None
         self.norms_first_url = None
+        self.max_step_s = None  # node l16: stop a run whose steps 10-60 are slower than this (median)
+
+    def speed_gate(self, step: int) -> None:
+        if self.max_step_s is None or step != STEP_GATE_AT:
+            return
+        window = [d for s, d in self.duration.items() if s is not None and STEP_GATE_FROM <= s <= STEP_GATE_AT]
+        if not window:
+            return
+        median = statistics.median(window)
+        if median <= self.max_step_s:
+            log(f"speed gate passed: median {median:.3f} s/step over steps {STEP_GATE_FROM}-{STEP_GATE_AT}")
+            return
+        message = (
+            f"SPEED GATE FAILED: median {median:.3f} s/step over steps {STEP_GATE_FROM}-{STEP_GATE_AT} is above "
+            f"{self.max_step_s} s/step; this copy stops (node l16: a slower layout is not used)"
+        )
+        log(message)
+        (run_dir() / "speed_gate_failed.txt").write_text(message + "\n")
+        progress(0.0, speed_gate="failed", step=step, step_time_s=median)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(SLOW_EXIT)
 
     def gate(self, step: int, loss: float) -> None:
         bad = not math.isfinite(loss)
@@ -302,6 +359,8 @@ class Recorder:
                     self.gate(int(step), number)
             elif key == "throughput/duration":
                 self.duration[step] = number
+                if step is not None:
+                    self.speed_gate(int(step))
             elif key.startswith("params/norm/"):
                 norms[key] = number
             else:
@@ -371,17 +430,34 @@ def detect_hardware() -> tuple[str, list[str]]:
     raise RuntimeError(f"the speedrun needs one 8xH100 node or one 4xGB200 tray, got {names}")
 
 
-def fit_hardware(config, kind: str):
+def fit_hardware(config, kind: str, tasks: int = 1):
     """On a 4xGB200 tray, shard the experts over its 4 GPUs (the recipe's default is every device of an 8xH100
-    node) and record GB200 resources. The global batch, model, schedule and data are unchanged."""
+    node) and record GB200 resources. The global batch, model, schedule and data are unchanged.
+
+    Node l16: ``tasks`` > 1 trays of one gang job are data-parallel replicas (replica axis = trays), experts still
+    sharded within each tray, and the eval batch is rounded up to a multiple of all devices (the eval covers the
+    whole eval set at any batch size; only padding changes). ``tasks`` = 1 is the single-tray layout exactly."""
     if kind == "H100":
+        if tasks != 1:
+            raise RuntimeError("multi-node H100 runs are not built by this harness")
         return config
     from fray.types import GpuConfig
 
     count = HARDWARE[kind]
-    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=1)
+    devices = count * tasks
+    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=tasks)
     resources = dataclasses.replace(config.resources, device=GpuConfig(variant=kind, count=count))
-    return dataclasses.replace(config, trainer=trainer_cfg, resources=resources)
+    if tasks == 1:
+        return dataclasses.replace(config, trainer=trainer_cfg, resources=resources)
+    resources = dataclasses.replace(resources, replicas=tasks)
+    batch, accum = config.trainer.trainer.train_batch_size, config.trainer.grad_accum_microbatches
+    if batch % (accum * devices) != 0:
+        raise RuntimeError(f"batch {batch} does not split into {accum} microbatches over {devices} devices")
+    out = dataclasses.replace(config, trainer=trainer_cfg, resources=resources)
+    if config.eval is not None and config.eval.eval_batch_size % devices != 0:
+        eval_batch = devices * -(-config.eval.eval_batch_size // devices)
+        out = dataclasses.replace(out, eval=dataclasses.replace(config.eval, eval_batch_size=eval_batch))
+    return out
 
 
 def run_one(args) -> None:
@@ -395,7 +471,12 @@ def run_one(args) -> None:
         log(f"{sub}: already finished ({summary_url}); not retraining")
         (run_dir() / f"{sub}.json").write_text(json.dumps(done, indent=1, sort_keys=True))
         return
-    attempt = time.strftime("%m%d%H%M%S")
+    tasks = num_tasks()
+    gang = tasks > 1
+    # A gang's trays must agree on the run id and the checkpoint path, so a gang uses fixed ones. Its saves use
+    # LEVANTER_TS_COPY_SOURCE=1 (arm.sh, the pool's env), shown exact on GB200 (infra j1159), so a preempted gang
+    # resumes from its own checkpoints, as the pool's resume_with_env says.
+    attempt = "gang" if gang else time.strftime("%m%d%H%M%S")
     run_id = os.environ.get("LOOP_RUN_ID", "local")
     wandb_id = re.sub(r"[^A-Za-z0-9_-]+", "-", f"bs-{run_id}-{sub}-{attempt}")[:64]
     wandb_name = f"{os.environ.get('WANDB_NAME') or 'belay-wn-bs-' + run_id}-{sub}"
@@ -405,18 +486,24 @@ def run_one(args) -> None:
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
 
     extra_opt = tuple(args.opt_extra or ())
-    config, kwargs = build_config(args.variant, args.seed, args.num_steps, wandb_id, out, args.rung, extra_opt)
+    grad_accum = getattr(args, "grad_accum", None)
+    stop_after = getattr(args, "stop_after", None)
+    config, kwargs = build_config(
+        args.variant, args.seed, args.num_steps, wandb_id, out, args.rung, extra_opt, grad_accum
+    )
+    if stop_after is not None:
+        # Node l16's smoke: the full run's schedule, stopped after ``stop_after`` steps, no eval, no checkpoints.
+        trainer_cfg = dataclasses.replace(config.trainer, save_checkpoints=False)
+        config = dataclasses.replace(config, stop_after_steps=stop_after, eval=None, trainer=trainer_cfg)
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
-    log(f"GPUs: {gpu_names} -> {kind}")
-    config = fit_hardware(config, kind)
-    config = localize(
-        config,
-        sub=sub,
-        wandb_name=wandb_name,
-        wandb_id=wandb_id,
-        checkpoint_dir="checkpoints" if kind == "H100" else f"checkpoints-attempt-{attempt}",
-    )
+    log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
+    config = fit_hardware(config, kind, tasks)
+    if kind == "H100":
+        checkpoint_dir = "checkpoints"
+    else:
+        checkpoint_dir = "checkpoints-gang" if gang else f"checkpoints-attempt-{attempt}"
+    config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id, checkpoint_dir=checkpoint_dir)
     opt = config.optimizer
     log(
         f"{sub}: variant={args.variant} seed={args.seed} steps={config.trainer.trainer.num_train_steps} "
@@ -430,6 +517,9 @@ def run_one(args) -> None:
         f"anneal_on={opt.anneal_on} "
         f"grad_accum={config.trainer.grad_accum_microbatches} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
+        f"replica_axis={config.trainer.replica_axis_size} tasks={tasks} stop_after={config.stop_after_steps} "
+        f"eval_batch={config.eval.eval_batch_size if config.eval is not None else None} "
+        f"checkpoints={config.trainer.trainer.checkpointer.base_path} "
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
     )
 
@@ -449,26 +539,36 @@ def run_one(args) -> None:
     recorder = Recorder()
     recorder.step0_reference = math.log(config.model.vocab_size)
     norms_first_url = f"{store()}/{sub}/norms_first.json"
-    saved = read_json(norms_first_url) if kind == "H100" else None  # GB200 restarts from scratch per attempt
+    resumes = kind == "H100" or gang  # a single GB200 tray restarts from scratch per attempt
+    saved = read_json(norms_first_url) if resumes and stop_after is None else None
     if saved:
         recorder.norms_first = (saved["step"], saved["norms"])
         log(f"{sub}: first weight norms from step {saved['step']} restored from {norms_first_url}")
-    else:
+    elif primary():
         recorder.norms_first_url = norms_first_url
+    recorder.max_step_s = getattr(args, "max_step_s", None)
     install_recorder(recorder, args.num_steps, args.fraction_base, args.fraction_span, sub)
     begin = time.time()
     fast_train._run_grug_local(config)
     wall = time.time() - begin
+    if not primary():
+        # Task 0 logs to W&B and writes the summary; the other trays only train. Leave without JAX teardown (r0645).
+        log(f"{sub}: task {task_index()} of {tasks} finished training after {wall:.0f}s")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
-    durations = [d for s, d in sorted(recorder.duration.items()) if s >= TIMING_FROM_STEP]
+    last_needed = (args.num_steps if stop_after is None else min(stop_after, args.num_steps)) - 1
+    timing_from = TIMING_FROM_STEP if stop_after is None else STEP_GATE_FROM
+    durations = [d for s, d in sorted(recorder.duration.items()) if s >= timing_from]
     if not durations:  # short smoke runs
         durations = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
     durations_skip5 = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
-    if PALOMA_MACRO not in recorder.eval:
+    if stop_after is None and PALOMA_MACRO not in recorder.eval:
         raise RuntimeError(f"{sub}: no {PALOMA_MACRO} was logged (eval keys: {sorted(recorder.eval)[:20]})")
     if not durations:
         raise RuntimeError(f"{sub}: no {SKIP_STEPS}+ step durations were logged")
-    if not recorder.loss or max(recorder.loss) < args.num_steps - 1:
+    if not recorder.loss or max(recorder.loss) < last_needed:
         raise RuntimeError(f"{sub}: training stopped early (last logged step {max(recorder.loss, default=None)})")
     s_step = statistics.median(durations)
     tokens_per_step = config.trainer.trainer.train_batch_size * launch.SEQ_LEN
@@ -480,12 +580,12 @@ def run_one(args) -> None:
         "num_steps": args.num_steps,
         "steps_logged": len(recorder.loss),
         "last_step": max(recorder.loss) if recorder.loss else None,
-        "paloma_macro_loss": recorder.eval[PALOMA_MACRO],
+        "paloma_macro_loss": recorder.eval.get(PALOMA_MACRO),
         "paloma_macro_bpb": recorder.eval.get(PALOMA_MACRO_BPB),
         "eval": {k: v for k, v in recorder.eval.items() if k.count("/") <= 2},
         "step_time_s": s_step,
         "step_time_mean_s": statistics.fmean(durations),
-        "step_time_from_step": TIMING_FROM_STEP if len(recorder.duration) > TIMING_FROM_STEP else SKIP_STEPS,
+        "step_time_from_step": timing_from if len(recorder.duration) > timing_from else SKIP_STEPS,
         "step_time_median_skip5_s": statistics.median(durations_skip5) if durations_skip5 else None,
         "train_wall_s": wall,
         "tokens_per_second": tokens_per_step / s_step,
@@ -526,6 +626,16 @@ def run_one(args) -> None:
         "gpus": gpu_names,
         "expert_axis_size": config.trainer.expert_axis_size,
         "grad_accum_microbatches": config.trainer.grad_accum_microbatches,
+        "replica_axis_size": config.trainer.replica_axis_size,
+        "num_tasks": tasks,
+        "gpus_total": HARDWARE[kind] * tasks,
+        "layout": f"{tasks}x{HARDWARE[kind]} {kind}, grad_accum {config.trainer.grad_accum_microbatches}",
+        "per_device_microbatch": config.trainer.trainer.train_batch_size
+        // (config.trainer.grad_accum_microbatches * HARDWARE[kind] * tasks),
+        "eval_batch_size": config.eval.eval_batch_size if config.eval is not None else None,
+        "stop_after_steps": stop_after,
+        "train_loss_by_step": {str(s): v for s, v in sorted(recorder.loss.items()) if stop_after is not None},
+        "step_durations": {str(s): v for s, v in sorted(recorder.duration.items()) if stop_after is not None},
         "early_train_loss": recorder.early_loss,
         "step0_reference": recorder.step0_reference,
         "resumed": 0 not in recorder.loss,
@@ -535,7 +645,7 @@ def run_one(args) -> None:
         raise RuntimeError(f"{sub}: no online W&B run URL was captured")
     write_json(summary_url, summary)
     (run_dir() / f"{sub}.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
-    log(f"{sub}: paloma macro {summary['paloma_macro_loss']:.5f}, {s_step:.4f} s/step, {recorder.url}")
+    log(f"{sub}: paloma macro {summary['paloma_macro_loss']}, {s_step:.4f} s/step, {recorder.url}")
     # The run, its W&B finish and its summary are complete. Leave without interpreter teardown: in bs's smoke
     # r0645 the process hung for an hour in JAX's distributed shutdown after this point until it was killed.
     sys.stdout.flush()
@@ -573,7 +683,8 @@ def superseded(tag: str, entry: dict) -> None:
 
 
 def train_child(
-    variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=(), watch_twin=False
+    variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=(), watch_twin=False,
+    grad_accum=None, stop_after=None, max_step_s=None,
 ) -> dict:
     command = [
         sys.executable, "-m", "experiments.belay_loop.speedrun_arm", "run-one",
@@ -582,6 +693,9 @@ def train_child(
     ]  # fmt: skip
     for setting in extra_opt:
         command += ["--opt-extra", setting]
+    for flag, value in (("--grad-accum", grad_accum), ("--stop-after", stop_after), ("--max-step-s", max_step_s)):
+        if value is not None:
+            command += [flag, str(value)]
     log(f"launch {tag}: {' '.join(command)}")
     begin = time.time()
     path = run_dir() / f"{tag}.json"
@@ -607,6 +721,11 @@ def train_child(
             code = 0
             break
     log(f"{tag} exited {code} after {time.time() - begin:.0f}s")
+    if not primary():
+        # Node l16: a gang's other trays write nothing; each exits with its training process's code.
+        raise SystemExit(code)
+    if code == SLOW_EXIT:
+        raise SystemExit(f"{tag}: speed gate failed (steps {STEP_GATE_FROM}-{STEP_GATE_AT} slower than {max_step_s} s/step)")
     if code == GATE_EXIT:
         raise SystemExit(f"{tag}: smoke gate failed (step 0-3 loss); every arm of this node stops as a harness defect")
     if code != 0 or not path.exists():
@@ -622,7 +741,7 @@ def accelerator_hours() -> float:
         count = HARDWARE[detect_hardware()[0]]
     except Exception:  # noqa: BLE001
         count = 8
-    return count * (time.time() - STARTED) / 3600
+    return count * num_tasks() * (time.time() - STARTED) / 3600
 
 
 def write_result(metrics: dict, state: dict, tracking_url: str, extra: dict) -> None:
@@ -808,9 +927,15 @@ def ladder(args) -> None:
     head_lr_mult = getattr(args, "head_lr_mult", 1.0)
     label, extra = ladder_label(args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult)
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
+    grad_accum = getattr(args, "grad_accum", None)
+    if getattr(args, "stop_after", None) is not None:
+        return ladder_smoke(args, label, extra, steps, rung_steps, tag)
+    # Node l16: a copy on another layout (--grad-accum 1 over a 4-tray GB200 gang) keeps the tag, so the first copy
+    # to finish takes the index entry; --twin stops it when another copy got there first.
     summary = train_child(
-        args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra, watch_twin=args.twin
-    )
+        args.variant, args.seed, steps, tag, 0.0, 1.0, rung=args.rung, extra_opt=extra, watch_twin=args.twin,
+        grad_accum=grad_accum, max_step_s=getattr(args, "max_step_s", None),
+    )  # fmt: skip
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
     index_url = f"{LAD_INDEX}/{tag}.json"
     try:
@@ -886,6 +1011,80 @@ def ladder(args) -> None:
     if args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS:
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
+
+
+SMOKE_INDEX = f"{LAD_INDEX}-l16-smoke"
+SMOKE_REF_WAIT_S = 3 * 3600
+SMOKE_COMPARE_STEPS = 50
+
+
+def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_steps: int, tag: str) -> None:
+    """Node l16's smoke: the ladder run's own config and schedule (``steps`` sizes it), stopped after
+    ``--stop-after`` steps with no eval or checkpoints, on this arm's layout. Its per-step train loss and step times
+    go to ``SMOKE_INDEX/<tag>-smoke<N>-a<accum>.json``. With ``--smoke-reference-accum``, it waits for the smoke of
+    that layout (the same command on one tray) and reports the largest train-loss difference over steps
+    0-``SMOKE_COMPARE_STEPS`` and the pass rule: loss within ``--smoke-max-diff`` and median s/step within
+    ``--smoke-max-step-s``."""
+    default_accum = 4 if args.rung == "d1280" else 1
+    accum = args.grad_accum if args.grad_accum is not None else default_accum
+    stag = f"{tag}-smoke{args.stop_after}-a{accum}"
+    summary = train_child(
+        args.variant, args.seed, steps, stag, 0.0, 1.0, rung=args.rung, extra_opt=extra,
+        grad_accum=args.grad_accum, stop_after=args.stop_after,
+    )  # fmt: skip
+    summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
+    write_json(f"{SMOKE_INDEX}/{stag}.json", summary)
+    log(f"smoke index: {SMOKE_INDEX}/{stag}.json")
+    losses = {int(k): v for k, v in summary["train_loss_by_step"].items()}
+    metrics = {
+        "step_time_s": summary["step_time_s"],
+        "step_time_mean_s": summary["step_time_mean_s"],
+        "tokens_per_second": summary["tokens_per_second"],
+        "grad_accum_microbatches": summary["grad_accum_microbatches"],
+        "gpus_total": summary["gpus_total"],
+        "num_tasks": summary["num_tasks"],
+        "per_device_microbatch": summary["per_device_microbatch"],
+        "steps_trained": max(losses) + 1 if losses else 0,
+        f"train_loss_step{SMOKE_COMPARE_STEPS}": losses.get(SMOKE_COMPARE_STEPS),
+        "seed": args.seed,
+        "projected_full_run_h": summary["step_time_s"] * rung_steps / 3600,
+    }
+    if args.smoke_reference_accum is not None:
+        ref_tag = f"{tag}-smoke{args.stop_after}-a{args.smoke_reference_accum}"
+        ref_url = f"{SMOKE_INDEX}/{ref_tag}.json"
+        deadline = time.time() + SMOKE_REF_WAIT_S
+        ref = None
+        while ref is None:
+            try:
+                ref = read_json(ref_url)
+            except Exception as exc:  # noqa: BLE001
+                log(f"reference {ref_url} unreadable now: {exc!r}")
+            if ref is None:
+                if time.time() > deadline:
+                    break
+                log(f"waiting for the reference smoke {ref_url}")
+                time.sleep(60)
+        if ref is None:
+            raise RuntimeError(f"the reference smoke {ref_url} did not finish within {SMOKE_REF_WAIT_S}s")
+        ref_losses = {int(k): v for k, v in ref["train_loss_by_step"].items()}
+        common = sorted(s for s in losses if s in ref_losses and s <= SMOKE_COMPARE_STEPS)
+        if len(common) < SMOKE_COMPARE_STEPS // 2:
+            raise RuntimeError(f"only {len(common)} common logged steps with the reference")
+        diffs = [losses[s] - ref_losses[s] for s in common]
+        max_diff = max(abs(d) for d in diffs)
+        metrics.update(
+            train_loss_max_abs_diff_vs_reference=max_diff,
+            train_loss_mean_diff_vs_reference=statistics.fmean(diffs),
+            train_loss_diff_step50=diffs[-1] if common[-1] == SMOKE_COMPARE_STEPS else None,
+            compared_steps=len(common),
+            reference_step_time_s=ref["step_time_s"],
+            speedup_vs_reference=ref["step_time_s"] / summary["step_time_s"],
+            smoke_pass=float(max_diff <= args.smoke_max_diff and summary["step_time_s"] <= args.smoke_max_step_s),
+        )
+        log(f"smoke vs {ref_tag}: max |dloss| {max_diff:.4f} over {len(common)} steps, "
+            f"{summary['step_time_s']:.3f} vs {ref['step_time_s']:.3f} s/step, pass={metrics['smoke_pass']}")  # fmt: skip
+    state = {"tokens_per_second": summary["tokens_per_second"], "validation_loss": None}
+    write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": stag})
 
 
 def tld_schedule_report(rung: str, variant: str, seed: int, steps: int) -> dict:
@@ -1344,6 +1543,82 @@ def d5s0_config_check() -> dict:
     return out
 
 
+# Node l16: the nine unfinished d1280 arms (lad4's four, lwh, ltd2's tl-d, lmc's two, lmca) as (variant, lr_mult,
+# matrix_wd, aux_wd, head_lr_mult), in their commands' settings.
+L16_POINTS = (
+    ("control", 1.0, 0.1, 0.1, 1.0),
+    ("softcap", 1.0, 0.1, 0.1, 1.0),
+    ("nonsi", 1.0, 0.1, 0.1, 1.0),
+    ("muonw", 1.0, 0.05, 0.05, 1.0),
+    ("muonw", 1.0, 0.05, 0.05, 0.35),
+    ("tld", 1.0, 0.1, 0.1, 1.0),
+    ("muonc", 1.0, 0.1, 0.05, 0.35),
+    ("muonc", 1.0, 0.1, 0.05, 1.0),
+    ("muonc-tld", 1.0, 0.1, 0.05, 1.0),
+)
+L16_TAGS = (
+    "d1280-control-s1", "d1280-softcap-s1", "d1280-nonsi-s1", "d1280-muonw-m1-w0.05-a0.05-s1",
+    "d1280-muonw-m1-w0.05-a0.05-h0.35-s1", "d1280-tld-s1", "d1280-muonc-m1-w0.1-a0.05-h0.35-s1",
+    "d1280-muonc-m1-w0.1-a0.05-s1", "d1280-muonc-tld-m1-w0.1-a0.05-s1",
+)  # fmt: skip
+
+
+def l16_config_check() -> dict:
+    """Node l16: each of the nine d1280 arms built for a 4-tray GB200 gang with no gradient accumulation against the
+    same arm on one tray with 4 microbatches (the running copies' layout). They must agree in model, optimizer,
+    data, batch, steps and seed, and differ only in the layout: microbatches 4 -> 1, replica axis 1 -> 4, the
+    gang's replicas, and the eval batch rounded up to the 16 devices. Tags must equal the running copies' tags."""
+    from experiments.grug.fast_track import belay_s7
+
+    steps = belay_s7.RUNGS["d1280"][1]
+    out = {}
+    for (variant, mult, wd, aux, head), want_tag in zip(L16_POINTS, L16_TAGS, strict=True):
+        label, extra = ladder_label(variant, mult, wd, aux, steps, head)
+        tag = f"d1280-{label}-s1"
+        if tag != want_tag:
+            raise RuntimeError(f"tag {tag} is not the running copy's {want_tag}")
+        one, _ = build_config(variant, 1, steps, "x", f"{store()}/checkl16/{label}", "d1280", extra)
+        gang, _ = build_config(variant, 1, steps, "x", f"{store()}/checkl16/{label}", "d1280", extra, grad_accum=1)
+        one, gang = fit_hardware(one, "GB200", 1), fit_hardware(gang, "GB200", 4)
+        t1, tg = one.trainer, gang.trainer
+        row = {
+            "tag": tag, "batch": (t1.trainer.train_batch_size, tg.trainer.train_batch_size),
+            "grad_accum": (t1.grad_accum_microbatches, tg.grad_accum_microbatches),
+            "expert_axis": (t1.expert_axis_size, tg.expert_axis_size),
+            "replica_axis": (t1.replica_axis_size, tg.replica_axis_size),
+            "eval_batch": (one.eval.eval_batch_size, gang.eval.eval_batch_size),
+            "replicas": (getattr(one.resources, "replicas", None), getattr(gang.resources, "replicas", None)),
+            "per_device_microbatch": (1024 // (4 * 4), 1024 // (1 * 16)),
+        }  # fmt: skip
+        problems = []
+        if gang.model != one.model:
+            problems.append("model")
+        if gang.optimizer != one.optimizer:
+            problems.append("optimizer")
+        if gang.data != one.data:
+            problems.append("data")
+        if t1.trainer.train_batch_size != tg.trainer.train_batch_size or tg.trainer.train_batch_size != 1024:
+            problems.append("batch")
+        if t1.trainer.num_train_steps != steps or tg.trainer.num_train_steps != steps:
+            problems.append("steps")
+        if t1.trainer.seed != tg.trainer.seed or gang.stop_after_steps != one.stop_after_steps:
+            problems.append("seed or stop")
+        if (t1.grad_accum_microbatches, tg.grad_accum_microbatches) != (4, 1):
+            problems.append("grad_accum")
+        if (t1.expert_axis_size, tg.expert_axis_size, t1.replica_axis_size, tg.replica_axis_size) != (4, 4, 1, 4):
+            problems.append("axes")
+        if gang.eval.eval_batch_size % 16 or dataclasses.replace(gang.eval, eval_batch_size=one.eval.eval_batch_size) != one.eval:
+            problems.append("eval")
+        layout = {"grad_accum_microbatches", "replica_axis_size"}
+        other = {f.name for f in dataclasses.fields(t1) if f.name not in layout and getattr(t1, f.name) != getattr(tg, f.name)}
+        if other:
+            problems.append(f"trainer fields {sorted(other)}")
+        if problems:
+            raise RuntimeError(f"{tag}: the gang config changes {problems}: {row}")
+        out[tag] = row
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -1410,12 +1685,15 @@ def check(args) -> None:
         report["lmc"] = lwh_config_check("muonc", 0.1)
     if getattr(args, "d5s0", False):
         report["d5s0"] = d5s0_config_check()
+    if getattr(args, "l16", False):
+        report["l16"] = l16_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
         **tests,
         "configs_built": len(VARIANT_OPT_SETS),
         "gb200_layout_ok": float(report["gb200_layout"]["ok"]),
+        **({"l16_configs_ok": float(len(report["l16"]) == len(L16_POINTS))} if "l16" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -1443,6 +1721,9 @@ def main() -> None:
     p.add_argument("--fraction-span", type=float, default=1.0)
     p.add_argument("--rung", default="d512")
     p.add_argument("--opt-extra", action="append", default=[])
+    p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
+    p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")
+    p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
     p = sub.add_parser("seedset")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--variants", default=",".join(VARIANTS))
@@ -1455,6 +1736,7 @@ def main() -> None:
     p.add_argument("--lwh", action="store_true", help="node lwh: also build every rung's head-tuned MuonW config")
     p.add_argument("--lmc", action="store_true", help="node lmc: also build every rung's head-scaled MuonC config")
     p.add_argument("--d5s0", action="store_true", help="node d5s0: build the seven d512 seed-0 configs at this commit")
+    p.add_argument("--l16", action="store_true", help="node l16: the nine d1280 configs on a 4-tray GB200 gang")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument(
@@ -1467,6 +1749,12 @@ def main() -> None:
     p.add_argument("--aux-wd", type=float, default=0.1)
     p.add_argument("--twin", action="store_true", help="node ltd: stop when the other copy of this run has finished")
     p.add_argument("--head-lr-mult", type=float, default=1.0, help="node lwh: MuonW's AdamW head LR multiplier")
+    p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
+    p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
+    p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")
+    p.add_argument("--smoke-reference-accum", type=int, default=None, help="node l16 smoke: compare with this layout")
+    p.add_argument("--smoke-max-diff", type=float, default=0.02)
+    p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS), required=True)
