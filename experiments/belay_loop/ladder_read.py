@@ -909,3 +909,135 @@ def main_lbx() -> None:
     print(json.dumps(metrics, indent=1, sort_keys=True, default=str))
     if missing or void:
         sys.exit(f"lbx: missing {missing}; void {void}")
+
+
+LNA_RUNGS = ("d512", "d768", "d1024", "d1280")
+LNA_VARIANT = "nonsi-tld"
+LNA_PREREG_HIGH, LNA_REFUTE = 0.005, 0.006  # pre-registered: d1024/d1280 <= +0.005; refuted if >= +0.006
+# r1624: the d512 same-commit control this node's own d512 control arm must reproduce (expected, tolerance 0.004).
+LNA_D512_CONTROL = 2.8568575382232666
+
+
+def _wait_for_urls(urls: list[str], wait_h: float) -> dict:
+    """Poll each index entry (any index) until it exists, up to ``wait_h`` hours; returns those found."""
+    import time
+
+    from experiments.belay_loop.speedrun_arm import read_json
+
+    deadline = time.time() + wait_h * 3600
+    found = {}
+    while True:
+        for url in urls:
+            if url in found:
+                continue
+            try:
+                row = read_json(url)
+            except Exception as exc:  # noqa: BLE001
+                print(f"{url} unreadable now: {exc!r}", flush=True)
+                row = None
+            if row and row.get("num_steps") == row.get("rung_steps") and row.get("paloma_macro_loss") is not None:
+                found[url] = row
+        missing = [u for u in urls if u not in found]
+        if not missing or time.time() > deadline:
+            return found
+        print(f"waiting for {missing}", flush=True)
+        time.sleep(300)
+
+
+def main_lna() -> None:
+    """``<rung>/nonsi_tld_minus_muonc_tld`` (predictions lnap1-3) = nonsi + tl-d's head s^2 and late matrix anneal
+    minus the same-commit MuonC + tl-d control (lbt's index at d512/d768, lbx's at d1024/d1280), seed 1, each rung,
+    with the 0.005 band, the pre-registered reading and the compute multiplier. Also: the schedule's gain on nonsi
+    (nonsi + tl-d minus the ladder's unscheduled nonsi) beside MuonC's (MuonC + tl-d minus default MuonC), both
+    cross-commit from the ladder's main index; the per-family final/initial radius of nonsi + tl-d against the
+    control's; and this node's d512 control repeat against r1624."""
+    from experiments.belay_loop.speedrun_arm import LNA_CONTROL_INDEX, LNA_CONTROL_LABEL, read_json
+
+    wait_h = float(os.environ.get("LAD_WAIT_H", "30"))
+    mine = {r: f"{LAD_INDEX}/{r}-{LNA_VARIANT}-s1.json" for r in LNA_RUNGS}
+    ctrl = {r: f"{LNA_CONTROL_INDEX[r]}/{r}-{LNA_CONTROL_LABEL}-s1.json" for r in LNA_RUNGS}
+    repeat = f"{LAD_INDEX}/d512-{LNA_CONTROL_LABEL}-s1.json"
+    found = _wait_for_urls([*mine.values(), *ctrl.values(), repeat], wait_h)
+    metrics, state, report, missing = {}, {}, {}, []
+    keys = ("paloma_macro_loss", "hardware", "layout", "tracking_url", "loop_run_id", "step_time_s", "source_commit",
+            "store_dir", "resumed", "num_steps")  # fmt: skip
+    for rung in LNA_RUNGS:
+        cand, control = found.get(mine[rung]), found.get(ctrl[rung])
+        if cand is None or control is None:
+            missing += [u for u in (mine[rung], ctrl[rung]) if u not in found]
+            continue
+        a, c = cand["paloma_macro_loss"], control["paloma_macro_loss"]
+        d = a - c
+        metrics[f"{rung}/nonsi_tld_paloma_macro_loss"] = a
+        metrics[f"{rung}/muonc_tld_paloma_macro_loss"] = c
+        metrics[f"{rung}/nonsi_tld_minus_muonc_tld"] = d
+        metrics[f"{rung}/nonsi_tld_minus_muonc_tld/outside_band"] = float(abs(d) > NOISE_BAND) * (1.0 if d > 0 else -1.0)
+        metrics[f"{rung}/nonsi_tld_minus_muonc_tld/compute_multiplier"] = compute_multiplier(a, c)
+        metrics[f"{rung}/prereg_holds"] = float(d <= LNA_PREREG_HIGH)
+        metrics[f"{rung}/refuted"] = float(d >= LNA_REFUTE)
+        metrics[f"{rung}/lead_needs_fresh_seeds"] = float(d <= -LNA_REFUTE)
+        metrics[f"{rung}/nonsi_tld_step_time_s"] = cand.get("step_time_s")
+        metrics[f"{rung}/muonc_tld_step_time_s"] = control.get("step_time_s")
+        report[f"{rung}/nonsi_tld"] = {k: cand.get(k) for k in keys}
+        report[f"{rung}/control"] = {k: control.get(k) for k in keys}
+        ra, rc = cand.get("family_radius_ratio") or {}, control.get("family_radius_ratio") or {}
+        for fam in sorted(set(ra) | set(rc)):
+            if fam in ra:
+                state[f"{rung}/nonsi_tld/radius_ratio/{fam}"] = ra[fam]
+            if fam in rc:
+                state[f"{rung}/muonc_tld/radius_ratio/{fam}"] = rc[fam]
+            if fam in ra and fam in rc and rc[fam]:
+                state[f"{rung}/radius_ratio_nonsi_tld_over_muonc_tld/{fam}"] = ra[fam] / rc[fam]
+        for name, row in (("nonsi_tld", cand), ("muonc_tld", control)):
+            state[f"{rung}/{name}/tokens_per_second"] = row.get("tokens_per_second")
+            state[f"{rung}/{name}/validation_loss"] = row.get("paloma_macro_loss")
+            final = (row.get("hidden_series") or {}).get("final") or {}
+            if "hidden/norm_total" in final:
+                state[f"{rung}/{name}/hidden_norm_total_final"] = final["hidden/norm_total"]
+        # Cross-commit (the person's git check: commit drift 0.002-0.004 is noise): the schedule's gain on nonsi
+        # beside MuonC's, and nonsi + tl-d against tl-d.
+        refs = {}
+        for ref, label in (("nonsi", "nonsi"), ("tld", "tld"), ("lmca_muonc_tld", LNA_CONTROL_LABEL),
+                           ("muonc", "muonc-m1-w0.1-a0.05")):  # fmt: skip
+            try:
+                other = read_json(f"{LBX_MAIN_INDEX}/{rung}-{label}-s1.json")
+            except Exception as exc:  # noqa: BLE001
+                print(f"cross-commit reference {rung}-{label} unreadable: {exc!r}", flush=True)
+                other = None
+            if other and other.get("num_steps") == other.get("rung_steps") and other.get("paloma_macro_loss"):
+                refs[ref] = other["paloma_macro_loss"]
+                metrics[f"{rung}/xcommit/{ref}_paloma_macro_loss"] = refs[ref]
+                report[f"{rung}/xcommit/{ref}"] = {k: other.get(k) for k in keys}
+            else:
+                print(f"cross-commit reference {rung}-{label} not finished; not reported", flush=True)
+        if "nonsi" in refs:
+            metrics[f"{rung}/xcommit/schedule_gain_on_nonsi"] = a - refs["nonsi"]
+        if "muonc" in refs:
+            metrics[f"{rung}/xcommit/schedule_gain_on_muonc"] = c - refs["muonc"]
+        if "tld" in refs:
+            metrics[f"{rung}/xcommit/nonsi_tld_minus_tld"] = a - refs["tld"]
+        if "lmca_muonc_tld" in refs:
+            metrics[f"{rung}/xcommit/control_minus_lmca"] = c - refs["lmca_muonc_tld"]
+    if repeat in found:
+        metrics["d512/control_repeat_paloma_macro_loss"] = found[repeat]["paloma_macro_loss"]
+        metrics["d512/control_repeat_minus_r1624"] = found[repeat]["paloma_macro_loss"] - LNA_D512_CONTROL
+        report["d512/control_repeat"] = {k: found[repeat].get(k) for k in keys}
+    else:
+        missing.append(repeat)
+    wide = [metrics[f"{r}/nonsi_tld_minus_muonc_tld"] for r in ("d1024", "d1280") if f"{r}/nonsi_tld_minus_muonc_tld" in metrics]
+    if len(wide) == 2:
+        metrics["prereg_holds_d1024_d1280"] = float(all(d <= LNA_PREREG_HIGH for d in wide))
+        metrics["refuted_at_width"] = float(any(d >= LNA_REFUTE for d in wide))
+    if "d1280/nonsi_tld_paloma_macro_loss" in metrics:
+        metrics["validation_loss"] = metrics["d1280/nonsi_tld_paloma_macro_loss"]
+    report["missing"] = missing
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lna_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": metrics, "state": state, "cost": 0.0, "tracking_url": "", "report": "lna_report.json",
+              "kind": "read-only (index entries; no training, so no W&B run)"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(metrics, indent=1, sort_keys=True, default=str))
+    if missing:
+        sys.exit(f"lna: missing {missing}")

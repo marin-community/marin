@@ -79,6 +79,21 @@ TLD_VARIANTS = ("tld", "tld-p1")
 LAWBALL_KAPPA_MULT = 0.7071067811865476
 VARIANTS["lawball"] = ((*LMCA_ANNEAL,), ())
 LAWBALL_VARIANTS = ("lawball",)
+# node lna: nonsi (learned log-radius on every MuonH sphere but the scale-invariant frozen set, no bound) with tl-d's
+# identical head s(t)^2 and late continuous s^2 matrix-angle anneal from round(TLD_START_FRACTION x steps), the same
+# flags as tl-d and MuonC + tl-d. The radius keeps its unannealed rate (as in tl-d). ``-p1``: power 1, nonsi bitwise.
+VARIANTS["nonsi-tld"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), ())
+VARIANTS["nonsi-tld-p1"] = (("radial_muonh=nonsi", *LMCA_P1), ())
+NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1")
+# node lna's same-commit MuonC + tl-d controls (training code identical at 23e20efe3, ffd6d5701 and lna's commit):
+# lbt's index at d512/d768 (r1624, r1626), lbx's at d1024/d1280 (r1651, r1653).
+LNA_CONTROL_LABEL = "muonc-tld-m1-w0.1-a0.05"
+LNA_CONTROL_INDEX = {
+    "d512": "s3://marin-us-east-04a/kaiyuew/research-loop/index-lbt",
+    "d768": "s3://marin-us-east-04a/kaiyuew/research-loop/index-lbt",
+    "d1024": "s3://marin-us-east-04a/kaiyuew/research-loop/index-lbx",
+    "d1280": "s3://marin-us-east-04a/kaiyuew/research-loop/index-lbx",
+}
 
 
 def tld_start(steps: int) -> int:
@@ -969,7 +984,7 @@ def ladder_label(
     ``muonw_head_lr_mult`` (muonw/muonc only); at 1 the label and extras are lad4's / ltd's / lmca's exactly."""
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
-    if variant in TLD_VARIANTS:
+    if variant in TLD_VARIANTS or variant in NONSI_TLD_VARIANTS:
         if steps is None:
             raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
         return variant, (f"matrix_anneal_start={tld_start(steps)}",)
@@ -1108,9 +1123,28 @@ def ladder(args) -> None:
             if other and other.get("num_steps") == other.get("rung_steps") == steps:
                 metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
                 metrics[f"paloma_macro_loss_diff_{label.replace('-', '_')}_vs_{ref}"] = mine - other["paloma_macro_loss"]
+    if args.variant in NONSI_TLD_VARIANTS:
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        # Node lna's pre-registered comparison: the same-commit MuonC + tl-d control (lbt's / lbx's index), when it
+        # has finished; the node's read (``lna-read``) waits for any that are missing and reports every rung.
+        mine = summary["paloma_macro_loss"]
+        name = label.replace("-", "_")
+        index = LNA_CONTROL_INDEX.get(args.rung)
+        try:
+            other = read_json(f"{index}/{args.rung}-{LNA_CONTROL_LABEL}-s{args.seed}.json") if index else None
+        except Exception as exc:  # noqa: BLE001
+            log(f"control {LNA_CONTROL_LABEL} unreadable now: {exc!r}")
+            other = None
+        if other and other.get("num_steps") == other.get("rung_steps") == steps:
+            metrics["muonc_tld_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
+            metrics[f"{args.rung}/{name}_minus_muonc_tld"] = mine - other["paloma_macro_loss"]
+        else:
+            log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
-    if args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS:
+    if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
+            or args.variant in NONSI_TLD_VARIANTS):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
 
@@ -1297,14 +1331,14 @@ def unit_tests() -> dict:
         [sys.executable, "-m", "pytest", "-q", "-s", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
          "experiments/grug/fast_track/test_radial_muonh.py", "experiments/grug/fast_track/test_muonw.py",
          "experiments/grug/fast_track/test_tld_anneal.py", "experiments/grug/fast_track/test_lmca_anneal.py",
-         "experiments/grug/fast_track/test_law_ball.py"],
+         "experiments/grug/fast_track/test_law_ball.py", "experiments/grug/fast_track/test_nonsi_tld.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
     (run_dir() / "pytest.txt").write_text(output)
     for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
                    "tl-d schedule", "tl-d updates", "lmca schedule", "lmca updates", "MuonW head LR mult checked",
-                   "cap law:", "|U| (", "lawball recipe updates", "lawball log"):
+                   "cap law:", "|U| (", "lawball recipe updates", "lawball log", "nonsi-tld updates"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -1824,6 +1858,81 @@ def lbt_config_check(rungs: tuple[str, ...] = ("d512", "d768")) -> dict:
     return out
 
 
+def lna_config_check() -> dict:
+    """Node lna: at every rung, nonsi + tl-d's schedule as the arms build it. Against nonsi it may differ only in the
+    anneal fields (head and matrix powers 2, the rung's start); those fields must equal the same-commit MuonC + tl-d's;
+    its group routing (which MuonH spheres learn a radius, which are frozen) must equal nonsi's leaf by leaf on the
+    rung's abstract parameter tree; ``-p1`` must differ from nonsi only in the (inert) start, with the anneals off."""
+    import equinox as eqx
+    import jax
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+    from levanter.utils.jax_utils import leaf_key_paths
+
+    from experiments.grug.fast_track import belay_s7
+    from experiments.grug.fast_track.model import Transformer
+    from experiments.grug.fast_track.optimizer import RADIAL_FROZEN
+
+    anneal = {"head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous"}
+    mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+
+    def differs(a, b):
+        return {f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)}
+
+    out = {}
+    for rung in LNA_CONTROL_INDEX:
+        steps = belay_s7.RUNGS[rung][1]
+        built = {}
+        for variant in ("nonsi", "nonsi-tld", "nonsi-tld-p1", "muonc-tld"):
+            label, extra = ladder_label(variant, 1.0, 0.1, 0.05, steps)
+            expect = LNA_CONTROL_LABEL if variant == "muonc-tld" else variant
+            if label != expect:
+                raise RuntimeError(f"label {label} for {variant}")
+            config, _ = build_config(variant, 1, steps, f"checklna-{rung}-{label}", f"{store()}/checklna/{rung}/{label}",
+                                     rung, extra)  # fmt: skip
+            check_recipe_assumptions(config)
+            built[variant] = config
+        base = built["muonc-tld"]
+        for name, config in built.items():
+            t, tb = config.trainer.trainer, base.trainer.trainer
+            if (config.model != base.model or t.train_batch_size != tb.train_batch_size or t.num_train_steps != steps
+                    or t.seed != tb.seed or sorted(config.data.components) != sorted(base.data.components)):  # fmt: skip
+                raise RuntimeError(f"{rung} {name} changes the model, batch, steps, seed or eval sets")
+        ns, nt, p1, mca = (built[v].optimizer for v in ("nonsi", "nonsi-tld", "nonsi-tld-p1", "muonc-tld"))
+        with jax.set_mesh(mesh):
+            shapes = jax.eval_shape(lambda: Transformer.init(built["nonsi"].model, key=jax.random.key(0)))
+        params = eqx.filter(shapes, lambda x: isinstance(x, jax.ShapeDtypeStruct))
+        names = [".".join(n) if isinstance(n, (list, tuple)) else str(n) for n in jax.tree.leaves(leaf_key_paths(params))]
+        ns_labels, nt_labels = jax.tree.leaves(ns.create_mask(params)), jax.tree.leaves(nt.create_mask(params))
+        radial = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "muonh_radial"]
+        frozen = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "muonh"]
+        kda_radial = [n for n, lab in zip(names, nt_labels, strict=True) if lab == "kda_beta_radial"]
+        checks = {
+            "differs_from_nonsi_only_in_anneals": differs(nt, ns) <= anneal and differs(nt, ns) >= {
+                "head_anneal_power", "matrix_anneal_power", "matrix_anneal_start"},
+            "nonsi_radius_rule_unchanged": nt.radial_muonh == ns.radial_muonh == "nonsi"
+            and nt.radial_muonh_cap == ns.radial_muonh_cap == 0.0,
+            "anneals_equal_muonc_tld": all(getattr(nt, k) == getattr(mca, k) for k in anneal)
+            and nt.matrix_anneal_start == tld_start(steps) and nt.head_anneal_power == nt.matrix_anneal_power == 2.0
+            and nt.matrix_anneal_continuous and nt.anneal_on,
+            "peak_lr_equals_muonc_tld": nt.learning_rate == mca.learning_rate == ns.learning_rate,
+            "routing_equals_nonsi": ns_labels == nt_labels,
+            "frozen_set_is_radial_frozen": bool(frozen) and all(RADIAL_FROZEN.search(n.lower()) for n in frozen)
+            and not any(RADIAL_FROZEN.search(n.lower()) for n in radial),
+            "radial_and_kda_radial_present": bool(radial) and bool(kda_radial),
+            "p1_is_nonsi_with_anneals_off": differs(p1, ns) <= {"matrix_anneal_start"} and not p1.anneal_on,
+        }  # fmt: skip
+        if not all(checks.values()):
+            raise RuntimeError(f"lna config check failed at {rung}: {checks}; nonsi-tld vs nonsi {differs(nt, ns)}")
+        out[rung] = {"steps": steps, "anneal_start": tld_start(steps), "lr_max": float(nt.learning_rate),
+                     "radial_leaves": len(radial), "frozen_leaves": len(frozen), "kda_beta_radial_leaves": len(kda_radial),
+                     "frozen": frozen, "checks": checks, "differs_from_nonsi": sorted(differs(nt, ns))}  # fmt: skip
+        log(f"lna {rung}: {steps} steps, anneal start {tld_start(steps)}, {len(radial)} radial + {len(kda_radial)} "
+            f"kda_beta radial leaves, frozen {frozen}")  # fmt: skip
+    return out
+
+
 def check(args) -> None:
     """Unit tests, then each variant's config built the way a training arm does (eval-set records included), on CPU."""
     tests = unit_tests()
@@ -1896,6 +2005,8 @@ def check(args) -> None:
         report["lbt"] = lbt_config_check()
     if getattr(args, "lbx", False):
         report["lbx"] = lbt_config_check(("d1024", "d1280"))
+    if getattr(args, "lna", False):
+        report["lna"] = lna_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -1911,6 +2022,11 @@ def check(args) -> None:
            if "lbx" in report else {}),
         **({f"lbx_{rung}_muon_families": len(report["lbx"][rung]["families"]) for rung in ("d1024", "d1280")}
            if "lbx" in report else {}),
+        **({f"lna_{rung}_{k}": report["lna"][rung][k] for rung in LNA_CONTROL_INDEX
+            for k in ("steps", "anneal_start", "radial_leaves", "frozen_leaves", "kda_beta_radial_leaves")}
+           if "lna" in report else {}),
+        **({"lna_checks_pass": float(all(all(report["lna"][r]["checks"].values()) for r in LNA_CONTROL_INDEX))}
+           if "lna" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -1956,11 +2072,13 @@ def main() -> None:
     p.add_argument("--l16", action="store_true", help="node l16: the nine d1280 configs on a 4-tray GB200 gang")
     p.add_argument("--lbt", action="store_true", help="node lbt: the law-cap ball and MuonC + tl-d configs, cap law")
     p.add_argument("--lbx", action="store_true", help="node lbx: the same check at d1024 and d1280")
+    p.add_argument("--lna", action="store_true", help="node lna: nonsi + tl-d's schedule at all four rungs")
     p = sub.add_parser("ladder")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument(
         "--variant",
-        choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS),
+        choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS,
+                 *NONSI_TLD_VARIANTS),
         required=True,
     )
     p.add_argument("--ball-kappa-mult", type=float, default=None, help="node lbt: the law-cap ball's kappa multiplier")
@@ -1979,7 +2097,8 @@ def main() -> None:
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS), required=True)
+    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS, *NONSI_TLD_VARIANTS),
+                   required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
@@ -1991,15 +2110,16 @@ def main() -> None:
     sub.add_parser("d5s0-read")
     sub.add_parser("lbt-read")
     sub.add_parser("lbx-read")
+    sub.add_parser("lna-read")
     args = parser.parse_args()
     if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
-                        "lbx-read"):
+                        "lbx-read", "lna-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
          "lmca-read": ladder_read.main_lmca, "lwh-read": ladder_read.main_lwh, "lmc-read": ladder_read.main_lmc,
          "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt,
-         "lbx-read": ladder_read.main_lbx}[args.command]()  # fmt: skip
+         "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats}

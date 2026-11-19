@@ -66,10 +66,11 @@ def _radial_s(state):
     return [np.asarray(leaf) for node in nodes for leaf in jax.tree_util.tree_leaves(node.s)]
 
 
-def check_tld_updates() -> None:
+def check_tld_updates(settings=None, name="tl-d", require=("adamh", "muonh", "muonh_radial")) -> None:
     """Every update step of softcap, softcap with the anneal flags at power 1, and tl-d (both powers 2, start 8 of
     20) on fixed parameters and gradients. Two CPU devices and dense MLPs, jitted on the mesh, as the recipe's
-    train-step checks (the MoE experts' distributed Newton-Schulz needs a GPU kernel)."""
+    train-step checks (the MoE experts' distributed Newton-Schulz needs a GPU kernel). Node lna: ``settings`` swaps
+    the base radial form (nonsi), ``require`` names the groups that must be annealed."""
     from jax.sharding import AxisType, Mesh
 
     from experiments.grug.fast_track.model import Transformer
@@ -82,7 +83,7 @@ def check_tld_updates() -> None:
     with jax.set_mesh(mesh):
         model = Transformer.init(_config(dense=True), key=jax.random.key(0))
     params = eqx.filter(model, eqx.is_array)
-    base_cfg = dataclasses.replace(_optimizer(**_SOFTCAP), warmup=_WARMUP)
+    base_cfg = dataclasses.replace(_optimizer(**(_SOFTCAP if settings is None else settings)), warmup=_WARMUP)
     configs = {
         "softcap": base_cfg,
         "p1": dataclasses.replace(base_cfg, head_anneal_power=1.0, matrix_anneal_power=1.0, matrix_anneal_start=_START),
@@ -92,6 +93,8 @@ def check_tld_updates() -> None:
         ),
     }  # fmt: skip
     labels = _leaves(base_cfg.create_mask(params))
+    for cfg in configs.values():  # the anneals leave the group routing (radial / frozen set) unchanged
+        assert _leaves(cfg.create_mask(params)) == labels
     assert {"muonh", "muonh_radial", "adamh"} <= set(labels.values()), sorted(set(labels.values()))
     runs = {}
     with jax.set_mesh(mesh):
@@ -130,7 +133,7 @@ def check_tld_updates() -> None:
             np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-9)
         for k, label in labels.items():
             same = bool(np.array_equal(u2[k], u0[k]))
-            if label in ("muonh", "muonh_radial", "kda_beta"):
+            if label in ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial"):
                 expect_same = t <= _START or abs(factor - 1.0) < 1e-6
             elif label == "adamh":
                 expect_same = s == 0.0 or abs(s - 1.0) < 1e-6 or not np.any(u0[k])  # float32 s at warmup end
@@ -148,9 +151,10 @@ def check_tld_updates() -> None:
                 if label == "muonh" and np.any(u0[k]):
                     ratio = np.linalg.norm(u2[k]) / np.linalg.norm(u0[k])
                     assert 0.5 * factor < ratio < 1.5 * factor + 1e-6, (t, k, ratio, factor)
-    print("tl-d updates: annealed groups and their steps:", {k: sorted(v) for k, v in differ.items()})
-    assert differ.get("adamh") and differ.get("muonh") and differ.get("muonh_radial")
-    assert min(differ["muonh"]) > _START and min(differ["muonh_radial"]) > _START
+    print(f"{name} updates: annealed groups and their steps:", {k: sorted(v) for k, v in differ.items()})
+    assert all(differ.get(group) for group in require), (require, sorted(differ))
+    for group in set(differ) - {"adamh"}:
+        assert min(differ[group]) > _START, (group, sorted(differ[group]))
 
 
 @pytest.mark.timeout(1800)
