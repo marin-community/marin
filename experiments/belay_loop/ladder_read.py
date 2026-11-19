@@ -74,7 +74,10 @@ def wait_for_tags() -> None:
     deadline = time.time() + float(os.environ.get("LAD_WAIT_H", "8")) * 3600
     root = StoragePath(LAD_INDEX)
     while True:
-        present = {Path(str(p)).name for p in root.ls()}
+        try:
+            present = {Path(str(p)).name for p in root.ls()}
+        except FileNotFoundError:  # no arm has written to a fresh index yet (lbt r1631)
+            present = set()
         missing = [t for t in tags if f"{t}.json" not in present]
         if not missing:
             print(f"index has every awaited entry: {tags}", flush=True)
