@@ -87,6 +87,10 @@ LAWBALL_VARIANTS = ("lawball",)
 VARIANTS["nonsi-tld"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), ())
 VARIANTS["nonsi-tld-p1"] = (("radial_muonh=nonsi", *LMCA_P1), ())
 NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1")
+# Node psn: nonsi + tl-d with every learned slice's r0 set to tuned MuonC + schedule's end norm (lambda 0.2, LR x1,
+# seed 0, bmt r1732), learned (``learned``) or pinned (``frozen``). The table lives next to the optimizer.
+PSN_TABLE = "psn_r0_table.json"
+PSN_CELLS = ("learned", "frozen")
 # node lna's same-commit MuonC + tl-d controls (training code identical at 23e20efe3, ffd6d5701 and lna's commit):
 # lbt's index at d512/d768 (r1624, r1626), lbx's at d1024/d1280 (r1651, r1653).
 LNA_CONTROL_LABEL = "muonc-tld-m1-w0.1-a0.05"
@@ -617,7 +621,8 @@ def run_one(args) -> None:
         f"batch={config.trainer.trainer.train_batch_size} lr={opt.learning_rate} adam_lr={opt.adam_lr} "
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
         f"radial_lr_mult={opt.radial_lr_mult} radial_rho_lr_mult={opt.radial_rho_lr_mult} "
-        f"radial_r0_mult={opt.radial_r0_mult} "
+        f"radial_r0_mult={opt.radial_r0_mult} radial_r0_table={opt.radial_r0_table!r} "
+        f"radial_radius_frozen={opt.radial_radius_frozen} "
         f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
         f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} muonw_head_lr_mult={opt.muonw_head_lr_mult} "
         f"rung={args.rung} "
@@ -728,6 +733,8 @@ def run_one(args) -> None:
             "radial_lr_mult": opt.radial_lr_mult,
             "radial_rho_lr_mult": opt.radial_rho_lr_mult,
             "radial_r0_mult": opt.radial_r0_mult,
+            "radial_r0_table": opt.radial_r0_table,
+            "radial_radius_frozen": opt.radial_radius_frozen,
             "muonh_decay_power": opt.muonh_decay_power,
             "lr_schedule": opt.lr_schedule,
             "muonw": opt.muonw,
@@ -773,6 +780,12 @@ def run_one(args) -> None:
         "resumed": 0 not in recorder.loss,
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
     }
+    if opt.radial_r0_table or os.environ.get("PSN_SLICE_NORMS") == "1":
+        # Node psn: every logged per-slice norm at the first and last watch reads (compared with the r0 table).
+        summary["param_norms_first"] = recorder.norms_first[1] if recorder.norms_first else {}
+        summary["param_norms_last"] = recorder.norms_last[1] if recorder.norms_last else {}
+        summary["param_norm_steps"] = [recorder.norms_first[0] if recorder.norms_first else None,
+                                       recorder.norms_last[0] if recorder.norms_last else None]  # fmt: skip
     if not recorder.url:
         raise RuntimeError(f"{sub}: no online W&B run URL was captured")
     write_json(summary_url, summary)
@@ -1026,6 +1039,7 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 def ladder_label(
     variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None, head_lr_mult: float = 1.0,
     ball_kappa_mult: float | None = None, radial_lr_mult: float = 1.0, rho_lr_mult: float = 1.0, r0_mult: float = 1.0,
+    psn: str | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Index label and --opt-set extras. Node lwh: a head LR multiplier other than 1 adds ``-h<mult>`` and
     ``muonw_head_lr_mult`` (muonw/muonc only); at 1 the label and extras are lad4's / ltd's / lmca's exactly.
@@ -1036,6 +1050,17 @@ def ladder_label(
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
     tuned = radial_lr_mult != 1.0 or rho_lr_mult != 1.0
+    if psn is not None:
+        # Node psn: nonsi + tl-d at LR x1, radius rate x1, every learned slice's r0 from PSN_TABLE; ``learned`` keeps
+        # the log-radius, ``frozen`` pins it (plain sphere step on those slices).
+        if variant != "nonsi-tld" or tuned or r0_mult != 1.0 or psn not in PSN_CELLS:
+            raise ValueError(f"--psn {psn!r} is node psn's nonsi-tld cell at LR x1, rho x1, r0 from the table")
+        if steps is None:
+            raise ValueError("psn cells need the run's step count for matrix_anneal_start")
+        extra = (f"matrix_anneal_start={tld_start(steps)}", f"radial_r0_table={PSN_TABLE}")
+        if psn == "frozen":
+            extra += ("radial_radius_frozen=true",)
+        return f"{variant}-psn-{psn}", extra
     if tuned and variant not in NONSI_TLD_VARIANTS:
         raise ValueError("--radial-lr-mult / --rho-lr-mult are nonsi + tl-d's step sizes (node bnt); only for nonsi-tld")
     if r0_mult != 1.0 and variant not in NONSI_TLD_VARIANTS:
@@ -1087,7 +1112,7 @@ def ladder(args) -> None:
     r0_mult = getattr(args, "r0_mult", 1.0)
     label, extra = ladder_label(
         args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult, getattr(args, "ball_kappa_mult", None),
-        radial_lr_mult, rho_lr_mult, r0_mult,
+        radial_lr_mult, rho_lr_mult, r0_mult, getattr(args, "psn", None),
     )
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
     grad_accum = getattr(args, "grad_accum", None)
@@ -1211,6 +1236,14 @@ def ladder(args) -> None:
             log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
+    if summary.get("param_norms_last"):
+        # Node psn: this run's per-slice norms against the r0 table (start and end), on the table's slices.
+        from experiments.belay_loop.psn import table_comparison
+
+        psn_metrics, psn_state = table_comparison(summary)
+        metrics.update(psn_metrics)
+        state.update(psn_state)
+        metrics["psn_cell"] = {"learned": 1.0, "frozen": 2.0}.get(getattr(args, "psn", None) or "", 0.0)
     if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
             or args.variant in NONSI_TLD_VARIANTS):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
@@ -2546,6 +2579,7 @@ def main() -> None:
     p.add_argument("--radial-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's matrix LR multiplier")
     p.add_argument("--rho-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's radius-rate multiplier")
     p.add_argument("--r0-mult", type=float, default=1.0, help="node bnr: nonsi-tld's initial-radius multiplier")
+    p.add_argument("--psn", choices=PSN_CELLS, default=None, help="node psn: nonsi-tld with per-slice r0 from the table")
     p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
     p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
     p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")

@@ -433,6 +433,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     (``scale_initial_params``, called by train.py's ``initial_state`` before the optimizer state is built). The sphere
     step keeps |W|, so r0 is the leaf's initial norm. Frozen (``RADIAL_FROZEN``) spheres, the head and the Adam groups
     keep their init. Only with ``radial_muonh``. At 1.0 the params are returned untouched."""
+    radial_r0_table: str = ""
+    """belay-wn node psn: per-slice initial radius. A JSON table (``psn_radius.load_table``; a bare name is looked up
+    next to this file) mapping each learned-radius sphere's W&B ``params/norm`` key (one layer of a stacked leaf, or a
+    whole 2-D leaf) to a Frobenius norm. At init every slice of the ``muonh_radial`` / ``kda_beta_radial`` leaves is
+    rescaled to its table norm (``scale_initial_params``); the sphere step keeps |W|, so that is the slice's r0.
+    Frozen (``RADIAL_FROZEN``) spheres, the head and the Adam groups keep their init. Empty: off. Excludes
+    ``radial_r0_mult`` != 1."""
+    radial_radius_frozen: bool = False
+    """belay-wn node psn: the learned-radius leaves take the plain MuonH sphere step (no log-radius), so their size
+    stays at r0 (the init, or ``radial_r0_table``'s per-slice norms) and only the direction trains. Same angular LR
+    (tl-d-annealed when on) as the radial form's sphere step, so this is radial MuonH with the radius step set to 0."""
     muonw: bool = False
     """MuonW baseline (belay-wn node lad), ported from the KMA d768 code (``muon_mup_tpu.MuonWComparisonConfig`` with
     ``aux_weight_decay``, commit 8e2406d30). Off: the recipe's MuonH. On, with the same groups, LR schedules and
@@ -707,7 +718,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
                 "embed": embed_at(adam_lr),
             }
-            if self.radial_muonh is not None:
+            if self.radial_muonh is not None and self.radial_radius_frozen:
+                # node psn: the learned-radius leaves on the plain sphere step at the same angular LR (radius fixed).
+                transforms["muonh_radial"] = muonh_at(angle_lr)
+                if self.radial_muonh == "nonsi":
+                    transforms["kda_beta_radial"] = muonh_at(angle_lr * KDA_BETA_LR_MULT)
+            elif self.radial_muonh is not None:
                 cap = self.radial_muonh_cap if self.radial_muonh == "softcap" else 0.0
                 if same:
                     transforms["muonh_radial"] = radial_at(learning_rate, cap)
@@ -764,6 +780,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_r0_mult is radial MuonH's initial radius; it needs radial_muonh")
         if not self.radial_r0_mult > 0:
             raise ValueError("radial_r0_mult must be positive")
+        if (self.radial_r0_table or self.radial_radius_frozen) and self.radial_muonh is None:
+            raise ValueError("radial_r0_table / radial_radius_frozen are radial MuonH's (node psn); they need radial_muonh")
+        if self.radial_r0_table and self.radial_r0_mult != 1.0:
+            raise ValueError("radial_r0_table sets every learned slice's r0; it excludes radial_r0_mult != 1")
         if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
@@ -786,7 +806,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
     def scale_initial_params(self, params):
         """belay-wn node bnr: the learned-radius leaves (``RADIAL_LEARNED_LABELS``) times ``radial_r0_mult``, every
-        other leaf unchanged; at 1.0 ``params`` itself."""
+        other leaf unchanged; at 1.0 ``params`` itself. Node psn: with ``radial_r0_table``, every slice of those leaves
+        rescaled to its table norm instead (``psn_radius.rescale_to_table``)."""
+        if self.radial_r0_table:
+            from experiments.grug.fast_track.psn_radius import load_table, rescale_to_table
+
+            return rescale_to_table(params, self.create_mask(params), load_table(self.radial_r0_table),
+                                    self.RADIAL_LEARNED_LABELS)  # fmt: skip
         if self.radial_r0_mult == 1.0:
             return params
         mult = self.radial_r0_mult
