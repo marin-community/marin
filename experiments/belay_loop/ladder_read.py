@@ -1426,3 +1426,173 @@ def main_bmt() -> None:
     print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
     if fail:
         sys.exit(f"bmt: {fail}")
+
+
+# ---------------------------------------------------------------- node bm8 (bmt's interior check: lambda 0.8)
+
+BM8_BMT_INDEX = os.environ.get("BM8_BMT_INDEX", "s3://marin-us-east-04a/kaiyuew/research-loop/index-bmt")
+BM8_CELL = (0.8, 1.0)
+BM8_LAMBDA_AXIS = (0.025, 0.05, 0.1, 0.2, 0.4, 0.8)  # matrix lambda at LR x1, for the reported curve
+
+
+def main_bm8() -> None:
+    """Node bm8. MuonC + tl-d's schedule on the d512 speedrun at matrix lambda 0.8 (LR x1, seeds 0-5, this node's
+    index LAD_INDEX), read with all of bmt's cells (index-bmt; centre and nonsi + schedule from index-bsn) under bmt's
+    fixed rule: the chosen cell is the best seed 0-2 mean over bmt's nine cells plus lambda 0.8. Primary score:
+    nonsi + schedule minus the chosen cell on seeds 3-5 (paired; seeds 3-5 never select). Also reported: the
+    in-sample six-seed pick and nonsi minus it on seeds 0-5, lambda 0.8 minus 0.4 / 0.2 (3-seed and paired 6-seed),
+    and the lambda curve at LR x1. If lambda 0.8 is chosen, the bar may still be under-tuned: lambda 1.6 is named as
+    the next point (not sent)."""
+    from experiments.belay_loop.speedrun_arm import BASELINE_STEPS, LMCA_VARIANTS, bsn_label, ladder_label, read_json
+
+    assert "muonc-tld" in LMCA_VARIANTS
+    import time
+
+    wait_h = float(os.environ.get("LAD_WAIT_H", "1"))
+    n = BASELINE_STEPS
+
+    def url_cell(cell, s):
+        if cell == BMT_CENTRE:
+            return f"{BMT_REF_INDEX}/d512-{bsn_label('muonc-tld', n)[0]}-s{s}-n{n}.json"
+        label = ladder_label("muonc-tld", cell[1], cell[0], 0.05, n)[0]
+        index = LAD_INDEX if cell == BM8_CELL else BM8_BMT_INDEX
+        return f"{index}/d512-{label}-s{s}-n{n}.json"
+
+    cells = [BMT_CENTRE, *BMT_CORE, *BMT_EXT.values(), BM8_CELL]
+    urls = {(c, s): url_cell(c, s) for c in cells for s in BMT_ALL_SEEDS}
+    url_nonsi = {s: f"{BMT_REF_INDEX}/d512-{bsn_label('nonsi-tld', n)[0]}-s{s}-n{n}.json" for s in BMT_ALL_SEEDS}
+    every = [*urls.values(), *url_nonsi.values()]
+
+    def fetch(url):
+        try:
+            row = read_json(url)
+        except Exception as exc:  # noqa: BLE001
+            print(f"{url} unreadable now: {exc!r}", flush=True)
+            return None
+        if row and row.get("num_steps") == n and row.get("paloma_macro_loss") is not None:
+            return row
+        return None
+
+    deadline = time.time() + wait_h * 3600
+    found: dict = {}
+    while True:
+        for url in every:
+            if url not in found and (row := fetch(url)):
+                found[url] = row
+        missing = [u for u in every if u not in found]
+        if not missing or time.time() > deadline:
+            break
+        print(f"waiting for {len(missing)} entries", flush=True)
+        time.sleep(300)
+
+    metrics, state, report, fail = {}, {}, {"missing": missing}, []
+    loss: dict = {}
+    for (c, s), url in urls.items():
+        if row := found.get(url):
+            loss.setdefault(c, {})[s] = row["paloma_macro_loss"]
+            metrics[f"cell/{bmt_cell_name(c)}/s{s}"] = row["paloma_macro_loss"]
+            report[f"{bmt_cell_name(c)}/s{s}"] = {k: row.get(k) for k in (
+                "paloma_macro_loss", "hardware", "tracking_url", "loop_run_id", "step_time_s", "label", "resumed")}
+    nonsi = {s: found[u]["paloma_macro_loss"] for s, u in url_nonsi.items() if u in found}
+    for s, v in nonsi.items():
+        metrics[f"nonsi_tld/s{s}"] = v
+
+    def mean_over(c, seeds):
+        by = loss.get(c, {})
+        return statistics.fmean(by[s] for s in seeds) if all(s in by for s in seeds) else None
+
+    m3 = {c: mean_over(c, BMT_SELECT_SEEDS) for c in cells}
+    m6 = {c: mean_over(c, BMT_ALL_SEEDS) for c in cells}
+    for c in cells:
+        name = bmt_cell_name(c)
+        if m3[c] is not None:
+            metrics[f"cell/{name}/mean_s0_2"] = m3[c]
+        if m6[c] is not None:
+            metrics[f"cell/{name}/mean_s0_5"] = m6[c]
+        rows = [found[urls[(c, s)]] for s in BMT_ALL_SEEDS if urls[(c, s)] in found]
+        fams: dict = {}
+        for row in rows:
+            for fam, r in (row.get("family_radius_ratio") or {}).items():
+                fams.setdefault(fam, []).append(r)
+        for fam, rs in fams.items():
+            state[f"{name}/radius_ratio/{fam}"] = statistics.fmean(rs)
+        if fams:
+            state[f"{name}/weight_matrix_norm"] = statistics.median(statistics.fmean(rs) for rs in fams.values())
+        if tps := [row.get("tokens_per_second") for row in rows if row.get("tokens_per_second")]:
+            state[f"{name}/tokens_per_second"] = statistics.fmean(tps)
+        if rows:
+            state[f"{name}/validation_loss"] = statistics.fmean(r["paloma_macro_loss"] for r in rows)
+    report["lambda_curve_lr1_s0_2"] = {f"{lam:g}": m3.get((lam, 1.0)) for lam in BM8_LAMBDA_AXIS}
+    report["lambda_curve_lr1_s0_5"] = {f"{lam:g}": m6.get((lam, 1.0)) for lam in BM8_LAMBDA_AXIS}
+
+    # the prediction's metric and its neighbours on the lambda axis
+    for other in (0.4, 0.2):
+        a, b = m3[BM8_CELL], m3.get((other, 1.0))
+        if a is not None and b is not None:
+            metrics[f"lambda0.8_minus_lambda{other:g}_3seed"] = a - b
+        st = paired(loss.get(BM8_CELL, {}), loss.get((other, 1.0), {}))
+        if st.get("sd") is not None:
+            metrics[f"lambda0.8_minus_lambda{other:g}_paired"] = st["mean"]
+            metrics[f"lambda0.8_minus_lambda{other:g}_paired/sd"] = st["sd"]
+            metrics[f"lambda0.8_minus_lambda{other:g}_paired/upper95"] = st["upper95"]
+            metrics[f"lambda0.8_minus_lambda{other:g}_paired/n"] = st["n"]
+    if m3[BM8_CELL] is None:
+        fail.append("lambda 0.8 lacks seeds 0-2")
+
+    lacking = [bmt_cell_name(c) for c in cells if m3[c] is None]
+    if lacking:
+        fail.append(f"cells without seeds 0-2 (the fixed rule needs all ten): {lacking}")
+    else:
+        chosen = min(cells, key=m3.get)
+        report["chosen_cell"] = bmt_cell_name(chosen)
+        metrics["chosen_lambda"], metrics["chosen_lr_mult"] = chosen
+        metrics["chosen_is_lambda0.8"] = float(chosen == BM8_CELL)
+        metrics["chosen_minus_centre_3seed"] = m3[chosen] - m3[BMT_CENTRE]
+        lam_axis = [m3[(lam, 1.0)] for lam in BM8_LAMBDA_AXIS]
+        best_lam = BM8_LAMBDA_AXIS[lam_axis.index(min(lam_axis))]
+        metrics["best_lambda_lr1_3seed"] = best_lam
+        metrics["lambda_optimum_interior"] = float(best_lam != BM8_LAMBDA_AXIS[-1])
+        report["next_point"] = ("lambda 1.6 (LR x1), not sent: the bar may still be under-tuned"
+                                if chosen == BM8_CELL or best_lam == BM8_LAMBDA_AXIS[-1] else None)
+        # primary score: out-of-sample seeds 3-5
+        held = (3, 4, 5)
+        st = paired({s: nonsi[s] for s in held if s in nonsi}, {s: v for s, v in loss.get(chosen, {}).items() if s in held})
+        if st.get("n") != len(held) or st.get("sd") is None:
+            fail.append(f"chosen cell {bmt_cell_name(chosen)} or nonsi + schedule lacks some of seeds 3-5")
+        else:
+            metrics["nonsi_tld_minus_chosen_s3_5"] = st["mean"]
+            metrics["nonsi_tld_minus_chosen_s3_5/sd"] = st["sd"]
+            metrics["nonsi_tld_minus_chosen_s3_5/upper95"] = st["upper95"]
+            for s, d in zip(st["seeds"], st["diffs"], strict=True):
+                metrics[f"nonsi_tld_minus_chosen/s{s}"] = d
+        st6 = paired(nonsi, loss.get(chosen, {}))
+        if st6.get("n") == len(BMT_ALL_SEEDS) and st6.get("sd") is not None:
+            metrics["nonsi_tld_minus_chosen_6seed"] = st6["mean"]
+            metrics["nonsi_tld_minus_chosen_6seed/upper95"] = st6["upper95"]
+        metrics["validation_loss"] = m6[chosen] if m6[chosen] is not None else m3[chosen]
+    # in-sample six-seed pick (selection and score on the same seeds: optimistic for the bar)
+    six = {c: v for c, v in m6.items() if v is not None}
+    if six:
+        pick6 = min(six, key=six.get)
+        report["in_sample_six_seed_pick"] = bmt_cell_name(pick6)
+        metrics["in_sample_pick_lambda"], metrics["in_sample_pick_lr_mult"] = pick6
+        st = paired(nonsi, loss.get(pick6, {}))
+        if st.get("sd") is not None:
+            metrics["nonsi_tld_minus_in_sample_pick_6seed"] = st["mean"]
+            metrics["nonsi_tld_minus_in_sample_pick_6seed/upper95"] = st["upper95"]
+            metrics["nonsi_tld_minus_in_sample_pick_6seed/n"] = st["n"]
+    hw = sorted({str(found[u].get("hardware")) for u in found})
+    report["hardware"] = hw
+    metrics["one_hardware_type"] = float(len(hw) == 1)
+    report["fail"] = fail
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "bm8_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": {k: v for k, v in metrics.items() if v is not None}, "state": state, "cost": 0.0,
+              "tracking_url": "", "report": "bm8_report.json",
+              "kind": "read-only (index entries; no training, so no W&B run)"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
+    if fail:
+        sys.exit(f"bm8: {fail}")
