@@ -2160,6 +2160,8 @@ def bnt_config_check() -> dict:
 # step on each side (sent ahead, read separately, as bnt's outward cells).
 BNR_PLAN_R0 = (0.5, math.sqrt(0.5), SQRT2)
 BNR_EXT_R0 = (0.25, 2.0)
+# Node bn3: bnr's edge rule (x2 the best cell on seeds 0-2, at the r0 axis's edge): the next two outward points.
+BN3_R0 = (2.0 * SQRT2, 4.0)
 
 
 def bnr_label(r0: float, steps: int = BASELINE_STEPS) -> tuple[str, tuple[str, ...]]:
@@ -2167,7 +2169,7 @@ def bnr_label(r0: float, steps: int = BASELINE_STEPS) -> tuple[str, tuple[str, .
     return ladder_label("nonsi-tld", *BSN_MUONC, steps, r0_mult=r0)
 
 
-def bnr_config_check() -> dict:
+def bnr_config_check(r0s: tuple[float, ...] = (*BNR_PLAN_R0, *BNR_EXT_R0)) -> dict:
     """Node bnr: every r0 cell's config as its ladder arm builds it differs from bsn's nonsi + schedule (the centre)
     only in ``radial_r0_mult``, with the same group routing leaf by leaf (nonsi's frozen set, the head, the Adam
     groups), anneals, model, batch, steps, seed and eval sets. Then the real d512 init on CPU, through the same
@@ -2232,7 +2234,7 @@ def bnr_config_check() -> dict:
     out = {"centre": {"label": centre_label, "extra": list(centre_extra),
                       "init_norm_by_family": centre_fam,
                       "family_groups": {k: sorted(v) for k, v in fam_label.items()}}}  # fmt: skip
-    for r0 in (*BNR_PLAN_R0, *BNR_EXT_R0):
+    for r0 in r0s:
         label, extra = bnr_label(r0)
         config, _ = build_config("nonsi-tld", 0, steps, f"checkbnr-{label}", f"{store()}/checkbnr/{label}", "d512", extra)
         check_recipe_assumptions(config)
@@ -2427,6 +2429,8 @@ def check(args) -> None:
         report["bnt"] = bnt_config_check()
     if getattr(args, "bnr", False):
         report["bnr"] = bnr_config_check()
+    if getattr(args, "bn3", False):
+        report["bn3"] = bnr_config_check(BN3_R0)
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -2455,6 +2459,8 @@ def check(args) -> None:
             "bnt_cells_checked": len(report["bnt"]) - 1} if "bnt" in report else {}),
         **({"bnr_checks_pass": float(all(all(v["checks"].values()) for k, v in report["bnr"].items() if k != "centre")),
             "bnr_cells_checked": len(report["bnr"]) - 1} if "bnr" in report else {}),
+        **({"bn3_checks_pass": float(all(all(v["checks"].values()) for k, v in report["bn3"].items() if k != "centre")),
+            "bn3_cells_checked": len(report["bn3"]) - 1} if "bn3" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -2504,6 +2510,7 @@ def main() -> None:
     p.add_argument("--bsn", action="store_true", help="node bsn: the five speedrun arms at 3030 and equal-time counts")
     p.add_argument("--bnt", action="store_true", help="node bnt: nonsi + tl-d's step-size grid at the speedrun")
     p.add_argument("--bnr", action="store_true", help="node bnr: nonsi + tl-d's initial-radius cells at the speedrun")
+    p.add_argument("--bn3", action="store_true", help="node bn3: nonsi + tl-d's outward r0 cells (x2.83, x4)")
     p = sub.add_parser("bsn-eqtime")
     p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("ladder")
@@ -2552,9 +2559,11 @@ def main() -> None:
     sub.add_parser("bm8-read")
     sub.add_parser("bnt-read")
     sub.add_parser("bnr-read")
+    sub.add_parser("bn3-read")
     args = parser.parse_args()
     if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
-                        "lbx-read", "lna-read", "bsn-read", "bmt-read", "bm8-read", "bnt-read", "bnr-read"):
+                        "lbx-read", "lna-read", "bsn-read", "bmt-read", "bm8-read", "bnt-read", "bnr-read",
+                        "bn3-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
@@ -2563,7 +2572,7 @@ def main() -> None:
          "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna,
          "bsn-read": ladder_read.main_bsn, "bmt-read": ladder_read.main_bmt,
          "bm8-read": ladder_read.main_bm8, "bnt-read": ladder_read.main_bnt,
-         "bnr-read": ladder_read.main_bnr}[args.command]()  # fmt: skip
+         "bnr-read": ladder_read.main_bnr, "bn3-read": ladder_read.main_bn3}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}
