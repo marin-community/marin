@@ -2304,16 +2304,17 @@ def main() -> None:
     sub.add_parser("lbx-read")
     sub.add_parser("lna-read")
     sub.add_parser("bsn-read")
+    sub.add_parser("bmt-read")
     args = parser.parse_args()
     if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
-                        "lbx-read", "lna-read", "bsn-read"):
+                        "lbx-read", "lna-read", "bsn-read", "bmt-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
          "lmca-read": ladder_read.main_lmca, "lwh-read": ladder_read.main_lwh, "lmc-read": ladder_read.main_lmc,
          "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt,
          "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna,
-         "bsn-read": ladder_read.main_bsn}[args.command]()  # fmt: skip
+         "bsn-read": ladder_read.main_bsn, "bmt-read": ladder_read.main_bmt}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}
