@@ -317,6 +317,11 @@ metrics through the resumed boundary; a checkpoint without recorded ancestry
 contributes only the new attempt's metrics. Other tracker backends retain Iris's
 ordinary preemption retry budget.
 
+Set `scheduling_timeout_seconds` to bound the wait for the GPU gang and
+`job_timeout_seconds` to bound each GPU attempt after it starts. A zero timeout
+leaves the corresponding Iris limit unset. Set `max_retries_preemption=0` when
+the allocation budget cannot absorb a replacement attempt.
+
 `IrisSkyRLExecution.container_profile` accepts an `iris.rpc.job_pb2.ContainerProfile` enum for the
 coordinator and trainer jobs. Enum names are serialized at the launch boundary. It defaults to `None`,
 which leaves the Iris default in effect. In-pod sandbox graders need namespace capabilities: use
