@@ -1247,7 +1247,9 @@ def ladder(args) -> None:
     if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
             or args.variant in NONSI_TLD_VARIANTS):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
-    write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": tag})
+    # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
+    small = {k: v for k, v in summary.items() if not k.startswith("param_norms")}
+    write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
 
 
 SMOKE_INDEX = f"{LAD_INDEX}-l16-smoke"

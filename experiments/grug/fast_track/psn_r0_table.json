@@ -1,0 +1,376 @@
+{
+ "families": [
+  "embed_gated_norm.w_down",
+  "embed_gated_norm.w_up",
+  "final_gated_norm.w_down",
+  "final_gated_norm.w_up",
+  "kda_blocks.attn.w_beta",
+  "kda_blocks.attn.w_g",
+  "kda_blocks.attn.w_k",
+  "kda_blocks.attn.w_o",
+  "kda_blocks.attn.w_q",
+  "kda_blocks.attn.w_v",
+  "kda_blocks.attn_gated_norm.w_down",
+  "kda_blocks.attn_gated_norm.w_up",
+  "kda_blocks.mlp.expert_mlp.w_down",
+  "kda_blocks.mlp.expert_mlp.w_up",
+  "kda_blocks.mlp.w_latent_up",
+  "kda_blocks.mlp_gated_norm.w_down",
+  "kda_blocks.mlp_gated_norm.w_up",
+  "kda_blocks.shared.w_down",
+  "kda_blocks.shared.w_up",
+  "stacked_blocks.attn.w_o",
+  "stacked_blocks.attn.w_uv",
+  "stacked_blocks.attn_gated_norm.w_down",
+  "stacked_blocks.attn_gated_norm.w_up",
+  "stacked_blocks.mlp.expert_mlp.w_down",
+  "stacked_blocks.mlp.expert_mlp.w_up",
+  "stacked_blocks.mlp.w_latent_up",
+  "stacked_blocks.mlp_gated_norm.w_down",
+  "stacked_blocks.mlp_gated_norm.w_up",
+  "stacked_blocks.shared.w_down",
+  "stacked_blocks.shared.w_up"
+ ],
+ "init_check": {
+  "checks": {
+   "all_learned_slices_in_source": true,
+   "centre_is_bsn_nonsi_tld": true,
+   "frozen_cell_flag": true,
+   "head_and_si_frozen_present": true,
+   "init_matches_table": true,
+   "other_leaves_bitwise_plain_init": true
+  },
+  "checks_passed": 1.0,
+  "family_total_over_hidden_norm_max_dev": 0.00016296369978774372,
+  "init_max_rel_diff_vs_table": 1.6674701086571986e-07,
+  "labels_by_family": {
+   "attn_res_query_final": [
+    "attn_res_query"
+   ],
+   "embed_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "embed_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "embed_norm.weight": [
+    "adam"
+   ],
+   "final_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "final_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "final_norm.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.attn.a_log": [
+    "kda_decay"
+   ],
+   "kda_blocks.stacked.attn.dt_bias": [
+    "kda_decay"
+   ],
+   "kda_blocks.stacked.attn.o_norm.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.attn.sconv_k.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.attn.sconv_q.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.attn.sconv_v.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.attn.w_a_down": [
+    "kda_decay"
+   ],
+   "kda_blocks.stacked.attn.w_a_up": [
+    "kda_decay"
+   ],
+   "kda_blocks.stacked.attn.w_beta": [
+    "kda_beta_radial"
+   ],
+   "kda_blocks.stacked.attn.w_g": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn.w_k": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn.w_o": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn.w_q": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn.w_v": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.attn_res_query_attn": [
+    "attn_res_query"
+   ],
+   "kda_blocks.stacked.attn_res_query_mlp": [
+    "attn_res_query"
+   ],
+   "kda_blocks.stacked.mlp.expert_mlp.w_down": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.mlp.expert_mlp.w_up": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.mlp.latent_norm.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.mlp.router": [
+    "adam"
+   ],
+   "kda_blocks.stacked.mlp.router_bias": [
+    "adam"
+   ],
+   "kda_blocks.stacked.mlp.w_latent_down": [
+    "muonh"
+   ],
+   "kda_blocks.stacked.mlp.w_latent_up": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.mlp_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.mlp_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.rms_attn.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.rms_mlp.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.sconv_mlp.weight": [
+    "adam"
+   ],
+   "kda_blocks.stacked.shared.w_down": [
+    "muonh_radial"
+   ],
+   "kda_blocks.stacked.shared.w_up": [
+    "muonh_radial"
+   ],
+   "output_proj": [
+    "adamh"
+   ],
+   "stacked_blocks.stacked.attn.attn_gate": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.attn.kv_latent_norm.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.attn.rel_pos.proj": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.attn.rel_pos.r_proj": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.attn.sconv_k.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.attn.w_dkv": [
+    "muonh"
+   ],
+   "stacked_blocks.stacked.attn.w_o": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.attn.w_q": [
+    "muonh"
+   ],
+   "stacked_blocks.stacked.attn.w_uk": [
+    "muonh"
+   ],
+   "stacked_blocks.stacked.attn.w_uv": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.attn_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.attn_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.attn_res_query_attn": [
+    "attn_res_query"
+   ],
+   "stacked_blocks.stacked.attn_res_query_mlp": [
+    "attn_res_query"
+   ],
+   "stacked_blocks.stacked.mlp.expert_mlp.w_down": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.mlp.expert_mlp.w_up": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.mlp.latent_norm.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.mlp.router": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.mlp.router_bias": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.mlp.w_latent_down": [
+    "muonh"
+   ],
+   "stacked_blocks.stacked.mlp.w_latent_up": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.mlp_gated_norm.w_down": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.mlp_gated_norm.w_up": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.rms_attn.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.rms_mlp.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.sconv_attn.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.sconv_mlp.weight": [
+    "adam"
+   ],
+   "stacked_blocks.stacked.shared.w_down": [
+    "muonh_radial"
+   ],
+   "stacked_blocks.stacked.shared.w_up": [
+    "muonh_radial"
+   ],
+   "token_embed": [
+    "adam"
+   ]
+  },
+  "source_paloma_macro_loss": 3.0311033725738525,
+  "table_families": 30,
+  "table_over_plain_init_max": 4.675375074232486,
+  "table_over_plain_init_median": 2.3690810002527947,
+  "table_over_plain_init_min": 1.6882741846694629,
+  "table_slices": 98,
+  "unmatched_same_family_keys": []
+ },
+ "learned_labels": [
+  "muonh_radial",
+  "kda_beta_radial"
+ ],
+ "slices": {
+  "embed_gated_norm.w_down": 10.516082763671875,
+  "embed_gated_norm.w_up": 18.008331298828125,
+  "final_gated_norm.w_down": 9.911784172058105,
+  "final_gated_norm.w_up": 25.232301712036133,
+  "kda_blocks.0.attn.w_beta": 3.6192824840545654,
+  "kda_blocks.0.attn.w_g": 26.355125427246094,
+  "kda_blocks.0.attn.w_k": 25.212684631347656,
+  "kda_blocks.0.attn.w_o": 22.600749969482422,
+  "kda_blocks.0.attn.w_q": 24.50730323791504,
+  "kda_blocks.0.attn.w_v": 23.477033615112305,
+  "kda_blocks.0.attn_gated_norm.w_down": 9.411894798278809,
+  "kda_blocks.0.attn_gated_norm.w_up": 20.120494842529297,
+  "kda_blocks.0.mlp.expert_mlp.w_down": 375.45916748046875,
+  "kda_blocks.0.mlp.expert_mlp.w_up": 477.02557373046875,
+  "kda_blocks.0.mlp.w_latent_up": 27.08650779724121,
+  "kda_blocks.0.mlp_gated_norm.w_down": 11.135053634643555,
+  "kda_blocks.0.mlp_gated_norm.w_up": 26.102060317993164,
+  "kda_blocks.0.shared.0.w_down": 24.235761642456055,
+  "kda_blocks.0.shared.0.w_up": 20.9990177154541,
+  "kda_blocks.0.shared.1.w_down": 24.289113998413086,
+  "kda_blocks.0.shared.1.w_up": 21.122386932373047,
+  "kda_blocks.1.attn.w_beta": 2.943727731704712,
+  "kda_blocks.1.attn.w_g": 26.005962371826172,
+  "kda_blocks.1.attn.w_k": 22.506877899169922,
+  "kda_blocks.1.attn.w_o": 22.75320053100586,
+  "kda_blocks.1.attn.w_q": 22.386789321899414,
+  "kda_blocks.1.attn.w_v": 23.37362289428711,
+  "kda_blocks.1.attn_gated_norm.w_down": 10.774327278137207,
+  "kda_blocks.1.attn_gated_norm.w_up": 24.62754249572754,
+  "kda_blocks.1.mlp.expert_mlp.w_down": 373.6943359375,
+  "kda_blocks.1.mlp.expert_mlp.w_up": 469.49005126953125,
+  "kda_blocks.1.mlp.w_latent_up": 27.157711029052734,
+  "kda_blocks.1.mlp_gated_norm.w_down": 11.914960861206055,
+  "kda_blocks.1.mlp_gated_norm.w_up": 25.518033981323242,
+  "kda_blocks.1.shared.0.w_down": 24.89196014404297,
+  "kda_blocks.1.shared.0.w_up": 21.35598373413086,
+  "kda_blocks.1.shared.1.w_down": 24.91765022277832,
+  "kda_blocks.1.shared.1.w_up": 21.439651489257812,
+  "kda_blocks.2.attn.w_beta": 2.906154155731201,
+  "kda_blocks.2.attn.w_g": 25.424427032470703,
+  "kda_blocks.2.attn.w_k": 24.039466857910156,
+  "kda_blocks.2.attn.w_o": 24.291946411132812,
+  "kda_blocks.2.attn.w_q": 23.304183959960938,
+  "kda_blocks.2.attn.w_v": 24.241804122924805,
+  "kda_blocks.2.attn_gated_norm.w_down": 11.762885093688965,
+  "kda_blocks.2.attn_gated_norm.w_up": 24.415184020996094,
+  "kda_blocks.2.mlp.expert_mlp.w_down": 377.31817626953125,
+  "kda_blocks.2.mlp.expert_mlp.w_up": 469.9222106933594,
+  "kda_blocks.2.mlp.w_latent_up": 28.03754234313965,
+  "kda_blocks.2.mlp_gated_norm.w_down": 11.438577651977539,
+  "kda_blocks.2.mlp_gated_norm.w_up": 24.79429817199707,
+  "kda_blocks.2.shared.0.w_down": 25.755470275878906,
+  "kda_blocks.2.shared.0.w_up": 22.024538040161133,
+  "kda_blocks.2.shared.1.w_down": 25.719316482543945,
+  "kda_blocks.2.shared.1.w_up": 21.893152236938477,
+  "kda_blocks.3.attn.w_beta": 2.964219331741333,
+  "kda_blocks.3.attn.w_g": 23.36326026916504,
+  "kda_blocks.3.attn.w_k": 23.19930648803711,
+  "kda_blocks.3.attn.w_o": 26.57724952697754,
+  "kda_blocks.3.attn.w_q": 22.967348098754883,
+  "kda_blocks.3.attn.w_v": 26.15767478942871,
+  "kda_blocks.3.attn_gated_norm.w_down": 10.742866516113281,
+  "kda_blocks.3.attn_gated_norm.w_up": 23.011856079101562,
+  "kda_blocks.3.mlp.expert_mlp.w_down": 389.392578125,
+  "kda_blocks.3.mlp.expert_mlp.w_up": 476.644287109375,
+  "kda_blocks.3.mlp.w_latent_up": 28.99078369140625,
+  "kda_blocks.3.mlp_gated_norm.w_down": 10.799017906188965,
+  "kda_blocks.3.mlp_gated_norm.w_up": 24.52379608154297,
+  "kda_blocks.3.shared.0.w_down": 26.186538696289062,
+  "kda_blocks.3.shared.0.w_up": 21.31289291381836,
+  "kda_blocks.3.shared.1.w_down": 26.239057540893555,
+  "kda_blocks.3.shared.1.w_up": 21.494359970092773,
+  "stacked_blocks.0.attn.w_o": 26.021160125732422,
+  "stacked_blocks.0.attn.w_uv": 24.204513549804688,
+  "stacked_blocks.0.attn_gated_norm.w_down": 10.387062072753906,
+  "stacked_blocks.0.attn_gated_norm.w_up": 24.908042907714844,
+  "stacked_blocks.0.mlp.expert_mlp.w_down": 386.82794189453125,
+  "stacked_blocks.0.mlp.expert_mlp.w_up": 475.9442138671875,
+  "stacked_blocks.0.mlp.w_latent_up": 29.08929443359375,
+  "stacked_blocks.0.mlp_gated_norm.w_down": 11.556401252746582,
+  "stacked_blocks.0.mlp_gated_norm.w_up": 21.15825653076172,
+  "stacked_blocks.0.shared.0.w_down": 24.613981246948242,
+  "stacked_blocks.0.shared.0.w_up": 21.75876235961914,
+  "stacked_blocks.0.shared.1.w_down": 24.883569717407227,
+  "stacked_blocks.0.shared.1.w_up": 22.079511642456055,
+  "stacked_blocks.1.attn.w_o": 24.78199577331543,
+  "stacked_blocks.1.attn.w_uv": 23.325368881225586,
+  "stacked_blocks.1.attn_gated_norm.w_down": 11.038734436035156,
+  "stacked_blocks.1.attn_gated_norm.w_up": 23.956043243408203,
+  "stacked_blocks.1.mlp.expert_mlp.w_down": 396.06317138671875,
+  "stacked_blocks.1.mlp.expert_mlp.w_up": 478.2204284667969,
+  "stacked_blocks.1.mlp.w_latent_up": 28.649864196777344,
+  "stacked_blocks.1.mlp_gated_norm.w_down": 10.012600898742676,
+  "stacked_blocks.1.mlp_gated_norm.w_up": 23.356958389282227,
+  "stacked_blocks.1.shared.0.w_down": 26.765764236450195,
+  "stacked_blocks.1.shared.0.w_up": 21.94856071472168,
+  "stacked_blocks.1.shared.1.w_down": 26.99079704284668,
+  "stacked_blocks.1.shared.1.w_up": 22.010122299194336
+ },
+ "source_cell": "muonc-tld lambda 0.2 LR x1 seed 0",
+ "source_paloma_macro_loss": 3.0311033725738525,
+ "source_row": "r1732",
+ "source_run": "bs-r1732-d512-muonc-tld-m1-w0-2-a0-05-s0-n3030-1119180403",
+ "source_step": 3029,
+ "source_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r1732-d512-muonc-tld-m1-w0-2-a0-05-s0-n3030-1119180403"
+}
