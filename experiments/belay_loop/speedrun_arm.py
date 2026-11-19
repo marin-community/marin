@@ -1796,7 +1796,7 @@ def lbt_config_check() -> dict:
         import equinox as eqx
         from levanter.utils.jax_utils import leaf_key_paths
 
-        params = eqx.filter(shapes, eqx.is_array_like)
+        params = eqx.filter(shapes, lambda x: isinstance(x, jax.ShapeDtypeStruct))
         labels = jax.tree.leaves(ball.create_mask(params))
         names = jax.tree.leaves(leaf_key_paths(params))
         leaves = jax.tree.leaves(params)

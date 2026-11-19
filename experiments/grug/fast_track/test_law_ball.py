@@ -97,9 +97,12 @@ def test_unreachable_cap_is_muon_without_decay():
         w0 = 0.2 * jax.random.normal(jax.random.PRNGKey(100 + i), shape)
         ball, _ = _drive(law_ball.law_ball_muon(learning_rate=0.02, kappa=1e30, **KW), w0, 6)
         plain, _ = _drive(muonw_step(learning_rate=0.02, weight_decay=0.0, **KW), w0, 6)
-        for (wb, ub, sb), (wp, up, _) in zip(ball, plain, strict=True):
-            np.testing.assert_array_equal(np.asarray(ub), np.asarray(up))
-            np.testing.assert_array_equal(np.asarray(wb), np.asarray(wp))
+        for t, ((wb, ub, sb), (wp, up, _)) in enumerate(zip(ball, plain, strict=True)):
+            if t == 0:
+                np.testing.assert_array_equal(np.asarray(ub), np.asarray(up))
+            # Separately compiled programs: float32 rounding accepted after step 0 (lmca/ltd tolerance).
+            np.testing.assert_allclose(np.asarray(ub), np.asarray(up), rtol=1e-5, atol=1e-7)
+            np.testing.assert_allclose(np.asarray(wb), np.asarray(wp), rtol=1e-5, atol=1e-7)
             assert float(jnp.sum(sb.projected)) == 0.0
 
 
@@ -174,10 +177,17 @@ def check_recipe_updates() -> None:
                 logs["first"] = log.measure(state, p, _TOTAL // 2)
                 logs["second"] = log.measure(state, p, _TOTAL)
     first_step = runs["anneal"][0]
+    worst_inf = 0.0
     for t in range(_TOTAL):
         for k, label in labels.items():
             if k in hidden:
-                np.testing.assert_array_equal(runs["ball_inf"][t][k], runs["muonw0"][t][k], err_msg=f"step {t} {label} {k}")
+                # Two different whole-optimizer programs: XLA may fuse Newton-Schulz differently, so float32 rounding
+                # (the lmca/ltd checks' tolerance, below 1e-7 absolute) is accepted; step 0 must be bitwise.
+                a, b = runs["ball_inf"][t][k], runs["muonw0"][t][k]
+                if t == 0:
+                    np.testing.assert_array_equal(a, b, err_msg=f"step 0 {label} {k}")
+                np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-7, err_msg=f"step {t} {label} {k}")
+                worst_inf = max(worst_inf, float(np.abs(a - b).max()))
             elif t == 0:
                 # Same params on the first step: the head and the Adam groups are tl-d's, bitwise.
                 np.testing.assert_array_equal(runs["ball"][0][k], first_step[k], err_msg=f"{label} {k}")
@@ -192,7 +202,8 @@ def check_recipe_updates() -> None:
         worst = max(worst, ratio)
     assert worst <= 1 + 1e-5, worst
     print(f"lawball recipe updates: groups checked {sorted(set(labels.values()))}; unreachable cap = MuonW decay 0 "
-          f"bitwise on {len(hidden)} Muon leaves; max |W|/cap at the end {worst:.4f} (kappa {kappa:.4f} |U_l|)")  # fmt: skip
+          f"(step 0 bitwise, worst abs gap {worst_inf:.3g}) on {len(hidden)} Muon leaves; max |W|/cap at the end "
+          f"{worst:.4f} (kappa {kappa:.4f} |U_l|)")  # fmt: skip
     second = logs["second"]
     print("lawball log:", {k: round(v, 5) for k, v in second.items() if k.count("/") == 1})
     assert "hidden/norm_total" in second and "lawball/occupancy_mean" in second
