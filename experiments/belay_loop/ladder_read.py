@@ -1596,3 +1596,211 @@ def main_bm8() -> None:
     print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
     if fail:
         sys.exit(f"bm8: {fail}")
+
+
+# ---------------------------------------------------------------- node bnt (equal tuning freedom for nonsi + schedule)
+
+BNT_BM8_INDEX = os.environ.get("BNT_BM8_INDEX", "s3://marin-us-east-04a/kaiyuew/research-loop/index-bm8")
+BNT_BAND = 0.003  # the decision rule: lead <= -0.003 with bound < 0; tie in [-0.003, +0.003]; loss >= +0.003
+
+
+def bnt_cell_name(cell: tuple[float, float]) -> str:
+    return f"lr{cell[0]:.3g}_rho{cell[1]:g}"
+
+
+def main_bnt() -> None:
+    """Node bnt. nonsi + tl-d's schedule on the d512 speedrun (3030 steps, GB200) at matrix LR x0.71 / x1.41 / x2
+    (radius rate x1) and radius rate x0.5 / x2 (LR x1), seeds 0-5 (this node's index LAD_INDEX); the centre (1, 1) is
+    bsn's arm. The bar, MuonC + schedule, is chosen by bmt's rule with bm8: the best seed 0-2 mean over bmt's nine
+    cells and lambda 0.8. Fixed before any arm finished:
+      (1) the candidate's cell is the best seed 0-2 mean over the centre and the plan's five cells;
+      (2) primary score: tuned nonsi + schedule minus tuned MuonC + schedule on seeds 3-5 (paired, one-sided 95%);
+      (3) also: the in-sample six-seed score with both picks made on all six seeds;
+      decision: lead <= -0.003 with bound < 0 is a lead; [-0.003, +0.003] a tie; >= +0.003 a loss; a chosen nonsi cell
+      at an edge (LR x0.71 or x2, radius x0.5 or x2) means the candidate may be under-tuned.
+    The outward cells sent ahead (LR x0.5 / x2.83, radius x0.25 / x4) never enter (1)-(3); they are reported, with an
+    extended pick over all ten nonsi cells scored the same way, as the answer to the edge question."""
+    from experiments.belay_loop.speedrun_arm import (BASELINE_STEPS, BNT_CENTRE, BNT_EXT_CELLS, BNT_PLAN_CELLS,
+                                                     bnt_label, bsn_label, ladder_label, read_json)  # fmt: skip
+    import time
+
+    wait_h = float(os.environ.get("LAD_WAIT_H", "1"))
+    n = BASELINE_STEPS
+    seeds, select, held = BMT_ALL_SEEDS, BMT_SELECT_SEEDS, (3, 4, 5)
+
+    def url_bar(cell, s):
+        if cell == BMT_CENTRE:
+            return f"{BMT_REF_INDEX}/d512-{bsn_label('muonc-tld', n)[0]}-s{s}-n{n}.json"
+        label = ladder_label("muonc-tld", cell[1], cell[0], 0.05, n)[0]
+        index = BNT_BM8_INDEX if cell == BM8_CELL else BM8_BMT_INDEX
+        return f"{index}/d512-{label}-s{s}-n{n}.json"
+
+    def url_cand(cell, s):
+        index = BMT_REF_INDEX if cell == BNT_CENTRE else LAD_INDEX
+        return f"{index}/d512-{bnt_label(cell, n)[0]}-s{s}-n{n}.json"
+
+    bar_cells = [BMT_CENTRE, *BMT_CORE, *BMT_EXT.values(), BM8_CELL]
+    plan_cells = [BNT_CENTRE, *BNT_PLAN_CELLS]
+    cand_cells = [*plan_cells, *BNT_EXT_CELLS]
+    urls = {("bar", c, s): url_bar(c, s) for c in bar_cells for s in seeds}
+    urls.update({("cand", c, s): url_cand(c, s) for c in cand_cells for s in seeds})
+
+    def fetch(url):
+        try:
+            row = read_json(url)
+        except Exception as exc:  # noqa: BLE001
+            print(f"{url} unreadable now: {exc!r}", flush=True)
+            return None
+        if row and row.get("num_steps") == n and row.get("paloma_macro_loss") is not None:
+            return row
+        return None
+
+    deadline = time.time() + wait_h * 3600
+    found: dict = {}
+    while True:
+        for url in urls.values():
+            if url not in found and (row := fetch(url)):
+                found[url] = row
+        missing = [u for u in urls.values() if u not in found]
+        if not missing or time.time() > deadline:
+            break
+        print(f"waiting for {len(missing)} entries", flush=True)
+        time.sleep(300)
+
+    metrics, state, report, fail = {}, {}, {"missing": missing}, []
+    loss: dict = {"bar": {}, "cand": {}}
+    for (kind, c, s), url in urls.items():
+        if row := found.get(url):
+            loss[kind].setdefault(c, {})[s] = row["paloma_macro_loss"]
+            name = bmt_cell_name(c) if kind == "bar" else bnt_cell_name(c)
+            metrics[f"{kind}/{name}/s{s}"] = row["paloma_macro_loss"]
+            report[f"{kind}/{name}/s{s}"] = {k: row.get(k) for k in (
+                "paloma_macro_loss", "hardware", "tracking_url", "loop_run_id", "step_time_s", "label", "resumed")}
+
+    def mean_over(kind, c, ss):
+        by = loss[kind].get(c, {})
+        return statistics.fmean(by[s] for s in ss) if all(s in by for s in ss) else None
+
+    m3 = {k: {c: mean_over(k, c, select) for c in cells} for k, cells in (("bar", bar_cells), ("cand", cand_cells))}
+    m6 = {k: {c: mean_over(k, c, seeds) for c in cells} for k, cells in (("bar", bar_cells), ("cand", cand_cells))}
+    for kind, cells in (("bar", bar_cells), ("cand", cand_cells)):
+        for c in cells:
+            name = bmt_cell_name(c) if kind == "bar" else bnt_cell_name(c)
+            if m3[kind][c] is not None:
+                metrics[f"{kind}/{name}/mean_s0_2"] = m3[kind][c]
+            if m6[kind][c] is not None:
+                metrics[f"{kind}/{name}/mean_s0_5"] = m6[kind][c]
+            if kind != "cand":
+                continue
+            # internal state of each nonsi cell, mean over the seeds that finished
+            rows = [found[urls[("cand", c, s)]] for s in seeds if urls[("cand", c, s)] in found]
+            fams: dict = {}
+            for row in rows:
+                for fam, r in (row.get("family_radius_ratio") or {}).items():
+                    fams.setdefault(fam, []).append(r)
+            for fam, rs in fams.items():
+                state[f"{name}/radius_ratio/{fam}"] = statistics.fmean(rs)
+            if fams:
+                state[f"{name}/weight_matrix_norm"] = statistics.median(statistics.fmean(rs) for rs in fams.values())
+            if tps := [row.get("tokens_per_second") for row in rows if row.get("tokens_per_second")]:
+                state[f"{name}/tokens_per_second"] = statistics.fmean(tps)
+            if rows:
+                state[f"{name}/validation_loss"] = statistics.fmean(r["paloma_macro_loss"] for r in rows)
+                lr_max = (rows[0].get("optimizer") or {}).get("learning_rate")
+                if lr_max:
+                    # the peak relative (angular) matrix step and the peak log-radius rate this cell ran at
+                    state[f"{name}/effective_angular_step_peak"] = lr_max * c[0]
+                    state[f"{name}/radius_rate_peak"] = lr_max * c[0] * c[1]
+    for c in cand_cells:
+        if m3["cand"][c] is not None and m3["cand"][BNT_CENTRE] is not None:
+            metrics[f"cand/{bnt_cell_name(c)}/minus_centre_s0_2"] = m3["cand"][c] - m3["cand"][BNT_CENTRE]
+    report["nonsi_lr_axis_s0_2"] = {f"{c[0]:.3g}": m3["cand"].get(c) for c in sorted(
+        [c for c in cand_cells if c[1] == 1.0])}
+    report["nonsi_rho_axis_s0_2"] = {f"{c[1]:g}": m3["cand"].get(c) for c in sorted(
+        [c for c in cand_cells if c[0] == 1.0], key=lambda c: c[1])}
+
+    def verdict(mean, ub):
+        if mean <= -BNT_BAND and ub < 0:
+            return "lead under equal tuning"
+        if mean >= BNT_BAND:
+            return "loss to tuned MuonC"
+        if mean <= -BNT_BAND:
+            return "tie (mean <= -0.003 but the bound is not < 0)"
+        return "tie under equal tuning"
+
+    def score(prefix, cand_cell, bar_cell, ss):
+        st = paired({s: v for s, v in loss["cand"].get(cand_cell, {}).items() if s in ss},
+                    {s: v for s, v in loss["bar"].get(bar_cell, {}).items() if s in ss})
+        if st.get("n") != len(ss) or st.get("sd") is None:
+            return None
+        metrics[prefix] = st["mean"]
+        metrics[f"{prefix}/sd"] = st["sd"]
+        metrics[f"{prefix}/upper95"] = st["upper95"]
+        metrics[f"{prefix}/lower95"] = 2 * st["mean"] - st["upper95"]
+        metrics[f"{prefix}/n"] = st["n"]
+        for s, d in zip(st["seeds"], st["diffs"], strict=True):
+            metrics[f"{prefix}/s{s}"] = d
+        report[f"{prefix}/verdict"] = verdict(st["mean"], st["upper95"])
+        return st
+
+    bar3 = {c: v for c, v in m3["bar"].items() if v is not None}
+    cand3 = {c: v for c, v in m3["cand"].items() if c in plan_cells and v is not None}
+    if len(bar3) < len(bar_cells):
+        fail.append(f"bar cells without seeds 0-2: {[bmt_cell_name(c) for c in bar_cells if c not in bar3]}")
+    if len(cand3) < len(plan_cells):
+        fail.append(f"nonsi cells without seeds 0-2: {[bnt_cell_name(c) for c in plan_cells if c not in cand3]}")
+    if bar3 and cand3:
+        bar_pick, cand_pick = min(bar3, key=bar3.get), min(cand3, key=cand3.get)
+        report["bar_pick_s0_2"], report["nonsi_pick_s0_2"] = bmt_cell_name(bar_pick), bnt_cell_name(cand_pick)
+        metrics["bar_pick_lambda"], metrics["bar_pick_lr_mult"] = bar_pick
+        metrics["nonsi_pick_lr_mult"], metrics["nonsi_pick_rho_mult"] = cand_pick
+        metrics["nonsi_pick_is_centre"] = float(cand_pick == BNT_CENTRE)
+        metrics["nonsi_pick_minus_centre_s0_2"] = cand3[cand_pick] - cand3.get(BNT_CENTRE, cand3[cand_pick])
+        edge = cand_pick[0] in (math.sqrt(0.5), 2.0) or cand_pick[1] in (0.5, 2.0)
+        metrics["nonsi_pick_at_edge"] = float(edge)
+        report["under_tuned_note"] = ("the chosen nonsi cell is at an edge of the plan's grid: the candidate may be "
+                                      "under-tuned (see the extended pick)" if edge else None)
+        st = score("tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5", cand_pick, bar_pick, held)
+        if st is None:
+            fail.append(f"{bnt_cell_name(cand_pick)} or {bmt_cell_name(bar_pick)} lacks some of seeds 3-5")
+        else:
+            report["verdict"] = report["tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5/verdict"]
+            metrics["verdict_lead"] = float(report["verdict"] == "lead under equal tuning")
+            metrics["verdict_loss"] = float(report["verdict"] == "loss to tuned MuonC")
+            metrics["verdict_tie"] = float(report["verdict"].startswith("tie"))
+        score("tuned_nonsi_tld_minus_tuned_muonc_tld_pick3_6seed", cand_pick, bar_pick, seeds)
+        # the untuned centre against the same tuned bar on seeds 3-5 (bm8's primary score, for reference)
+        score("centre_nonsi_tld_minus_tuned_muonc_tld_s3_5", BNT_CENTRE, bar_pick, held)
+        metrics["validation_loss"] = m6["cand"][cand_pick] if m6["cand"][cand_pick] is not None else cand3[cand_pick]
+    # (3) in-sample: both picks on all six seeds
+    bar6 = {c: v for c, v in m6["bar"].items() if v is not None}
+    cand6 = {c: v for c, v in m6["cand"].items() if c in plan_cells and v is not None}
+    if bar6 and cand6:
+        b6, c6 = min(bar6, key=bar6.get), min(cand6, key=cand6.get)
+        report["bar_pick_6seed"], report["nonsi_pick_6seed"] = bmt_cell_name(b6), bnt_cell_name(c6)
+        score("tuned_nonsi_tld_minus_tuned_muonc_tld_6seed_in_sample", c6, b6, seeds)
+    # extended: the outward cells sent ahead join the nonsi pick (never the primary)
+    ext3 = {c: v for c, v in m3["cand"].items() if v is not None}
+    if bar3 and ext3:
+        bar_pick, ext_pick = min(bar3, key=bar3.get), min(ext3, key=ext3.get)
+        report["nonsi_extended_pick_s0_2"] = bnt_cell_name(ext_pick)
+        metrics["nonsi_extended_pick_lr_mult"], metrics["nonsi_extended_pick_rho_mult"] = ext_pick
+        metrics["nonsi_extended_pick_outside_plan_grid"] = float(ext_pick not in plan_cells)
+        score("extended_tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5", ext_pick, bar_pick, held)
+    hw = sorted({str(found[u].get("hardware")) for u in found})
+    report["hardware"] = hw
+    metrics["one_hardware_type"] = float(len(hw) == 1)
+    metrics["entries_found"] = len(found)
+    metrics["entries_missing"] = len(missing)
+    report["fail"] = fail
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "bnt_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": {k: v for k, v in metrics.items() if v is not None}, "state": state, "cost": 0.0,
+              "tracking_url": "", "report": "bnt_report.json",
+              "kind": "read-only (index entries; no training, so no W&B run)"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
+    if fail:
+        sys.exit(f"bnt: {fail}")

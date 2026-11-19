@@ -419,6 +419,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``|s| < radial_muonh_cap``, on the ``muonh`` group except ``RADIAL_FROZEN`` (``kda_beta`` stays plain MuonH)."""
     radial_muonh_cap: float = 0.0
     """The softcap bound c on the log-radius (radius within ``r0 e^{+-c}``); only with ``radial_muonh=softcap``."""
+    radial_lr_mult: float = 1.0
+    """belay-wn node bnt: radial MuonH's matrix LR as a multiple of the recipe's MuonH LR, as KMA ns's ``--lr-mult``
+    (f29cd7197): every Muon matrix (``muonh``, ``kda_beta``, the sphere step of ``muonh_radial`` / ``kda_beta_radial``,
+    tl-d-annealed when on) and the log-radius rate with it (KMA: rho_lr = rho_lr_mult x the matrix LR). The AdamH
+    head and the Adam groups stay at the recipe's LR, like ``muonw_lr_mult``. At 1.0 nothing is multiplied."""
+    radial_rho_lr_mult: float = 1.0
+    """belay-wn node bnt: the log-radius rate as a multiple of its default (``RHO_LR_MULT`` x the matrix LR), as KMA
+    ns's ``--rho-lr-mult``. Only with ``radial_muonh``. At 1.0 the radius rate is exactly the default."""
     muonw: bool = False
     """MuonW baseline (belay-wn node lad), ported from the KMA d768 code (``muon_mup_tpu.MuonWComparisonConfig`` with
     ``aux_weight_decay``, commit 8e2406d30). Off: the recipe's MuonH. On, with the same groups, LR schedules and
@@ -521,8 +529,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def radial_at(lr, cap, sphere_lr=None):
             # tl-d: ``sphere_lr`` (default ``lr``) is the angular step alone; the log-radius rate stays at ``lr``.
-            from experiments.grug.fast_track.radial_muonh import radial_muonh
+            from experiments.grug.fast_track.radial_muonh import RHO_LR_MULT, radial_muonh
 
+            # node bnt: the radius-rate multiplier; at 1.0 the call is exactly as before.
+            rho_kw = {} if self.radial_rho_lr_mult == 1.0 else {"rho_lr_mult": RHO_LR_MULT * self.radial_rho_lr_mult}
             base = scale_with_grug_muonh(
                 momentum=self.momentum,
                 nesterov=self.nesterov,
@@ -532,7 +542,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 coefficient_type=self.coefficient_type,
                 pre_norm=self.muon_pre_norm,
             )
-            return optax.chain(radial_muonh(base, learning_rate=lr, cap=cap), _match_named_update_sharding())
+            return optax.chain(radial_muonh(base, learning_rate=lr, cap=cap, **rho_kw), _match_named_update_sharding())
 
         def adam_moments(beta1, beta2):
             if not self.adam_ademamix_alpha:
@@ -671,6 +681,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def transforms_at(learning_rate, adam_lr, head_lr, angle_lr):
             """The recipe's MuonH groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal
             rules are on (then the AdamH head and the Muon matrices' angular steps take their annealed schedules)."""
+            same = angle_lr is learning_rate
+            if self.radial_lr_mult != 1.0:
+                # node bnt: radial MuonH's matrix LR (and radius rate) alone; ``head_lr`` is bound already.
+                learning_rate = learning_rate * self.radial_lr_mult
+                angle_lr = learning_rate if same else angle_lr * self.radial_lr_mult
             transforms = {
                 "muonh": muonh_at(angle_lr),
                 "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, head_lr)),
@@ -688,12 +703,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             }
             if self.radial_muonh is not None:
                 cap = self.radial_muonh_cap if self.radial_muonh == "softcap" else 0.0
-                if angle_lr is learning_rate:
+                if same:
                     transforms["muonh_radial"] = radial_at(learning_rate, cap)
                 else:
                     transforms["muonh_radial"] = radial_at(learning_rate, cap, angle_lr)
                 if self.radial_muonh == "nonsi":
-                    if angle_lr is learning_rate:
+                    if same:
                         transforms["kda_beta_radial"] = radial_at(learning_rate * KDA_BETA_LR_MULT, 0.0)
                     else:
                         transforms["kda_beta_radial"] = radial_at(
@@ -735,6 +750,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_muonh_cap is used only with radial_muonh=softcap")
         if self.muonw and self.radial_muonh is not None:
             raise ValueError("muonw and radial_muonh are separate optimizers; set one")
+        if (self.radial_lr_mult != 1.0 or self.radial_rho_lr_mult != 1.0) and self.radial_muonh is None:
+            raise ValueError("radial_lr_mult / radial_rho_lr_mult are radial MuonH's step sizes; they need radial_muonh")
+        if not (self.radial_lr_mult > 0 and self.radial_rho_lr_mult > 0):
+            raise ValueError("radial_lr_mult and radial_rho_lr_mult must be positive")
         if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
