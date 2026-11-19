@@ -148,7 +148,7 @@ async def slice_norms(store) -> np.ndarray:
     out = []
     for i in range(shape[0]):
         x = np.asarray(await store[i].read(), dtype=np.float32)
-        out.append(math.sqrt(float(np.einsum("...,...->", x, x, dtype=np.float64))))
+        out.append(math.sqrt(float(np.sum(np.square(x, dtype=np.float64)))))
     return np.asarray(out)
 
 
