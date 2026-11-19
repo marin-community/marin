@@ -140,3 +140,82 @@ def test_bnt_validation():
         _optimizer(**_NONSI, radial_lr_mult=0.0)
     cfg = _optimizer(**_NONSI, radial_lr_mult=1.4142135623730951, radial_rho_lr_mult=0.5)
     assert cfg.radial_lr_mult > 1 and cfg.radial_rho_lr_mult == 0.5
+
+
+def check_bnr_init() -> None:
+    """Node bnr: nonsi's initial radius r0. Through train.py's ``initial_state`` (the path a training arm takes), the
+    ``radial_r0_mult`` m config multiplies every learned-radius leaf (``muonh_radial``, ``kda_beta_radial``) by m and
+    leaves every other leaf (the frozen MuonH spheres, the AdamH head, the Adam groups) bit for bit the default's;
+    the routing is unchanged, and explicit m = 1 is the default bit for bit."""
+    import dataclasses
+
+    import equinox as eqx
+    import jax
+    import jmp
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track.test_radial_muonh import _config, _optimizer
+    from experiments.grug.fast_track.test_tld_anneal import _leaves
+    from experiments.grug.fast_track.train import initial_state
+
+    mesh = Mesh(np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+    cfg = _config(dense=True)
+    mp = jmp.get_policy("params=float32,compute=float32,output=float32")
+    base = dataclasses.replace(_optimizer(**_NONSI), head_anneal_power=2.0, matrix_anneal_power=2.0,
+                               matrix_anneal_start=8, matrix_anneal_continuous=True)  # fmt: skip
+    params = {}
+    with jax.set_mesh(mesh):
+        for m in (None, 1.0, 0.5, 2.0 ** -0.5, 2.0**0.5):
+            opt = base if m is None else dataclasses.replace(base, radial_r0_mult=m)
+            tx = opt.build(100)
+            state = jax.jit(lambda key, tx=tx, opt=opt: initial_state(
+                cfg, optimizer=tx, mp=mp, key=key, param_transform=opt.scale_initial_params))(jax.random.key(0))
+            p = eqx.filter(state.params, eqx.is_array)
+            if m is None:
+                labels = _leaves(opt.create_mask(p))
+            assert _leaves(opt.create_mask(p)) == labels, f"routing changed at r0 x{m}"
+            params[m] = {k: np.asarray(v) for k, v in _leaves(p).items()}
+    groups = set(labels.values())
+    assert {"muonh", "muonh_radial", "kda_beta_radial", "adamh", "adam"} <= groups, sorted(groups)
+    seen: dict = {}
+    for m in (1.0, 0.5, 2.0 ** -0.5, 2.0**0.5):
+        for k, label in labels.items():
+            old, new = params[None][k], params[m][k]
+            if m != 1.0 and label in ("muonh_radial", "kda_beta_radial"):
+                np.testing.assert_allclose(new, old * np.float32(m), rtol=2e-7, atol=0, err_msg=f"r0 x{m}: {k}")
+                ratio = float(np.linalg.norm(new.astype(np.float64)) / np.linalg.norm(old.astype(np.float64)))
+                assert abs(ratio - m) < 1e-6, (k, ratio, m)
+                seen.setdefault(f"scaled:{label}", set()).add(k)
+            else:
+                np.testing.assert_array_equal(new, old, err_msg=f"r0 x{m} changed {label} leaf {k}")
+                seen.setdefault(f"kept:{label}", set()).add(k)
+    print("bnr init: leaves per group (scaled / kept):", {k: len(v) for k, v in sorted(seen.items())})
+    for label in ("scaled:muonh_radial", "scaled:kda_beta_radial", "kept:muonh", "kept:adamh", "kept:adam"):
+        assert seen.get(label), (label, sorted(seen))
+
+
+@pytest.mark.timeout(1800)
+def test_bnr_initial_radius():
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); "
+        "import test_nonsi_tld as t; t.check_bnr_init()",
+        device_count=2,
+    )
+
+
+def test_bnr_validation():
+    from experiments.grug.fast_track.test_radial_muonh import _optimizer
+
+    with pytest.raises(ValueError):
+        _optimizer(radial_r0_mult=0.5)  # needs radial_muonh
+    with pytest.raises(ValueError):
+        _optimizer(**_NONSI, radial_r0_mult=0.0)
+    cfg = _optimizer(**_NONSI)
+    marker = object()
+    assert cfg.scale_initial_params(marker) is marker  # identity at 1.0

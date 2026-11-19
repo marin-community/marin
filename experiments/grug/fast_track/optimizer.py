@@ -427,6 +427,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     radial_rho_lr_mult: float = 1.0
     """belay-wn node bnt: the log-radius rate as a multiple of its default (``RHO_LR_MULT`` x the matrix LR), as KMA
     ns's ``--rho-lr-mult``. Only with ``radial_muonh``. At 1.0 the radius rate is exactly the default."""
+    radial_r0_mult: float = 1.0
+    """belay-wn node bnr: the initial radius r0 of every learned-radius sphere (the ``muonh_radial`` and
+    ``kda_beta_radial`` leaves) as a multiple of the model's init: those leaves are multiplied by this at init
+    (``scale_initial_params``, called by train.py's ``initial_state`` before the optimizer state is built). The sphere
+    step keeps |W|, so r0 is the leaf's initial norm. Frozen (``RADIAL_FROZEN``) spheres, the head and the Adam groups
+    keep their init. Only with ``radial_muonh``. At 1.0 the params are returned untouched."""
     muonw: bool = False
     """MuonW baseline (belay-wn node lad), ported from the KMA d768 code (``muon_mup_tpu.MuonWComparisonConfig`` with
     ``aux_weight_decay``, commit 8e2406d30). Off: the recipe's MuonH. On, with the same groups, LR schedules and
@@ -754,6 +760,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_lr_mult / radial_rho_lr_mult are radial MuonH's step sizes; they need radial_muonh")
         if not (self.radial_lr_mult > 0 and self.radial_rho_lr_mult > 0):
             raise ValueError("radial_lr_mult and radial_rho_lr_mult must be positive")
+        if self.radial_r0_mult != 1.0 and self.radial_muonh is None:
+            raise ValueError("radial_r0_mult is radial MuonH's initial radius; it needs radial_muonh")
+        if not self.radial_r0_mult > 0:
+            raise ValueError("radial_r0_mult must be positive")
         if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
@@ -771,6 +781,22 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("ball_kappa_mult and ball_lr_mult must be positive")
             if not self.ball_law_weight_decay > 0 or not self.ball_law_tau > 0:
                 raise ValueError("the cap law needs a positive lambda and tau")
+
+    RADIAL_LEARNED_LABELS = ("muonh_radial", "kda_beta_radial")
+
+    def scale_initial_params(self, params):
+        """belay-wn node bnr: the learned-radius leaves (``RADIAL_LEARNED_LABELS``) times ``radial_r0_mult``, every
+        other leaf unchanged; at 1.0 ``params`` itself."""
+        if self.radial_r0_mult == 1.0:
+            return params
+        mult = self.radial_r0_mult
+
+        def scale(p, label):
+            if label not in self.RADIAL_LEARNED_LABELS:
+                return p
+            return (p * jnp.asarray(mult, dtype=p.dtype)).astype(p.dtype)
+
+        return jax.tree.map(scale, params, self.create_mask(params))
 
     def create_mask(self, params):
         mask = self._base_mask(params)

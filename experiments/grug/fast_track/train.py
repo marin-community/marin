@@ -645,8 +645,13 @@ def initial_state(
     optimizer: optax.GradientTransformation,
     mp: jmp.Policy,
     key: PRNGKeyArray,
+    param_transform: Callable[[Transformer], Transformer] | None = None,
 ) -> GrugTrainState:
     params = mp.cast_to_param(Transformer.init(model_config, key=key))
+    if param_transform is not None:
+        # belay-wn node bnr: the optimizer's init rescale (``GrugMoeMuonHConfig.scale_initial_params``); identity at
+        # its defaults.
+        params = param_transform(params)
     opt_state = optimizer.init(params)
     return GrugTrainState(
         step=jax.sharding.reshard(jnp.array(0, dtype=jnp.int32), P()),
@@ -1129,6 +1134,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 optimizer=optimizer,
                 mp=trainer.mp,
                 key=model_rng,
+                param_transform=getattr(config.optimizer, "scale_initial_params", None),
             )
 
         state = _init_state(model_key)
@@ -1261,7 +1267,19 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if hidden_every > 0:
             from experiments.grug.fast_track.law_ball import make_hidden_norm_hook
 
-            state_callbacks.add_hook(make_hidden_norm_hook(config.optimizer, hidden_every), every=hidden_every)
+            hidden_hook = make_hidden_norm_hook(config.optimizer, hidden_every)
+            state_callbacks.add_hook(hidden_hook, every=hidden_every)
+            # belay-wn node bnr: one more read after the first update (logged at step 0), so the run records each
+            # family's size at its start; a Python flag, so later steps add no device sync.
+            hidden_first = {"done": False}
+
+            def hidden_first_hook(step_info):
+                if hidden_first["done"]:
+                    return
+                hidden_first["done"] = True
+                hidden_hook(step_info)
+
+            state_callbacks.add_hook(hidden_first_hook, every=1)
         if eval_cfg is not None:
             interval = eval_cfg.steps_per_eval
             eval_hooks: list[Callable[..., None]] = []

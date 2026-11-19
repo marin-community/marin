@@ -476,6 +476,28 @@ def hidden_series_summary(recorder: Recorder, num_steps: int) -> dict:
     return out
 
 
+FAMILY_NORM_MARK_STEPS = (0, 500)
+
+
+def family_norm_marks(recorder: Recorder) -> dict:
+    """Node bnr: each Muon-group family's absolute Frobenius norm (``hidden/norm/<family>``, layers summed in
+    quadrature) at the reads nearest steps 0 and 500 and at the last read, so a read can see whether the final size
+    follows the initial radius or forgets it. Empty when the hidden-norm hook did not log."""
+    out: dict = {}
+    for key, rows in recorder.series.items():
+        if not key.startswith("hidden/norm/") or not rows:
+            continue
+        fam = key.removeprefix("hidden/norm/")
+        marks = {}
+        for target in FAMILY_NORM_MARK_STEPS:
+            step = min(rows, key=lambda s: abs(s - target))
+            marks[f"step{target}"] = {"step": step, "norm": rows[step]}
+        last = max(rows)
+        marks["end"] = {"step": last, "norm": rows[last]}
+        out[fam] = marks
+    return out
+
+
 def hidden_state(summary: dict) -> dict:
     """The run's internal state variables from ``hidden_series`` (hidden-norm totals, cap occupancy)."""
     series = summary.get("hidden_series") or {}
@@ -497,6 +519,9 @@ def hidden_state(summary: dict) -> dict:
     for key, value in final.items():
         if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/")):
             state[key] = value
+    for fam, marks in (summary.get("family_norm_marks") or {}).items():
+        for mark, row in marks.items():
+            state[f"weight_matrix_norm/{fam}/{mark}"] = row["norm"]
     return state
 
 
@@ -592,6 +617,7 @@ def run_one(args) -> None:
         f"batch={config.trainer.trainer.train_batch_size} lr={opt.learning_rate} adam_lr={opt.adam_lr} "
         f"radial_muonh={opt.radial_muonh} cap={opt.radial_muonh_cap} decay_power={opt.muonh_decay_power} "
         f"radial_lr_mult={opt.radial_lr_mult} radial_rho_lr_mult={opt.radial_rho_lr_mult} "
+        f"radial_r0_mult={opt.radial_r0_mult} "
         f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
         f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} muonw_head_lr_mult={opt.muonw_head_lr_mult} "
         f"rung={args.rung} "
@@ -676,6 +702,7 @@ def run_one(args) -> None:
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
         "family_radius_ratio": family_radii(recorder),
         "hidden_series": hidden_series_summary(recorder, args.num_steps),
+        "family_norm_marks": family_norm_marks(recorder),
         "norm_steps": [recorder.norm_steps[0], recorder.norm_steps[-1]] if recorder.norm_steps else [],
         "tracking_url": recorder.url,
         "wandb_id": wandb_id,
@@ -686,6 +713,7 @@ def run_one(args) -> None:
             "radial_muonh_cap": opt.radial_muonh_cap,
             "radial_lr_mult": opt.radial_lr_mult,
             "radial_rho_lr_mult": opt.radial_rho_lr_mult,
+            "radial_r0_mult": opt.radial_r0_mult,
             "muonh_decay_power": opt.muonh_decay_power,
             "lr_schedule": opt.lr_schedule,
             "muonw": opt.muonw,
@@ -983,21 +1011,28 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 
 def ladder_label(
     variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None, head_lr_mult: float = 1.0,
-    ball_kappa_mult: float | None = None, radial_lr_mult: float = 1.0, rho_lr_mult: float = 1.0,
+    ball_kappa_mult: float | None = None, radial_lr_mult: float = 1.0, rho_lr_mult: float = 1.0, r0_mult: float = 1.0,
 ) -> tuple[str, tuple[str, ...]]:
     """Index label and --opt-set extras. Node lwh: a head LR multiplier other than 1 adds ``-h<mult>`` and
     ``muonw_head_lr_mult`` (muonw/muonc only); at 1 the label and extras are lad4's / ltd's / lmca's exactly.
     Node bnt: nonsi + tl-d's matrix LR (``radial_lr_mult``, the radius rate scaling with it, as KMA ns) and radius
     rate (``rho_lr_mult``) multipliers; either other than 1 adds ``-m<lr>-r<rho>`` and the two settings, and at (1, 1)
-    the label and extras are lna's / bsn's exactly."""
+    the label and extras are lna's / bsn's exactly. Node bnr: an initial-radius multiplier (``r0_mult``) other than 1
+    adds ``-m<lr>-r<rho>-i<r0>`` and ``radial_r0_mult`` (with the bnt settings, so the label names all three)."""
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
     tuned = radial_lr_mult != 1.0 or rho_lr_mult != 1.0
     if tuned and variant not in NONSI_TLD_VARIANTS:
         raise ValueError("--radial-lr-mult / --rho-lr-mult are nonsi + tl-d's step sizes (node bnt); only for nonsi-tld")
+    if r0_mult != 1.0 and variant not in NONSI_TLD_VARIANTS:
+        raise ValueError("--r0-mult is nonsi + tl-d's initial radius multiplier (node bnr); only for nonsi-tld")
     if variant in TLD_VARIANTS or variant in NONSI_TLD_VARIANTS:
         if steps is None:
             raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
+        if r0_mult != 1.0:
+            return f"{variant}-m{radial_lr_mult:g}-r{rho_lr_mult:g}-i{r0_mult:g}", (
+                f"matrix_anneal_start={tld_start(steps)}", f"radial_lr_mult={radial_lr_mult!r}",
+                f"radial_rho_lr_mult={rho_lr_mult!r}", f"radial_r0_mult={r0_mult!r}")  # fmt: skip
         if tuned:
             return f"{variant}-m{radial_lr_mult:g}-r{rho_lr_mult:g}", (
                 f"matrix_anneal_start={tld_start(steps)}", f"radial_lr_mult={radial_lr_mult!r}",
@@ -1035,9 +1070,10 @@ def ladder(args) -> None:
     steps = args.num_steps or rung_steps
     head_lr_mult = getattr(args, "head_lr_mult", 1.0)
     radial_lr_mult, rho_lr_mult = getattr(args, "radial_lr_mult", 1.0), getattr(args, "rho_lr_mult", 1.0)
+    r0_mult = getattr(args, "r0_mult", 1.0)
     label, extra = ladder_label(
         args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult, getattr(args, "ball_kappa_mult", None),
-        radial_lr_mult, rho_lr_mult,
+        radial_lr_mult, rho_lr_mult, r0_mult,
     )
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
     grad_accum = getattr(args, "grad_accum", None)
@@ -1141,7 +1177,7 @@ def ladder(args) -> None:
                 metrics[f"{ref}_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
                 metrics[f"paloma_macro_loss_diff_{label.replace('-', '_')}_vs_{ref}"] = mine - other["paloma_macro_loss"]
     if args.variant in NONSI_TLD_VARIANTS:
-        metrics.update(radial_lr_mult=radial_lr_mult, rho_lr_mult=rho_lr_mult)
+        metrics.update(radial_lr_mult=radial_lr_mult, rho_lr_mult=rho_lr_mult, r0_mult=r0_mult)
         metrics["matrix_anneal_start"] = tld_start(steps)
         metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
         # Node lna's pre-registered comparison: the same-commit MuonC + tl-d control (lbt's / lbx's index), when it
@@ -1356,7 +1392,8 @@ def unit_tests() -> dict:
     (run_dir() / "pytest.txt").write_text(output)
     for marker in ("radial_muonh routing", "relative output change", "MuonW groups checked", "muonw train steps",
                    "tl-d schedule", "tl-d updates", "lmca schedule", "lmca updates", "MuonW head LR mult checked",
-                   "cap law:", "|U| (", "lawball recipe updates", "lawball log", "nonsi-tld updates", "bnt updates"):
+                   "cap law:", "|U| (", "lawball recipe updates", "lawball log", "nonsi-tld updates", "bnt updates",
+                   "bnr init"):
         at = output.find(marker)
         if at >= 0:
             print(output[at : at + 4000])
@@ -2118,6 +2155,118 @@ def bnt_config_check() -> dict:
     return out
 
 
+# Node bnr: nonsi + tl-d's initial radius r0 at the speedrun (LR x1, radius rate x1): every learned-radius sphere's
+# init times r0_mult. The centre (r0 x1) is bsn's arm (index-bsn), reused; the plan's three cells, then the outward
+# step on each side (sent ahead, read separately, as bnt's outward cells).
+BNR_PLAN_R0 = (0.5, math.sqrt(0.5), SQRT2)
+BNR_EXT_R0 = (0.25, 2.0)
+
+
+def bnr_label(r0: float, steps: int = BASELINE_STEPS) -> tuple[str, tuple[str, ...]]:
+    """The ladder arm's label and extras for a bnr cell (r0 x1 gives bsn's ``nonsi-tld`` exactly)."""
+    return ladder_label("nonsi-tld", *BSN_MUONC, steps, r0_mult=r0)
+
+
+def bnr_config_check() -> dict:
+    """Node bnr: every r0 cell's config as its ladder arm builds it differs from bsn's nonsi + schedule (the centre)
+    only in ``radial_r0_mult``, with the same group routing leaf by leaf (nonsi's frozen set, the head, the Adam
+    groups), anneals, model, batch, steps, seed and eval sets. Then the real d512 init on CPU, through the same
+    ``scale_initial_params`` train.py's ``initial_state`` calls: per family, the init norm over the centre's is r0 on
+    every learned-radius family and exactly 1 on every frozen MuonH family, the head and the Adam groups."""
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+    from levanter.utils.jax_utils import leaf_key_paths
+
+    from experiments.grug.fast_track.law_ball import family
+    from experiments.grug.fast_track.model import Transformer
+
+    mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+
+    def differs(a, b):
+        return {f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)}
+
+    steps = BASELINE_STEPS
+    centre_label, centre_extra = bnr_label(1.0)
+    if (centre_label, centre_extra) != bsn_label("nonsi-tld", steps):
+        raise RuntimeError(f"bnr centre {centre_label} {centre_extra} is not bsn's nonsi-tld")
+    centre, _ = build_config("nonsi-tld", 0, steps, f"checkbnr-{centre_label}", f"{store()}/checkbnr/{centre_label}",
+                             "d512", centre_extra)  # fmt: skip
+    with jax.set_mesh(mesh):
+        shapes = jax.eval_shape(lambda: Transformer.init(centre.model, key=jax.random.key(0)))
+    params = eqx.filter(shapes, lambda x: isinstance(x, jax.ShapeDtypeStruct))
+    centre_mask = jax.tree.leaves(centre.optimizer.create_mask(params))
+    names = [str(n) for n in jax.tree.leaves(leaf_key_paths(params))]
+    if len(names) != len(centre_mask):
+        raise RuntimeError(f"name/label counts differ: {len(names)} {len(centre_mask)}")
+
+    def init_sq(opt):
+        # per-leaf sum of squares of the scaled init (a small output; the init itself stays inside the jit)
+        def f(key):
+            model = Transformer.init(centre.model, key=key)
+            model = opt.scale_initial_params(model)
+            arrays = eqx.filter(model, eqx.is_array)
+            return [jnp.sum(jnp.square(x.astype(jnp.float32))) for x in jax.tree.leaves(arrays)]
+
+        with jax.set_mesh(mesh):
+            return [float(v) for v in jax.device_get(jax.jit(f)(jax.random.key(0)))]
+
+    centre_sq = init_sq(centre.optimizer)
+    if len(centre_sq) != len(names):
+        raise RuntimeError(f"init leaves {len(centre_sq)} != names {len(names)}")
+    learned = ("muonh_radial", "kda_beta_radial")
+    fam_label: dict = {}
+    for name, lab in zip(names, centre_mask, strict=True):
+        fam_label.setdefault(family(name), set()).add(lab)
+
+    def by_family(sq):
+        out: dict = {}
+        for name, v in zip(names, sq, strict=True):
+            out[family(name)] = out.get(family(name), 0.0) + v
+        return {k: math.sqrt(v) for k, v in out.items()}
+
+    centre_fam = by_family(centre_sq)
+    out = {"centre": {"label": centre_label, "extra": list(centre_extra),
+                      "init_norm_by_family": centre_fam,
+                      "family_groups": {k: sorted(v) for k, v in fam_label.items()}}}  # fmt: skip
+    for r0 in (*BNR_PLAN_R0, *BNR_EXT_R0):
+        label, extra = bnr_label(r0)
+        config, _ = build_config("nonsi-tld", 0, steps, f"checkbnr-{label}", f"{store()}/checkbnr/{label}", "d512", extra)
+        check_recipe_assumptions(config)
+        opt, t, tc = config.optimizer, config.trainer.trainer, centre.trainer.trainer
+        sq = init_sq(opt)
+        leaf_ratio_ok, scaled, kept = True, set(), set()
+        for name, lab, a, b in zip(names, centre_mask, sq, centre_sq, strict=True):
+            want = r0 if lab in learned else 1.0
+            got = math.sqrt(a / b) if b > 0 else (1.0 if a == 0 else float("inf"))
+            if abs(got - want) > 1e-5 * want or (lab not in learned and a != b):
+                leaf_ratio_ok = False
+                log(f"bnr {label}: leaf {name} ({lab}) init norm ratio {got} != {want}")
+            (scaled if lab in learned else kept).add(lab)
+        fam = by_family(sq)
+        checks = {
+            "same_model_batch_steps_seed_evals": config.model == centre.model
+            and t.train_batch_size == tc.train_batch_size and t.num_train_steps == steps == tc.num_train_steps
+            and t.seed == tc.seed and sorted(config.data.components) == sorted(centre.data.components),
+            "differs_only_in_r0": differs(opt, centre.optimizer) == {"radial_r0_mult"},
+            "value": opt.radial_r0_mult == r0 and opt.radial_lr_mult == 1.0 and opt.radial_rho_lr_mult == 1.0,
+            "routing_equals_centre": jax.tree.leaves(opt.create_mask(params)) == centre_mask,
+            "nonsi_and_anneals": opt.radial_muonh == "nonsi" and opt.anneal_on
+            and opt.matrix_anneal_start == tld_start(steps) and opt.head_anneal_power == opt.matrix_anneal_power == 2.0,
+            "init_learned_scaled_others_bitwise": leaf_ratio_ok,
+            "head_and_frozen_kept": {"adamh", "muonh"} <= kept and set(learned) <= scaled,
+        }  # fmt: skip
+        if not all(checks.values()):
+            raise RuntimeError(f"bnr config check failed for {label}: {checks}; differs {differs(opt, centre.optimizer)}")
+        out[label] = {"r0": r0, "extra": list(extra), "checks": checks,
+                      "init_norm_ratio_by_family": {k: fam[k] / centre_fam[k] for k in fam if centre_fam[k] > 0}}
+        log(f"bnr {label}: only radial_r0_mult differs; learned-radius leaves x{r0:.4g}, every other leaf bitwise")
+    return out
+
+
 def bsn_eqtime(args) -> None:
     """Node bsn Stage B on one 8xH100 node, back to back: the five arms at equal data (3030 steps, the speedrun's
     baseline command), then each arm again at equal time, N = round(480 s / its own s/step on this node) with its
@@ -2276,6 +2425,8 @@ def check(args) -> None:
         report["bsn"] = bsn_config_check()
     if getattr(args, "bnt", False):
         report["bnt"] = bnt_config_check()
+    if getattr(args, "bnr", False):
+        report["bnr"] = bnr_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -2302,6 +2453,8 @@ def check(args) -> None:
            if "bsn" in report else {}),
         **({"bnt_checks_pass": float(all(all(v["checks"].values()) for k, v in report["bnt"].items() if k != "centre")),
             "bnt_cells_checked": len(report["bnt"]) - 1} if "bnt" in report else {}),
+        **({"bnr_checks_pass": float(all(all(v["checks"].values()) for k, v in report["bnr"].items() if k != "centre")),
+            "bnr_cells_checked": len(report["bnr"]) - 1} if "bnr" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -2350,6 +2503,7 @@ def main() -> None:
     p.add_argument("--lna", action="store_true", help="node lna: nonsi + tl-d's schedule at all four rungs")
     p.add_argument("--bsn", action="store_true", help="node bsn: the five speedrun arms at 3030 and equal-time counts")
     p.add_argument("--bnt", action="store_true", help="node bnt: nonsi + tl-d's step-size grid at the speedrun")
+    p.add_argument("--bnr", action="store_true", help="node bnr: nonsi + tl-d's initial-radius cells at the speedrun")
     p = sub.add_parser("bsn-eqtime")
     p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("ladder")
@@ -2370,6 +2524,7 @@ def main() -> None:
     p.add_argument("--head-lr-mult", type=float, default=1.0, help="node lwh: MuonW's AdamW head LR multiplier")
     p.add_argument("--radial-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's matrix LR multiplier")
     p.add_argument("--rho-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's radius-rate multiplier")
+    p.add_argument("--r0-mult", type=float, default=1.0, help="node bnr: nonsi-tld's initial-radius multiplier")
     p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
     p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
     p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")
@@ -2396,9 +2551,10 @@ def main() -> None:
     sub.add_parser("bmt-read")
     sub.add_parser("bm8-read")
     sub.add_parser("bnt-read")
+    sub.add_parser("bnr-read")
     args = parser.parse_args()
     if args.command in ("lad-read", "lad4-read", "ltd-read", "lmca-read", "lwh-read", "lmc-read", "d5s0-read", "lbt-read",
-                        "lbx-read", "lna-read", "bsn-read", "bmt-read", "bm8-read", "bnt-read"):
+                        "lbx-read", "lna-read", "bsn-read", "bmt-read", "bm8-read", "bnt-read", "bnr-read"):
         from experiments.belay_loop import ladder_read
 
         {"lad-read": ladder_read.main, "lad4-read": ladder_read.main_lad4, "ltd-read": ladder_read.main_ltd,
@@ -2406,7 +2562,8 @@ def main() -> None:
          "d5s0-read": ladder_read.main_d5s0, "lbt-read": ladder_read.main_lbt,
          "lbx-read": ladder_read.main_lbx, "lna-read": ladder_read.main_lna,
          "bsn-read": ladder_read.main_bsn, "bmt-read": ladder_read.main_bmt,
-         "bm8-read": ladder_read.main_bm8, "bnt-read": ladder_read.main_bnt}[args.command]()  # fmt: skip
+         "bm8-read": ladder_read.main_bm8, "bnt-read": ladder_read.main_bnt,
+         "bnr-read": ladder_read.main_bnr}[args.command]()  # fmt: skip
         return
     commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
                 "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}

@@ -1804,3 +1804,276 @@ def main_bnt() -> None:
     print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
     if fail:
         sys.exit(f"bnt: {fail}")
+
+
+BNR_BNT_INDEX = os.environ.get("BNR_BNT_INDEX", "s3://marin-us-east-04a/kaiyuew/research-loop/index-bnt")
+BNR_HELP = -0.002  # the prediction's threshold: a smaller r0 helps by >= 0.002 on six seeds
+
+
+def bnr_cell_name(cell: tuple[float, float, float]) -> str:
+    return f"lr{cell[0]:.3g}_rho{cell[1]:g}_r0{cell[2]:.3g}"
+
+
+def main_bnr() -> None:
+    """Node bnr. nonsi + tl-d's schedule on the d512 speedrun (3030 steps, GB200) at LR x1, radius rate x1, with every
+    learned-radius sphere's initial radius r0 times 0.5 / 0.71 / 1.41 (the plan's cells) and 0.25 / 2 (outward, sent
+    ahead), seeds 0-5 (this node's index LAD_INDEX). The centre (r0 x1) is bsn's arm; bnt's ten cells (centre, five
+    plan, four outward; index-bnt) are r0 x1 at their (LR, radius rate). The bar is bnt's: MuonC + schedule picked by
+    bmt's rule with bm8. Fixed before any arm finished:
+      (1) the candidate's cell is the best seed 0-2 mean over bnt's ten cells and the three plan r0 cells;
+      (2) primary score: tuned nonsi + schedule minus tuned MuonC + schedule on seeds 3-5 (paired, one-sided 95%),
+          bnt's decision band (lead <= -0.003 with bound < 0; tie within 0.003; loss >= +0.003);
+      (3) also: the in-sample six-seed score with both picks made on all six seeds;
+      (4) the prediction bnrp1: the best of the three plan r0 cells by six-seed mean minus the centre, six seeds paired;
+          <= -0.002 means a smaller (or larger) r0 reaches the size lever; the outward r0 cells are reported beside it.
+    State: per learned-radius family, the final norm's log-ratio to the centre's over log r0 (1 = the final size
+    follows r0, 0 = it forgets r0), and each family's norm at steps 0 / 500 / end from the bnr runs' marks."""
+    from experiments.belay_loop.speedrun_arm import (BASELINE_STEPS, BNR_EXT_R0, BNR_PLAN_R0, BNT_CENTRE,
+                                                     BNT_EXT_CELLS, BNT_PLAN_CELLS, bnr_label, bnt_label, bsn_label,
+                                                     ladder_label, read_json)  # fmt: skip
+    import time
+
+    wait_h = float(os.environ.get("LAD_WAIT_H", "1"))
+    n = BASELINE_STEPS
+    seeds, select, held = BMT_ALL_SEEDS, BMT_SELECT_SEEDS, (3, 4, 5)
+    centre = (*BNT_CENTRE, 1.0)
+
+    def url_bar(cell, s):
+        if cell == BMT_CENTRE:
+            return f"{BMT_REF_INDEX}/d512-{bsn_label('muonc-tld', n)[0]}-s{s}-n{n}.json"
+        label = ladder_label("muonc-tld", cell[1], cell[0], 0.05, n)[0]
+        index = BNT_BM8_INDEX if cell == BM8_CELL else BM8_BMT_INDEX
+        return f"{index}/d512-{label}-s{s}-n{n}.json"
+
+    def url_cand(cell, s):
+        if cell == centre:
+            return f"{BMT_REF_INDEX}/d512-{bsn_label('nonsi-tld', n)[0]}-s{s}-n{n}.json"
+        if cell[2] == 1.0:
+            return f"{BNR_BNT_INDEX}/d512-{bnt_label(cell[:2], n)[0]}-s{s}-n{n}.json"
+        return f"{LAD_INDEX}/d512-{bnr_label(cell[2], n)[0]}-s{s}-n{n}.json"
+
+    bar_cells = [BMT_CENTRE, *BMT_CORE, *BMT_EXT.values(), BM8_CELL]
+    bnt_cells = [centre, *[(*c, 1.0) for c in (*BNT_PLAN_CELLS, *BNT_EXT_CELLS)]]
+    r0_plan = [(1.0, 1.0, r) for r in BNR_PLAN_R0]
+    r0_ext = [(1.0, 1.0, r) for r in BNR_EXT_R0]
+    pick_cells = [*bnt_cells, *r0_plan]
+    cand_cells = [*pick_cells, *r0_ext]
+    urls = {("bar", c, s): url_bar(c, s) for c in bar_cells for s in seeds}
+    urls.update({("cand", c, s): url_cand(c, s) for c in cand_cells for s in seeds})
+    control_url = f"{LAD_INDEX}-control/d512-{bsn_label('nonsi-tld', n)[0]}-s0-n{n}.json"
+
+    def fetch(url):
+        try:
+            row = read_json(url)
+        except Exception as exc:  # noqa: BLE001
+            print(f"{url} unreadable now: {exc!r}", flush=True)
+            return None
+        if row and row.get("num_steps") == n and row.get("paloma_macro_loss") is not None:
+            return row
+        return None
+
+    deadline = time.time() + wait_h * 3600
+    found: dict = {}
+    while True:
+        for url in [*urls.values(), control_url]:
+            if url not in found and (row := fetch(url)):
+                found[url] = row
+        missing = [u for u in urls.values() if u not in found]
+        if (not missing and control_url in found) or time.time() > deadline:
+            break
+        print(f"waiting for {len(missing)} entries (control found: {control_url in found})", flush=True)
+        time.sleep(300)
+
+    metrics, state, report, fail = {}, {}, {"missing": missing}, []
+    loss: dict = {"bar": {}, "cand": {}}
+    for (kind, c, s), url in urls.items():
+        if row := found.get(url):
+            loss[kind].setdefault(c, {})[s] = row["paloma_macro_loss"]
+            name = bmt_cell_name(c) if kind == "bar" else bnr_cell_name(c)
+            metrics[f"{kind}/{name}/s{s}"] = row["paloma_macro_loss"]
+            report[f"{kind}/{name}/s{s}"] = {k: row.get(k) for k in (
+                "paloma_macro_loss", "hardware", "tracking_url", "loop_run_id", "step_time_s", "label", "resumed")}
+
+    # the control: r0 x1 rerun at this commit, seed 0, against bsn's centre seed 0
+    crow = found.get(control_url)
+    if crow and centre in loss["cand"] and 0 in loss["cand"][centre]:
+        metrics["control_r0x1_s0"] = crow["paloma_macro_loss"]
+        metrics["control_minus_bsn_centre_s0"] = crow["paloma_macro_loss"] - loss["cand"][centre][0]
+    else:
+        report["control_note"] = "control (r0 x1 at this commit, seed 0) or bsn's centre seed 0 not found"
+
+    def mean_over(kind, c, ss):
+        by = loss[kind].get(c, {})
+        return statistics.fmean(by[s] for s in ss) if all(s in by for s in ss) else None
+
+    m3 = {k: {c: mean_over(k, c, select) for c in cells} for k, cells in (("bar", bar_cells), ("cand", cand_cells))}
+    m6 = {k: {c: mean_over(k, c, seeds) for c in cells} for k, cells in (("bar", bar_cells), ("cand", cand_cells))}
+    for kind, cells in (("bar", bar_cells), ("cand", cand_cells)):
+        for c in cells:
+            name = bmt_cell_name(c) if kind == "bar" else bnr_cell_name(c)
+            if m3[kind][c] is not None:
+                metrics[f"{kind}/{name}/mean_s0_2"] = m3[kind][c]
+            if m6[kind][c] is not None:
+                metrics[f"{kind}/{name}/mean_s0_5"] = m6[kind][c]
+
+    def rows_of(c):
+        return {s: found[urls[("cand", c, s)]] for s in seeds if urls[("cand", c, s)] in found}
+
+    def end_norms(row) -> dict:
+        final = (row.get("hidden_series") or {}).get("final") or {}
+        return {k.removeprefix("hidden/norm/"): v for k, v in final.items() if k.startswith("hidden/norm/")}
+
+    # r0 retention, per learned family: log(final norm / the centre's, same seed) / log(r0); the family set is the
+    # one the bnr runs scaled (their step-0 norm over the control's step-0 norm is r0), read from the marks.
+    centre_rows = rows_of(centre)
+    control_marks = (crow or {}).get("family_norm_marks") or {}
+    r0_axis = {}
+    for c in [*r0_plan, *r0_ext]:
+        r0, name = c[2], bnr_cell_name(c)
+        rows = rows_of(c)
+        if rows:
+            state[f"{name}/validation_loss"] = statistics.fmean(r["paloma_macro_loss"] for r in rows.values())
+            if tps := [r.get("tokens_per_second") for r in rows.values() if r.get("tokens_per_second")]:
+                state[f"{name}/tokens_per_second"] = statistics.fmean(tps)
+        marks: dict = {}
+        for row in rows.values():
+            for fam, m in (row.get("family_norm_marks") or {}).items():
+                for mark, v in m.items():
+                    marks.setdefault(fam, {}).setdefault(mark, []).append(v["norm"])
+        learned = set()
+        for fam, m in marks.items():
+            for mark, vs in m.items():
+                state[f"{name}/weight_matrix_norm/{fam}/{mark}"] = statistics.fmean(vs)
+            c0 = (control_marks.get(fam) or {}).get("step0", {}).get("norm")
+            if c0 and m.get("step0"):
+                ratio0 = statistics.fmean(m["step0"]) / c0
+                state[f"{name}/start_ratio_vs_r0x1/{fam}"] = ratio0
+                if abs(math.log(ratio0)) > 0.5 * abs(math.log(r0)):
+                    learned.add(fam)
+        retention: dict = {}
+        for s, row in rows.items():
+            mine, ref = end_norms(row), end_norms(centre_rows[s]) if s in centre_rows else {}
+            for fam in (learned or mine):
+                if fam in mine and fam in ref and mine[fam] > 0 and ref[fam] > 0:
+                    retention.setdefault(fam, []).append(math.log(mine[fam] / ref[fam]) / math.log(r0))
+        for fam, vs in retention.items():
+            state[f"{name}/r0_retention/{fam}"] = statistics.fmean(vs)
+        if retention and learned:
+            med = statistics.median(statistics.fmean(v) for f, v in retention.items() if f in learned)
+            state[f"{name}/r0_retention_median_learned"] = med
+            metrics[f"r0_retention_median_learned/r0_{r0:.3g}"] = med
+            state[f"{name}/weight_matrix_norm"] = statistics.median(
+                statistics.fmean(math.exp(x * math.log(r0)) for x in retention[f]) for f in learned if f in retention)
+        r0_axis[f"{r0:.3g}"] = {"mean_s0_5": m6["cand"].get(c), "mean_s0_2": m3["cand"].get(c),
+                                "learned_families": sorted(learned)}  # fmt: skip
+    r0_axis["1"] = {"mean_s0_5": m6["cand"].get(centre), "mean_s0_2": m3["cand"].get(centre)}
+    report["r0_axis"] = dict(sorted(r0_axis.items(), key=lambda kv: float(kv[0])))
+
+    # (4) the prediction: best plan r0 cell by six-seed mean minus the centre, paired on six seeds
+    plan6 = {c: m6["cand"][c] for c in r0_plan if m6["cand"][c] is not None}
+    for c in [*r0_plan, *r0_ext]:
+        st = paired(loss["cand"].get(c, {}), loss["cand"].get(centre, {}))
+        if st.get("n") == len(seeds):
+            pre = f"r0_{c[2]:.3g}_minus_r0x1_6seed"
+            metrics[pre] = st["mean"]
+            metrics[f"{pre}/sd"] = st["sd"]
+            metrics[f"{pre}/upper95"] = st["upper95"]
+            metrics[f"{pre}/lower95"] = 2 * st["mean"] - st["upper95"]
+    if len(plan6) == len(r0_plan) and m6["cand"][centre] is not None:
+        best = min(plan6, key=plan6.get)
+        diff = plan6[best] - m6["cand"][centre]
+        metrics["best_r0_cell_minus_r0x1_6seed"] = diff
+        metrics["best_r0_cell_r0"] = best[2]
+        if diff <= BNR_HELP:
+            report["outcome"] = ("a smaller r0 helps by >= 0.002 (the size lever reaches nonsi)" if best[2] < 1 else
+                                 "a larger r0 helps by >= 0.002")
+        elif all(plan6[c] - m6["cand"][centre] >= -BNR_HELP for c in r0_plan if c[2] < 1):
+            report["outcome"] = "a smaller r0 hurts (every smaller r0 cell >= +0.002)"
+        else:
+            report["outcome"] = "r0 makes no difference within 0.002"
+    else:
+        fail.append(f"r0 cells or the centre lack some of seeds 0-5: {[bnr_cell_name(c) for c in r0_plan if c not in plan6]}")
+
+    def verdict(mean, ub):
+        if mean <= -BNT_BAND and ub < 0:
+            return "lead under equal tuning"
+        if mean >= BNT_BAND:
+            return "loss to tuned MuonC"
+        if mean <= -BNT_BAND:
+            return "tie (mean <= -0.003 but the bound is not < 0)"
+        return "tie under equal tuning"
+
+    def score(prefix, cand_cell, bar_cell, ss):
+        st = paired({s: v for s, v in loss["cand"].get(cand_cell, {}).items() if s in ss},
+                    {s: v for s, v in loss["bar"].get(bar_cell, {}).items() if s in ss})
+        if st.get("n") != len(ss) or st.get("sd") is None:
+            return None
+        metrics[prefix] = st["mean"]
+        metrics[f"{prefix}/sd"] = st["sd"]
+        metrics[f"{prefix}/upper95"] = st["upper95"]
+        metrics[f"{prefix}/lower95"] = 2 * st["mean"] - st["upper95"]
+        metrics[f"{prefix}/n"] = st["n"]
+        for s, d in zip(st["seeds"], st["diffs"], strict=True):
+            metrics[f"{prefix}/s{s}"] = d
+        report[f"{prefix}/verdict"] = verdict(st["mean"], st["upper95"])
+        return st
+
+    bar3 = {c: v for c, v in m3["bar"].items() if v is not None}
+    cand3 = {c: v for c, v in m3["cand"].items() if c in pick_cells and v is not None}
+    if len(bar3) < len(bar_cells):
+        fail.append(f"bar cells without seeds 0-2: {[bmt_cell_name(c) for c in bar_cells if c not in bar3]}")
+    if len(cand3) < len(pick_cells):
+        fail.append(f"nonsi cells without seeds 0-2: {[bnr_cell_name(c) for c in pick_cells if c not in cand3]}")
+    if bar3 and cand3:
+        bar_pick, cand_pick = min(bar3, key=bar3.get), min(cand3, key=cand3.get)
+        report["bar_pick_s0_2"], report["nonsi_pick_s0_2"] = bmt_cell_name(bar_pick), bnr_cell_name(cand_pick)
+        metrics["bar_pick_lambda"], metrics["bar_pick_lr_mult"] = bar_pick
+        metrics["nonsi_pick_lr_mult"], metrics["nonsi_pick_rho_mult"], metrics["nonsi_pick_r0_mult"] = cand_pick
+        metrics["nonsi_pick_is_r0_cell"] = float(cand_pick in r0_plan)
+        metrics["nonsi_pick_minus_centre_s0_2"] = cand3[cand_pick] - cand3.get(centre, cand3[cand_pick])
+        edge = cand_pick[2] in (0.5, math.sqrt(2.0))
+        metrics["nonsi_pick_at_r0_edge"] = float(edge)
+        report["under_tuned_note"] = ("the chosen nonsi cell is at an edge of the r0 grid: see the outward r0 cells"
+                                      if edge else None)  # fmt: skip
+        st = score("tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5", cand_pick, bar_pick, held)
+        if st is None:
+            fail.append(f"{bnr_cell_name(cand_pick)} or {bmt_cell_name(bar_pick)} lacks some of seeds 3-5")
+        else:
+            report["verdict"] = report["tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5/verdict"]
+            metrics["verdict_lead"] = float(report["verdict"] == "lead under equal tuning")
+            metrics["verdict_loss"] = float(report["verdict"] == "loss to tuned MuonC")
+            metrics["verdict_tie"] = float(report["verdict"].startswith("tie"))
+        score("tuned_nonsi_tld_minus_tuned_muonc_tld_pick3_6seed", cand_pick, bar_pick, seeds)
+        metrics["validation_loss"] = m6["cand"][cand_pick] if m6["cand"][cand_pick] is not None else cand3[cand_pick]
+        for c in r0_plan:  # each plan r0 cell against the same tuned bar on seeds 3-5
+            score(f"r0_{c[2]:.3g}_minus_tuned_muonc_tld_s3_5", c, bar_pick, held)
+    bar6 = {c: v for c, v in m6["bar"].items() if v is not None}
+    cand6 = {c: v for c, v in m6["cand"].items() if c in pick_cells and v is not None}
+    if bar6 and cand6:
+        b6, c6 = min(bar6, key=bar6.get), min(cand6, key=cand6.get)
+        report["bar_pick_6seed"], report["nonsi_pick_6seed"] = bmt_cell_name(b6), bnr_cell_name(c6)
+        score("tuned_nonsi_tld_minus_tuned_muonc_tld_6seed_in_sample", c6, b6, seeds)
+    ext3 = {c: v for c, v in m3["cand"].items() if v is not None}
+    if bar3 and ext3:
+        bar_pick, ext_pick = min(bar3, key=bar3.get), min(ext3, key=ext3.get)
+        report["nonsi_extended_pick_s0_2"] = bnr_cell_name(ext_pick)
+        metrics["nonsi_extended_pick_r0_mult"] = ext_pick[2]
+        metrics["nonsi_extended_pick_outside_pick_cells"] = float(ext_pick not in pick_cells)
+        score("extended_tuned_nonsi_tld_minus_tuned_muonc_tld_s3_5", ext_pick, bar_pick, held)
+    hw = sorted({str(found[u].get("hardware")) for u in found})
+    report["hardware"] = hw
+    metrics["one_hardware_type"] = float(len(hw) == 1)
+    metrics["entries_found"] = len(found)
+    metrics["entries_missing"] = len(missing)
+    report["fail"] = fail
+    out = Path(os.environ.get("LOOP_RUN_DIR", "/tmp/loop-run"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "bnr_report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(json.dumps(report, indent=1, sort_keys=True, default=str))
+    result = {"metrics": {k: v for k, v in metrics.items() if v is not None}, "state": state, "cost": 0.0,
+              "tracking_url": "", "report": "bnr_report.json",
+              "kind": "read-only (index entries; no training, so no W&B run)"}  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str))
+    print(json.dumps(result["metrics"], indent=1, sort_keys=True, default=str))
+    if fail:
+        sys.exit(f"bnr: {fail}")
