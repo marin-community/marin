@@ -1,0 +1,220 @@
+{
+ "lambda_eq": 0.2358,
+ "note": "uhs2 cells: UH lambda = mult x lambda_eq (measured, smoke r2120); bars at the speedrun bar's settings (LR x1, aux decay 0.05, head x1).",
+ "cells": {
+  "uhc_plain_x0": {
+   "variant": "uhc",
+   "lam": 0.0,
+   "mult": 0.0,
+   "form": "uhc",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhc_plain_x0.25": {
+   "variant": "uhc",
+   "lam": 0.05895,
+   "mult": 0.25,
+   "form": "uhc",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhc_plain_x1": {
+   "variant": "uhc",
+   "lam": 0.2358,
+   "mult": 1.0,
+   "form": "uhc",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhc_plain_x4": {
+   "variant": "uhc",
+   "lam": 0.9432,
+   "mult": 4.0,
+   "form": "uhc",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhc_plain_x16": {
+   "variant": "uhc",
+   "lam": 3.773,
+   "mult": 16.0,
+   "form": "uhc",
+   "sched": "plain",
+   "role": "ext",
+   "side": "high"
+  },
+  "uhw_plain_x0.25": {
+   "variant": "uhw",
+   "lam": 0.05895,
+   "mult": 0.25,
+   "form": "uhw",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhw_plain_x1": {
+   "variant": "uhw",
+   "lam": 0.2358,
+   "mult": 1.0,
+   "form": "uhw",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhw_plain_x4": {
+   "variant": "uhw",
+   "lam": 0.9432,
+   "mult": 4.0,
+   "form": "uhw",
+   "sched": "plain",
+   "role": "grid"
+  },
+  "uhw_plain_x0.0625": {
+   "variant": "uhw",
+   "lam": 0.01474,
+   "mult": 0.0625,
+   "form": "uhw",
+   "sched": "plain",
+   "role": "ext",
+   "side": "low"
+  },
+  "uhw_plain_x16": {
+   "variant": "uhw",
+   "lam": 3.773,
+   "mult": 16.0,
+   "form": "uhw",
+   "sched": "plain",
+   "role": "ext",
+   "side": "high"
+  },
+  "muonc_plain_l0.2": {
+   "variant": "muonc",
+   "lam": 0.2,
+   "mult": null,
+   "form": "muonc",
+   "sched": "plain",
+   "role": "bar"
+  },
+  "muonc_plain_l0.4": {
+   "variant": "muonc",
+   "lam": 0.4,
+   "mult": null,
+   "form": "muonc",
+   "sched": "plain",
+   "role": "bar"
+  },
+  "muonh_plain": {
+   "variant": "control",
+   "lam": 0.4,
+   "mult": null,
+   "form": "muonh",
+   "sched": "plain",
+   "role": "bar"
+  },
+  "uhc_tld_x0": {
+   "variant": "uhc-tld",
+   "lam": 0.0,
+   "mult": 0.0,
+   "form": "uhc",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhc_tld_x0.25": {
+   "variant": "uhc-tld",
+   "lam": 0.05895,
+   "mult": 0.25,
+   "form": "uhc",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhc_tld_x1": {
+   "variant": "uhc-tld",
+   "lam": 0.2358,
+   "mult": 1.0,
+   "form": "uhc",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhc_tld_x4": {
+   "variant": "uhc-tld",
+   "lam": 0.9432,
+   "mult": 4.0,
+   "form": "uhc",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhc_tld_x16": {
+   "variant": "uhc-tld",
+   "lam": 3.773,
+   "mult": 16.0,
+   "form": "uhc",
+   "sched": "tld",
+   "role": "ext",
+   "side": "high"
+  },
+  "uhw_tld_x0.25": {
+   "variant": "uhw-tld",
+   "lam": 0.05895,
+   "mult": 0.25,
+   "form": "uhw",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhw_tld_x1": {
+   "variant": "uhw-tld",
+   "lam": 0.2358,
+   "mult": 1.0,
+   "form": "uhw",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhw_tld_x4": {
+   "variant": "uhw-tld",
+   "lam": 0.9432,
+   "mult": 4.0,
+   "form": "uhw",
+   "sched": "tld",
+   "role": "grid"
+  },
+  "uhw_tld_x0.0625": {
+   "variant": "uhw-tld",
+   "lam": 0.01474,
+   "mult": 0.0625,
+   "form": "uhw",
+   "sched": "tld",
+   "role": "ext",
+   "side": "low"
+  },
+  "uhw_tld_x16": {
+   "variant": "uhw-tld",
+   "lam": 3.773,
+   "mult": 16.0,
+   "form": "uhw",
+   "sched": "tld",
+   "role": "ext",
+   "side": "high"
+  },
+  "muonc_tld_l0.2": {
+   "variant": "muonc-tld",
+   "lam": 0.2,
+   "mult": null,
+   "form": "muonc",
+   "sched": "tld",
+   "role": "bar"
+  },
+  "muonc_tld_l0.4": {
+   "variant": "muonc-tld",
+   "lam": 0.4,
+   "mult": null,
+   "form": "muonc",
+   "sched": "tld",
+   "role": "bar"
+  },
+  "muonh_tld": {
+   "variant": "muonh-tld",
+   "lam": 0.4,
+   "mult": null,
+   "form": "muonh",
+   "sched": "tld",
+   "role": "bar"
+  }
+ }
+}

@@ -355,6 +355,17 @@ T95 = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.7
 MID = (0.30, 0.60)
 
 
+def loss_of(entry) -> float | None:
+    """Paloma macro loss of a finished index entry; a diverged run (NaN or inf) counts as +inf, not as missing."""
+    if not entry or entry.get("num_steps") != BASELINE_STEPS or entry.get("last_step") is None:
+        return None
+    v = entry.get("paloma_macro_loss")
+    if v is None:
+        return math.inf if entry.get("train_loss_final") is not None and not math.isfinite(entry["train_loss_final"]) else None
+    v = float(v)
+    return v if math.isfinite(v) else math.inf
+
+
 def load_cells() -> dict:
     """cell -> {variant, lam, form, sched, role, mult, label}; role grid / ext / bar."""
     cells = json.loads(CELLS_FILE.read_text())["cells"]
@@ -368,7 +379,7 @@ def stats(diffs: dict) -> dict:
     out: dict = {"n": len(d), "per_seed": {str(s): diffs[s] for s in sorted(diffs)}}
     if d:
         out["mean"] = statistics.fmean(d)
-    if len(d) > 1:
+    if len(d) > 1 and all(math.isfinite(x) for x in d):
         sd, df = statistics.stdev(d), len(d) - 1
         se = sd / math.sqrt(len(d))
         out.update(sd=sd, lo95=out["mean"] - T975[df - 1] * se, hi95=out["mean"] + T975[df - 1] * se,
@@ -397,7 +408,7 @@ def read(args) -> None:
         raise SystemExit(f"LAD_INDEX must be index-uhs2, got {LAD_INDEX}")
     cells = load_cells()
     deadline = time.time() + float(os.environ.get("LAD_WAIT_H", "6")) * 3600
-    need = [(c, s) for c, d in cells.items() for s in (SEEDS if d["role"] == "bar" else PICK)]
+    need = [(c, s) for c, d in cells.items() for s in (SEEDS if d["role"] == "bar" else PICK) if d["role"] != "ext"]
     optional = [(c, s) for c, d in cells.items() for s in SEEDS if (c, s) not in need]
     entries: dict = {}
     while True:
@@ -409,8 +420,8 @@ def read(args) -> None:
             except Exception as exc:  # noqa: BLE001
                 log(f"{c} s{s} unreadable now: {exc!r}")
                 e = None
-            if e and e.get("paloma_macro_loss") is not None and e.get("num_steps") == BASELINE_STEPS:
-                entries[(c, s)] = e
+            if (v := loss_of(e)) is not None:
+                entries[(c, s)] = {**e, "paloma_macro_loss": v}
         missing = [k for k in need if k not in entries]
         progress(len(entries) / max(len(need), 1), found=len(entries), missing=len(missing))
         if not missing or time.time() > deadline:
@@ -425,8 +436,11 @@ def read(args) -> None:
         return statistics.fmean(v) if all(x is not None for x in v) else None
 
     # the pick arms train each (form, schedule)'s pick on seeds 3-5; wait for those too
-    want = sorted({(pick_cell(cells, k, mean0)[0], s) for k in ("uhc_plain", "uhw_plain", "uhc_tld", "uhw_tld")
-                   for s in OOS})  # fmt: skip
+    try:
+        want = sorted({(pick_cell(cells, k, mean0)[0], s) for k in ("uhc_plain", "uhw_plain", "uhc_tld", "uhw_tld")
+                       for s in OOS})  # fmt: skip
+    except RuntimeError as exc:
+        raise SystemExit(f"uhs2 read: a pick needs an extension cell that has no seed 0-2 result: {exc}; no result")
     while True:
         for c, s in want:
             if (c, s) in entries:
@@ -436,8 +450,8 @@ def read(args) -> None:
             except Exception as exc:  # noqa: BLE001
                 log(f"{c} s{s} unreadable now: {exc!r}")
                 e = None
-            if e and e.get("paloma_macro_loss") is not None and e.get("num_steps") == BASELINE_STEPS:
-                entries[(c, s)] = e
+            if (v := loss_of(e)) is not None:
+                entries[(c, s)] = {**e, "paloma_macro_loss": v}
         left = [k for k in want if k not in entries]
         if not left or time.time() > deadline:
             break
@@ -604,31 +618,31 @@ def pick_arm(args) -> None:
     mine = [c for c, d in cells.items() if d["role"] in ("grid", "ext") and d["form"] == form and d["sched"] == sched]
     deadline = time.time() + float(os.environ.get("LAD_WAIT_H", "8")) * 3600
     got: dict = {}
+
+    def mean(c):
+        v = [got.get((c, s)) for s in PICK]
+        return statistics.fmean(v) if all(x is not None for x in v) else None
+
     while True:
         for c in mine:
             for s in PICK:
                 if (c, s) in got:
                     continue
                 try:
-                    e = read_json(f"{LAD_INDEX}/d512-{cells[c]['label']}-s{s}-n{BASELINE_STEPS}.json")
+                    v = loss_of(read_json(f"{LAD_INDEX}/d512-{cells[c]['label']}-s{s}-n{BASELINE_STEPS}.json"))
                 except Exception as exc:  # noqa: BLE001
                     log(f"{c} s{s} unreadable now: {exc!r}")
-                    e = None
-                if e and e.get("paloma_macro_loss") is not None and e.get("num_steps") == BASELINE_STEPS:
-                    got[(c, s)] = e["paloma_macro_loss"]
-        left = [(c, s) for c in mine for s in PICK if (c, s) not in got]
-        if not left:
+                    v = None
+                if v is not None:
+                    got[(c, s)] = v
+        try:
+            cell, note = pick_cell(cells, args.key, mean)  # needs the grid, and the extension only at an edge
             break
-        if time.time() > deadline:
-            raise SystemExit(f"pick {args.key}: seeds 0-2 incomplete after the wait: {left}")
-        log(f"pick {args.key}: waiting for {len(left)} seed 0-2 entries: {left}")
-        time.sleep(120)
-
-    def mean(c):
-        v = [got.get((c, s)) for s in PICK]
-        return statistics.fmean(v) if all(x is not None for x in v) else None
-
-    cell, note = pick_cell(cells, args.key, mean)
+        except RuntimeError as exc:
+            if time.time() > deadline:
+                raise SystemExit(f"pick {args.key}: seeds 0-2 incomplete after the wait: {exc}")
+            log(f"pick {args.key}: waiting ({exc})")
+            time.sleep(120)
     d = cells[cell]
     log(f"pick {args.key}: {cell} (lambda {d['lam']}, x{d['mult']} lambda_eq) -- {note}; "
         f"seed 0-2 means {[(c, mean(c)) for c in mine]}")
