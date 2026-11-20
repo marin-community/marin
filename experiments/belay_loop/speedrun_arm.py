@@ -327,6 +327,28 @@ class Recorder:
         self.norms_first_url = None
         self.max_step_s = None  # node l16: stop a run whose steps 10-60 are slower than this (median)
         self.series = {}  # node lbt: hidden/ and lawball/ rows (law_ball.HiddenNormLog), key -> {step: value}
+        # A resumed process sees only its own steps. Earlier attempts' train loss and step durations are kept in the store
+        # (records_url) and merged, so a run preempted after its last checkpoint keeps its step time and its training record
+        # (psn r2028 restored at step 3030, logged its final eval and no step, and failed 'no 5+ step durations'; infra j7267).
+        self.prior_loss = {}
+        self.prior_duration = {}
+        self.records_url = None
+        self.eval_step = None
+
+    def all_loss(self):
+        return {**self.prior_loss, **self.loss}
+
+    def all_duration(self):
+        return {**self.prior_duration, **self.duration}
+
+    def save_records(self):
+        if not self.records_url:
+            return
+        try:
+            write_json(self.records_url, {"loss": {str(k): v for k, v in self.all_loss().items() if k is not None},
+                                          "duration": {str(k): v for k, v in self.all_duration().items() if k is not None}})  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            log(f"could not save the step records: {exc!r}")
 
     def speed_gate(self, step: int) -> None:
         if self.max_step_s is None or step != STEP_GATE_AT:
@@ -397,6 +419,8 @@ class Recorder:
                     self.series.setdefault(key, {})[int(step)] = number
             else:
                 self.eval[key] = number
+                if step is not None and key.startswith("eval/"):
+                    self.eval_step = max(int(step), self.eval_step if self.eval_step is not None else -1)
         if norms:
             if self.norms_first is None:
                 self.norms_first = (step, norms)
@@ -417,6 +441,8 @@ def install_recorder(recorder: Recorder, num_steps: int, fraction_base: float, f
     def log_and_record(self, metrics, *, step, commit=None):
         try:
             recorder.record(self, metrics, step)
+            if step is not None and (("train/loss" in metrics and step % 250 == 0) or any(str(k).startswith("eval/") for k in metrics)):
+                recorder.save_records()
             if "train/loss" in metrics and step is not None and step % 250 == 0:
                 progress(
                     fraction_base + fraction_span * step / max(num_steps, 1),
@@ -570,6 +596,32 @@ def fit_hardware(config, kind: str, tasks: int = 1):
     return out
 
 
+def check_end(recorder: "Recorder", sub: str, last_needed: int, timing_from: int, stop_after):
+    """The arm's end checks over every attempt's records: the final Paloma eval was logged, training reached the last step, and
+    the step time. Returns (durations, durations_skip5, s_step, resumed); s_step is None only for a resumed run with no step
+    durations kept from any attempt. Replaces the whole run's loss record on the recorder for the summary (infra j7267)."""
+    loss_all, duration_all = recorder.all_loss(), recorder.all_duration()
+    resumed = 0 not in recorder.loss
+    durations = [d for s, d in sorted(duration_all.items()) if s is not None and s >= timing_from]
+    if not durations:  # short smoke runs
+        durations = [d for s, d in sorted(duration_all.items()) if s is not None and s >= SKIP_STEPS]
+    durations_skip5 = [d for s, d in sorted(duration_all.items()) if s is not None and s >= SKIP_STEPS]
+    if stop_after is None and PALOMA_MACRO not in recorder.eval:
+        raise RuntimeError(f"{sub}: no {PALOMA_MACRO} was logged (eval keys: {sorted(recorder.eval)[:20]})")
+    if not durations and not resumed:
+        raise RuntimeError(f"{sub}: no {SKIP_STEPS}+ step durations were logged")
+    reached = max((s for s in loss_all if s is not None), default=-1)
+    if resumed and stop_after is None and recorder.eval_step is not None:
+        reached = max(reached, recorder.eval_step)  # restored at or near the end: the final eval ran on the step it reached
+    if reached < last_needed:
+        raise RuntimeError(f"{sub}: training stopped early (last logged step {reached if reached >= 0 else None})")
+    s_step = statistics.median(durations) if durations else None
+    if s_step is None:
+        log(f"{sub}: resumed with no step durations from any attempt (earlier attempts kept none); step time not measured")
+    recorder.loss = loss_all  # the summary reports the whole run's training record
+    return durations, durations_skip5, s_step, resumed
+
+
 def run_one(args) -> None:
     """One training process: the recipe run, then its summary in the store (read by ``pair``/``single``)."""
     from experiments.grug.fast_track import launch
@@ -675,6 +727,15 @@ def run_one(args) -> None:
     elif primary():
         recorder.norms_first_url = norms_first_url
     recorder.max_step_s = getattr(args, "max_step_s", None)
+    records_url = f"{store()}/{sub}/step_records.json"
+    if resumes and stop_after is None:
+        prior = read_json(records_url) or {}
+        recorder.prior_loss = {int(k): v for k, v in (prior.get("loss") or {}).items()}
+        recorder.prior_duration = {int(k): v for k, v in (prior.get("duration") or {}).items()}
+        if recorder.prior_loss:
+            log(f"{sub}: earlier attempts' records restored: {len(recorder.prior_loss)} steps, last {max(recorder.prior_loss)}")
+        if primary():
+            recorder.records_url = records_url
     install_recorder(recorder, args.num_steps, args.fraction_base, args.fraction_span, sub)
     begin = time.time()
     fast_train._run_grug_local(config)
@@ -688,17 +749,7 @@ def run_one(args) -> None:
 
     last_needed = (args.num_steps if stop_after is None else min(stop_after, args.num_steps)) - 1
     timing_from = TIMING_FROM_STEP if stop_after is None else STEP_GATE_FROM
-    durations = [d for s, d in sorted(recorder.duration.items()) if s >= timing_from]
-    if not durations:  # short smoke runs
-        durations = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
-    durations_skip5 = [d for s, d in sorted(recorder.duration.items()) if s >= SKIP_STEPS]
-    if stop_after is None and PALOMA_MACRO not in recorder.eval:
-        raise RuntimeError(f"{sub}: no {PALOMA_MACRO} was logged (eval keys: {sorted(recorder.eval)[:20]})")
-    if not durations:
-        raise RuntimeError(f"{sub}: no {SKIP_STEPS}+ step durations were logged")
-    if not recorder.loss or max(recorder.loss) < last_needed:
-        raise RuntimeError(f"{sub}: training stopped early (last logged step {max(recorder.loss, default=None)})")
-    s_step = statistics.median(durations)
+    durations, durations_skip5, s_step, resumed = check_end(recorder, sub, last_needed, timing_from, stop_after)
     tokens_per_step = config.trainer.trainer.train_batch_size * launch.SEQ_LEN
     last_steps = sorted(recorder.loss)[-50:]
     summary = {
@@ -712,11 +763,12 @@ def run_one(args) -> None:
         "paloma_macro_bpb": recorder.eval.get(PALOMA_MACRO_BPB),
         "eval": {k: v for k, v in recorder.eval.items() if k.count("/") <= 2},
         "step_time_s": s_step,
-        "step_time_mean_s": statistics.fmean(durations),
+        "step_time_mean_s": statistics.fmean(durations) if durations else None,
+        "step_time_unmeasured": s_step is None,
         "step_time_from_step": timing_from if len(recorder.duration) > timing_from else SKIP_STEPS,
         "step_time_median_skip5_s": statistics.median(durations_skip5) if durations_skip5 else None,
         "train_wall_s": wall,
-        "tokens_per_second": tokens_per_step / s_step,
+        "tokens_per_second": tokens_per_step / s_step if s_step else None,
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
         "family_radius_ratio": family_radii(recorder),
@@ -777,7 +829,7 @@ def run_one(args) -> None:
         "step_durations": {str(s): v for s, v in sorted(recorder.duration.items()) if stop_after is not None},
         "early_train_loss": recorder.early_loss,
         "step0_reference": recorder.step0_reference,
-        "resumed": 0 not in recorder.loss,
+        "resumed": resumed,
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
     }
     if opt.radial_r0_table or os.environ.get("PSN_SLICE_NORMS") == "1":
@@ -790,7 +842,7 @@ def run_one(args) -> None:
         raise RuntimeError(f"{sub}: no online W&B run URL was captured")
     write_json(summary_url, summary)
     (run_dir() / f"{sub}.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
-    log(f"{sub}: paloma macro {summary['paloma_macro_loss']}, {s_step:.4f} s/step, {recorder.url}")
+    log(f"{sub}: paloma macro {summary['paloma_macro_loss']}, {s_step if s_step is None else round(s_step, 4)} s/step, {recorder.url}")
     # The run, its W&B finish and its summary are complete. Leave without interpreter teardown: in bs's smoke
     # r0645 the process hung for an hour in JAX's distributed shutdown after this point until it was killed.
     sys.stdout.flush()
