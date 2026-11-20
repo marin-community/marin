@@ -340,14 +340,23 @@ def _zeropower_via_newtonschulz_local(
     return X.astype(orig_dtype)
 
 
+def _xla_symmetric_gemm(X: jax.Array) -> jax.Array:
+    """``X[L, M, K] -> X @ X^T [L, M, M]`` through XLA, f32 accumulation, in ``X``'s dtype (QuACK's contract)."""
+    return jnp.einsum("lmk,lnk->lmn", X, X, preferred_element_type=jnp.float32).astype(X.dtype)
+
+
 def _newtonschulz_batched_syrk(
     X: jax.Array,
     steps: int,
     eps: float,
     coefficient_type: CoefficientType,
 ) -> jax.Array:
-    """Run batched Newton-Schulz with QuACK symmetric products (X @ X.T)."""
-    quack_symmetric_gemm = import_module("levanter.grug._moe.quack_symmetric_cute").quack_symmetric_gemm
+    """Run batched Newton-Schulz with QuACK symmetric products (X @ X.T). Off-GPU (TPU, planner q0160) the same product
+    goes through XLA: bf16 operands, f32 accumulation and a bf16 result, as QuACK's kernel (CUTLASS is GPU-only)."""
+    if jax.default_backend() == "gpu":
+        quack_symmetric_gemm = import_module("levanter.grug._moe.quack_symmetric_cute").quack_symmetric_gemm
+    else:
+        quack_symmetric_gemm = _xla_symmetric_gemm
 
     orig_dtype = X.dtype
     X = X.astype(jnp.bfloat16)
