@@ -44,4 +44,6 @@ if { [ "$MODE" = "gpu" ] || [ "$MODE" = "tpu" ]; } && [ -z "${AWS_ACCESS_KEY_ID:
   exit 2
 fi
 # node lbe: ARM_MODULE runs another read module (default: the speedrun arm).
+# r2253: bare pytest writes no result.json, so ARM_MODULE=pytest goes through the wrapper that writes it.
+if [ "${ARM_MODULE:-}" = "pytest" ]; then ARM_MODULE=experiments.belay_loop.pytest_arm; fi
 exec "$VENV/bin/python" -m "${ARM_MODULE:-experiments.belay_loop.speedrun_arm}" "$@"
