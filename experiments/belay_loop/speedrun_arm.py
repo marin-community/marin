@@ -206,15 +206,17 @@ def recipe_args(
     extra_opt: tuple[str, ...] = (),
     grad_accum: int | None = None,
 ) -> list[str]:
-    """``grad_accum`` (node l16) overrides d1280's 4 microbatches, for a run that spans several trays; the global
-    batch is unchanged. None keeps every rung exactly as before."""
+    """``grad_accum`` (node l16) overrides d1280's 4 microbatches, for a run that spans several trays; at the other
+    rungs (q0160, TPU hosts) it splits the batch into that many microbatches. The global batch is unchanged. None
+    keeps every rung exactly as before."""
     from experiments.grug.fast_track import belay_s7
 
     args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, rung), "--num-steps", str(num_steps)]
     if rung == "d1280":
         args += SINGLE_NODE_D1280 if grad_accum is None else ("--nodes", "1", "--grad-accum", str(grad_accum))
     elif grad_accum not in (None, 1):
-        raise ValueError(f"--grad-accum is only for d1280, got {grad_accum} at {rung}")
+        # q0160: a TPU host (or a same-layout reference smoke) splits the same global batch into microbatches.
+        args += ["--grad-accum", str(grad_accum)]
     args += ["--run-id", run_id, "--seed", str(seed)]
     opt_sets, model_sets = VARIANTS[variant]
     for setting in (*opt_sets, *extra_opt):
@@ -568,9 +570,77 @@ def hidden_state(summary: dict) -> dict:
     return state
 
 
+# Planner q0160: one TPU host (4 chips of v4, v5p, v6e or v5e-4; 8 of v5e-8) runs the speedrun as one JAX process
+# with the experts sharded over its chips (the GB200 tray's layout on 4 chips, the H100 node's on 8). Its kind is
+# ``TPU-<generation>``, from the loop's pool name (LOOP_POOL) or the VM's TPU_ACCELERATOR_TYPE, and its chip count from
+# TPU_VISIBLE_CHIPS or the host's accelerator device files, so no JAX backend is touched before the trainer's.
+TPU_GENERATIONS = (("v5litepod", "v5e"), ("v5e", "v5e"), ("v5p", "v5p"), ("v6e", "v6e"), ("v4", "v4"))
+TPU_VARIANTS = {("v4", 4): "v4-8", ("v5p", 4): "v5p-8", ("v6e", 4): "v6e-4", ("v5e", 4): "v5litepod-4",
+                ("v5e", 8): "v5litepod-8"}  # fmt: skip
+# The eval batch per TPU chip: off-GPU, attention with the Inkling bias is the dense reference (B x H x 4096^2 f32
+# logits), so the GPU's 64 sequences per device would not fit; the eval covers the whole eval set at any batch size.
+TPU_EVAL_PER_DEVICE = int(os.environ.get("LOOP_TPU_EVAL_PER_DEVICE", "4"))
+
+
+def tpu_generation() -> str | None:
+    """This host's TPU generation, or None on a host without TPUs."""
+    for source in (os.environ.get("LOOP_POOL", ""), os.environ.get("TPU_ACCELERATOR_TYPE", "")):
+        for prefix, gen in TPU_GENERATIONS:
+            if source.startswith(prefix):
+                return gen
+    if Path("/dev/accel0").exists():
+        return "unknown"
+    return None
+
+
+def tpu_chip_count() -> int:
+    visible = os.environ.get("TPU_VISIBLE_CHIPS")
+    if visible:
+        return len([c for c in visible.split(",") if c.strip()])
+    accel = list(Path("/dev").glob("accel[0-9]*"))
+    if accel:
+        return len(accel)
+    vfio = list(Path("/dev/vfio").glob("[0-9]*")) if Path("/dev/vfio").exists() else []
+    if vfio:
+        return len(vfio)
+    return int(os.environ.get("LOOP_CHIPS") or 4)
+
+
+def is_tpu(kind: str) -> bool:
+    return kind.startswith("TPU-")
+
+
+def hardware_suffix() -> str:
+    """The smoke-index tag suffix of this host's hardware: none on GPUs (the tags l16's smokes wrote), -tpu-<gen>."""
+    gen = tpu_generation()
+    return "" if gen is None else f"-tpu-{gen}"
+
+
+def cgroup_memory() -> dict:
+    """This container's host-memory use (cgroup v2, else v1) in GiB, for the TPU host-OOM watch (r0376's -9)."""
+    out = {}
+    for name, path in (("current", "/sys/fs/cgroup/memory.current"), ("peak", "/sys/fs/cgroup/memory.peak"),
+                       ("max", "/sys/fs/cgroup/memory.max"),
+                       ("current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+                       ("peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes")):  # fmt: skip
+        if name in out:
+            continue
+        try:
+            text = Path(path).read_text().strip()
+            out[name] = round(int(text) / 2**30, 2) if text.isdigit() else text
+        except OSError:
+            pass
+    return out
+
+
 def detect_hardware() -> tuple[str, list[str]]:
     """The accelerator kind of this host, by nvidia-smi (no JAX backend use before the trainer's
-    jax.distributed.initialize, smoke r0579)."""
+    jax.distributed.initialize, smoke r0579), or a TPU host's ``TPU-<generation>`` (q0160)."""
+    gen = tpu_generation()
+    if gen is not None:
+        kind, count = f"TPU-{gen}", tpu_chip_count()
+        HARDWARE[kind] = count
+        return kind, [f"TPU {gen}"] * count
     smi = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True)
     names = [line.strip() for line in smi.stdout.splitlines() if line.strip()]
     for kind, count in HARDWARE.items():
@@ -590,6 +660,8 @@ def fit_hardware(config, kind: str, tasks: int = 1):
         if tasks != 1:
             raise RuntimeError("multi-node H100 runs are not built by this harness")
         return config
+    if is_tpu(kind):
+        return fit_tpu(config, kind)
     from fray.types import GpuConfig
 
     count = HARDWARE[kind]
@@ -606,6 +678,33 @@ def fit_hardware(config, kind: str, tasks: int = 1):
     if config.eval is not None and config.eval.eval_batch_size % devices != 0:
         eval_batch = devices * -(-config.eval.eval_batch_size // devices)
         out = dataclasses.replace(out, eval=dataclasses.replace(config.eval, eval_batch_size=eval_batch))
+    return out
+
+
+def fit_tpu(config, kind: str):
+    """Planner q0160: one TPU host. Experts sharded over its chips; the model's GPU-only kernels replaced by the same
+    math off-GPU: SConv's reference (the recipe pins ``triton_gpu``, which refuses a TPU), while attention and KDA
+    already select their XLA paths off-GPU; the dropless eval's local MoE is ``scatter`` (``sonic`` is Hopper
+    Triton), and the eval batch is ``TPU_EVAL_PER_DEVICE`` per chip. Model, global batch, schedule, data and
+    optimizer are unchanged; ``--grad-accum`` splits the batch into microbatches (the QB bias update is then their mean)."""
+    from fray.types import TpuConfig
+
+    gen, count = kind.removeprefix("TPU-"), HARDWARE[kind]
+    if num_tasks() != 1:
+        raise RuntimeError("multi-host TPU runs are not built by this harness")
+    variant = TPU_VARIANTS.get((gen, count))
+    if variant is None:
+        raise RuntimeError(f"no TPU variant for {count} chips of {gen}")
+    batch, accum = config.trainer.trainer.train_batch_size, config.trainer.grad_accum_microbatches
+    if batch % (accum * count) != 0:
+        raise RuntimeError(f"batch {batch} does not split into {accum} microbatches over {count} chips")
+    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=1)
+    resources = dataclasses.replace(config.resources, device=TpuConfig(variant=variant))
+    model = dataclasses.replace(config.model, sconv_impl="reference")
+    out = dataclasses.replace(config, trainer=trainer_cfg, resources=resources, model=model)
+    if config.eval is not None:
+        out = dataclasses.replace(out, eval=dataclasses.replace(
+            config.eval, eval_batch_size=TPU_EVAL_PER_DEVICE * count, dropless_eval_moe_implementation="scatter"))
     return out
 
 
@@ -667,7 +766,11 @@ def run_one(args) -> None:
     config, kwargs = build_config(
         args.variant, args.seed, args.num_steps, wandb_id, out, args.rung, extra_opt, grad_accum
     )
-    if stop_after is not None:
+    if stop_after is not None and getattr(args, "smoke_eval", False):
+        # q0160's TPU smoke: stopped after ``stop_after`` steps with the end-of-run eval and checkpoint kept, so the
+        # eval and the store's checkpoint path are exercised too.
+        config = dataclasses.replace(config, stop_after_steps=stop_after)
+    elif stop_after is not None:
         # Node l16's smoke: the full run's schedule, stopped after ``stop_after`` steps, no eval, no checkpoints.
         trainer_cfg = dataclasses.replace(config.trainer, save_checkpoints=False)
         config = dataclasses.replace(config, stop_after_steps=stop_after, eval=None, trainer=trainer_cfg)
@@ -675,7 +778,7 @@ def run_one(args) -> None:
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
     config = fit_hardware(config, kind, tasks)
-    if kind == "H100":
+    if kind == "H100" or is_tpu(kind):
         checkpoint_dir = "checkpoints"
     else:
         checkpoint_dir = "checkpoints-gang" if gang else f"checkpoints-attempt-{attempt}"
@@ -720,11 +823,15 @@ def run_one(args) -> None:
     from marin.training.training import resolve_training_env
 
     ragged = config.model.moe_implementation == fast_train.RAGGED_MOE_IMPLEMENTATION
-    fast_train._apply_runtime_defaults(
-        inline_watch_enabled=config.trainer.trainer.watch.is_enabled,
-        ragged_transport=config.ragged_transport if ragged else None,
-        processes_per_task=config.processes_per_task,
-    )
+    if is_tpu(kind):
+        # q0160: the runtime defaults are CUDA's (allocator, jemalloc preload, --xla_gpu_* flags); only PGLE's applies.
+        os.environ.setdefault("JAX_ENABLE_PGLE", "false")
+    else:
+        fast_train._apply_runtime_defaults(
+            inline_watch_enabled=config.trainer.trainer.watch.is_enabled,
+            ragged_transport=config.ragged_transport if ragged else None,
+            processes_per_task=config.processes_per_task,
+        )
     for name, value in resolve_training_env(base_env=dict(os.environ), resources=config.resources).items():
         os.environ.setdefault(name, value)
     log(f"XLA_FLAGS={os.environ.get('XLA_FLAGS')}")
@@ -732,7 +839,7 @@ def run_one(args) -> None:
     recorder = Recorder()
     recorder.step0_reference = math.log(config.model.vocab_size)
     norms_first_url = f"{store()}/{sub}/norms_first.json"
-    resumes = kind == "H100" or gang  # a single GB200 tray restarts from scratch per attempt
+    resumes = kind == "H100" or is_tpu(kind) or gang  # a single GB200 tray restarts from scratch per attempt
     saved = read_json(norms_first_url) if resumes and stop_after is None else None
     if saved:
         recorder.norms_first = (saved["step"], saved["norms"])
@@ -903,7 +1010,7 @@ def superseded(tag: str, entry: dict) -> None:
 
 def train_child(
     variant, seed, num_steps, tag, fraction_base, fraction_span, rung="d512", extra_opt=(), watch_twin=False,
-    grad_accum=None, stop_after=None, max_step_s=None,
+    grad_accum=None, stop_after=None, max_step_s=None, smoke_eval=False,
 ) -> dict:
     command = [
         sys.executable, "-m", "experiments.belay_loop.speedrun_arm", "run-one",
@@ -915,6 +1022,8 @@ def train_child(
     for flag, value in (("--grad-accum", grad_accum), ("--stop-after", stop_after), ("--max-step-s", max_step_s)):
         if value is not None:
             command += [flag, str(value)]
+    if smoke_eval:
+        command += ["--smoke-eval"]
     log(f"launch {tag}: {' '.join(command)}")
     begin = time.time()
     path = run_dir() / f"{tag}.json"
@@ -923,8 +1032,17 @@ def train_child(
     child = subprocess.Popen(command)
     summary_seen = None
     last_twin_check = time.time()
+    watch_memory = tpu_generation() is not None
+    last_memory_log, memory_peak = 0.0, 0.0
     while (code := child.poll()) is None:
         time.sleep(5)
+        if watch_memory and time.time() - last_memory_log > 60:
+            # q0160: r0376's TPU child was OOM-killed at the cgroup's 120 GiB limit; log host memory each minute.
+            last_memory_log = time.time()
+            mem = cgroup_memory()
+            if isinstance(mem.get("current"), float):
+                memory_peak = max(memory_peak, mem["current"])
+            log(f"{tag}: host memory {mem}")
         if watch_twin and summary_seen is None and time.time() - last_twin_check > TWIN_POLL_S:
             last_twin_check = time.time()
             if entry := twin_finished(tag):
@@ -939,7 +1057,7 @@ def train_child(
             child.wait()
             code = 0
             break
-    log(f"{tag} exited {code} after {time.time() - begin:.0f}s")
+    log(f"{tag} exited {code} after {time.time() - begin:.0f}s" + (f" (host memory peak seen {memory_peak} GiB, {cgroup_memory()})" if watch_memory else ""))
     if not primary():
         # Node l16: a gang's other trays write nothing; each exits with its training process's code.
         raise SystemExit(code)
@@ -1359,10 +1477,10 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
     ``--smoke-max-step-s``."""
     default_accum = 4 if args.rung == "d1280" else 1
     accum = args.grad_accum if args.grad_accum is not None else default_accum
-    stag = f"{tag}-smoke{args.stop_after}-a{accum}"
+    stag = f"{tag}-smoke{args.stop_after}-a{accum}{hardware_suffix()}"
     summary = train_child(
         args.variant, args.seed, steps, stag, 0.0, 1.0, rung=args.rung, extra_opt=extra,
-        grad_accum=args.grad_accum, stop_after=args.stop_after,
+        grad_accum=args.grad_accum, stop_after=args.stop_after, smoke_eval=getattr(args, "smoke_eval", False),
     )  # fmt: skip
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps}
     write_json(f"{SMOKE_INDEX}/{stag}.json", summary)
@@ -1380,9 +1498,12 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         f"train_loss_step{SMOKE_COMPARE_STEPS}": losses.get(SMOKE_COMPARE_STEPS),
         "seed": args.seed,
         "projected_full_run_h": summary["step_time_s"] * rung_steps / 3600,
+        "projected_run_h_at_steps": summary["step_time_s"] * steps / 3600,
+        "paloma_macro_loss_at_stop": summary.get("paloma_macro_loss"),
+        "hardware_tpu": float(is_tpu(summary.get("hardware") or "")),
     }
     if args.smoke_reference_accum is not None:
-        ref_tag = f"{tag}-smoke{args.stop_after}-a{args.smoke_reference_accum}"
+        ref_tag = f"{tag}-smoke{args.stop_after}-a{args.smoke_reference_accum}{args.smoke_reference_hw}"
         ref_url = f"{SMOKE_INDEX}/{ref_tag}.json"
         deadline = time.time() + SMOKE_REF_WAIT_S
         ref = None
@@ -2802,6 +2923,7 @@ def main() -> None:
     p.add_argument("--opt-extra", action="append", default=[])
     p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
     p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")
+    p.add_argument("--smoke-eval", action="store_true", help="q0160 smoke: keep the end-of-run eval and checkpoint")
     p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
     p = sub.add_parser("seedset")
     p.add_argument("--seed", type=int, required=True)
@@ -2851,6 +2973,8 @@ def main() -> None:
     p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")
     p.add_argument("--stop-after", type=int, default=None, help="node l16 smoke: stop after this many steps")
     p.add_argument("--smoke-reference-accum", type=int, default=None, help="node l16 smoke: compare with this layout")
+    p.add_argument("--smoke-reference-hw", default="", help="q0160: the reference smoke's hardware suffix ('' = GPU)")
+    p.add_argument("--smoke-eval", action="store_true", help="q0160 smoke: keep the end-of-run eval and checkpoint")
     p.add_argument("--smoke-max-diff", type=float, default=0.02)
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")

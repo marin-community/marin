@@ -1,6 +1,7 @@
 #!/bin/bash
 # Research-loop entry point for the Belay speedrun arms (node bs).
 #   bash experiments/belay_loop/arm.sh gpu pair --variant softcap --seed 0   (one 8xH100 host)
+#   bash experiments/belay_loop/arm.sh tpu ladder --rung d512 ... --grad-accum 4 (one TPU host, q0160)
 #   bash experiments/belay_loop/arm.sh cpu check                              (CPU host)
 # As experiments/grug/muon_mup_tpu/loop_arm.sh: Iris's default setup syncs the workspace without accelerator
 # extras, so a GPU arm adds the GPU extra and stages the CUDA toolchain the way Iris does for GPU jobs; the
@@ -36,7 +37,9 @@ for v in CW_KEY_ID AWS_ACCESS_KEY_ID AWS_ENDPOINT_URL WANDB_API_KEY WANDB_ENTITY
   if [ -n "${!v:-}" ]; then present="$present $v"; fi
 done
 echo "[belay_loop/arm.sh] variables set (names only):$present"
-if [ "$MODE" = "gpu" ] && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+# q0160: `tpu` runs on a TPU host. The pool's own sync installs levanter[tpu]; the campaign's CoreWeave keys come as
+# Iris secrets (the pool's s3_endpoint), and the data caches and the store are on CoreWeave object storage.
+if { [ "$MODE" = "gpu" ] || [ "$MODE" = "tpu" ]; } && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
   echo "[belay_loop/arm.sh] no S3 keys for tensorstore (env or $SECRETS); refusing to train" >&2
   exit 2
 fi
