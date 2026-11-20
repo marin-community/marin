@@ -174,8 +174,10 @@ class HiddenNormLog:
         labels = {jax.tree_util.keystr(p): lab for p, lab in jax.tree_util.tree_flatten_with_path(
             optimizer_config.create_mask(params))[0]}  # fmt: skip
         self.hidden_keys = [k for k, lab in labels.items() if lab in self.HIDDEN_LABELS]
+        self.label_of = labels
         self.previous: dict[str, np.ndarray] = {}
         self.previous_step: int | None = None
+        self._acc: dict = {}
 
     def measure(self, opt_state, params, step: int) -> dict:
         current = {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(params)[0]}
@@ -232,7 +234,54 @@ class HiddenNormLog:
                 out[f"lawball/w_over_cap/{fam}"] = float(np.median(values))
             for fam, values in fam_o.items():
                 out[f"lawball/occupancy/{fam}"] = float(np.mean(values))
+        out.update(self.step_stats(opt_state))
         self.previous_step = step
+        return out
+
+    def step_stats(self, opt_state) -> dict:
+        """Node uhs2: the last step's per-slice statistics of the MuonW/MuonC/UH matrix step (``MuonStepStats``), as
+        medians by family and over all slices, and each group's matrix LR and decay coefficient. Empty without them."""
+        from experiments.grug.fast_track.unnorm_hyperball import STAT_FIELDS, find_step_stats
+
+        out: dict = {}
+        for state in find_step_stats(opt_state):
+            keys, trees = None, []
+            for name in STAT_FIELDS:
+                flat = jax.tree_util.tree_flatten_with_path(getattr(state, name))[0]
+                if keys is None:
+                    keys = [jax.tree_util.keystr(p) for p, _ in flat]
+                trees.append([x for _, x in flat])
+            if not keys:
+                continue
+            got = jax.device_get(_gather([x for tree in trees for x in tree] + [state.eta, state.decay]))
+            eta, decay = float(got[-2]), float(got[-1])
+            groups = {self.label_of.get(k, "?") for k in keys}
+            group = "kda_beta" if groups == {"kda_beta"} else "muonh" if groups == {"muonh"} else "+".join(sorted(groups))
+            out[f"muonstep/eta/{group}"] = eta
+            out[f"muonstep/decay/{group}"] = decay
+            n = len(keys)
+            for j, name in enumerate(STAT_FIELDS):
+                values = got[j * n:(j + 1) * n]
+                for key, v in zip(keys, values, strict=True):
+                    arr = np.asarray(v, dtype=np.float64).reshape(-1)
+                    fam = family(self.name_of.get(key, key))
+                    self._acc.setdefault(name, {}).setdefault(fam, []).extend(arr.tolist())
+                    self._acc.setdefault(f"{name}@{group}", {}).setdefault("all", []).extend(arr.tolist())
+                    if name == "dir_rel" and eta > 0:
+                        dev = float(np.max(np.abs(arr / eta - 1.0)))
+                        out[f"muonstep/dir_rel_over_eta_maxdev/{group}"] = max(
+                            dev, out.get(f"muonstep/dir_rel_over_eta_maxdev/{group}", 0.0))
+        for name, fams in self._acc.items():
+            if "@" in name:
+                field, group = name.split("@")
+                out[f"muonstep/{field}_median/{group}"] = float(np.median(fams["all"]))
+                continue
+            every = [v for vals in fams.values() for v in vals]
+            out[f"muonstep/{name}_median"] = float(np.median(every))
+            out[f"muonstep/{name}_mean"] = float(np.mean(every))
+            for fam, vals in fams.items():
+                out[f"muonstep/{name}/{fam}"] = float(np.median(vals))
+        self._acc = {}
         return out
 
 

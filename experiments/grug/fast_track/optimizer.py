@@ -485,6 +485,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """First update of the matrix angle anneal (0: the whole run)."""
     matrix_anneal_continuous: bool = True
     """Continuous form: ``lr_t (s(t) / s(start))**(power - 1)`` from ``start`` (no jump); literal: ``peak s(t)**power``."""
+    muonw_uh: bool = False
+    """belay-wn node uhs2 (L143/L144): the unnormalized hyperball (``unnorm_hyperball.py``), only with ``muonw``. The
+    ``muonh`` / ``kda_beta`` matrices take MuonH's hyperball step with no rescale to the sphere, ``-lr_m |W| O/|O|``
+    (per slice, MuonH's relative step), plus MuonW's decay term ``-lr_m lambda_t W`` (``muonc``: lambda_t = lambda
+    lr'_t / lr_max; else constant). Head and Adam groups are MuonW/MuonC's AdamW, unchanged. Off: nothing changes."""
+    muon_step_stats: bool = False
+    """belay-wn node uhs2: logging-only per-slice step statistics (``unnorm_hyperball.MuonStepStats``) in the MuonW /
+    MuonC / UH matrix state, only with ``muonw``. The update expression is unchanged."""
     ball_kappa_mult: float | None = None
     """belay-wn node lbt (t0065): the law-cap no-decay ball (``law_ball.py``, KMA lcb). None: off (nothing changes).
     Set: on the recipe's MuonH path, the ``muonh`` and ``kda_beta`` matrices take Muon's step with no decay at
@@ -596,6 +604,25 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             return optax.chain(moments, *decay, optax.scale(-lr))
 
         def muonw_matrix_at(lr, decay_ratio=1.0):
+            if self.muonw_uh or self.muon_step_stats:
+                # node uhs2: UH's step, and/or MuonW's step with per-slice statistics in its state.
+                from experiments.grug.fast_track.unnorm_hyperball import muon_matrix_step
+
+                return optax.chain(
+                    muon_matrix_step(
+                        learning_rate=lr,
+                        weight_decay=self.muonw_matrix_weight_decay * decay_ratio,
+                        momentum=self.momentum,
+                        nesterov=self.nesterov,
+                        steps=self.backend_steps,
+                        muon_eps=self.muon_epsilon,
+                        coefficient_type=self.coefficient_type,
+                        pre_norm=self.muon_pre_norm,
+                        unnormalized_hyperball=self.muonw_uh,
+                        step_stats=self.muon_step_stats,
+                    ),
+                    _match_named_update_sharding(),
+                )
             return optax.chain(
                 muonw_step(
                     learning_rate=lr,
@@ -788,6 +815,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
             raise ValueError("muonc is MuonW's corrected matrix decay; it needs muonw=true")
+        if (self.muonw_uh or self.muon_step_stats) and not self.muonw:
+            raise ValueError("muonw_uh / muon_step_stats change MuonW's matrix step; they need muonw=true")
         if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
             raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:

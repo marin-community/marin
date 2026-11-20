@@ -87,6 +87,19 @@ LAWBALL_VARIANTS = ("lawball",)
 VARIANTS["nonsi-tld"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), ())
 VARIANTS["nonsi-tld-p1"] = (("radial_muonh=nonsi", *LMCA_P1), ())
 NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1")
+# Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
+# relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
+# -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
+# late s^2 matrix anneal, the same flags as MuonC + tl-d. Per-slice step statistics are logged (logging only).
+# ``muonh-tld``: the recipe's MuonH (AdamH head) with tl-d's anneals and no radius (the MuonH + schedule bar).
+UH_STATS = ("muon_step_stats=true",)
+VARIANTS["uhc"] = (("muonw=true", "muonc=true", "muonw_uh=true", *UH_STATS), ())
+VARIANTS["uhw"] = (("muonw=true", "muonw_uh=true", *UH_STATS), ())
+VARIANTS["uhc-tld"] = (("muonw=true", "muonc=true", "muonw_uh=true", *UH_STATS, *LMCA_ANNEAL), ())
+VARIANTS["uhw-tld"] = (("muonw=true", "muonw_uh=true", *UH_STATS, *LMCA_ANNEAL), ())
+VARIANTS["muonh-tld"] = ((*LMCA_ANNEAL,), ())
+UH_VARIANTS = ("uhc", "uhw", "uhc-tld", "uhw-tld")
+UH_TLD_VARIANTS = ("uhc-tld", "uhw-tld")
 # Node psn: nonsi + tl-d with every learned slice's r0 set to tuned MuonC + schedule's end norm (lambda 0.2, LR x1,
 # seed 0, bmt r1732), learned (``learned``) or pinned (``frozen``). The table lives next to the optimizer.
 PSN_TABLE = "psn_r0_table.json"
@@ -312,7 +325,7 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir
 class Recorder:
     """Every value the run logs to W&B that this arm reports, captured at the tracker's ``log`` call."""
 
-    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/)")
+    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/|muonstep/)")
 
     def __init__(self):
         self.url = None
@@ -414,7 +427,7 @@ class Recorder:
                     self.speed_gate(int(step))
             elif key.startswith("params/norm/"):
                 norms[key] = number
-            elif key.startswith(("hidden/", "lawball/")):
+            elif key.startswith(("hidden/", "lawball/", "muonstep/")):
                 if step is not None:
                     self.series.setdefault(key, {})[int(step)] = number
             else:
@@ -680,7 +693,7 @@ def run_one(args) -> None:
         f"rung={args.rung} "
         f"head_anneal_power={opt.head_anneal_power} matrix_anneal_power={opt.matrix_anneal_power} "
         f"matrix_anneal_start={opt.matrix_anneal_start} matrix_anneal_continuous={opt.matrix_anneal_continuous} "
-        f"anneal_on={opt.anneal_on} ball_kappa_mult={opt.ball_kappa_mult} law_ball_kappa={opt.law_ball_kappa} "
+        f"anneal_on={opt.anneal_on} muonw_uh={opt.muonw_uh} muon_step_stats={opt.muon_step_stats} ball_kappa_mult={opt.ball_kappa_mult} law_ball_kappa={opt.law_ball_kappa} "
         f"grad_accum={config.trainer.grad_accum_microbatches} "
         f"schedule={opt.lr_schedule} model={facts} expert_axis={config.trainer.expert_axis_size} "
         f"replica_axis={config.trainer.replica_axis_size} tasks={tasks} stop_after={config.stop_after_steps} "
@@ -800,6 +813,8 @@ def run_one(args) -> None:
             "matrix_anneal_continuous": opt.matrix_anneal_continuous,
             "anneal_on": opt.anneal_on,
             "muonw_head_lr_mult": opt.muonw_head_lr_mult,
+            "muonw_uh": opt.muonw_uh,
+            "muon_step_stats": opt.muon_step_stats,
             "ball_kappa_mult": opt.ball_kappa_mult,
             "ball_lr_mult": opt.ball_lr_mult,
             "law_ball_kappa": opt.law_ball_kappa,
@@ -832,6 +847,13 @@ def run_one(args) -> None:
         "resumed": resumed,
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
     }
+    # Node uhs2: the per-read step statistics (scalar medians over slices, and per group), every run that logs them;
+    # a smoke keeps every hidden/ and muonstep/ row (per family too), for the drift and step-size checks.
+    summary["muonstep_series"] = {k: {str(s): v for s, v in sorted(rows.items())} for k, rows in recorder.series.items()
+                                  if k.startswith("muonstep/") and (k.count("/") == 1 or "_median/" in k
+                                                                    or k.startswith(("muonstep/eta/", "muonstep/decay/")))}
+    if stop_after is not None:
+        summary["series_full"] = {k: {str(s): v for s, v in sorted(rows.items())} for k, rows in recorder.series.items()}
     if opt.radial_r0_table or os.environ.get("PSN_SLICE_NORMS") == "1":
         # Node psn: every logged per-slice norm at the first and last watch reads (compared with the r0 table).
         summary["param_norms_first"] = recorder.norms_first[1] if recorder.norms_first else {}
@@ -1137,11 +1159,15 @@ def ladder_label(
         mult = LAWBALL_KAPPA_MULT if ball_kappa_mult is None else float(ball_kappa_mult)
         label = variant if abs(mult - LAWBALL_KAPPA_MULT) < 1e-9 else f"{variant}-k{mult:g}"
         return label, (f"matrix_anneal_start={tld_start(steps)}", f"ball_kappa_mult={mult!r}")
-    if variant not in ("muonw", "muonc", *LMCA_VARIANTS):
+    if variant == "muonh-tld":
+        if steps is None:
+            raise ValueError("muonh-tld needs the run's step count for matrix_anneal_start")
+        return variant, (f"matrix_anneal_start={tld_start(steps)}",)
+    if variant not in ("muonw", "muonc", *LMCA_VARIANTS, *UH_VARIANTS):
         return variant, ()
     extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}")
     label = f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}"
-    if variant in LMCA_VARIANTS:
+    if variant in LMCA_VARIANTS or variant in UH_TLD_VARIANTS:
         if steps is None:
             raise ValueError("lmca variants need the run's step count for matrix_anneal_start")
         extra += (f"matrix_anneal_start={tld_start(steps)}",)
@@ -1166,6 +1192,11 @@ def ladder(args) -> None:
         args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult, getattr(args, "ball_kappa_mult", None),
         radial_lr_mult, rho_lr_mult, r0_mult, getattr(args, "psn", None),
     )
+    if getattr(args, "step_stats", False):
+        # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
+        if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
+            raise ValueError("--step-stats is for the MuonW/MuonC bars (UH logs them always)")
+        extra += UH_STATS
     tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
@@ -1204,7 +1235,7 @@ def ladder(args) -> None:
     }
     if steps == BASELINE_STEPS and args.rung == "d512":
         metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
-    if args.variant in ("muonw", "muonc", *LMCA_VARIANTS):
+    if args.variant in ("muonw", "muonc", *LMCA_VARIANTS, *UH_VARIANTS):
         metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, head_lr_mult=head_lr_mult)
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     if head_lr_mult != 1.0:
@@ -1296,8 +1327,18 @@ def ladder(args) -> None:
         metrics.update(psn_metrics)
         state.update(psn_state)
         metrics["psn_cell"] = {"learned": 1.0, "frozen": 2.0}.get(getattr(args, "psn", None) or "", 0.0)
+    if args.variant in UH_TLD_VARIANTS or args.variant == "muonh-tld":
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+    if getattr(args, "step_stats", False) or args.variant in UH_VARIANTS:
+        # Node uhs2: the logged per-slice step statistics (median over slices) at the 10/30/50/79/100% reads.
+        for frac, row in ((summary.get("hidden_series") or {}).get("marks") or {}).items():
+            for key, value in row.items():
+                if key.startswith("muonstep/"):
+                    state[f"{key.replace('/', '_')}_at_{frac}"] = value
     if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
-            or args.variant in NONSI_TLD_VARIANTS):  # fmt: skip
+            or args.variant in NONSI_TLD_VARIANTS or args.variant in UH_TLD_VARIANTS
+            or args.variant == "muonh-tld"):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
     small = {k: v for k, v in summary.items() if not k.startswith("param_norms")}
@@ -2790,10 +2831,11 @@ def main() -> None:
     p.add_argument(
         "--variant",
         choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS,
-                 *NONSI_TLD_VARIANTS),
+                 *NONSI_TLD_VARIANTS, *UH_VARIANTS, "muonh-tld"),
         required=True,
     )
     p.add_argument("--ball-kappa-mult", type=float, default=None, help="node lbt: the law-cap ball's kappa multiplier")
+    p.add_argument("--step-stats", action="store_true", help="node uhs2: MuonW/MuonC bars log per-slice step stats")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, default=None, help="default: the rung's own step count")
     p.add_argument("--lr-mult", type=float, default=1.0)
@@ -2813,8 +2855,8 @@ def main() -> None:
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
-    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS, *NONSI_TLD_VARIANTS),
-                   required=True)
+    p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS, *NONSI_TLD_VARIANTS,
+                                         *UH_TLD_VARIANTS, "muonh-tld"), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
