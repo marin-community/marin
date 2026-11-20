@@ -402,6 +402,10 @@ class GrugModelConfig:
     channels come from the previous token (within documents), enabling one-layer induction."""
     logit_soft_cap: float | None = None
     """Tanh soft-cap on the lm_head logits, ``c * tanh(z / c)`` (Gemma 2); None: off."""
+    logit_mult: float = 1.0
+    """belay-wn node lgs (q0170): a fixed scalar multiplier on the lm_head logits, ``z = logit_mult * (h @ W_head)``,
+    applied to the lm_head input (before any soft cap), constant through training and not learned. 1.0: off, the
+    model bitwise unchanged."""
     lm_head_grad_probe: bool = False
     """Log each token's gradient norm w.r.t. the lm_head input (the final normed hidden state) every step
     (``lm_head_grad_probe``; train-step stats under ``train/lm_head_grad/``). Without ``lm_head_grad_clip`` the
@@ -451,6 +455,8 @@ class GrugModelConfig:
     def __post_init__(self) -> None:
         if self.lm_head_grad_dump_every and not self.lm_head_grad_probe:
             raise ValueError("lm_head_grad_dump_every needs lm_head_grad_probe")
+        if not self.logit_mult > 0:
+            raise ValueError("logit_mult must be positive")
         if self.lm_head_grad_clip is not None and (not self.lm_head_grad_probe or self.lm_head_grad_clip <= 0):
             raise ValueError("lm_head_grad_clip needs lm_head_grad_probe and a positive threshold")
         if self.lm_head_grad_clip is not None and self.lm_head_grad_probe_site == GradProbeSite.PRE_NORM:
@@ -2227,6 +2233,10 @@ class Transformer(eqx.Module):
         outstats = {k: router_metrics.pop(k) for k in list(router_metrics) if k.startswith(_OUTSTAT_PREFIX)}
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         loss_weight = loss_weight.astype(loss_dtype)
+        if self.config.logit_mult != 1.0:
+            # Node lgs: every logit (the CE and the entropy head's target) is logit_mult x (h @ W_head).
+            # The product is formed in float32 so c itself is not rounded to the hidden dtype.
+            hidden = (hidden.astype(jnp.float32) * jnp.float32(self.config.logit_mult)).astype(hidden.dtype)
 
         head_in = hidden
         if head_grad_probe is not None:

@@ -86,7 +86,13 @@ LAWBALL_VARIANTS = ("lawball",)
 # flags as tl-d and MuonC + tl-d. The radius keeps its unannealed rate (as in tl-d). ``-p1``: power 1, nonsi bitwise.
 VARIANTS["nonsi-tld"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), ())
 VARIANTS["nonsi-tld-p1"] = (("radial_muonh=nonsi", *LMCA_P1), ())
-NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1")
+# Node lgs (q0170): nonsi + tl-d with one fixed scalar multiplier c on the lm_head logits (model ``logit_mult``), held
+# constant and not learned. c = exp(0.7904257112575501), tdg's measured end log ratio (r2275,
+# cell/bsx/nonsi-tld-m1-r1-i2-82843/dlog_eff_end = -0.79043) of same-commit MuonC + tl-d lambda 0.4's effective logit
+# scale |W_head|_F x |g_final_norm|_2 to nonsi + tl-d r0 x2.83's at the speedrun (bsx, seeds 6-11). Set before any run.
+LGS_LOGIT_MULT = 2.2043346366086247
+VARIANTS["nonsi-tld-lgs"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), (f"logit_mult={LGS_LOGIT_MULT!r}",))
+NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1", "nonsi-tld-lgs")
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -125,6 +131,8 @@ TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
 # initialization implies: near-uniform logits give ln(vocab) (9.704 at 16384; bs's smoke r0645 logged 9.7453 at step 0).
 # A step-0 loss further than STEP0_FLOOR from it, or a non-finite loss in steps 0-3, stops the arm as a harness defect.
 STEP0_FLOOR = 0.15
+# Node lgs: the two factors of the effective logit scale E = logit_mult x |W_head|_F x |g|_2 (tdg_read's HEAD, GAIN).
+LGS_NORM_KEYS = {"output_proj": "lgs/head_norm", "final_norm.weight": "lgs/final_norm_gain"}
 GATE_EXIT = 97
 # Hardware the speedrun may run on: one 8xH100 node (the speedrun's shape) or one 4xGB200 tray (plan revision 167,
 # extra seeds; expert axis 4 instead of 8, which the 2026-11-17 ruling counts as hardware noise).
@@ -349,6 +357,7 @@ class Recorder:
         self.prior_duration = {}
         self.records_url = None
         self.eval_step = None
+        self.step0_floor = STEP0_FLOOR  # node lgs: x logit_mult^2 (the init logits' excess loss scales with c^2)
 
     def all_loss(self):
         return {**self.prior_loss, **self.loss}
@@ -388,12 +397,12 @@ class Recorder:
 
     def gate(self, step: int, loss: float) -> None:
         bad = not math.isfinite(loss)
-        if step == 0 and self.step0_reference is not None and abs(loss - self.step0_reference) > STEP0_FLOOR:
+        if step == 0 and self.step0_reference is not None and abs(loss - self.step0_reference) > self.step0_floor:
             bad = True
         if bad:
             message = (
                 f"SMOKE GATE FAILED: step {step} train loss {loss!r} vs reference {self.step0_reference} "
-                f"(floor {STEP0_FLOOR}); stopping this arm as a harness defect"
+                f"(floor {self.step0_floor}); stopping this arm as a harness defect"
             )
             log(message)
             (run_dir() / "smoke_gate_failed.txt").write_text(message + "\n")
@@ -429,6 +438,11 @@ class Recorder:
                     self.speed_gate(int(step))
             elif key.startswith("params/norm/"):
                 norms[key] = number
+                # Node lgs: the head's Frobenius norm and the final RMSNorm gain's L2 norm (tdg's logit-scale factors).
+                family = ".".join(t for t in re.sub(r"[./](\d+)(?=[./]|$)", "", key.removeprefix("params/norm/").replace("/", ".")).split(".")
+                                  if t and t != "stacked")  # fmt: skip
+                if step is not None and family in LGS_NORM_KEYS:
+                    self.series.setdefault(LGS_NORM_KEYS[family], {})[int(step)] = number
             elif key.startswith(("hidden/", "lawball/", "muonstep/")):
                 if step is not None:
                     self.series.setdefault(key, {})[int(step)] = number
@@ -838,6 +852,7 @@ def run_one(args) -> None:
 
     recorder = Recorder()
     recorder.step0_reference = math.log(config.model.vocab_size)
+    recorder.step0_floor = STEP0_FLOOR * max(1.0, config.model.logit_mult) ** 2
     norms_first_url = f"{store()}/{sub}/norms_first.json"
     resumes = kind == "H100" or is_tpu(kind) or gang  # a single GB200 tray restarts from scratch per attempt
     saved = read_json(norms_first_url) if resumes and stop_after is None else None
@@ -953,7 +968,11 @@ def run_one(args) -> None:
         "step0_reference": recorder.step0_reference,
         "resumed": resumed,
         "source_commit": os.environ.get("SOURCE_COMMIT") or os.environ.get("GIT_COMMIT"),
+        "logit_mult": config.model.logit_mult,
     }
+    # Node lgs: head norm and final-norm gain at every watch read (every 10 steps), for the effective logit scale.
+    summary["lgs_series"] = {k: {str(s): v for s, v in sorted(rows.items())} for k, rows in recorder.series.items()
+                             if k.startswith("lgs/")}
     # Node uhs2: the per-read step statistics (scalar medians over slices, and per group), every run that logs them;
     # a smoke keeps every hidden/ and muonstep/ row (per family too), for the drift and step-size checks.
     summary["muonstep_series"] = {k: {str(s): v for s, v in sorted(rows.items())} for k, rows in recorder.series.items()
@@ -1437,6 +1456,14 @@ def ladder(args) -> None:
             log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
+    if summary.get("lgs_series") or args.variant == "nonsi-tld-lgs":
+        # Node lgs: the logit multiplier and the effective logit scale (c x |W_head| x |g|), start, mid and end.
+        from experiments.belay_loop.lgs import scale_report
+
+        lgs_metrics = scale_report(summary)
+        metrics.update(lgs_metrics)
+        state.update({k: v for k, v in lgs_metrics.items() if k.startswith(("effective_logit", "log_effective"))})
+        metrics["train_minus_paloma"] = summary["train_loss_last50"] - summary["paloma_macro_loss"]
     if summary.get("param_norms_last"):
         # Node psn: this run's per-slice norms against the r0 table (start and end), on the table's slices.
         from experiments.belay_loop.psn import table_comparison
@@ -1459,7 +1486,7 @@ def ladder(args) -> None:
             or args.variant == "muonh-tld"):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
-    small = {k: v for k, v in summary.items() if not k.startswith("param_norms")}
+    small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series"))}
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
 
 
