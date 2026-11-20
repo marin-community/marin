@@ -24,11 +24,16 @@ normalization with AOL rescaling (``_newton_schulz_start``) and runs exactly the
 The optimizer config (routing, LR groups, the MuonH hyperball step) lives in ``optimizer.py``.
 """
 
+import functools
+import json
 import math
+import os
+import time
 from importlib import import_module
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from jax import shard_map
 from jax.sharding import NamedSharding, PartitionSpec, reshard
@@ -345,6 +350,66 @@ def _xla_symmetric_gemm(X: jax.Array) -> jax.Array:
     return jnp.einsum("lmk,lnk->lmn", X, X, preferred_element_type=jnp.float32).astype(X.dtype)
 
 
+def _f32_symmetric_gemm(X: jax.Array) -> jax.Array:
+    """``X @ X^T`` in f32 at full precision: the reference iteration of ``GRUG_NS_GRAM=compare``."""
+    return jnp.einsum("lmk,lnk->lmn", X, X, precision=jax.lax.Precision.HIGHEST)
+
+
+NS_GRAM_MODES = ("auto", "xla", "compare")
+
+
+def ns_gram_mode() -> str:
+    """``GRUG_NS_GRAM`` (read at trace time): ``auto`` = QuACK on GPU, XLA elsewhere; ``xla`` = XLA everywhere;
+    ``compare`` = train on ``auto``'s update and also form the XLA-path and an all-f32 update from the same input,
+    appending their per-slice relative Frobenius differences to ``GRUG_NS_COMPARE_OUT`` (planner q0167's check)."""
+    mode = os.environ.get("GRUG_NS_GRAM", "auto")
+    if mode not in NS_GRAM_MODES:
+        raise ValueError(f"GRUG_NS_GRAM={mode!r}; expected one of {NS_GRAM_MODES}")
+    return mode
+
+
+def _newtonschulz_batched_core(X, steps, eps, coefficient_type, gram, dtype=jnp.bfloat16, precision=None):
+    orig_dtype = X.dtype
+    X = X.astype(dtype)
+    coeffs = _newton_schulz_coefficients(coefficient_type, steps)
+    transpose = X.shape[-2] > X.shape[-1]
+    if transpose:
+        X = jnp.swapaxes(X, -1, -2)
+
+    X, A = _newton_schulz_start(X, gram, eps, coefficient_type)
+    for i, (a, b, c) in enumerate(coeffs):
+        if i:
+            A = gram(X)
+        B = b * A + c * gram(A)
+        X = a * X + jnp.matmul(B, X, precision=precision)
+
+    if transpose:
+        X = jnp.swapaxes(X, -1, -2)
+    return X.astype(orig_dtype)
+
+
+def _relative_frobenius(a: jax.Array, ref: jax.Array) -> jax.Array:
+    """Per-slice ``|a - ref|_F / |ref|_F`` over the last two axes, in f32."""
+    a, ref = a.astype(jnp.float32), ref.astype(jnp.float32)
+    num = jnp.sqrt(jnp.sum(jnp.square(a - ref), axis=(-2, -1)))
+    return num / (jnp.sqrt(jnp.sum(jnp.square(ref), axis=(-2, -1))) + 1e-30)
+
+
+def _record_ns_compare(shape, quack_vs_xla, quack_vs_f32, xla_vs_f32) -> None:
+    path = os.environ.get("GRUG_NS_COMPARE_OUT")
+    row = {
+        "time": time.time(), "shape": list(shape),
+        "quack_vs_xla": np.asarray(quack_vs_xla).ravel().tolist(),
+        "quack_vs_f32": np.asarray(quack_vs_f32).ravel().tolist(),
+        "xla_vs_f32": np.asarray(xla_vs_f32).ravel().tolist(),
+    }  # fmt: skip
+    if path:
+        with open(path, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    else:
+        print(f"NS_COMPARE {json.dumps(row)}", flush=True)
+
+
 def _newtonschulz_batched_syrk(
     X: jax.Array,
     steps: int,
@@ -352,29 +417,25 @@ def _newtonschulz_batched_syrk(
     coefficient_type: CoefficientType,
 ) -> jax.Array:
     """Run batched Newton-Schulz with QuACK symmetric products (X @ X.T). Off-GPU (TPU, planner q0160) the same product
-    goes through XLA: bf16 operands, f32 accumulation and a bf16 result, as QuACK's kernel (CUTLASS is GPU-only)."""
-    if jax.default_backend() == "gpu":
-        quack_symmetric_gemm = import_module("levanter.grug._moe.quack_symmetric_cute").quack_symmetric_gemm
+    goes through XLA: bf16 operands, f32 accumulation and a bf16 result, as QuACK's kernel (CUTLASS is GPU-only).
+    ``GRUG_NS_GRAM`` (``ns_gram_mode``) forces the XLA path on GPU or compares the two."""
+    mode = ns_gram_mode()
+    on_gpu = jax.default_backend() == "gpu"
+    if on_gpu and mode != "xla":
+        gram = import_module("levanter.grug._moe.quack_symmetric_cute").quack_symmetric_gemm
     else:
-        quack_symmetric_gemm = _xla_symmetric_gemm
-
-    orig_dtype = X.dtype
-    X = X.astype(jnp.bfloat16)
-    coeffs = _newton_schulz_coefficients(coefficient_type, steps)
-    transpose = X.shape[-2] > X.shape[-1]
-    if transpose:
-        X = jnp.swapaxes(X, -1, -2)
-
-    X, A = _newton_schulz_start(X, quack_symmetric_gemm, eps, coefficient_type)
-    for i, (a, b, c) in enumerate(coeffs):
-        if i:
-            A = quack_symmetric_gemm(X)
-        B = b * A + c * quack_symmetric_gemm(A)
-        X = a * X + jnp.matmul(B, X)
-
-    if transpose:
-        X = jnp.swapaxes(X, -1, -2)
-    return X.astype(orig_dtype)
+        gram = _xla_symmetric_gemm
+    out = _newtonschulz_batched_core(X, steps, eps, coefficient_type, gram)
+    if mode == "compare":  # off-GPU the trained path is XLA too, so quack_vs_xla is 0 there (CPU unit test)
+        xla = _newtonschulz_batched_core(X, steps, eps, coefficient_type, _xla_symmetric_gemm)
+        f32 = _newtonschulz_batched_core(
+            X, steps, eps, coefficient_type, _f32_symmetric_gemm, dtype=jnp.float32, precision=jax.lax.Precision.HIGHEST
+        )
+        jax.debug.callback(
+            functools.partial(_record_ns_compare, X.shape),
+            _relative_frobenius(out, xla), _relative_frobenius(out, f32), _relative_frobenius(xla, f32),
+        )  # fmt: skip
+    return out
 
 
 def _newtonschulz_4d_distributed(
