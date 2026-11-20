@@ -1375,6 +1375,15 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         log(f"smoke vs {ref_tag}: max |dloss| {max_diff:.4f} over {len(common)} steps, "
             f"{summary['step_time_s']:.3f} vs {ref['step_time_s']:.3f} s/step, pass={metrics['smoke_pass']}")  # fmt: skip
     state = {"tokens_per_second": summary["tokens_per_second"], "validation_loss": None}
+    if args.variant in LAWBALL_VARIANTS:
+        # Node bsb: the ball's logged caps and occupancy at the smoke's hidden-norm reads (step 0 and every 100).
+        final = (summary.get("hidden_series") or {}).get("final") or {}
+        for key, value in final.items():
+            if key.startswith("lawball/") and key.count("/") == 1:
+                metrics[key.replace("/", "_")] = value
+        state.update({k: v for k, v in final.items() if k.startswith(("lawball/", "hidden/"))})
+        if not any(k.startswith("lawball/") for k in final):
+            raise RuntimeError("lawball smoke: no lawball/ rows were logged (the cap check needs them)")
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": stag})
 
 
@@ -2370,6 +2379,154 @@ def bnr_config_check(r0s: tuple[float, ...] = (*BNR_PLAN_R0, *BNR_EXT_R0)) -> di
     return out
 
 
+# Node bsb (L138): the law-cap no-decay ball (lbx's code, ``lawball``) at the d512 speedrun, at the caps equivalent to
+# MuonC + tl-d's lambda 0.2 and 0.4 equilibria. lbx's law cap is kappa_mult 0.7071 x sqrt(39 e_max / (2 x 0.1)) |U_l|,
+# MuonC lambda 0.1's equilibrium in the campaign's calibration (L103/L104/L109/L110); the same law at lambda gives
+# kappa_mult 0.7071 x sqrt(0.1 / lambda): 0.5 at lambda 0.2 and 0.35355 at lambda 0.4. Bar: MuonC + tl-d at lambda
+# 0.4 (and 0.2, the per-cap partner), LR x1, aux decay 0.05.
+BSB_LAMBDAS = (0.2, 0.4)
+BSB_KAPPA_MULT = {0.2: 0.5, 0.4: math.sqrt(0.125)}  # = LAWBALL_KAPPA_MULT x sqrt(0.1 / lambda), the arms' flag values
+
+
+def bsb_labels(steps: int = BASELINE_STEPS) -> dict:
+    """cell name -> (variant, label, extras) as the bsb arms build them."""
+    out = {}
+    for lam in BSB_LAMBDAS:
+        label, extra = ladder_label("lawball", 1.0, 0.1, 0.1, steps, 1.0, BSB_KAPPA_MULT[lam])
+        out[f"ball_l{lam:g}"] = ("lawball", label, extra)
+        label, extra = ladder_label("muonc-tld", 1.0, lam, 0.05, steps)
+        out[f"muonc_l{lam:g}"] = ("muonc-tld", label, extra)
+    return out
+
+
+def bsb_config_check() -> dict:
+    """Node bsb: the two speedrun ball cells and the MuonC + tl-d cells as their arms build them. Each ball's cap must
+    equal lbx's law (0.7071 sqrt(39 e_max / (2 lambda)) |U_l|, recomputed here independently of the optimizer) at the
+    cell's lambda, its LR must be MuonC's (x1), its anneals MuonC + tl-d's, no decay, and the two ball cells may differ
+    only in ``ball_kappa_mult``. Then the real d512 init on CPU: every Muon-group slice's init norm over its cap,
+    per family (a slice that starts above its cap is projected onto it by the first update). Also lbx/lbt's d512
+    ladder law cap, for reference."""
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from jax.sharding import AxisType, Mesh
+    from levanter.utils.jax_utils import leaf_key_paths
+
+    from experiments.grug.fast_track import law_ball
+    from experiments.grug.fast_track.model import Transformer
+
+    mesh = Mesh(np.asarray(jax.devices()[:1]).reshape((1, 1, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+
+    def differs(a, b):
+        return {f.name for f in dataclasses.fields(a) if getattr(a, f.name) != getattr(b, f.name)}
+
+    steps = BASELINE_STEPS
+    built = {}
+    for name, (variant, label, extra) in bsb_labels(steps).items():
+        config, _ = build_config(variant, 0, steps, f"checkbsb-{label}", f"{store()}/checkbsb/{label}", "d512", extra)
+        check_recipe_assumptions(config)
+        built[name] = (label, extra, config)
+    bar = built["muonc_l0.4"][2]
+    anneal = ("head_anneal_power", "matrix_anneal_power", "matrix_anneal_start", "matrix_anneal_continuous")
+    lr_max = float(bar.optimizer.learning_rate)
+    out: dict = {"steps": steps, "anneal_start": tld_start(steps), "lr_max": lr_max, "cells": {}}
+    for name, (label, extra, config) in built.items():
+        t, tb = config.trainer.trainer, bar.trainer.trainer
+        same = (config.model == bar.model and t.train_batch_size == tb.train_batch_size and t.num_train_steps == steps
+                and t.seed == tb.seed and sorted(config.data.components) == sorted(bar.data.components))  # fmt: skip
+        if not same:
+            raise RuntimeError(f"bsb {name} changes the model, batch, steps, seed or eval sets")
+        opt = config.optimizer
+        row = {"label": label, "extra": list(extra), "learning_rate": float(opt.learning_rate)}
+        if name.startswith("ball_"):
+            lam = float(name.removeprefix("ball_l"))
+            law = LAWBALL_KAPPA_MULT * math.sqrt(39.0 * lr_max * 1.0 / (2.0 * lam))  # independent of law_ball.py
+            checks = {
+                "cap_is_law_at_lambda": abs(opt.law_ball_kappa - law) < 1e-9 * law,
+                "kappa_mult": abs(opt.ball_kappa_mult - BSB_KAPPA_MULT[lam]) < 1e-12,
+                "ball_lr_is_muonc_lr": opt.ball_lr_mult == 1.0 and opt.learning_rate == bar.optimizer.learning_rate
+                and bar.optimizer.muonw_lr_mult == 1.0,
+                "anneals_equal_muonc_tld": all(getattr(opt, k) == getattr(bar.optimizer, k) for k in anneal)
+                and opt.matrix_anneal_start == tld_start(steps),
+                "no_decay_no_muonw": not opt.muonw and not opt.muonc and opt.radial_muonh is None,
+            }  # fmt: skip
+            row.update(lam_equiv=lam, kappa_mult=opt.ball_kappa_mult, kappa_star_l01=opt.law_ball_kappa_star,
+                       cap_in_U=opt.law_ball_kappa, cap_in_U_law=law, checks=checks)  # fmt: skip
+        else:
+            lam = float(name.removeprefix("muonc_l"))
+            checks = {"muonc_lambda": opt.muonc and opt.muonw_matrix_weight_decay == lam
+                      and opt.muonw_aux_weight_decay == 0.05 and opt.muonw_lr_mult == 1.0,
+                      "anneals": opt.matrix_anneal_start == tld_start(steps) and opt.head_anneal_power == 2.0}
+            row.update(checks=checks)
+        if not all(checks.values()):
+            raise RuntimeError(f"bsb config check failed for {name}: {checks}")
+        out["cells"][name] = row
+    b2, b4 = built["ball_l0.2"][2].optimizer, built["ball_l0.4"][2].optimizer
+    if differs(b2, b4) != {"ball_kappa_mult"}:
+        raise RuntimeError(f"the two ball cells differ in {differs(b2, b4)}")
+    # lbx/lbt's d512 ladder law cap (kappa_mult 0.7071 at lambda 0.1), for reference only.
+    from experiments.grug.fast_track import belay_s7
+
+    lsteps = belay_s7.RUNGS["d512"][1]
+    llabel, lextra = ladder_label("lawball", 1.0, 0.1, 0.1, lsteps)
+    lcfg, _ = build_config("lawball", 1, lsteps, f"checkbsb-ladder-{llabel}", f"{store()}/checkbsb/ladder", "d512", lextra)
+    out["lbx_d512_ladder"] = {"steps": lsteps, "lr_max": float(lcfg.optimizer.learning_rate),
+                              "cap_in_U": lcfg.optimizer.law_ball_kappa}  # fmt: skip
+
+    # Real d512 init on CPU: per Muon-group slice, init norm and cap (code and independent formula).
+    with jax.set_mesh(mesh):
+        shapes = jax.eval_shape(lambda: Transformer.init(bar.model, key=jax.random.key(0)))
+    params = eqx.filter(shapes, lambda x: isinstance(x, jax.ShapeDtypeStruct))
+    names = [str(n) for n in jax.tree.leaves(leaf_key_paths(params))]
+    masks = jax.tree.leaves(b2.create_mask(params))
+    leaves = jax.tree.leaves(params)
+
+    def f(key):
+        model = b2.scale_initial_params(Transformer.init(bar.model, key=key))
+        arrays = jax.tree.leaves(eqx.filter(model, eqx.is_array))
+        return [jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=law_ball.slice_axes(x))) if x.ndim >= 2
+                else jnp.zeros(()) for x in arrays]  # fmt: skip
+
+    with jax.set_mesh(mesh):
+        init_norms = [np.asarray(v, dtype=np.float64).reshape(-1) for v in jax.device_get(jax.jit(f)(jax.random.key(0)))]
+    if len(init_norms) != len(names):
+        raise RuntimeError(f"init leaves {len(init_norms)} != names {len(names)}")
+    fams: dict = {}
+    worst = 0.0
+    cap_sq = {k: 0.0 for k in ("ball_l0.2", "ball_l0.4")}
+    for name, lab, leaf, norms in zip(names, masks, leaves, init_norms, strict=True):
+        if lab not in ("muonh", "kda_beta"):
+            continue
+        fan_in, fan_out = int(leaf.shape[-2]), int(leaf.shape[-1])
+        n = int(np.prod(leaf.shape[1:-2])) if leaf.ndim > 2 else 1
+        u_formula = math.sqrt(n * min(fan_in, fan_out) * max(1.0, fan_out / fan_in))
+        u_code = law_ball.muon_update_norm(leaf.shape)
+        worst = max(worst, abs(u_code / u_formula - 1.0))
+        row = fams.setdefault(law_ball.family(name), {"group": lab, "shape": list(leaf.shape), "U": u_code,
+                                                      "init_norms": []})  # fmt: skip
+        row["init_norms"].extend(norms.tolist())
+        for cell in cap_sq:
+            cap_sq[cell] += norms.size * (built[cell][2].optimizer.law_ball_kappa * u_code) ** 2
+    for fam, row in fams.items():
+        init = row.pop("init_norms")
+        for cell in cap_sq:
+            cap = built[cell][2].optimizer.law_ball_kappa * row["U"]
+            row[f"cap_{cell}"] = cap
+            row[f"init_over_cap_{cell}_min"] = min(init) / cap
+            row[f"init_over_cap_{cell}_max"] = max(init) / cap
+        row["slices"] = len(init)
+    out["families"] = fams
+    out["cap_total"] = {cell: math.sqrt(v) for cell, v in cap_sq.items()}
+    out["max_rel_diff_U_code_vs_formula"] = worst
+    if worst > 0.01 or not fams:
+        raise RuntimeError(f"bsb: per-slice |U| differs from the formula by {worst} (or no Muon families)")
+    log(f"bsb: lr_max {lr_max:.6g}; caps " + ", ".join(f"{c} {out['cells'][c]['cap_in_U']:.4f} |U_l|" for c in cap_sq)
+        + f"; lbx d512 ladder {out['lbx_d512_ladder']['cap_in_U']:.4f} |U_l| at lr_max {out['lbx_d512_ladder']['lr_max']:.6g}")
+    return out
+
+
 def bsn_eqtime(args) -> None:
     """Node bsn Stage B on one 8xH100 node, back to back: the five arms at equal data (3030 steps, the speedrun's
     baseline command), then each arm again at equal time, N = round(480 s / its own s/step on this node) with its
@@ -2532,6 +2689,8 @@ def check(args) -> None:
         report["bnr"] = bnr_config_check()
     if getattr(args, "bn3", False):
         report["bn3"] = bnr_config_check(BN3_R0)
+    if getattr(args, "bsb", False):
+        report["bsb"] = bsb_config_check()
     print(json.dumps(report, indent=1, sort_keys=True, default=str))
     (run_dir() / "config-check.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     metrics = {
@@ -2562,6 +2721,17 @@ def check(args) -> None:
             "bnr_cells_checked": len(report["bnr"]) - 1} if "bnr" in report else {}),
         **({"bn3_checks_pass": float(all(all(v["checks"].values()) for k, v in report["bn3"].items() if k != "centre")),
             "bn3_cells_checked": len(report["bn3"]) - 1} if "bn3" in report else {}),
+        **({"bsb_checks_pass": float(all(all(c["checks"].values()) for c in report["bsb"]["cells"].values())),
+            "bsb_lr_max": report["bsb"]["lr_max"], "bsb_lbx_ladder_lr_max": report["bsb"]["lbx_d512_ladder"]["lr_max"],
+            "bsb_lbx_ladder_cap_in_U": report["bsb"]["lbx_d512_ladder"]["cap_in_U"],
+            "bsb_muon_families": len(report["bsb"]["families"]),
+            "bsb_max_rel_diff_U": report["bsb"]["max_rel_diff_U_code_vs_formula"],
+            **{f"bsb_{c}_cap_in_U": report["bsb"]["cells"][c]["cap_in_U"] for c in ("ball_l0.2", "ball_l0.4")},
+            **{f"bsb_{c}_cap_total": v for c, v in report["bsb"]["cap_total"].items()},
+            **{f"bsb_{c}_init_over_cap_min": min(f[f"init_over_cap_{c}_min"] for f in report["bsb"]["families"].values())
+               for c in ("ball_l0.2", "ball_l0.4")},
+            **{f"bsb_{c}_init_over_cap_max": max(f[f"init_over_cap_{c}_max"] for f in report["bsb"]["families"].values())
+               for c in ("ball_l0.2", "ball_l0.4")}} if "bsb" in report else {}),
         "eval_components": len(report["control"]["eval_components"]),
         "paloma_components": sum("paloma" in c for c in report["control"]["eval_components"]),
     }
@@ -2612,6 +2782,7 @@ def main() -> None:
     p.add_argument("--bnt", action="store_true", help="node bnt: nonsi + tl-d's step-size grid at the speedrun")
     p.add_argument("--bnr", action="store_true", help="node bnr: nonsi + tl-d's initial-radius cells at the speedrun")
     p.add_argument("--bn3", action="store_true", help="node bn3: nonsi + tl-d's outward r0 cells (x2.83, x4)")
+    p.add_argument("--bsb", action="store_true", help="node bsb: the law ball at lambda 0.2/0.4-equivalent caps")
     p = sub.add_parser("bsn-eqtime")
     p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("ladder")
