@@ -53,6 +53,19 @@ def _intra_rack_axes(mesh) -> list[tuple[str, int]]:
     return intra if intra else axes
 
 
+def _vmap_on_one_device_mesh(fn, x: jax.Array) -> jax.Array:
+    """Run the per-matrix map on a mesh whose every axis has size 1 (a one-device check, e.g. pss's traced update).
+
+    The leaf still names mesh axes in its matrix dims (``P(None, 'data', 'model')``), and explicit sharding rejects
+    the X X^T contraction over a named dim even at size 1 (r2268, ShardingTypeError in ``gram``). Replicate first
+    (a no-op on one device), then put the result back on the leaf's layout. Meshes with a batch axis > 1 never come
+    here."""
+    spec = getattr(getattr(jax.typeof(x), "sharding", None), "spec", None)
+    replicated = PartitionSpec(*([None] * x.ndim))
+    out = fn(reshard(x, replicated))
+    return reshard(out, spec) if spec is not None and tuple(spec) != tuple(replicated) else out
+
+
 def _target_named_sharding(array) -> NamedSharding | None:
     if array is None or not hasattr(array, "shape"):
         return None
@@ -455,7 +468,7 @@ def _newtonschulz_4d_distributed(
         return jax.vmap(jax.vmap(local_ns))(x)
     mesh_shape_items = _intra_rack_axes(mesh)
     if not mesh_shape_items:
-        return jax.vmap(jax.vmap(local_ns))(x)
+        return _vmap_on_one_device_mesh(jax.vmap(jax.vmap(local_ns)), x)
 
     layers, expert_count, d, last = x.shape
     is_w_down = any(getattr(entry, "name", None) == "w_down" for entry in path)
@@ -540,7 +553,7 @@ def _newtonschulz_padded_stack_sharded(
         return jax.vmap(local)(X)
     axes = _intra_rack_axes(mesh)
     if not axes:
-        return jax.vmap(local)(X)
+        return _vmap_on_one_device_mesh(jax.vmap(local), X)
 
     batch_axis = tuple(name for name, _ in axes)
     batch_shards = math.prod(size for _, size in axes)
