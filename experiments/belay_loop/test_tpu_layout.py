@@ -96,3 +96,25 @@ def test_a_batch_that_does_not_split_is_refused(tpu_env):
     config = built("muonc-tld", 16)
     with pytest.raises(RuntimeError, match="does not split"):
         sa.fit_tpu(dataclasses.replace(config, trainer=dataclasses.replace(config.trainer, grad_accum_microbatches=32)), kind)
+
+
+def test_off_gpu_batched_newton_schulz_matches_the_local_one():
+    """r2256: off-GPU the batched (QuACK) Newton-Schulz now forms X X^T through XLA; it must equal the per-matrix NS."""
+    import jax
+    import jax.numpy as jnp
+
+    from experiments.grug.fast_track import grugmuon_stacked as gm
+
+    if jax.default_backend() == "gpu":
+        pytest.skip("checks the off-GPU path")
+    x = jax.random.normal(jax.random.PRNGKey(0), (3, 64, 96), jnp.float32)
+    gram = gm._xla_symmetric_gemm(x.astype(jnp.bfloat16))
+    ref = jnp.einsum("lmk,lnk->lmn", x.astype(jnp.bfloat16).astype(jnp.float32), x.astype(jnp.bfloat16).astype(jnp.float32))
+    assert gram.dtype == jnp.bfloat16 and gram.shape == (3, 64, 64)
+    assert float(jnp.max(jnp.abs(gram.astype(jnp.float32) - ref) / (jnp.abs(ref) + 1.0))) < 1e-2
+    for shape in ((3, 64, 96), (3, 96, 64)):
+        x = jax.random.normal(jax.random.PRNGKey(1), shape, jnp.float32)
+        batched = gm._newtonschulz_batched_syrk(x, 5, 1e-7, "quintic")
+        local = jnp.stack([gm._zeropower_via_newtonschulz_local(m, 5, 1e-7, "quintic") for m in x])
+        assert batched.shape == x.shape
+        assert float(jnp.max(jnp.abs(batched - local))) < 2e-2
