@@ -659,6 +659,32 @@ def pick_arm(args) -> None:
     path.write_text(json.dumps(result, indent=1, sort_keys=True))
 
 
+STOPPED_SENTINEL = 99.0
+
+
+def mark_stopped(args) -> None:
+    """Early read (uhs2): index entries for grid arms stopped as clearly dominated, so the pick arms and the read
+    (which need every grid cell on seeds 0-2) rank them last instead of waiting. Each entry is labelled
+    ``stopped_dominated`` with the reason; its loss is a sentinel (99.0), not a measurement. An existing real entry is
+    never overwritten."""
+    cells = load_cells()
+    written, kept = [], []
+    for item in args.cells:
+        cell, seed = item.rsplit(":", 1)
+        url = f"{LAD_INDEX}/d512-{cells[cell]['label']}-s{seed}-n{BASELINE_STEPS}.json"
+        if read_json(url) is not None:
+            kept.append(item)
+            continue
+        write_json(url, {"stopped_dominated": True, "reason": args.reason, "paloma_macro_loss": STOPPED_SENTINEL,
+                         "paloma_macro_loss_is_sentinel": True, "num_steps": BASELINE_STEPS, "last_step": -1,
+                         "label": cells[cell]["label"], "seed": int(seed), "hardware": "GB200",
+                         "train_loss_last50": STOPPED_SENTINEL, "tracking_url": ""})  # fmt: skip
+        written.append(item)
+    log(f"wrote {len(written)} stopped-dominated entries; kept {len(kept)} real ones: {kept}")
+    write_result({"entries_written": float(len(written)), "entries_kept_real": float(len(kept))},
+                 {"written": written, "kept": kept, "reason": args.reason}, "", {})  # fmt: skip
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -666,6 +692,9 @@ def main() -> None:
     p.add_argument("--analyze-only", action="store_true", help="read the smoke runs' summaries from the index")
     sub.add_parser("check")
     sub.add_parser("read")
+    p = sub.add_parser("mark-stopped")
+    p.add_argument("--reason", required=True)
+    p.add_argument("cells", nargs="+", help="cell:seed")
     p = sub.add_parser("pick")
     p.add_argument("--key", choices=("uhc_plain", "uhw_plain", "uhc_tld", "uhw_tld"), required=True)
     p.add_argument("--seed", type=int, required=True)
@@ -674,7 +703,7 @@ def main() -> None:
         out = config_check()
         write_result({"lr_max": out["lr_max"], "checks_passed": 1.0}, {"config_check": out}, "", {})
     else:
-        {"smoke": smoke, "read": read, "pick": pick_arm}[args.command](args)
+        {"smoke": smoke, "read": read, "pick": pick_arm, "mark-stopped": mark_stopped}[args.command](args)
 
 
 if __name__ == "__main__":
