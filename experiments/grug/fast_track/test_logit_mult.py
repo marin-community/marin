@@ -14,10 +14,13 @@ C = 2.2043346366086247
 
 
 def _manual_ce(hidden, w_head, tokens, mult):
-    logits = mult * jnp.einsum("bse,ev->bsv", hidden.astype(jnp.float32), w_head.astype(jnp.float32))
-    labels = jnp.pad(tokens[:, 1:], ((0, 0), (0, 1)))
-    logp = jax.nn.log_softmax(logits, axis=-1)
-    return -jnp.mean(jnp.take_along_axis(logp, labels[..., None], axis=-1))
+    """Reference CE in numpy (float64), off the mesh: mean over every position, the last one's label padded to 0."""
+    h, w, tok = (np.asarray(jax.device_get(x), dtype=np.float64) for x in (hidden, w_head, tokens))
+    logits = mult * np.einsum("bse,ev->bsv", h, w)
+    labels = np.pad(tok[:, 1:], ((0, 0), (0, 1))).astype(np.int64)
+    logits = logits - logits.max(axis=-1, keepdims=True)
+    logp = logits - np.log(np.exp(logits).sum(axis=-1, keepdims=True))
+    return -np.mean(np.take_along_axis(logp, labels[..., None], axis=-1))
 
 
 def test_logit_mult_scales_the_logits():
@@ -29,8 +32,8 @@ def test_logit_mult_scales_the_logits():
         hidden = eqx.filter_jit(lambda m, x: m(x)[0])(model, tokens)
         base = eqx.filter_jit(lambda m: m.next_token_loss(tokens, weights))(model)
         loss_c, grads_c = eqx.filter_jit(eqx.filter_value_and_grad(lambda m: m.next_token_loss(tokens, weights)))(scaled)
-        ref1 = _manual_ce(hidden, model.output_proj, tokens, 1.0)
-        ref_c = _manual_ce(hidden, model.output_proj, tokens, C)
+    ref1 = _manual_ce(hidden, model.output_proj, tokens, 1.0)
+    ref_c = _manual_ce(hidden, model.output_proj, tokens, C)
     np.testing.assert_allclose(float(base), float(ref1), rtol=2e-3, atol=2e-3)
     np.testing.assert_allclose(float(loss_c), float(ref_c), rtol=2e-3, atol=2e-3)
     assert abs(float(loss_c) - float(base)) > 1e-4, "the multiplier did not change the loss"
