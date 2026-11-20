@@ -3,7 +3,7 @@
 
 """Node lgd's read on synthetic index entries with planted per-cell Paloma (a seed-shared jitter keeps paired
 differences exact). The known answers: WN pick wn_k2 (-0.006 vs wn_k0), MuonC pick mc1_k0 (-0.001 vs mc2_k0), MuonC best
-c mc2_k1 (-0.0005), WN pick - MuonC pick -0.004 -> outcome 0; and the variants' configs differ only in logit_mult."""
+c mc2_k1 (-0.0005), WN pick - MuonC pick -0.004 -> outcome 0, law head - c2.2 -0.001; and the variants' configs differ only in logit_mult."""
 
 import json
 
@@ -13,7 +13,7 @@ from experiments.belay_loop import lgd, speedrun_arm
 
 ROOT = "s3://bucket/research-loop"
 PAL = {"wn_k0": 3.030, "wn_k1": 3.026, "wn_k2": 3.024, "wn_k3": 3.027,
-       "mc2_km1": 3.0305, "mc2_k0": 3.029, "mc2_k1": 3.0285, "mc2_k2": 3.031, "mc1_k0": 3.028}  # fmt: skip
+       "mc2_km1": 3.0305, "mc2_k0": 3.029, "mc2_k1": 3.0285, "mc2_k2": 3.031, "mc1_k0": 3.028, "wn_law": 3.025}  # fmt: skip
 
 
 def entry(cell, seed, pal=None):
@@ -38,7 +38,8 @@ def run_read(monkeypatch, tmp_path, pal=None):
 
 
 def test_cells_and_doses():
-    assert len(lgd.CELLS) == 9 and len(set(l for l, _ in lgd.CELLS.values())) == 9
+    assert len(lgd.CELLS) == 10 and len(set(l for l, _ in lgd.CELLS.values())) == 10
+    assert lgd.CELLS["wn_law"][0] == "nonsi-tld-lawhead-m1-r1-i2.82843"
     assert lgd.CELLS["wn_k1"][0] == "nonsi-tld-lgs-m1-r1-i2.82843"
     assert lgd.CELLS["mc2_k0"][0] == "muonc-tld-m1-w0.2-a0.05" and lgd.CELLS["mc1_k0"][0] == "muonc-tld-m1-w0.1-a0.05"
     assert lgd.cell_mult("wn_k1") == speedrun_arm.LGS_LOGIT_MULT
@@ -47,6 +48,8 @@ def test_cells_and_doses():
         opt, model = speedrun_arm.VARIANTS[name]
         base = "nonsi-tld" if name.startswith("nonsi") else "muonc-tld"
         assert opt == speedrun_arm.VARIANTS[base][0] and len(model) == 1 and model[0].startswith("logit_mult=")
+    opt, model = speedrun_arm.VARIANTS["nonsi-tld-lawhead"]
+    assert opt == (*speedrun_arm.VARIANTS["nonsi-tld"][0], "head_law_decay=0.05") and model == ()
 
 
 def test_commands_match_lgs_and_pss():
@@ -61,7 +64,8 @@ def test_read_lead(monkeypatch, tmp_path):
     assert m["lgd_wn_pick_minus_wn_c1_6seed"] == pytest.approx(-0.006, abs=1e-9)
     assert m["lgd_wn_pick_minus_best_muonc_s3_5"] == pytest.approx(-0.004, abs=1e-9)
     assert m["lgd_muonc_best_c_minus_c1_6seed"] == pytest.approx(-0.0005, abs=1e-9)
-    assert m["lgd_outcome_code"] == 0.0 and m["entries_found"] == 54 and m["entries_off_set_hardware"] == 0
+    assert m["lgd_lawhead_minus_wn_c22_6seed"] == pytest.approx(-0.001, abs=1e-9)
+    assert m["lgd_outcome_code"] == 0.0 and m["entries_found"] == 60 and m["entries_off_set_hardware"] == 0
     assert m["gain_giveback_fraction_of_log_c/wn_k2"] == pytest.approx(0.0)
 
 

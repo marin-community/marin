@@ -110,6 +110,11 @@ for _k, _name in LGD_NONSI.items():
 for _k, _name in LGD_MUONC.items():
     VARIANTS[_name] = (VARIANTS["muonc-tld"][0], (f"logit_mult={lgd_mult(_k)!r}",))
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *LGD_NONSI.values())
+# Node lgd revision 430 (t0096): the law head. nonsi + tl-d with the AdamH head's sphere radius on the AdamW norm law
+# (``head_law_decay`` = MuonC's head decay 0.05; adamh.scale_by_adamh_law), c = 1, the final-norm gain learned.
+LGD_LAW_HEAD_DECAY = 0.05
+VARIANTS["nonsi-tld-lawhead"] = ((*VARIANTS["nonsi-tld"][0], f"head_law_decay={LGD_LAW_HEAD_DECAY!r}"), ())
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "nonsi-tld-lawhead")
 LMCA_VARIANTS = (*LMCA_VARIANTS, *LGD_MUONC.values())
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
@@ -1474,7 +1479,8 @@ def ladder(args) -> None:
             log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
-    if summary.get("lgs_series") or args.variant == "nonsi-tld-lgs" or args.variant in (*LGD_NONSI.values(), *LGD_MUONC.values()):
+    if (summary.get("lgs_series") or args.variant in ("nonsi-tld-lgs", "nonsi-tld-lawhead")
+            or args.variant in (*LGD_NONSI.values(), *LGD_MUONC.values())):  # fmt: skip
         # Node lgs: the logit multiplier and the effective logit scale (c x |W_head| x |g|), start, mid and end.
         from experiments.belay_loop.lgs import scale_report
 

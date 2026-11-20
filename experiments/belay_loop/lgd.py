@@ -12,15 +12,19 @@ Cells (index entries ``d512-<label>-s<seed>-n3030.json`` in ``LAD_INDEX`` = inde
                  (k = 1 is lgs's ``nonsi-tld-lgs`` exactly). The head stays norm-constrained (AdamH).
   mc2_km1..k2    MuonC + tl-d, lambda 0.2, aux decay 0.05, LR x1 (the tuned bar, L164) at c0**k, k = -1, 0, 1, 2.
   mc1_k0         MuonC + tl-d, lambda 0.1, c = 1 (brackets the bar's decay below 0.2).
+  wn_law         revision 430 (t0096): nonsi + tl-d with the law head, c = 1: the AdamH head stays on a sphere whose
+                 radius follows r_t = r0 sqrt(rho_t), rho_{t+1} = (1 - 0.05 eta_t)^2 rho_t + eta_t^2 / sigma0^2, rho_0 = 1
+                 (eta_t the head's tl-d LR, sigma0 its init RMS; ``head_law_decay``). A WN pick candidate like each c.
 Equal search budget: four head-multiplier values per carrier; MuonC also gets the lambda 0.1 cell.
 
 Read (rule fixed before any arm ran; bnt's rule), paired by seed (same seed = same batches), same-hardware pairs only:
-  WN pick           the WN cell with the lowest mean Paloma on seeds 0-2 (all four WN cells, k0 included)
+  WN pick           the WN cell with the lowest mean Paloma on seeds 0-2 (all five WN cells: k0-k3 and wn_law)
   MuonC pick        the lowest of the five MuonC cells on seeds 0-2
   MuonC best c      the lowest of the four lambda 0.2 cells on seeds 0-2
   lgd_wn_pick_minus_wn_c1_6seed        WN pick - wn_k0, six seeds (0 if the pick is wn_k0)
   lgd_wn_pick_minus_best_muonc_s3_5    WN pick - MuonC pick, seeds 3-5 (out of sample)
   lgd_muonc_best_c_minus_c1_6seed      MuonC best c - mc2_k0, six seeds (0 if the pick is mc2_k0)
+  lgd_lawhead_minus_wn_c22_6seed       wn_law - wn_k1 (c = 2.2), six seeds; also its head_norm_end/start beside MuonC's
   also: WN pick - MuonC pick over six seeds (mean, 95% t interval); every cell minus mc2_k0 and minus its carrier's c = 1
   cell; the train-over-Paloma offset of every cell against mc2_k0; end effective logit scale E = c x |W_head| x |g|,
   head norm and final-norm gain per cell; the share of log c the final-norm gain gave back per dose.
@@ -62,6 +66,7 @@ for _k in (0, 1, 2, 3):
 for _k in (-1, 0, 1, 2):
     SPEC[f"mc2_k{'m1' if _k < 0 else _k}"] = (MC_VARIANT[_k], _k, dict(matrix_wd=0.2, aux_wd=0.05))
 SPEC["mc1_k0"] = ("muonc-tld", 0, dict(matrix_wd=0.1, aux_wd=0.05))
+SPEC["wn_law"] = ("nonsi-tld-lawhead", 0, dict(matrix_wd=0.1, aux_wd=0.1, r0_mult=R0))
 CELLS = {
     cell: ladder_label(v, 1.0, a["matrix_wd"], a["aux_wd"], BASELINE_STEPS, r0_mult=a.get("r0_mult", 1.0))
     for cell, (v, _, a) in SPEC.items()
@@ -74,7 +79,7 @@ BAND = 0.003
 JOINT_SHARE = 2.0 / 3.0
 SMOKE_STEPS = 50
 SMOKE_TOL = 0.01
-SMOKE_CELLS = {"wn": ("wn_k0", "wn_k2", "wn_k3"), "mc": ("mc2_k0", "mc2_km1", "mc2_k2")}
+SMOKE_CELLS = {"wn": ("wn_k0", "wn_k2", "wn_k3", "wn_law"), "mc": ("mc2_k0", "mc2_km1", "mc2_k2")}
 READ_INDEXES = {"index-lgd": "GB200"}
 
 
@@ -126,6 +131,8 @@ def smoke() -> None:
         metrics[f"{cell}/train_loss_step0"] = ls.get(0)
         metrics[f"{cell}/train_loss_last"] = ls[max(ls)] if ls else None
         metrics[f"{cell}/head_norm_step0"] = _series(s, HEAD).get(0)
+        hs = _series(s, HEAD)
+        metrics[f"{cell}/head_norm_last_read"] = hs[max(hs)] if hs else None
         metrics[f"{cell}/final_norm_gain_step0"] = _series(s, GAIN).get(0)
         metrics[f"{cell}/logit_mult"] = float(s.get("logit_mult") or 1.0)
         metrics[f"{cell}/step_time_s"] = s.get("step_time_s")
@@ -208,6 +215,9 @@ def read() -> None:
         "wn_pick_minus_mc_pick_6seed": stats(diffs(wn_pick, mc_pick)),
         "wn_pick_minus_wn_k0_6seed": stats(diffs(wn_pick, WN_REF)),
         "mc_best_c_minus_mc2_k0_6seed": stats(diffs(mc_best_c, MC_REF)),
+        "wn_law_minus_wn_k1_6seed": stats(diffs("wn_law", "wn_k1")),
+        "wn_law_minus_wn_k1_s3_5": stats(diffs("wn_law", "wn_k1", seeds=SCORE)),
+        "wn_law_minus_mc_pick_6seed": stats(diffs("wn_law", mc_pick)),
         "wn_pick_minus_mc2_k0_s3_5": stats(diffs(wn_pick, MC_REF, seeds=SCORE)),
         "wn_pick_minus_mc2_k0_6seed": stats(diffs(wn_pick, MC_REF)),
         "mc_pick_minus_mc2_k0_6seed": stats(diffs(mc_pick, MC_REF)),
@@ -238,6 +248,8 @@ def read() -> None:
         "lgd_wn_pick_minus_best_muonc_s3_5": s35,
         "lgd_muonc_best_c_minus_c1_6seed": mc_gain,
         "lgd_outcome_code": outcome,
+        "lgd_lawhead_minus_wn_c22_6seed": comp["wn_law_minus_wn_k1_6seed"].get("mean", float("nan")),
+        "wn_pick_is_law_head": float(wn_pick == "wn_law"),
         "wn_pick_k": float(SPEC[wn_pick][1]),
         "wn_pick_c": cell_mult(wn_pick),
         "mc_pick_is_lambda_0.1": float(mc_pick == "mc1_k0"),
@@ -281,6 +293,8 @@ def read() -> None:
         for key in ("effective_logit_scale_end", "head_norm_end", "final_norm_gain_end"):
             if rows:
                 metrics[f"{cell}/log_{key}"] = statistics.fmean(math.log(r[key]) for r in rows)
+        if rows:
+            metrics[f"{cell}/head_norm_end_over_start"] = statistics.fmean(r["head_norm_end"] / r["head_norm_start"] for r in rows)
         if mids := [r["log_effective_logit_scale_mid"] for r in rows if "log_effective_logit_scale_mid" in r]:
             metrics[f"{cell}/log_effective_logit_scale_mid"] = statistics.fmean(mids)
         for s in SEEDS:
@@ -295,6 +309,9 @@ def read() -> None:
         if SPEC[cell][1] != 0 and f"{cell}/log_final_norm_gain_end" in metrics and f"{ref}/log_final_norm_gain_end" in metrics:
             d = metrics[f"{cell}/log_final_norm_gain_end"] - metrics[f"{ref}/log_final_norm_gain_end"]
             metrics[f"gain_giveback_fraction_of_log_c/{cell}"] = -d / math.log(cell_mult(cell))
+    if "wn_law/head_norm_end_over_start" in metrics and f"{MC_REF}/head_norm_end_over_start" in metrics:
+        metrics["law_head_ratio_over_mc2_k0_head_ratio"] = (metrics["wn_law/head_norm_end_over_start"]
+                                                            / metrics[f"{MC_REF}/head_norm_end_over_start"])  # fmt: skip
     metrics["validation_loss"] = metrics.get(f"{wn_pick}/paloma_mean_6seed")
     state: dict = {"hardware_set": READ_INDEXES[index_name], "index": index_name, "hardware_check_pairs": hw_check,
                    "picks": {"wn": wn_pick, "mc": mc_pick, "mc_best_c": mc_best_c},
@@ -324,6 +341,40 @@ def read() -> None:
         f"WN gain {wn_gain:+.5f}, MuonC c gain {mc_gain:+.5f}; outcome {outcome}; missing {len(missing)}")
 
 
+# The head's init norm as every speedrun arm logs it at step 0 (lgs/head_norm, e.g. r2460 and r2341: 63.146), and
+# MuonC + tl-d's measured end/start head ratio at the speedrun (lambda 0.4, r2460: 558.66 / 63.146).
+HEAD_NORM_INIT = 63.14616775512695
+MUONC_HEAD_RATIO_SPEEDRUN = 558.6575927734375 / 63.14616012573242
+
+
+def law_head_prediction(config) -> dict:
+    """t0096's CPU print: sigma0, lambda_h and the law's predicted end radius ratio sqrt(rho_T) over the run's own head
+    schedule (the arm integrates the same recursion with sigma0 from the head's actual init)."""
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from experiments.grug.fast_track.adamh import law_rho_step
+    from experiments.grug.fast_track.optimizer import power_anneal_schedule
+
+    opt, model = config.optimizer, config.model
+    steps = config.trainer.trainer.num_train_steps
+    head = power_anneal_schedule(opt.muonh_schedule(steps), float(opt.learning_rate), opt.head_anneal_power)
+    etas = np.array([float(head(t)) for t in range(steps)], dtype=np.float64)
+    numel = model.hidden_dim * model.vocab_size
+    out = {"lambda_h": float(opt.head_law_decay), "peak_lr": float(opt.learning_rate), "steps": float(steps),
+           "head_numel": float(numel), "head_norm_init": HEAD_NORM_INIT, "muonc_head_ratio_measured": MUONC_HEAD_RATIO_SPEEDRUN}  # fmt: skip
+    for name, sigma0 in (("measured_init", HEAD_NORM_INIT / math.sqrt(numel)), ("inv_sqrt_d", 1.0 / math.sqrt(model.hidden_dim))):
+        rho = 1.0
+        for eta in etas:
+            rho = float(law_rho_step(jnp.float32(rho), jnp.float32(eta), opt.head_law_decay, jnp.float32(1.0 / sigma0**2)))
+        out[f"sigma0_{name}"] = sigma0
+        out[f"predicted_end_ratio_{name}"] = math.sqrt(rho)
+        out[f"plateau_ratio_at_peak_{name}"] = math.sqrt(float(opt.learning_rate) / (2 * opt.head_law_decay)) / sigma0
+    del jax
+    return out
+
+
 def check() -> None:
     """CPU code check, no training: pytest and every cell's config as its arm builds it. Each dosed cell must equal its
     carrier's c = 1 cell except the model's logit_mult (= c0 ** k); mc1_k0 must equal mc2_k0 except the matrix decay."""
@@ -335,7 +386,8 @@ def check() -> None:
 
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-rfE", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider",
-         "experiments/grug/fast_track/test_logit_mult.py", "experiments/belay_loop/test_lgd_read.py"],
+         "experiments/grug/fast_track/test_logit_mult.py", "experiments/belay_loop/test_lgd_read.py",
+         "experiments/belay_loop/test_law_head.py"],
         capture_output=True, text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
     )  # fmt: skip
     output = proc.stdout + proc.stderr
@@ -358,8 +410,11 @@ def check() -> None:
                                                     and cfg.trainer.trainer.train_batch_size == ref.trainer.trainer.train_batch_size
                                                     and cfg.trainer.trainer.seed == ref.trainer.trainer.seed)  # fmt: skip
         checks[f"{cell}/same_data"] = sorted(cfg.data.components) == sorted(ref.data.components)
-        if cell != "mc1_k0":
-            checks[f"{cell}/optimizer_is_ref"] = cfg.optimizer == ref.optimizer
+        if cell == "wn_law":
+            checks[f"{cell}/optimizer_is_ref_but_head_law"] = (cfg.optimizer.head_law_decay == 0.05
+                                                               and dataclasses.replace(cfg.optimizer, head_law_decay=None) == ref.optimizer)  # fmt: skip
+        elif cell != "mc1_k0":
+            checks[f"{cell}/optimizer_is_ref"] = cfg.optimizer == ref.optimizer and cfg.optimizer.head_law_decay is None
     wn, mc, mc1 = built[WN_REF].optimizer, built[MC_REF].optimizer, built["mc1_k0"].optimizer
     checks["wn_is_nonsi_tld_r0_2.83"] = wn.radial_muonh == "nonsi" and abs(wn.radial_r0_mult - R0) < 1e-12 and wn.anneal_on
     checks["mc_is_muonc_l0.2"] = (mc.muonc and mc.muonw_matrix_weight_decay == 0.2 and mc.muonw_aux_weight_decay == 0.05
@@ -367,9 +422,13 @@ def check() -> None:
     checks["mc1_is_mc_but_l0.1"] = dataclasses.replace(mc1, muonw_matrix_weight_decay=0.2) == mc and mc1.muonw_matrix_weight_decay == 0.1
     checks["wn_k1_is_lgs_cell"] = CELLS["wn_k1"][0] == "nonsi-tld-lgs-m1-r1-i2.82843"
     checks["mc2_k0_is_pss_bar"] = CELLS["mc2_k0"][0] == "muonc-tld-m1-w0.2-a0.05"
-    ok = proc.returncode == 0 and failed == 0 and passed >= 5 and all(checks.values())
+    law = law_head_prediction(built["wn_law"])
+    checks["law_head_prediction_finite"] = all(math.isfinite(v) for v in law.values())
+    ok = proc.returncode == 0 and failed == 0 and passed >= 8 and all(checks.values())
     metrics = {"lgd_check_pass": float(ok), "pytest_exit": float(proc.returncode), "passed": float(passed),
-               "failed": float(failed), **{f"check/{k}": float(v) for k, v in checks.items()}}  # fmt: skip
+               "failed": float(failed), **{f"check/{k}": float(v) for k, v in checks.items()},
+               **{f"law_head/{k}": v for k, v in law.items()}}  # fmt: skip
+    log(f"law head: {law}")
     (run_dir() / "result.json").write_text(json.dumps({"metrics": metrics, "state": {"labels": {c: CELLS[c][0] for c in CELLS}},
                                                        "cost": 0.0, "tracking_url": ""}, indent=1, sort_keys=True))  # fmt: skip
     log(f"lgd check: pytest {passed} passed {failed} failed (exit {proc.returncode}); "

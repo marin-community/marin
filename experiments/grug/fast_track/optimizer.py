@@ -12,7 +12,7 @@ from levanter.optim.config import OptimizerConfig, _convert_frac_or_steps
 from levanter.optim.util import CoefficientType
 from levanter.utils.jax_utils import leaf_key_paths
 
-from experiments.grug.fast_track.adamh import scale_by_adamh
+from experiments.grug.fast_track.adamh import scale_by_adamh, scale_by_adamh_law
 from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, _target_named_sharding
 
 
@@ -499,6 +499,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``ball_lr_mult`` x their (tl-d-annealed) MuonH schedule as an absolute LR, projected onto
     |W|_F <= ``law_ball_kappa`` |U_l|_typ per slice when a step leaves it; the AdamH head and the Adam groups are the
     recipe's (tl-d's head anneal when on)."""
+    head_law_decay: float | None = None
+    """belay-wn node lgd (t0096): the law head. None: off (the AdamH head exactly as before). Set (MuonH path only):
+    the AdamH head keeps its direction step and stays on a sphere, whose radius follows the AdamW norm law
+    r_t = r0 sqrt(rho_t), rho_{t+1} = (1 - head_law_decay eta_t)^2 rho_t + eta_t^2 / sigma0^2, rho_0 = 1, with eta_t the
+    head's own (tl-d-annealed) LR and sigma0 the head's init RMS (``adamh.scale_by_adamh_law``). lgd sets it to MuonC's
+    head decay, 0.05."""
     ball_lr_mult: float = 1.0
     """The ball's matrix LR as a multiple of the recipe's MuonH LR (MuonC's ladder multiplier, 1)."""
     ball_law_weight_decay: float = 0.1
@@ -732,7 +738,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 angle_lr = learning_rate if same else angle_lr * self.radial_lr_mult
             transforms = {
                 "muonh": muonh_at(angle_lr),
-                "adamh": optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, head_lr)),
+                "adamh": optax.chain(
+                    scale_by_adamh(self.beta1, self.beta2, self.epsilon, head_lr)
+                    if self.head_law_decay is None
+                    else scale_by_adamh_law(self.beta1, self.beta2, self.epsilon, head_lr, self.head_law_decay)
+                ),
                 "adam": adam_at(adam_lr, decay=True),
                 "attn_res_query": adam_at(adam_lr * ATTN_RES_QUERY_LR_SCALE),
                 "kda_beta": muonh_at(angle_lr * KDA_BETA_LR_MULT),
@@ -823,6 +833,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:
             raise ValueError("muonw_head_lr_mult must be positive")
+        if self.head_law_decay is not None:
+            if self.muonw:
+                raise ValueError("head_law_decay is the AdamH head's radius law; MuonW/MuonC's head is AdamW already")
+            if not self.head_law_decay > 0:
+                raise ValueError("head_law_decay must be positive")
         if self.ball_kappa_mult is not None:
             if self.muonw or self.radial_muonh is not None:
                 raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")
