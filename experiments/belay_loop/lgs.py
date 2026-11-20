@@ -4,7 +4,8 @@
 """belay-wn node lgs (q0170): does raising nonsi's end logit scale to MuonC's, by intervention, close its
 train-over-Paloma offset, and what does it do to Paloma?
 
-d512 speedrun (3030 steps, equal data), GB200 only (L136), one commit (wn-base + this node), first copy counts.
+d512 speedrun (3030 steps, equal data), one commit (wn-base + this node). Two hardware sets, GB200 (index-lgs) and
+8xH100 (index-lgs-h100), each read on its own (L136); the first set to complete all 18 arms counts.
 Cells (index entries ``d512-<label>-s<seed>-n3030.json`` in ``LAD_INDEX`` = index-lgs), seeds 0-5:
   int   nonsi + tl-d, r0 x2.83, LR x1, with a fixed logit multiplier c = LGS_LOGIT_MULT = exp(0.79043) = 2.2043
         (model ``logit_mult``; z = c * (h @ W_head)); c is tdg's measured end ratio (r2275, bsx cell
@@ -15,7 +16,7 @@ Cells (index entries ``d512-<label>-s<seed>-n3030.json`` in ``LAD_INDEX`` = inde
 Effective logit scale E = logit_mult x |W_head|_F x |g_final_norm|_2 (tdg_read's proxy; logits are (x_hat * g) @ W_head
 with x_hat unit-RMS), from the head and gain norms the watch logs every 10 steps (``lgs_series``).
 
-Read (rule fixed before any lgs arm ran), paired by seed (same seed = same batches), GB200 pairs only:
+Read (rule fixed before any lgs arm ran), paired by seed (same seed = same batches), same-hardware pairs only:
   offset(X)          (train50_X - train50_bar) - (paloma_X - paloma_bar), per seed; mean, sd, 95% t interval
   closed fraction    1 - mean offset(int) / mean offset(ctrl)                  -> lgs_train_offset_closed_fraction
   int minus bar      Paloma macro loss, six seeds                              -> lgs_intervention_minus_bar_paloma_6seed
@@ -144,9 +145,15 @@ def smoke() -> None:
         raise SystemExit("lgs smoke failed")
 
 
+# Each hardware set writes its own index (L136: scored only within its own hardware). index-lgs holds the GB200 set;
+# index-lgs-h100 the 8xH100 copy set (planner j7904, infra j7906). Whichever set completes all 18 first counts.
+READ_INDEXES = {"index-lgs": "GB200", "index-lgs-h100": "H100"}
+
+
 def read() -> None:
-    if LAD_INDEX.rstrip("/").split("/")[-1] != "index-lgs":
-        raise SystemExit(f"LAD_INDEX must be index-lgs, got {LAD_INDEX}")
+    index_name = LAD_INDEX.rstrip("/").split("/")[-1]
+    if index_name not in READ_INDEXES:
+        raise SystemExit(f"LAD_INDEX must be one of {sorted(READ_INDEXES)}, got {LAD_INDEX}")
     deadline = time.time() + float(os.environ.get("LAD_WAIT_H", "10")) * 3600
     keys = [(cell, s) for cell in CELLS for s in SEEDS]
     entries: dict = {}
@@ -225,7 +232,9 @@ def read() -> None:
             if st in p:
                 metrics[f"{name}/{st}"] = float(p[st])
     # Effective logit scale per cell (end, mid-run) and the gain's give-back.
-    state: dict = {"hardware": {f"{c}/s{s}": e.get("hardware") for (c, s), e in entries.items()}, "hardware_check_pairs": hw_check}
+    state: dict = {"hardware": {f"{c}/s{s}": e.get("hardware") for (c, s), e in entries.items()}, "hardware_check_pairs": hw_check,
+                   "hardware_set": READ_INDEXES[index_name], "index": index_name}
+    metrics["entries_off_set_hardware"] = float(sum(1 for e in entries.values() if e.get("hardware") != READ_INDEXES[index_name]))
     reps = {k: scale_report(e) for k, e in entries.items()}
     for cell in CELLS:
         rows = [reps[(cell, s)] for s in SEEDS if (cell, s) in reps and "effective_logit_scale_end" in reps[(cell, s)]]
