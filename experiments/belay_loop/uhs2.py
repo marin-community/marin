@@ -177,7 +177,7 @@ def unit_check() -> dict:
         ang = np.asarray(st0.angle[name], np.float64)
         cos = np.sum(w * new, axis=axes, keepdims=True) / (n(w) * n(new))
         out[f"{name}/angle_vs_exact"] = float(np.max(np.abs(ang - np.arccos(np.clip(cos, -1, 1)))))
-    bad = {k: v for k, v in out.items() if v > (1e-4 if "angle" not in k else 1e-4)}
+    bad = {k: v for k, v in out.items() if v > (1e-5 if "growth" in k else 1e-4)}
     if bad:
         raise RuntimeError(f"uhs2 unit check failed: {bad}")
     return out
@@ -213,6 +213,11 @@ def smoke(args) -> None:
         if variant == "muonc-tld":
             extra += ("muon_step_stats=true",)
         tag = f"uhs2smoke-d512-{label}-s0-stop{stop}"
+        if getattr(args, "analyze_only", False):
+            summaries[name] = read_json(f"{LAD_INDEX}-smoke/{tag}.json")
+            if summaries[name] is None:
+                raise SystemExit(f"--analyze-only: no smoke summary {tag}")
+            continue
         summaries[name] = train_child(variant, 0, BASELINE_STEPS, tag, i / len(runs), 1 / len(runs), extra_opt=extra,
                                       stop_after=stop)  # fmt: skip
         write_json(f"{LAD_INDEX}-smoke/{tag}.json", summaries[name])
@@ -233,13 +238,14 @@ def smoke(args) -> None:
             continue
         best = None
         for off in (-1, 0, 1):
-            dev = max(abs(v / float(fn(max(s + off, 0))) - 1.0) for s, v in etas.items())
+            ref = {s: float(fn(max(s + off, 0))) for s in etas}
+            dev = max(abs(v / ref[s] - 1.0) if ref[s] > 0 else abs(v) / lr_max for s, v in etas.items())
             if best is None or dev < best[1]:
                 best = (off, dev)
         metrics[f"{name}/eta_vs_muonh_max_rel_dev"] = best[1]
         metrics[f"{name}/eta_step_offset"] = float(best[0])
         if kdas:
-            metrics[f"{name}/kda_over_muonh_eta_max_dev"] = max(abs(kdas[s] / etas[s] / 2.0 - 1.0) for s in kdas if s in etas)
+            metrics[f"{name}/kda_over_muonh_eta_max_dev"] = max(abs(kdas[s] / etas[s] / 2.0 - 1.0) for s in kdas if etas.get(s))
         dr = [v for key in ("muonstep/dir_rel_over_eta_maxdev/muonh", "muonstep/dir_rel_over_eta_maxdev/kda_beta")
               for v in _series(summaries[name], key).values()]  # fmt: skip
         metrics[f"{name}/dir_rel_over_eta_max_dev"] = max(dr) if dr else None
@@ -264,7 +270,7 @@ def smoke(args) -> None:
         failures.append("muonc bar: no step stats logged")
     else:
         metrics["muonc_bar/decay_max_rel_dev"] = max(abs(decays[s] - etas[s] * 0.4 * etas[s] / lr_max)
-                                                     / (etas[s] * 0.4 * etas[s] / lr_max) for s in decays if s in etas)
+                                                     / (etas[s] * 0.4 * etas[s] / lr_max) for s in decays if etas.get(s))
         for key in ("angle_median", "align_median", "growth_median"):
             v = _series(bar, f"muonstep/{key}")
             if v:
@@ -642,7 +648,8 @@ def pick_arm(args) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("smoke")
+    p = sub.add_parser("smoke")
+    p.add_argument("--analyze-only", action="store_true", help="read the smoke runs' summaries from the index")
     sub.add_parser("check")
     sub.add_parser("read")
     p = sub.add_parser("pick")
