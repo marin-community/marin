@@ -93,6 +93,24 @@ VARIANTS["nonsi-tld-p1"] = (("radial_muonh=nonsi", *LMCA_P1), ())
 LGS_LOGIT_MULT = 2.2043346366086247
 VARIANTS["nonsi-tld-lgs"] = (("radial_muonh=nonsi", *LMCA_ANNEAL), (f"logit_mult={LGS_LOGIT_MULT!r}",))
 NONSI_TLD_VARIANTS = ("nonsi-tld", "nonsi-tld-p1", "nonsi-tld-lgs")
+
+
+# Node lgd (L165): the logit-multiplier dose on both carriers, c = LGS_LOGIT_MULT ** k, so the doses are lgs's c and its
+# powers (k -1 / 0 / 1 / 2 / 3 = 0.4537 / 1 / 2.2043 / 4.8591 / 10.711). WN: nonsi + tl-d at k = 0 (``nonsi-tld``),
+# 1 (``nonsi-tld-lgs``, lgs's cell exactly), 2, 3. MuonC + tl-d (head stays MuonC's AdamW): k = -1, 0 (``muonc-tld``),
+# 1, 2. Each new variant is its carrier's flags unchanged plus the model's ``logit_mult``; nothing else moves.
+def lgd_mult(k: int) -> float:
+    return LGS_LOGIT_MULT**k
+
+
+LGD_NONSI = {2: "nonsi-tld-lgk2", 3: "nonsi-tld-lgk3"}
+LGD_MUONC = {-1: "muonc-tld-lgkm1", 1: "muonc-tld-lgk1", 2: "muonc-tld-lgk2"}
+for _k, _name in LGD_NONSI.items():
+    VARIANTS[_name] = (VARIANTS["nonsi-tld"][0], (f"logit_mult={lgd_mult(_k)!r}",))
+for _k, _name in LGD_MUONC.items():
+    VARIANTS[_name] = (VARIANTS["muonc-tld"][0], (f"logit_mult={lgd_mult(_k)!r}",))
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *LGD_NONSI.values())
+LMCA_VARIANTS = (*LMCA_VARIANTS, *LGD_MUONC.values())
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1456,7 +1474,7 @@ def ladder(args) -> None:
             log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
-    if summary.get("lgs_series") or args.variant == "nonsi-tld-lgs":
+    if summary.get("lgs_series") or args.variant == "nonsi-tld-lgs" or args.variant in (*LGD_NONSI.values(), *LGD_MUONC.values()):
         # Node lgs: the logit multiplier and the effective logit scale (c x |W_head| x |g|), start, mid and end.
         from experiments.belay_loop.lgs import scale_report
 
