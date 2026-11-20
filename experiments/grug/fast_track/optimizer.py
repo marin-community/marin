@@ -505,6 +505,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     r_t = r0 sqrt(rho_t), rho_{t+1} = (1 - head_law_decay eta_t)^2 rho_t + eta_t^2 / sigma0^2, rho_0 = 1, with eta_t the
     head's own (tl-d-annealed) LR and sigma0 the head's init RMS (``adamh.scale_by_adamh_law``). lgd sets it to MuonC's
     head decay, 0.05."""
+    learned_logit_temp: bool = False
+    """belay-wn node lgt (t0098): the model's learned logit log-temperature ``logit_log_temp`` (a scalar, from 0) gets
+    its own group ``logit_temp``: plain Adam (beta1, beta2, epsilon) at the head's LR schedule (tl-d's annealed head LR
+    when the anneal is on; MuonW/MuonC's head LR including ``muonw_head_lr_mult``), no decay. Needs the model's
+    ``learned_logit_temp``. False: no such group, every other group exactly as before."""
     ball_lr_mult: float = 1.0
     """The ball's matrix LR as a multiple of the recipe's MuonH LR (MuonC's ladder multiplier, 1)."""
     ball_law_weight_decay: float = 0.1
@@ -643,6 +648,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 _match_named_update_sharding(),
             )
 
+        def logit_temp_at(lr):
+            """Node lgt: plain Adam on the scalar log-temperature at ``lr`` (the head's LR), no decay."""
+            return optax.chain(optax.scale_by_adam(self.beta1, self.beta2, self.epsilon), optax.scale(-lr))
+
         def adamw_at(lr):
             return optax.adamw(
                 lr,
@@ -676,6 +685,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "router": adamw_at(adam_lr * self.router_lr_mult),
                 "embed": adamw_at(adam_lr),
             }
+            if self.learned_logit_temp:
+                transforms["logit_temp"] = logit_temp_at(head_lr)
             return optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -777,6 +788,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 # node lbt: every Muon matrix on the law-cap ball (one kappa for both groups, as KMA lcb).
                 transforms["muonh"] = ball_at(angle_lr * self.ball_lr_mult)
                 transforms["kda_beta"] = ball_at(angle_lr * self.ball_lr_mult * KDA_BETA_LR_MULT)
+            if self.learned_logit_temp:
+                transforms["logit_temp"] = logit_temp_at(head_lr)
             return optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -889,6 +902,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def mask_fn(param, path):
             path_lower = (".".join(path) if isinstance(path, (list, tuple)) else str(path)).lower()
+            if "logit_log_temp" in path_lower:
+                return "logit_temp"  # node lgt; only present when the model's learned_logit_temp is on
             kda_leaf = _kda_leaf(path_lower)
             if kda_leaf == _KDA_BETA_LEAF:
                 return "kda_beta_adam" if self.kda_beta_group == "adam" else self.kda_beta_group

@@ -35,6 +35,7 @@ Modes (``ARM_MODULE=experiments.belay_loop.lgs bash experiments/belay_loop/arm.s
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -54,6 +55,7 @@ CELLS = {
 }
 VARIANT = {"int": "nonsi-tld-lgs", "ctrl": "nonsi-tld", "bar": "muonc-tld"}
 HEAD, GAIN = "lgs/head_norm", "lgs/final_norm_gain"
+LOG_TEMP = "lgs/log_temp"  # node lgt (speedrun_arm.LGT_LOG_TEMP_KEY)
 MID = (0.30, 0.60)
 SMOKE_STEPS = 50
 SMOKE_TOL = 0.10
@@ -66,11 +68,26 @@ def _series(summary: dict, key: str) -> dict[int, float]:
     return {int(s): float(v) for s, v in ((summary.get("lgs_series") or {}).get(key) or {}).items()}
 
 
+def log_temp_at(summary: dict) -> dict[int, float]:
+    """Node lgt: the learned log-temperature s at every logged step ({} when the run has none)."""
+    return _series(summary, LOG_TEMP)
+
+
 def eff_series(summary: dict) -> dict[int, float]:
-    """E_t = logit_mult x |W_head| x |g| at every watch read where both norms were logged."""
+    """E_t = logit_mult x exp(s_t) x |W_head| x |g| at every watch read where both norms were logged; s_t (node lgt's
+    learned log-temperature) is the last logged s at or before the read, and 0 for a run without one."""
     c = float(summary.get("logit_mult") or 1.0)
     head, gain = _series(summary, HEAD), _series(summary, GAIN)
-    return {s: c * head[s] * gain[s] for s in sorted(head) if s in gain}
+    temps = log_temp_at(summary)
+    steps = sorted(temps)
+
+    def s_at(step: int) -> float:
+        if not temps:
+            return 0.0
+        i = bisect.bisect_right(steps, step) - 1
+        return temps[steps[i]] if i >= 0 else 0.0
+
+    return {s: c * math.exp(s_at(s)) * head[s] * gain[s] for s in sorted(head) if s in gain}
 
 
 def scale_report(summary: dict) -> dict:
@@ -88,6 +105,16 @@ def scale_report(summary: dict) -> dict:
                final_norm_gain_start=gain[min(gain)], effective_logit_scale_start=eff[min(eff)])  # fmt: skip
     if mid:
         out["log_effective_logit_scale_mid"] = statistics.fmean(mid)
+    if temps := log_temp_at(summary):
+        # Node lgt: the learned log-temperature's path (exp(s) is the learned logit multiplier).
+        t_last = max(temps)
+        out.update(logit_log_temp_end=temps[t_last], logit_temp_end=math.exp(temps[t_last]),
+                   logit_log_temp_read_step=float(t_last), logit_log_temp_max=max(temps.values()),
+                   logit_log_temp_min=min(temps.values()))  # fmt: skip
+        for frac in (0.1, 0.3, 0.5, 0.79, 1.0):
+            at = [t for t in temps if t <= frac * steps]
+            if at:
+                out[f"logit_log_temp_at_{frac:g}"] = temps[max(at)]
     return out
 
 

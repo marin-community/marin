@@ -406,6 +406,12 @@ class GrugModelConfig:
     """belay-wn node lgs (q0170): a fixed scalar multiplier on the lm_head logits, ``z = logit_mult * (h @ W_head)``,
     applied to the lm_head input (before any soft cap), constant through training and not learned. 1.0: off, the
     model bitwise unchanged."""
+    learned_logit_temp: bool = False
+    """belay-wn node lgt (t0098): a learned scalar log-temperature s on the lm_head logits,
+    ``z = logit_mult * exp(s) * (h @ W_head)``, s a model leaf ``logit_log_temp`` initialized to 0 (so step 0 is the
+    s-free model exactly) and trained by Adam at the head's LR with no decay (optimizer ``learned_logit_temp``). The
+    head direction keeps its own optimizer (norm-constrained AdamH under MuonH). False: off, no leaf, the model
+    bitwise unchanged."""
     lm_head_grad_probe: bool = False
     """Log each token's gradient norm w.r.t. the lm_head input (the final normed hidden state) every step
     (``lm_head_grad_probe``; train-step stats under ``train/lm_head_grad/``). Without ``lm_head_grad_clip`` the
@@ -1854,6 +1860,7 @@ class Transformer(eqx.Module):
     skip_adapter: DenseMLP | None  # cfg.skip_adapter_dim: the skipped tokens' readout MLP
     skip_router: Float[Array, " D"] | None  # cfg.skip_router_layers: the skip router's score
     skip_router_bias: Float[Array, ""] | None
+    logit_log_temp: Float[Array, ""] | None  # cfg.learned_logit_temp: the logits' learned log-temperature s (node lgt)
     config: GrugModelConfig = eqx.field(static=True)
 
     @staticmethod
@@ -1904,6 +1911,7 @@ class Transformer(eqx.Module):
                 else None
             ),
             skip_router_bias=jnp.zeros((), jnp.float32) if cfg.skip_router_layers else None,
+            logit_log_temp=jnp.zeros((), jnp.float32) if cfg.learned_logit_temp else None,
             config=cfg,
         )
 
@@ -2237,6 +2245,12 @@ class Transformer(eqx.Module):
             # Node lgs: every logit (the CE and the entropy head's target) is logit_mult x (h @ W_head).
             # The product is formed in float32 so c itself is not rounded to the hidden dtype.
             hidden = (hidden.astype(jnp.float32) * jnp.float32(self.config.logit_mult)).astype(hidden.dtype)
+        temp_metrics: dict[str, jax.Array] = {}
+        if self.logit_log_temp is not None:
+            # Node lgt: every logit is also multiplied by exp(s), formed in float32 (s = 0 multiplies by 1.0 exactly).
+            log_temp = self.logit_log_temp.astype(jnp.float32)
+            hidden = (hidden.astype(jnp.float32) * jnp.exp(log_temp)).astype(hidden.dtype)
+            temp_metrics["train/aux/logit_log_temp"] = jax.lax.stop_gradient(log_temp)
 
         head_in = hidden
         if head_grad_probe is not None:
@@ -2289,8 +2303,10 @@ class Transformer(eqx.Module):
                 **probe_metrics,
                 **final_gate_metrics,
                 **entropy_metrics,
+                **temp_metrics,
             }
         summarized_metrics = summarize_router_metrics(router_metrics)
+        summarized_metrics.update(temp_metrics)
         summarized_metrics.update(final_gate_metrics)
         summarized_metrics.update(entropy_metrics)
         summarized_metrics["train/cross_entropy_loss"] = cross_entropy_loss

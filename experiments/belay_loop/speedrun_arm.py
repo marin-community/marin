@@ -116,6 +116,15 @@ LGD_LAW_HEAD_DECAY = 0.05
 VARIANTS["nonsi-tld-lawhead"] = ((*VARIANTS["nonsi-tld"][0], f"head_law_decay={LGD_LAW_HEAD_DECAY!r}"), ())
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "nonsi-tld-lawhead")
 LMCA_VARIANTS = (*LMCA_VARIANTS, *LGD_MUONC.values())
+# Node lgt (t0098): a learned head log-temperature s, z = exp(s) * (h @ W_head), s a scalar model leaf from 0 trained by
+# plain Adam at the head's (tl-d-annealed) LR with no decay (model and optimizer ``learned_logit_temp``), c = 1. The head
+# direction keeps its carrier's optimizer (AdamH sphere under nonsi; AdamW under MuonC). Nothing else moves.
+LGT = ("learned_logit_temp=true",)
+VARIANTS["nonsi-tld-lgt"] = ((*VARIANTS["nonsi-tld"][0], *LGT), LGT)
+VARIANTS["muonc-tld-lgt"] = ((*VARIANTS["muonc-tld"][0], *LGT), LGT)
+LGT_VARIANTS = ("nonsi-tld-lgt", "muonc-tld-lgt")
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "nonsi-tld-lgt")
+LMCA_VARIANTS = (*LMCA_VARIANTS, "muonc-tld-lgt")
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -156,6 +165,7 @@ TIMING_FROM_STEP = 100  # plan revision 167: step time over steps 100 to the end
 STEP0_FLOOR = 0.15
 # Node lgs: the two factors of the effective logit scale E = logit_mult x |W_head|_F x |g|_2 (tdg_read's HEAD, GAIN).
 LGS_NORM_KEYS = {"output_proj": "lgs/head_norm", "final_norm.weight": "lgs/final_norm_gain"}
+LGT_LOG_TEMP_KEY = "lgs/log_temp"  # node lgt: s per logged step; in lgs_series so the index entries keep it
 GATE_EXIT = 97
 # Hardware the speedrun may run on: one 8xH100 node (the speedrun's shape) or one 4xGB200 tray (plan revision 167,
 # extra seeds; expert axis 4 instead of 8, which the 2026-11-17 ruling counts as hardware noise).
@@ -358,7 +368,8 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir
 class Recorder:
     """Every value the run logs to W&B that this arm reports, captured at the tracker's ``log`` call."""
 
-    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/|muonstep/)")
+    KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/|muonstep/"
+                      r"|train/aux/logit_log_temp$)")
 
     def __init__(self):
         self.url = None
@@ -466,6 +477,10 @@ class Recorder:
                                   if t and t != "stacked")  # fmt: skip
                 if step is not None and family in LGS_NORM_KEYS:
                     self.series.setdefault(LGS_NORM_KEYS[family], {})[int(step)] = number
+            elif key == "train/aux/logit_log_temp":
+                # Node lgt: the learned log-temperature s (signed; params/norm/ would give |s| only).
+                if step is not None:
+                    self.series.setdefault(LGT_LOG_TEMP_KEY, {})[int(step)] = number
             elif key.startswith(("hidden/", "lawball/", "muonstep/")):
                 if step is not None:
                     self.series.setdefault(key, {})[int(step)] = number
@@ -1479,7 +1494,7 @@ def ladder(args) -> None:
             log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
     state = radius_state(summary)
     state.update(hidden_state(summary))
-    if (summary.get("lgs_series") or args.variant in ("nonsi-tld-lgs", "nonsi-tld-lawhead")
+    if (summary.get("lgs_series") or args.variant in ("nonsi-tld-lgs", "nonsi-tld-lawhead", *LGT_VARIANTS)
             or args.variant in (*LGD_NONSI.values(), *LGD_MUONC.values())):  # fmt: skip
         # Node lgs: the logit multiplier and the effective logit scale (c x |W_head| x |g|), start, mid and end.
         from experiments.belay_loop.lgs import scale_report
