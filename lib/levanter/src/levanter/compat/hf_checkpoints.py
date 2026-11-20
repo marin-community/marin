@@ -66,6 +66,7 @@ from levanter.compat.hf_generation_config import (
 from levanter.field_dtype_overrides import FieldDtypes, cast_with_field_dtypes, sorted_field_dtypes
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.tokenizers import MarinTokenizer
+from levanter.tokenizers import load_tokenizer as load_marin_tokenizer
 from levanter.utils.cloud_utils import temp_dir_before_upload
 from levanter.utils.byte_budget import HostByteBudget
 from levanter.utils.hf_utils import HfTokenizer
@@ -1364,6 +1365,13 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         return _add_legacy_rope_keys(dict_config)
 
     def _load_reference_generation_config(self) -> GenerationConfigDict | None:
+        """Return the reference checkpoint's generation config, if it has one that applies to the exported tokenizer.
+
+        The config's token ids index the reference checkpoint's tokenizer, so with an exported tokenizer it is kept
+        only when that tokenizer gives every reference token the same id: the reference tokenizer itself, or one padded
+        or extended from it. A Qwen3 model trained with the Llama 3 tokenizer, or a reference that ships no
+        ``tokenizer.json``, gets ``None``, and the export derives its settings from the exported tokenizer.
+        """
         if self.reference_checkpoint is None:
             return None
         repo, revision = self._get_ref(self.reference_checkpoint)
@@ -1383,7 +1391,22 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         config = json.loads(contents)
         if not isinstance(config, dict):
             raise ValueError(f"Reference generation config must be a JSON object: {self.reference_checkpoint}")
-        return config
+        if self.tokenizer is None:
+            return config
+        try:
+            reference_tokenizer = load_marin_tokenizer(repo if revision is None else f"{repo}@{revision}")
+        except FileNotFoundError:
+            logger.info(
+                "Not preserving the generation config of %s: it has no tokenizer.json", self.reference_checkpoint
+            )
+            return None
+        if reference_tokenizer.get_vocab().items() <= self.tokenizer.get_vocab().items():
+            return config
+        logger.info(
+            "Not preserving the generation config of %s: the exported tokenizer gives its tokens other ids",
+            self.reference_checkpoint,
+        )
+        return None
 
     def save_pretrained(
         self,
@@ -1420,6 +1443,12 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         This is useful when using custom architectures, as it will allow the model to be loaded without the custom
         architecture code being present (using trust_remote_code=True). "Code" here means anything not stored in LFS.
         If None, will save code for models that aren't in the HF repo.
+        :param generation_config: explicit generation settings. Otherwise, preserves fields from
+        the pinned reference checkpoint's generation config, when present and when the exported
+        tokenizer gives every token of the reference checkpoint's tokenizer the same id. With a
+        tokenizer, the export adds inferred turn stops.
+        :param generation_config_defaults: caller policy for generation fields missing from the explicit or
+        preserved generation config.
         :param chat_template: if given, overrides the tokenizer's chat template in the exported checkpoint
         (written to both tokenizer_config.json and chat_template.jinja)
         :param export_host_budget_bytes: target for in-flight host arrays and safetensors serialization buffers.
@@ -1430,13 +1459,14 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         """
 
         def save_extra_metadata(local_path: str) -> None:
+            # Read the reference before writing: an export into the reference's own directory replaces its tokenizer.
+            preserved_generation_config = generation_config
+            if preserved_generation_config is None:
+                preserved_generation_config = self._load_reference_generation_config()
             if save_tokenizer and self.tokenizer is not None:
                 _save_tokenizer_pretrained(self.tokenizer, local_path, chat_template=chat_template)
             if save_feature_extractor and self.feature_extractor is not None:
                 self.feature_extractor.save_pretrained(local_path)
-            preserved_generation_config = generation_config
-            if preserved_generation_config is None:
-                preserved_generation_config = self._load_reference_generation_config()
             if self.tokenizer is None:
                 if preserved_generation_config is None:
                     logger.warning(
