@@ -63,8 +63,6 @@ async def qualify(
         if digest != row.task_sha256:
             raise ValueError("Frozen Python qualification task differs from its content hash")
         task = TaskSpec.model_validate_json(encoded)
-        if task.environment_requirements.required_backend is not Backend.LOCAL:
-            raise ValueError("Python qualification requires a typed LOCAL task contract")
         image = task.environment_requirements.docker_image
         if image is None:
             raise ValueError("Python qualification requires its immutable source image")
