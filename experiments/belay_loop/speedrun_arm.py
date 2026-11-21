@@ -570,6 +570,10 @@ def hidden_series_summary(recorder: Recorder, num_steps: int) -> dict:
     total = recorder.series.get("hidden/norm_total") or {}
     if total:
         out["hidden_norm_total_peak"] = max(total.values())
+    # Node mci: every read of the hidden-norm total and of each family's norm (every LOOP_HIDDEN_NORM_EVERY steps),
+    # so a read can time the norm path (e.g. the step at which it reaches 90% of its end value).
+    out["paths"] = {key: [[int(step), float(rows[step])] for step in sorted(rows)]
+                    for key, rows in recorder.series.items() if key == "hidden/norm_total" or key.startswith("hidden/norm/")}
     return out
 
 
@@ -845,6 +849,7 @@ def run_one(args) -> None:
         f"radial_radius_frozen={opt.radial_radius_frozen} "
         f"muonw={opt.muonw} muonw_lr_mult={opt.muonw_lr_mult} muonw_wd={opt.muonw_matrix_weight_decay} "
         f"muonw_aux_wd={opt.muonw_aux_weight_decay} muonc={opt.muonc} muonw_head_lr_mult={opt.muonw_head_lr_mult} "
+        f"muonw_init_mult={opt.muonw_init_mult} muonw_init_law={opt.muonw_init_law} "
         f"rung={args.rung} "
         f"head_anneal_power={opt.head_anneal_power} matrix_anneal_power={opt.matrix_anneal_power} "
         f"matrix_anneal_start={opt.matrix_anneal_start} matrix_anneal_continuous={opt.matrix_anneal_continuous} "
@@ -973,6 +978,9 @@ def run_one(args) -> None:
             "matrix_anneal_continuous": opt.matrix_anneal_continuous,
             "anneal_on": opt.anneal_on,
             "muonw_head_lr_mult": opt.muonw_head_lr_mult,
+            "muonw_init_mult": opt.muonw_init_mult,
+            "muonw_init_law": opt.muonw_init_law,
+            "muonw_law_kappa": opt.muonw_law_kappa if opt.muonw_init_law else None,
             "muonw_uh": opt.muonw_uh,
             "muon_step_stats": opt.muon_step_stats,
             "ball_kappa_mult": opt.ball_kappa_mult,
@@ -1288,7 +1296,7 @@ LAD_INDEX = os.environ.get("LAD_INDEX", "s3://marin-us-east-04a/kaiyuew/research
 def ladder_label(
     variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None = None, head_lr_mult: float = 1.0,
     ball_kappa_mult: float | None = None, radial_lr_mult: float = 1.0, rho_lr_mult: float = 1.0, r0_mult: float = 1.0,
-    psn: str | None = None,
+    psn: str | None = None, mc_init_mult: float = 1.0, mc_init_law: bool = False,
 ) -> tuple[str, tuple[str, ...]]:
     """Index label and --opt-set extras. Node lwh: a head LR multiplier other than 1 adds ``-h<mult>`` and
     ``muonw_head_lr_mult`` (muonw/muonc only); at 1 the label and extras are lad4's / ltd's / lmca's exactly.
@@ -1298,6 +1306,10 @@ def ladder_label(
     adds ``-m<lr>-r<rho>-i<r0>`` and ``radial_r0_mult`` (with the bnt settings, so the label names all three)."""
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
+    if (mc_init_mult != 1.0 or mc_init_law) and variant not in ("muonw", "muonc", *LMCA_VARIANTS):
+        raise ValueError("--mc-init-mult / --mc-init-law are MuonW/MuonC's starting size (node mci); muonw/muonc only")
+    if mc_init_mult != 1.0 and mc_init_law:
+        raise ValueError("--mc-init-mult and --mc-init-law exclude each other")
     tuned = radial_lr_mult != 1.0 or rho_lr_mult != 1.0
     if psn is not None:
         # Node psn: nonsi + tl-d at LR x1, radius rate x1, every learned slice's r0 from PSN_TABLE; ``learned`` keeps
@@ -1349,6 +1361,13 @@ def ladder_label(
     if head_lr_mult != 1.0:
         extra += (f"muonw_head_lr_mult={head_lr_mult}",)
         label += f"-h{head_lr_mult:g}"
+    # Node mci: the Muon matrices' starting size; at the defaults the label and extras are unchanged.
+    if mc_init_law:
+        extra += ("muonw_init_law=true",)
+        label += "-xlaw"
+    elif mc_init_mult != 1.0:
+        extra += (f"muonw_init_mult={mc_init_mult!r}",)
+        label += f"-x{mc_init_mult:.3g}"
     return label, extra
 
 
@@ -1366,6 +1385,7 @@ def ladder(args) -> None:
     label, extra = ladder_label(
         args.variant, args.lr_mult, args.matrix_wd, args.aux_wd, steps, head_lr_mult, getattr(args, "ball_kappa_mult", None),
         radial_lr_mult, rho_lr_mult, r0_mult, getattr(args, "psn", None),
+        mc_init_mult=getattr(args, "mc_init_mult", 1.0), mc_init_law=bool(getattr(args, "mc_init_law", False)),
     )
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
@@ -1412,6 +1432,9 @@ def ladder(args) -> None:
         metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
     if args.variant in ("muonw", "muonc", *LMCA_VARIANTS, *UH_VARIANTS):
         metrics.update(lr_mult=args.lr_mult, matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, head_lr_mult=head_lr_mult)
+        # Node mci: the Muon matrices' starting size (1 / 0 at the defaults).
+        metrics.update(mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)),
+                       mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
@@ -3034,6 +3057,8 @@ def main() -> None:
     p.add_argument("--radial-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's matrix LR multiplier")
     p.add_argument("--rho-lr-mult", type=float, default=1.0, help="node bnt: nonsi-tld's radius-rate multiplier")
     p.add_argument("--r0-mult", type=float, default=1.0, help="node bnr: nonsi-tld's initial-radius multiplier")
+    p.add_argument("--mc-init-mult", type=float, default=1.0, help="node mci: MuonW/MuonC Muon matrices' init multiplier")
+    p.add_argument("--mc-init-law", action="store_true", help="node mci: MuonW/MuonC Muon slices start at the law size")
     p.add_argument("--psn", choices=PSN_CELLS, default=None, help="node psn: nonsi-tld with per-slice r0 from the table")
     p.add_argument("--grad-accum", type=int, default=None, help="node l16: d1280 microbatches (default 4)")
     p.add_argument("--max-step-s", type=float, default=None, help="node l16: stop if steps 10-60 are slower")

@@ -465,6 +465,18 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``-lr_m (O + lambda_t W)`` and the decay term ``(lr_m lr_t / lr_max) lambda W``. ``lr_t / lr_max`` is the MuonH
     schedule's ratio to its peak ``learning_rate`` (the same for ``kda_beta``, a constant multiple; ``muonw_lr_mult``
     cancels). The AdamW head and every Adam group keep MuonW's unscaled decay. At ``lr_t = lr_max`` it is MuonW."""
+    muonw_init_mult: float = 1.0
+    """belay-wn node mci (q0213 part b): MuonW/MuonC's starting size. Every leaf of the ``muonh`` and ``kda_beta``
+    groups (all the hidden Muon matrices, scale-invariant ones included) is multiplied by this at init
+    (``scale_initial_params``, called by train.py's ``initial_state`` before the optimizer state is built). The head,
+    embeddings and every Adam group keep their init. Only with ``muonw``. At 1.0 the params are returned untouched."""
+    muonw_init_law: bool = False
+    """belay-wn node mci: MuonW/MuonC's starting size at the law ball's size (L149 cap at this config's own decay).
+    Every slice (a 2-D leaf, or one layer of a stacked leaf; a 4-D expert bank's whole layer) of the ``muonh`` and
+    ``kda_beta`` leaves is rescaled at init to kappa |U_slice|_typ, kappa = sqrt(tau e_max / (2 lambda)) with tau =
+    ``ball_law_tau`` (39), e_max = ``learning_rate`` x ``muonw_lr_mult`` (the Muon matrices' peak LR) and lambda =
+    ``muonw_matrix_weight_decay``; |U|_typ is law_ball's shape-only Muon update norm. One kappa for both groups, as the
+    law ball. Shape, lr_max and lambda only: no data. Only with ``muonw``; excludes ``muonw_init_mult`` != 1."""
     muonw_head_lr_mult: float = 1.0
     """MuonW's ``adamh`` head AdamW LR as a multiple of its default (the unmultiplied MuonH schedule); belay-wn node
     lwh (the best measured d768 MuonW head, x0.35). Only with ``muonw``. At 1.0 the optimizer is built exactly as
@@ -846,6 +858,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:
             raise ValueError("muonw_head_lr_mult must be positive")
+        if (self.muonw_init_mult != 1.0 or self.muonw_init_law) and not self.muonw:
+            raise ValueError("muonw_init_mult / muonw_init_law are MuonW/MuonC's starting size (node mci); need muonw")
+        if not self.muonw_init_mult > 0:
+            raise ValueError("muonw_init_mult must be positive")
+        if self.muonw_init_law and self.muonw_init_mult != 1.0:
+            raise ValueError("muonw_init_law sets every Muon slice's starting size; it excludes muonw_init_mult != 1")
+        if self.muonw_init_law and not self.muonw_matrix_weight_decay > 0:
+            raise ValueError("muonw_init_law needs a positive matrix decay (the law's lambda)")
         if self.head_law_decay is not None:
             if self.muonw:
                 raise ValueError("head_law_decay is the AdamH head's radius law; MuonW/MuonC's head is AdamW already")
@@ -864,7 +884,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     def scale_initial_params(self, params):
         """belay-wn node bnr: the learned-radius leaves (``RADIAL_LEARNED_LABELS``) times ``radial_r0_mult``, every
         other leaf unchanged; at 1.0 ``params`` itself. Node psn: with ``radial_r0_table``, every slice of those leaves
-        rescaled to its table norm instead (``psn_radius.rescale_to_table``)."""
+        rescaled to its table norm instead (``psn_radius.rescale_to_table``). Node mci: with ``muonw``, the Muon-group
+        leaves times ``muonw_init_mult`` or rescaled per slice to ``muonw_law_r0`` (``muonw_init_law``)."""
+        if self.muonw:
+            return self.scale_muonw_init(params)
         if self.radial_r0_table:
             from experiments.grug.fast_track.psn_radius import load_table, rescale_to_table
 
@@ -878,6 +901,39 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if label not in self.RADIAL_LEARNED_LABELS:
                 return p
             return (p * jnp.asarray(mult, dtype=p.dtype)).astype(p.dtype)
+
+        return jax.tree.map(scale, params, self.create_mask(params))
+
+    MUONW_INIT_LABELS = ("muonh", "kda_beta")
+
+    @property
+    def muonw_law_kappa(self) -> float:
+        """Node mci: the law ball's size at MuonW/MuonC's own constants, sqrt(tau e_max / (2 lambda)), |U|_typ units."""
+        from experiments.grug.fast_track.law_ball import law_kappa_star
+
+        return law_kappa_star(self.learning_rate * self.muonw_lr_mult, self.muonw_matrix_weight_decay, self.ball_law_tau)
+
+    def muonw_law_r0(self, shape) -> float:
+        """Node mci: one Muon slice's law size kappa |U_slice|_typ for a leaf of this shape."""
+        from experiments.grug.fast_track.law_ball import muon_update_norm
+
+        return self.muonw_law_kappa * muon_update_norm(shape)
+
+    def scale_muonw_init(self, params):
+        """Node mci: MuonW/MuonC's starting size; ``params`` itself at the defaults."""
+        if self.muonw_init_mult == 1.0 and not self.muonw_init_law:
+            return params
+        mult, law = self.muonw_init_mult, self.muonw_init_law
+
+        def scale(p, label):
+            if label not in self.MUONW_INIT_LABELS:
+                return p
+            if not law:
+                return (p * jnp.asarray(mult, dtype=p.dtype)).astype(p.dtype)
+            axes = (0, 1) if p.ndim == 2 else tuple(range(1, p.ndim))
+            x = p.astype(jnp.float32)
+            norm = jnp.sqrt(jnp.sum(jnp.square(x), axis=axes, keepdims=True))
+            return (x * (jnp.float32(self.muonw_law_r0(p.shape)) / norm)).astype(p.dtype)
 
         return jax.tree.map(scale, params, self.create_mask(params))
 
