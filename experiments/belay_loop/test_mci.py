@@ -183,7 +183,7 @@ def test_read_on_synthetic_entries(set_name, tmp_path, monkeypatch):
         assert math.isclose(m["mci_speedrun_wn_s_minus_best_muonc_before"], -0.005, abs_tol=1e-9)
         assert math.isclose(m["mci_speedrun_wn_s_minus_best_muonc_after"], -0.003, abs_tol=1e-9)
         assert m["entries_missing"] == 0
-        assert math.isclose(m["norm_path/mc_x283/total_t90_fraction"], 100 / steps)
+        assert math.isclose(m["norm_path/mc_x283/total_t90_fraction"], 200 / steps)  # 25 < 0.9 x 30
         assert math.isclose(m["norm_path/mc_c1/total_t90_fraction"], 300 / steps)  # lst: marks only
     else:
         # default: lst mc_c1 (2.845 + 0.001 i, i = 0..3) on s3-6, own mc_x1 (2.845 + 0.001 i, i = 0..3) on s7-10;
