@@ -28,6 +28,7 @@ class MachineOperation(StrEnum):
     UPLOAD = "upload"
     DOWNLOAD = "download"
     CLOSE = "close"
+    OPEN_PROCESS = "open_process"
 
 
 class TaskMachineError(RuntimeError):

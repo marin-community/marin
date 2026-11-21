@@ -499,3 +499,167 @@ does not establish correctness for every message size or topology. Check resolve
 role settings and the effective `NCCL_BUFFSIZE` in worker INIT logs before scaling
 a new configuration. Reference workers now retain larger buffers, so include that
 memory in colocated-role capacity estimates.
+
+## Run-owned retrieval
+
+For tasks with `openresearcher-bm25:v1`, the caller must enter
+`marin.rl.retrieval_service.retrieval_service` once per RL run and pass its
+endpoint to the worker configuration. Keep the context open until every rollout
+and check that calls retrieval finishes. Long-loop launch wiring is a separate
+follow-up. Build a
+`RetrievalServiceLaunch` with explicit CPU, RAM, disk, concurrency, startup
+timeout and lifetime. Set the lifetime longer than that entire interval. Leave
+`target_cluster` unset so the child inherits the run cluster. CoreWeave CPU
+nodes have no region labels, so the child clears any inherited GPU region
+selector and stays on the run’s single-region controller. Select the regional
+CoreWeave cluster when launching the root run. The launcher
+passes the parent's CoreWeave storage keys as file-delivered secrets. Supply
+any other required credentials explicitly in the child environment.
+
+Stage the pinned index in the run's regional S3 bucket. The service verifies
+the manifest and every file before loading OpenResearcher's BM25 searcher and
+tokenizer once. It uses the pinned OpenResearcher image's Python interpreter
+for its packages. Private endpoint registration waits for health to match the
+task provider's complete `initial_state`, including corpus, implementation,
+tokenizer and index-manifest revisions. A cross-region index fails before
+staging starts. On Kubernetes, the backend binds a kernel-assigned port;
+health checks and private discovery use that bound port. Startup logs identify
+dependency import, index opening, tokenizer loading and HTTP socket binding.
+
+Pass the yielded endpoint as `environment.task_sessions.retrieval_service` in
+the SkyRL worker configuration. Keep that context open for every retrieval caller. Exiting the
+context terminates the service child. A failed service request fails the
+rollout; it does not fall back to another corpus or search implementation.
+
+Set `network_access: service_only` on the task's provider requirement in
+`environment_requirements.tool_providers`, and select a network-denied actor
+machine. Shellbox carries `search` and `get_document` over its managed process
+channel; the actor needs no external network route. The relay splits large
+documents into bounded frames and assembles the complete JSON tool result.
+Search keeps OpenResearcher's top-five results and snippet policy. The index
+stays on the CPU service and does not occupy the actor disk. Each task keeps
+its declared JudgeSpec, including its model and request controls.
+
+Tasks can require a backend through the typed
+`environment_requirements.required_backend` field. A LOCAL tool runs inside a
+Shellbox bubblewrap machine on the Iris worker. Enable
+`environment.task_sessions.local: {}` for that run. The common TaskSpec loader
+selects the required backend without a dataset-specific override; a different
+backend fails validation before machine or model startup. Keep the actor network
+denied and qualify its pinned image and persistent tool state on that backend.
+Canonical tasks that need an actor use `task_spec.required_actor`, whose default
+backend is Daytona. A typed backend requirement overrides that placement. A
+SHARED integrity contract selects its agent UID; validation rejects a conflicting
+explicit actor identity.
+
+### Run-owned LOCAL machine service
+
+An amd64 task image needs an x86 execution host. On ARM GPU workers, keep
+training placement unchanged and run the LOCAL machines in a CPU service owned
+by the RL run. `marin.rl.local_machine_service.local_machine_service` submits
+one child through the current Iris client, waits for prepared images and verified
+readiness, and terminates the child on success or failure.
+
+Construct a `LocalMachineServiceLaunch` with the run region and regional image
+mirrors, a unique endpoint name for the run attempt, explicit machine slots,
+per-machine CPU and memory, CPU child resources, environment, startup and RPC
+timeouts, and the run lifetime. The child needs working bubblewrap and umoci.
+Its CPU and memory allocation must cover every slot plus the control process.
+Reserve disk for the verified image cache, unpacked machine roots and transfers.
+The child inherits the run cluster, verifies its actual Iris worker region and
+x86 architecture, and prepares every digest-pinned image before registration.
+Missing worker-region metadata fails readiness before any image transfer.
+
+Bind the endpoint only after the context yields:
+
+```python
+with local_machine_service(launch) as endpoint:
+    document = yaml.safe_load(config.launch_config_yaml)
+    sessions = document["skyrl"]["environment"]["task_sessions"]
+    sessions["local"] = None
+    sessions["local_service"] = endpoint.task_session_config()
+    bound = replace(config, launch_config_yaml=yaml.safe_dump(document, sort_keys=False))
+    result = run_skyrl(bound)
+```
+
+`local` and `local_service` are separate factory configurations; set only one.
+The service retains the LOCAL backend identity, original image digest and task
+network policy. Commands, binary output, persistent process pipes, scoped
+cancellation and file transfers use Iris Actor Connect RPC with bounded frames.
+The client sends each mutation once and treats a lost response as an infrastructure failure.
+Task phase deadlines still control execution. Machine creation waits for a free
+slot within the caller's attempt budget, and cancellation owns late acquisitions
+through cleanup. The parent closes the child when the run exits.
+
+Actor endpoints trust their peers to execute Python code. Keep the endpoint on
+the run's trusted private network or behind an authenticated controller proxy.
+The transport accepts only the prepared registry images; caller-host paths,
+package environments, disk quotas and GPU allocations are unsupported. Live
+qualification must include the original image on the CPU host and an ARM caller
+through the rollout loader before selecting this consumer for an ARM run.
+
+### LOCAL image mirrors
+
+For an authenticated registry that a worker cannot reach, configure a regional
+OCI mirror under `environment.task_sessions.local`. Set `region` to the required
+rollout region and `image_mirrors` to a list of
+`{image: <original-reference>@sha256:<digest>, uri: s3://<regional-bucket>/<oci-layout>}`
+records. The launcher pins the GPU allocation to this region. Before image
+preparation, each LOCAL worker requires Iris physical-region metadata matching
+the configured region. An untagged or differently placed worker fails before
+transfer; CPU workers without that metadata cannot use this mirrored consumer
+path. In `config/coreweave.yaml`, set the bucket’s `signing_region` under
+`data.region_buckets` (or its declared store bucket entry) to the same region.
+
+Produce a mirror in an Iris CPU job submitted directly to its target CoreWeave
+cluster. Reserve scratch disk for the image and install Skopeo on that worker.
+Mount a registry auth JSON file there. Run this command inside that regional job,
+passing the original digest-pinned registry reference, target S3 prefix, region,
+and auth-file path:
+
+```bash
+uv run --no-sync python - "$REGISTRY_IMAGE" "$OCI_MIRROR" "$IMAGE_REGION" "$REGISTRY_AUTH_FILE" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from rigging.filesystem.cluster_config import require_regional_coreweave_bucket
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.fsutil.verified_copy import verified_copy_prefix
+from shellbox.image import ImageCache, RegistryImage, image_cache_path
+
+image, mirror, region, authfile = sys.argv[1:]
+digest = image.rsplit("@", 1)[1]
+require_regional_coreweave_bucket(mirror, region)
+configure_coreweave_s3()
+with TemporaryDirectory(prefix="regional-image-") as temporary:
+    cache = ImageCache(Path(temporary))
+    layout = image_cache_path(cache.directory, digest)
+    subprocess.run([
+        "skopeo", "--insecure-policy", "copy", "--preserve-digests",
+        "--src-authfile", authfile, "docker://" + image, "oci:" + str(layout) + ":image",
+    ], check=True)
+    prepared = cache.prepare(RegistryImage(image))
+    assert prepared.manifest_digest == digest
+    verified_copy_prefix(str(prepared.layout), mirror, workers=4)
+PY
+```
+
+`--preserve-digests` retains the original manifest, including Docker schema-2.
+`ImageCache.prepare` verifies the pinned manifest digest, config and every layer before the
+upload; verified copy checks the uploaded bytes. Keep the task's original registry
+reference. LOCAL workers atomically publish a verified mirror into their cache
+and reuse it without registry credentials in the guest. For rootless unpacking,
+Docker schema-2 manifests use a temporary OCI representation with identical
+config and layer bytes; the pinned mirror and cache layout remain unchanged.
+
+The SkyRL default verifier floor is 1,800 seconds, defined by
+`environment.task_sessions.task_spec.minimum_verifier_timeout`. The common
+dataset loader applies the greater of that floor, the stored runtime limit and
+the task's declared verifier deadline. This covers fresh TaskSpecs and stored
+`task_rollout_spec` inputs. When actor and verifier limits are finite, it
+extends a finite outer attempt budget to include both phases and cleanup.
+Without a separate actor limit, it preserves the existing attempt deadline. Original grader commands retain their
+own timeouts and verdict protocol; exceeding an infrastructure deadline remains
+an infrastructure timeout, never a successful grade.
