@@ -27,7 +27,7 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         raise ValueError("Configure exactly one LOCAL factory: local or local_service")
     service = task_sessions.get("local_service")
     if service is not None:
-        settings = LocalServiceSettings.model_validate(OmegaConf.to_container(service, resolve=True))
+        settings = MachineServiceBinding.model_validate(OmegaConf.to_container(service, resolve=True))
         factories[Backend.LOCAL] = local_service_factory(settings)
     if task_sessions.get("local") is not None:
         local_settings = LocalMachineSettings.model_validate(OmegaConf.to_container(task_sessions.local, resolve=True))
