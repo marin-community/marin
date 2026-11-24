@@ -39,6 +39,7 @@ from jax.sharding import PartitionSpec as P
 from jax.sharding import get_abstract_mesh, reshard
 from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray
+from levanter.callbacks import StepInfo
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
 from levanter.checkpoint import Checkpointer
@@ -917,6 +918,13 @@ def _train_loop(
     return state
 
 
+def _log_device_memory(step_info: StepInfo) -> None:
+    """Log the highest and lowest peak memory of this process's devices, in GiB. JAX cannot reset the allocator's
+    peak, so each is the peak since the process started, over every train step, eval and restore so far."""
+    peaks = [device.memory_stats()["peak_bytes_in_use"] / 2**30 for device in jax.local_devices()]
+    levanter.tracker.log({"memory/peak_gib_max": max(peaks), "memory/peak_gib_min": min(peaks)}, step=step_info.step)
+
+
 def _run_grug_local(config: GrugRunConfig) -> None:
     """Entry point for the training loop."""
     trainer = config.trainer.trainer
@@ -1074,6 +1082,10 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     ),
                     every=interval,
                 )
+
+        if jax.local_devices()[0].memory_stats() is not None:
+            # After the eval hook, so a step's value includes its eval.
+            state_callbacks.add_hook(_log_device_memory, every=log_every)
 
         profile_bounds = (
             (profiler_cfg.start_step - 1, profiler_cfg.start_step + profiler_num_steps - 1) if profiler_enabled else ()
