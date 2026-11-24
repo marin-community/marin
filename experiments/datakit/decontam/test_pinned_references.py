@@ -15,9 +15,8 @@ import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from marin.datakit.decon import build_keys
+from marin.datakit.decon import ITEM_SCHEMA, build_keys
 from marin.datakit.decon_keys import KeyTable, record_pairs
-from marin.datakit.decon_pairs import ITEM_SCHEMA
 from rigging.filesystem import mirror
 from rigging.filesystem.storage_path import prefix_join
 
