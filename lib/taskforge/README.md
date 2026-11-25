@@ -58,12 +58,13 @@ chosen arm, with the same band and solver trials as generation. The modify after
 review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author
 sessions as a proposal, and when it asks for missing controls it also reports the measured solve rate.
 
-`workpiece.json` keeps the task as its source delivered it in `source`, beside the latest
-`submission`. The driver sets policy `source.task_id` and `source.task_source` from the source
-task, and lowering refuses a revision that changes either, since they join the task to its source:
-the author's `submit` reports it in the same session. A relaunch whose input file no longer matches
-the published workpiece, or whose published events have no workpiece, fails without publishing,
-rather than resuming another version's event stream; use a new `--output` for a re-converted input.
+A workpiece's `origin` is `generated`, holding its `proposal`, or `repaired`, holding the task as
+its source delivered it in `source`; `workpiece.json` keeps it beside the latest `submission`. The
+driver sets policy `source.task_id` and `source.task_source` from the source task, and lowering
+refuses a revision that changes either, since they join the task to its source: the author's
+`submit` reports it in the same session. A relaunch whose input file no longer matches the published
+workpiece, or whose published events have no workpiece, fails without publishing, rather than
+resuming another version's event stream; use a new `--output` for a re-converted input.
 
 ## Running on the cluster
 
@@ -159,7 +160,7 @@ Each workpiece publishes to `<output>/<capability>/<slot>/`:
 | file | contents |
 |---|---|
 | `events.jsonl` | the full effect log: every request, result, tool call, retry, scope; uploaded after 25 events or 60 s, whichever comes first |
-| `workpiece.json` | the frozen workpiece: proposal, submission, evidence per round, decisions, terminal |
+| `workpiece.json` | the frozen workpiece: origin (proposal or source task), submission, evidence per round, decisions, terminal |
 | `status.json` | `terminal` (`accepted`, `abandoned`, `held`, or `null` while running) and when the upload started |
 
 A driver restarted against the same output resumes each workpiece from these files and prints

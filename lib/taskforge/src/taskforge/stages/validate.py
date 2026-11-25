@@ -37,7 +37,7 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
-from taskforge.model.workpiece import Conversation, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
@@ -163,6 +163,7 @@ async def run_adversary(
         )
     )
     files = (*spec.task.resources.all, *spec.task.resources.worker)
+    proposal = render(workpiece.origin.proposal) if isinstance(workpiece.origin, Generated) else NO_PROPOSAL
     env = await resources.envs.create(host_requirements(requested))
     try:
         async with ctx.scope(f"adversary:{name}"):
@@ -187,7 +188,7 @@ async def run_adversary(
                         Role.USER,
                         config.policy.prompt("adversary.user").render(
                             task=task_manifest(spec.task),
-                            proposal=NO_PROPOSAL if workpiece.proposal is None else render(workpiece.proposal),
+                            proposal=proposal,
                             name=name,
                             workdir=config.policy.setting("author.workdir", str),
                         ),
