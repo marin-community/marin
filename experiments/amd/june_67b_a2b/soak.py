@@ -1,0 +1,162 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Multi-hour soak run of the June 67B-A2B model on MI355X: the production shape at 8,192 tokens per sequence on
+real data, with checkpoints, evals and W&B, to find failures that only appear over hours.
+
+Each device does the work of a 64-GPU run at June's 4,096-sequence batch: 64 sequences per step as ``MICROBATCHES``
+microbatches of 8, with ZeRO-1, so on 2 x 8 GPUs a step is ``BATCH`` = 1,024 sequences. The learning rate warms up
+and decays over ``--horizon-steps``, so the run spends most of its time near the peak rather than in June's
+100B-token warmup.
+
+Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
+
+    srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.soak --run-id ID --steps N --horizon-steps N \\
+        --checkpoint-every N --eval-every N --data-root DIR --validation-root DIR --output-root DIR
+"""
+
+import argparse
+import dataclasses
+import logging
+import os
+from datetime import timedelta
+
+import jax
+import jmp
+from fray.cluster import ResourceConfig
+from levanter.checkpoint import CheckpointerConfig
+from levanter.distributed import DistributedConfig
+from levanter.tracker.json_logger import JsonLoggerConfig
+from levanter.tracker.wandb import WandbConfig
+from levanter.trainer import TrainerConfig
+from rigging.log_setup import configure_logging
+
+from experiments.amd.june_67b_a2b.launch_env import check_launch_env
+from experiments.amd.june_67b_a2b.rehearsal import PHASE_0_CACHE, build_data
+from experiments.amd.june_67b_a2b.run_config import preset
+from experiments.amd.june_67b_a2b.train import GrugRunConfig, GrugTrainerConfig, _run_grug_local
+from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic
+from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
+from experiments.june_tpu_67b_a2b.moe.optimizer import GrugMoeMuonHConfig
+from experiments.june_tpu_67b_a2b.moe.synthetic_benchmark import SNOWBALL_HIDDEN_DIM
+from experiments.june_tpu_67b_a2b.moe.train import GrugEvalConfig
+
+logger = logging.getLogger(__name__)
+
+SEQ_LEN = 8192
+ATTENTION = "gpu_pallas_triton_flash"
+GPUS_PER_NODE = 8
+EXPERT_AXIS = 8
+MICROBATCHES = 8
+SEQUENCES_PER_DEVICE_PER_MICROBATCH = 8
+SEED = 0
+MIN_LR_RATIO = 0.05
+STEP_TIMEOUT = 900.0
+
+WANDB_PROJECT = "marin_moe"
+WANDB_GROUP = "amd-snowball-soak"
+
+_HEURISTIC = MoeMuonHHeuristic(min_lr_ratio=MIN_LR_RATIO)
+
+
+def batch_size(nodes: int) -> int:
+    return nodes * GPUS_PER_NODE * MICROBATCHES * SEQUENCES_PER_DEVICE_PER_MICROBATCH
+
+
+def build_model() -> tuple[GrugModelConfig, str]:
+    """June's production model at SEQ_LEN and its mixed-precision policy."""
+    model, mp = preset("full", SEQ_LEN)
+    return dataclasses.replace(model, attention_implementation=ATTENTION), mp
+
+
+def build_optimizer(batch: int, horizon_steps: int) -> GrugMoeMuonHConfig:
+    base = _HEURISTIC.build_muonh_config(batch, float(horizon_steps * batch * SEQ_LEN), SNOWBALL_HIDDEN_DIM, SEQ_LEN)
+    return dataclasses.replace(base, schedule_num_train_steps_override=horizon_steps)
+
+
+def soak_config(args: argparse.Namespace) -> GrugRunConfig:
+    batch = batch_size(args.nodes)
+    checkpoint_dir = os.path.join(args.output_root, args.run_id)
+    model, mp = build_model()
+    trainer = TrainerConfig(
+        id=args.run_id,
+        seed=SEED,
+        train_batch_size=batch,
+        num_train_steps=args.steps,
+        mp=jmp.get_policy(mp),
+        tracker=(
+            WandbConfig(
+                project=WANDB_PROJECT,
+                group=WANDB_GROUP,
+                name=args.run_id,
+                tags=["moe", "mi355x", "vultr", "soak", f"d{SNOWBALL_HIDDEN_DIM}"],
+            ),
+            JsonLoggerConfig(),
+        ),
+        log_dir=args.log_dir,
+        use_explicit_mesh_axes=True,
+        require_accelerator=True,
+        allow_nondivisible_batch_size=False,
+        distributed=DistributedConfig(initialize_jax_distributed=False),
+        checkpointer=CheckpointerConfig(
+            base_path=os.path.join(checkpoint_dir, "checkpoints"),
+            temporary_base_path=os.path.join(checkpoint_dir, "checkpoints-temp"),
+            append_run_id_to_base_path=False,
+            # Step-based saves only; the sbatch script deletes all but the newest two.
+            save_interval=timedelta(days=30),
+            keep=[{"every": args.checkpoint_every}],
+        ),
+    )
+    return GrugRunConfig(
+        model=model,
+        data=build_data(train_cache=PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root),
+        resources=ResourceConfig(),
+        optimizer=build_optimizer(batch, args.horizon_steps),
+        trainer=GrugTrainerConfig(
+            trainer=trainer,
+            expert_axis_size=EXPERT_AXIS,
+            replica_axis_size=args.nodes,
+            microbatches=MICROBATCHES,
+            zero1=True,
+            diagnose_numerics=True,
+            step_timeout=STEP_TIMEOUT,
+        ),
+        eval=GrugEvalConfig(
+            eval_batch_size=args.eval_batch_size,
+            steps_per_eval=args.eval_every,
+            max_eval_batches=args.max_eval_batches,
+            eval_current=True,
+            eval_ema=False,
+        ),
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--horizon-steps", type=int, required=True, help="Steps of the warmup-and-decay schedule.")
+    parser.add_argument("--checkpoint-every", type=int, required=True)
+    parser.add_argument("--eval-every", type=int, required=True)
+    parser.add_argument("--data-root", required=True, help="Directory holding the flat snowball_phase0 cache.")
+    parser.add_argument("--validation-root", required=True)
+    parser.add_argument("--output-root", required=True, help="Checkpoints go to <output-root>/<run id>.")
+    parser.add_argument("--nodes", type=int, default=2, help="One replica per node.")
+    parser.add_argument("--eval-batch-size", type=int, default=64)
+    parser.add_argument("--max-eval-batches", type=int, default=4)
+    parser.add_argument("--log-dir", default="logs")
+    args = parser.parse_args()
+
+    configure_logging(logging.INFO)
+    # Before any JAX call that starts the backend; without explicit ids JAX gives each process one GPU.
+    DistributedConfig(local_device_ids=list(range(GPUS_PER_NODE))).initialize()
+    check_launch_env(jax.process_count())
+    config = soak_config(args)
+    logger.info(
+        "soak run %s batch %d optimizer %s", args.run_id, config.trainer.trainer.train_batch_size, config.optimizer
+    )
+    _run_grug_local(config)
+
+
+if __name__ == "__main__":
+    main()
