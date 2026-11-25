@@ -652,7 +652,8 @@ healthy maximum was measured when it was set. The rule reads only the hub.
 
 A hub that predates per-level counts returns none. The rule then fires one
 `no_level_counts` alert for the hub instead of going blind, so deploy the hub
-before the bridge; that alert is what a reversed order looks like.
+before the bridge; that alert is what a reversed order looks like. While it
+fires there are no per-table rows, so a real backlog is not reported.
 
 The Clusters dashboard lists the current counts per level under "Finelog hub table
 segments" and graphs each table's L0 count under "Finelog hub L0 segments by

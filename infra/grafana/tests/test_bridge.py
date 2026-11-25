@@ -52,7 +52,7 @@ from loom_alerts import (
 from loss_spikes import loss_spike_alert_rows, loss_window_query
 from relay_health import RelayNamespaceStatus, RelaySenderStatus
 from rl_producers import RL_PRODUCER_NAMESPACES
-from segment_backlog import L0_SEGMENT_BACKLOG_THRESHOLD, TableStorageStats
+from segment_backlog import L0_SEGMENT_BACKLOG_THRESHOLD, LEVEL_COLUMNS, TableStorageStats
 from server import _dataset_source, create_app, workload_overview
 from starlette.testclient import TestClient
 from training_stalls import telemetry_query, training_stall_alert_rows
@@ -1559,11 +1559,16 @@ def test_table_segment_routes_expose_level_counts_and_flag_only_the_l0_backlog()
         TableStorageStats("log", backlog + 40, (backlog, 30, 10), row_count=9, byte_size=4096),
         # Far more segments in total than the threshold, but merged ones: not a backlog.
         TableStorageStats("iris.task", backlog * 6, (12, 30, 8, backlog * 6 - 50), row_count=7, byte_size=2048),
+        # The server's list stops at the highest level that holds a segment.
+        TableStorageStats("flushed", backlog, (backlog,), row_count=5, byte_size=1024),
+        TableStorageStats("merged", 3, (0, 0, 3), row_count=5, byte_size=1024),
         TableStorageStats("empty", 0, (), row_count=0, byte_size=0),
     )
     client = _client(FakeSource(table_segments=tables))
 
     rows = {row["namespace"]: row for row in client.get("/finelog/marin/table_segments").json()}
+    assert [rows["flushed"][column] for column in LEVEL_COLUMNS] == [backlog, 0, 0, 0]
+    assert [rows["merged"][column] for column in LEVEL_COLUMNS] == [0, 0, 3, 0]
     assert rows["log"] == {
         "namespace": "log",
         "segment_count": backlog + 40,
@@ -1577,8 +1582,10 @@ def test_table_segment_routes_expose_level_counts_and_flag_only_the_l0_backlog()
     assert rows["empty"]["l0_segment_count"] == 0
     assert client.get("/finelog/marin/alerts/table_segments").json() == [
         {"cluster": "marin", "namespace": "empty", "state": "healthy", "value": 0},
+        {"cluster": "marin", "namespace": "flushed", "state": "backlogged", "value": 1},
         {"cluster": "marin", "namespace": "iris.task", "state": "healthy", "value": 0},
         {"cluster": "marin", "namespace": "log", "state": "backlogged", "value": 1},
+        {"cluster": "marin", "namespace": "merged", "state": "healthy", "value": 0},
     ]
 
 

@@ -609,8 +609,8 @@ groups:
             backlogged: the table's L0 segment count stayed at or above the backlog
             threshold, so compaction is behind its flushes and reads open every
             small segment. no_level_counts: the hub does not report segment counts
-            per level, so the backlog cannot be measured; deploy the hub before the
-            bridge.
+            per level, so no table's backlog is evaluated while this fires; deploy
+            the hub before the bridge.
           runbook_url: https://github.com/marin-community/marin/blob/main/lib/finelog/OPS.md
         data:
           - refId: A
