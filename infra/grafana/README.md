@@ -643,13 +643,21 @@ failures into valid non-firing results because `FinelogFleetUnhealthy` reports
 that shared failure. The CoreWeave storage rules stay normal when a successful
 query returns no data.
 
-`FinelogSegmentBacklog` fires when a hub table's segment count stays at or above
-`SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
-reads the counts from `ListNamespaces`, a metadata call that opens no segments, so
-the rule keeps evaluating while queries miss their deadlines. The threshold is
-interim: `ListNamespaces` reports the total across compaction levels, and the
-largest healthy tables hold about 3,000 segments. The Clusters dashboard lists the
-current counts under "Finelog hub table segments".
+`FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
+`L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
+reads the per-level counts from `ListNamespaces`, a metadata call that opens no
+segments, so the rule keeps evaluating while queries miss their deadlines. The
+threshold of 500 is a judgment: compaction promotes L0 at 32 segments, and no
+healthy maximum was measured when it was set. The rule reads only the hub.
+
+A hub that predates per-level counts returns none. The rule then fires one
+`no_level_counts` alert for the hub instead of going blind, so deploy the hub
+before the bridge; that alert is what a reversed order looks like.
+
+The Clusters dashboard lists the current counts per level under "Finelog hub table
+segments" and graphs each table's L0 count under "Finelog hub L0 segments by
+table". The graph reads `finelog.table_segments`, which the hub writes once a
+minute when its deploy config sets `table_segment_history`; it is empty otherwise.
 
 Federation peer reachability comes from `ListPeers` on the Marin controller.
 The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP

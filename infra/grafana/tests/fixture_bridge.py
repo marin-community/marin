@@ -305,6 +305,10 @@ def _rows(path: str, query: str) -> list[dict] | dict:
             {
                 "namespace": namespace,
                 "segment_count": segments,
+                "l0_segment_count": 18,
+                "l1_segment_count": 30,
+                "l2_segment_count": 30,
+                "l3_segment_count": segments - 78,
                 "row_count": segments * 40_000,
                 "byte_size": segments << 22,
             }

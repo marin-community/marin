@@ -1066,12 +1066,22 @@
           "panelRef": "finelog_fleet_health"
         },
         {
-          "id": 54,
+          "id": 55,
           "gridPos": {
             "h": 8,
             "w": 24,
             "x": 0,
             "y": 7
+          },
+          "panelRef": "finelog_l0_segments"
+        },
+        {
+          "id": 54,
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 15
           },
           "panelRef": "finelog_table_segments"
         },
@@ -1081,7 +1091,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 15
+            "y": 23
           },
           "panelRef": "finelog_forwarding_events"
         },
@@ -1098,7 +1108,7 @@
             "h": 9,
             "w": 24,
             "x": 0,
-            "y": 23
+            "y": 31
           },
           "fieldConfig": {
             "defaults": {
@@ -1208,7 +1218,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 32
+            "y": 40
           },
           "fieldConfig": {
             "defaults": {

@@ -1,7 +1,7 @@
 {
   "type": "table",
   "title": "Finelog hub table segments",
-  "description": "Each hub table's segment, row and byte counts from ListNamespaces. A count that keeps growing means compaction is behind flushes; FinelogSegmentBacklog fires at the threshold in src/segment_backlog.py.",
+  "description": "Each hub table's segment count in total and per compaction level, with row and byte counts, from ListNamespaces. L0 segments are unmerged flushes; FinelogSegmentBacklog fires when a table's L0 count stays at the threshold in src/segment_backlog.py. Empty level columns mean the hub predates per-level counts.",
   "datasource": {
     "type": "yesoreyeram-infinity-datasource",
     "uid": "finelog-marin"
@@ -26,7 +26,7 @@
   "options": {
     "sortBy": [
       {
-        "displayName": "segment_count",
+        "displayName": "l0_segment_count",
         "desc": true
       }
     ]
@@ -51,6 +51,26 @@
         {
           "selector": "segment_count",
           "text": "segment_count",
+          "type": "number"
+        },
+        {
+          "selector": "l0_segment_count",
+          "text": "l0_segment_count",
+          "type": "number"
+        },
+        {
+          "selector": "l1_segment_count",
+          "text": "l1_segment_count",
+          "type": "number"
+        },
+        {
+          "selector": "l2_segment_count",
+          "text": "l2_segment_count",
+          "type": "number"
+        },
+        {
+          "selector": "l3_segment_count",
+          "text": "l3_segment_count",
           "type": "number"
         },
         {

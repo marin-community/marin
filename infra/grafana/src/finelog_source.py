@@ -109,6 +109,7 @@ class FinelogSource:
             TableStorageStats(
                 namespace=info.namespace,
                 segment_count=info.segment_count,
+                segment_count_by_level=tuple(info.segment_count_by_level),
                 row_count=info.row_count,
                 byte_size=info.byte_size,
             )

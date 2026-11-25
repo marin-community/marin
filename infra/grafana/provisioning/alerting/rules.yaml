@@ -592,8 +592,9 @@ groups:
                 - evaluator: { type: gt, params: [0] }
 
       # ListNamespaces is a metadata call that opens no segments, so this rule keeps
-      # reading while queries miss their deadlines. The bridge applies the threshold
-      # in src/segment_backlog.py and returns one explicit value per table.
+      # reading while queries miss their deadlines. The bridge applies the L0 threshold
+      # in src/segment_backlog.py and returns one explicit value per table, or one
+      # firing no_level_counts row when the hub predates per-level counts.
       - uid: finelog-segment-backlog
         title: FinelogSegmentBacklog
         condition: C
@@ -605,10 +606,11 @@ groups:
         annotations:
           summary: "{{ $labels.cluster }}: finelog table {{ $labels.namespace }} is {{ $labels.state }}"
           description: >-
-            The table's segment count stayed at or above the backlog threshold, so
-            compaction is behind its flushes and reads open every small segment.
-            The threshold is interim: it applies to the total across levels until
-            Finelog reports an L0 count.
+            backlogged: the table's L0 segment count stayed at or above the backlog
+            threshold, so compaction is behind its flushes and reads open every
+            small segment. no_level_counts: the hub does not report segment counts
+            per level, so the backlog cannot be measured; deploy the hub before the
+            bridge.
           runbook_url: https://github.com/marin-community/marin/blob/main/lib/finelog/OPS.md
         data:
           - refId: A
