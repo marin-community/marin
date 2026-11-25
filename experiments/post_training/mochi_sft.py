@@ -19,6 +19,9 @@ from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.sft.launcher import SFTPreset
 
+# The v2 run's transport: the most capacity that fit in HBM, without shadowing.
+V2_CAPACITY_FACTOR = 1.625
+
 # This reproduces the eleven-rack `hero-sft-fullab-step393k-v2` run through step 400407.
 MOCHI_SFT = MochiSFT(
     run_id="hero-sft-fullab-step393k-v2",
@@ -31,8 +34,7 @@ MOCHI_SFT = MochiSFT(
     replay_fraction=0.2035,
     dp_racks=11,
     router_bias_mode=RouterBiasMode.FROZEN,
-    # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
-    capacity_factor=1.625,
+    capacity_factor=V2_CAPACITY_FACTOR,
     shadow_experts=None,
     eval_every=500,
     checkpoints="periodic",
@@ -64,7 +66,7 @@ def _short_preset(racks: int) -> SFTPreset[MochiSFT]:
             MOCHI_SFT,
             run_id=f"mochi-sft-{racks}-rack",
             dp_racks=racks,
-            # Smoke-test the transport of the next run.
+            # Smoke-test the launcher's default transport.
             capacity_factor=launch_hero_sft.SFT_CAPACITY_FACTOR,
             shadow_experts=launch_hero_sft.SFT_SHADOW_EXPERTS,
             stop_after_steps=3,
