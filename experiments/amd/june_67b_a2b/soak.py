@@ -56,6 +56,8 @@ STEP_TIMEOUT = 600.0
 KEEP_LAST_TEMPORARY_CHECKPOINTS = 3
 # Host memory a save may stage per process; with 300 GiB a 67B save blocks training for about 1.5 min, not 11.
 MAX_STAGED_HOST_BYTES = 300 * 1024**3
+# With that budget each process commits every chunk separately; both processes wait on one OCDBT manifest lock.
+LOCK_ACQUIRE_TIMEOUT = "10m"
 
 WANDB_PROJECT = "marin_moe"
 WANDB_GROUP = "amd-snowball-soak"
@@ -111,7 +113,9 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
                 keep_last_temporary=KEEP_LAST_TEMPORARY_CHECKPOINTS,
                 milestone_every=args.milestone_every,
             ),
-            write=TensorStoreWriteConfig(max_staged_host_bytes=MAX_STAGED_HOST_BYTES),
+            write=TensorStoreWriteConfig(
+                max_staged_host_bytes=MAX_STAGED_HOST_BYTES, lock_acquire_timeout=LOCK_ACQUIRE_TIMEOUT
+            ),
         ),
     )
     return GrugRunConfig(

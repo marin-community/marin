@@ -256,6 +256,13 @@ class TensorStoreWriteConfig:
     save first removes lock files abandoned there by an earlier, interrupted save.
     """
 
+    lock_acquire_timeout: str | None = None
+    """How long a ``lockfile`` commit waits for another process's lock, as a TensorStore duration
+    such as ``"10m"``; None keeps TensorStore's default. A save whose share fits
+    ``max_staged_host_bytes`` commits every chunk on its own, and with two NFS clients that many
+    commits can wait on one manifest lock past the default and fail with ``DEADLINE_EXCEEDED``.
+    """
+
     def __post_init__(self) -> None:
         if self.max_write_replicas < 1:
             raise ValueError(f"max_write_replicas must be at least 1, got {self.max_write_replicas}")
@@ -586,7 +593,10 @@ def _tensorstore_write_context(config: TensorStoreWriteConfig, file_io_locking: 
     spec["cache_pool#remote"] = {"total_bytes_limit": config.cache_pool_bytes}
     spec["data_copy_concurrency"] = {"limit": config.data_copy_concurrency}
     if file_io_locking is not None:
-        spec["file_io_locking"] = {"mode": file_io_locking}
+        locking: dict[str, str] = {"mode": file_io_locking}
+        if config.lock_acquire_timeout is not None:
+            locking["acquire_timeout"] = config.lock_acquire_timeout
+        spec["file_io_locking"] = locking
     return ts.Context(spec)
 
 
