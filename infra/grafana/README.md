@@ -656,9 +656,7 @@ before the bridge; that alert is what a reversed order looks like. While it
 fires there are no per-table rows, so a real backlog is not reported.
 
 The Clusters dashboard lists the current counts per level under "Finelog hub table
-segments" and graphs each table's L0 count under "Finelog hub L0 segments by
-table". The graph reads `finelog.table_segments`, which the hub writes once a
-minute when its deploy config sets `table_segment_history`; it is empty otherwise.
+segments".
 
 Federation peer reachability comes from `ListPeers` on the Marin controller.
 The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP

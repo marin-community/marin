@@ -12,8 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 # Compaction promotes L0 once a table holds 32 of them, so a healthy table stays
-# in the tens. 500 is a judgment made without a measured healthy maximum; the
-# `finelog.table_segments` history shows whether to move it.
+# in the tens. 500 is a judgment made without a measured healthy maximum.
 L0_SEGMENT_BACKLOG_THRESHOLD = 500
 # One column per compaction level; L3 is terminal under Finelog's default policy.
 LEVEL_COLUMNS = ("l0_segment_count", "l1_segment_count", "l2_segment_count", "l3_segment_count")
