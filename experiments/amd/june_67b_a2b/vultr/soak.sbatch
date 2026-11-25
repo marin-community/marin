@@ -1,9 +1,10 @@
 #!/bin/bash
+#SBATCH --requeue
 # Soak run of the June 67B-A2B model (soak.py) on the 2-node Vultr MI355X cluster for the whole allocation.
 # Restarts training from the latest checkpoint after any failure or mid-run hang, up to MAX_RESTARTS times, and samples
 # disk, host and device memory every SAMPLE_EVERY s.
 # Submit from the checkout root:
-#   RUN=soak-... STEPS=... HORIZON_STEPS=... CHECKPOINT_MINUTES=... EVAL_EVERY=... sbatch -A openathena-ihodes -N2 \
+#   RUN=soak-... STEPS=... HORIZON_STEPS=... CHECKPOINT_MINUTES=... MILESTONE_EVERY=... EVAL_EVERY=... sbatch -A openathena-ihodes -N2 \
 #     -t 36:00:00 -J snowball-soak -o logs/soak/%x-%j.out experiments/amd/june_67b_a2b/vultr/soak.sbatch
 set -uo pipefail
 cd "$SLURM_SUBMIT_DIR" || exit 1
@@ -20,7 +21,7 @@ export HANG_ALERT_WANDB=${HANG_ALERT_WANDB:-marin-community/marin_moe/$RUN}
 mkdir -p "$OUT" "$LOGS"
 
 echo "commit $(cat COMMIT) nodes $SLURM_JOB_NODELIST run $RUN steps $STEPS horizon $HORIZON_STEPS" \
-  "checkpoint every $CHECKPOINT_MINUTES min eval every $EVAL_EVERY start $(date -u +%FT%T)"
+  "checkpoint every $CHECKPOINT_MINUTES min milestone every $MILESTONE_EVERY eval every $EVAL_EVERY start $(date -u +%FT%T)"
 env | grep -E '^NCCL_|^RCCL_|^XLA_|^HSA_|^HANG_' | sort
 
 # sample_system: every SAMPLE_EVERY s, one line per node of host memory and device memory, and one of disk use.
@@ -46,7 +47,7 @@ while :; do
   echo "=== attempt $attempt start $(date -u +%FT%T) newest checkpoint $(ls -td "$CKPT"*/step-*/metadata.json 2>/dev/null | head -1)"
   srun_with_hang_recovery "$LOGS/train" \
     $PY -m experiments.amd.june_67b_a2b.soak --run-id "$RUN" --steps "$STEPS" --horizon-steps "$HORIZON_STEPS" \
-      --checkpoint-minutes "$CHECKPOINT_MINUTES" --eval-every "$EVAL_EVERY" --data-root "$DATA" --validation-root "$VAL" \
+      --checkpoint-minutes "$CHECKPOINT_MINUTES" --milestone-every "$MILESTONE_EVERY" --eval-every "$EVAL_EVERY" --data-root "$DATA" --validation-root "$VAL" \
       --output-root "$OUT" --log-dir "$LOGS/jsonlogs" --microbatches "${MICROBATCHES:-8}"
   rc=$?
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"

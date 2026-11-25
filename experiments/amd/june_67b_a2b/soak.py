@@ -12,7 +12,7 @@ June's 100B-token warmup.
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
     srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.soak --run-id ID --steps N --horizon-steps N \\
-        --checkpoint-minutes M --eval-every N --data-root DIR --validation-root DIR --output-root DIR
+        --checkpoint-minutes M --milestone-every N --eval-every N --data-root DIR --validation-root DIR --output-root DIR
 """
 
 import argparse
@@ -24,7 +24,6 @@ from datetime import timedelta
 import jax
 import jmp
 from fray.cluster import ResourceConfig
-from levanter.checkpoint import CheckpointerConfig
 from levanter.distributed import DistributedConfig
 from levanter.tensorstore_serialization import TensorStoreWriteConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
@@ -32,6 +31,7 @@ from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 from rigging.log_setup import configure_logging
 
+from experiments.amd.june_67b_a2b.checkpoint_policy import snowball_checkpointer
 from experiments.amd.june_67b_a2b.launch_env import check_launch_env
 from experiments.amd.june_67b_a2b.rehearsal import PHASE_0_CACHE, build_data
 from experiments.amd.june_67b_a2b.run_config import preset
@@ -51,7 +51,8 @@ EXPERT_AXIS = 8
 SEQUENCES_PER_DEVICE = 64
 SEED = 0
 MIN_LR_RATIO = 0.05
-STEP_TIMEOUT = 900.0
+STEP_TIMEOUT = 600.0
+KEEP_LAST_TEMPORARY_CHECKPOINTS = 3
 # Host memory a save may stage per process; with 300 GiB a 67B save blocks training for about 1.5 min, not 11.
 MAX_STAGED_HOST_BYTES = 300 * 1024**3
 
@@ -100,15 +101,13 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
         require_accelerator=True,
         allow_nondivisible_batch_size=False,
         distributed=DistributedConfig(initialize_jax_distributed=False),
-        checkpointer=CheckpointerConfig(
-            base_path=os.path.join(checkpoint_dir, "checkpoints"),
-            temporary_base_path=os.path.join(checkpoint_dir, "checkpoints-temp"),
-            append_run_id_to_base_path=False,
-            # Temporary checkpoints every --checkpoint-minutes, the newest two kept; no permanent ones, so the run's
-            # disk use stays at three checkpoints while one is being written.
-            save_interval=timedelta(minutes=args.checkpoint_minutes),
-            keep=[],
-            keep_last_temporary_checkpoints=2,
+        checkpointer=dataclasses.replace(
+            snowball_checkpointer(
+                checkpoint_dir,
+                save_interval=timedelta(minutes=args.checkpoint_minutes),
+                keep_last_temporary=KEEP_LAST_TEMPORARY_CHECKPOINTS,
+                milestone_every=args.milestone_every,
+            ),
             write=TensorStoreWriteConfig(max_staged_host_bytes=MAX_STAGED_HOST_BYTES),
         ),
     )
@@ -141,7 +140,8 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--horizon-steps", type=int, required=True, help="Steps of the warmup-and-decay schedule.")
-    parser.add_argument("--checkpoint-minutes", type=float, required=True)
+    parser.add_argument("--checkpoint-minutes", type=float, required=True, help="Minutes between temporary saves.")
+    parser.add_argument("--milestone-every", type=int, required=True, help="Steps between permanent checkpoints.")
     parser.add_argument("--eval-every", type=int, required=True)
     parser.add_argument("--data-root", required=True, help="Directory holding the flat snowball_phase0 cache.")
     parser.add_argument("--validation-root", required=True)
