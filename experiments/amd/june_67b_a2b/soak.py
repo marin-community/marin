@@ -12,7 +12,7 @@ June's 100B-token warmup.
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
     srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.soak --run-id ID --steps N --horizon-steps N \\
-        --checkpoint-every N --eval-every N --data-root DIR --validation-root DIR --output-root DIR
+        --checkpoint-minutes M --eval-every N --data-root DIR --validation-root DIR --output-root DIR
 """
 
 import argparse
@@ -101,9 +101,11 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             base_path=os.path.join(checkpoint_dir, "checkpoints"),
             temporary_base_path=os.path.join(checkpoint_dir, "checkpoints-temp"),
             append_run_id_to_base_path=False,
-            # Step-based saves only; the sbatch script deletes all but the newest two.
-            save_interval=timedelta(days=30),
-            keep=[{"every": args.checkpoint_every}],
+            # Temporary checkpoints every --checkpoint-minutes, the newest two kept; no permanent ones, so the run's
+            # disk use stays at three checkpoints while one is being written.
+            save_interval=timedelta(minutes=args.checkpoint_minutes),
+            keep=[],
+            keep_last_temporary_checkpoints=2,
         ),
     )
     return GrugRunConfig(
@@ -135,7 +137,7 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--horizon-steps", type=int, required=True, help="Steps of the warmup-and-decay schedule.")
-    parser.add_argument("--checkpoint-every", type=int, required=True)
+    parser.add_argument("--checkpoint-minutes", type=float, required=True)
     parser.add_argument("--eval-every", type=int, required=True)
     parser.add_argument("--data-root", required=True, help="Directory holding the flat snowball_phase0 cache.")
     parser.add_argument("--validation-root", required=True)
