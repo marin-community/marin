@@ -26,6 +26,7 @@ import jmp
 from fray.cluster import ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.distributed import DistributedConfig
+from levanter.tensorstore_serialization import TensorStoreWriteConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
@@ -51,6 +52,8 @@ SEQUENCES_PER_DEVICE = 64
 SEED = 0
 MIN_LR_RATIO = 0.05
 STEP_TIMEOUT = 900.0
+# Host memory a save may stage per process; with 300 GiB a 67B save blocks training for about 1.5 min, not 11.
+MAX_STAGED_HOST_BYTES = 300 * 1024**3
 
 WANDB_PROJECT = "marin_moe"
 WANDB_GROUP = "amd-snowball-soak"
@@ -106,6 +109,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             save_interval=timedelta(minutes=args.checkpoint_minutes),
             keep=[],
             keep_last_temporary_checkpoints=2,
+            write=TensorStoreWriteConfig(max_staged_host_bytes=MAX_STAGED_HOST_BYTES),
         ),
     )
     return GrugRunConfig(
