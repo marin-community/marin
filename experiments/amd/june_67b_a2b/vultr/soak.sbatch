@@ -63,7 +63,7 @@ while :; do
   srun_with_hang_recovery "$LOGS/train" \
     $PY -m experiments.amd.june_67b_a2b.soak --run-id "$RUN" --steps "$STEPS" --horizon-steps "$HORIZON_STEPS" \
       --checkpoint-every "$CHECKPOINT_EVERY" --eval-every "$EVAL_EVERY" --data-root "$DATA" --validation-root "$VAL" \
-      --output-root "$OUT" --log-dir "$LOGS/jsonlogs"
+      --output-root "$OUT" --log-dir "$LOGS/jsonlogs" --microbatches "${MICROBATCHES:-8}"
   rc=$?
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"
   for f in "$LOGS"/train-[0-9].log; do mv -f "$f" "${f%.log}.attempt$attempt.log" 2>/dev/null; done

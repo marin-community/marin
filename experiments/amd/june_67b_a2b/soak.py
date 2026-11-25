@@ -4,10 +4,10 @@
 """Multi-hour soak run of the June 67B-A2B model on MI355X: the production shape at 8,192 tokens per sequence on
 real data, with checkpoints, evals and W&B, to find failures that only appear over hours.
 
-Each device does the work of a 64-GPU run at June's 4,096-sequence batch: 64 sequences per step as ``MICROBATCHES``
-microbatches of 8, with ZeRO-1, so on 2 x 8 GPUs a step is ``BATCH`` = 1,024 sequences. The learning rate warms up
-and decays over ``--horizon-steps``, so the run spends most of its time near the peak rather than in June's
-100B-token warmup.
+Each device does the work of a 64-GPU run at June's 4,096-sequence batch: ``SEQUENCES_PER_DEVICE`` = 64 sequences per
+step, by default as 8 microbatches of 8, with ZeRO-1, so on 2 x 8 GPUs a step is 1,024 sequences. The learning
+rate warms up and decays over ``--horizon-steps``, so the run spends most of its time near the peak rather than in
+June's 100B-token warmup.
 
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
@@ -47,8 +47,7 @@ SEQ_LEN = 8192
 ATTENTION = "gpu_pallas_triton_flash"
 GPUS_PER_NODE = 8
 EXPERT_AXIS = 8
-MICROBATCHES = 8
-SEQUENCES_PER_DEVICE_PER_MICROBATCH = 8
+SEQUENCES_PER_DEVICE = 64
 SEED = 0
 MIN_LR_RATIO = 0.05
 STEP_TIMEOUT = 900.0
@@ -60,7 +59,7 @@ _HEURISTIC = MoeMuonHHeuristic(min_lr_ratio=MIN_LR_RATIO)
 
 
 def batch_size(nodes: int) -> int:
-    return nodes * GPUS_PER_NODE * MICROBATCHES * SEQUENCES_PER_DEVICE_PER_MICROBATCH
+    return nodes * GPUS_PER_NODE * SEQUENCES_PER_DEVICE
 
 
 def build_model() -> tuple[GrugModelConfig, str]:
@@ -116,7 +115,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             trainer=trainer,
             expert_axis_size=EXPERT_AXIS,
             replica_axis_size=args.nodes,
-            microbatches=MICROBATCHES,
+            microbatches=args.microbatches,
             zero1=True,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
@@ -142,6 +141,7 @@ def main() -> None:
     parser.add_argument("--validation-root", required=True)
     parser.add_argument("--output-root", required=True, help="Checkpoints go to <output-root>/<run id>.")
     parser.add_argument("--nodes", type=int, default=2, help="One replica per node.")
+    parser.add_argument("--microbatches", type=int, default=8, help="Microbatches per step (16 halves the activations).")
     parser.add_argument("--eval-batch-size", type=int, default=64)
     parser.add_argument("--max-eval-batches", type=int, default=4)
     parser.add_argument("--log-dir", default="logs")
