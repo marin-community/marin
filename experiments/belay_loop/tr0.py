@@ -258,7 +258,13 @@ def main_read() -> None:
     from experiments.belay_loop.speedrun_arm import LAD_INDEX, read_json, write_result
 
     seeds = tuple(int(s) for s in os.environ.get("TR0_SEEDS", ",".join(map(str, SEEDS))).split(","))
+    # TR0_PRIMARY=rerun (H100): the gap is this commit's control and bar re-runs. =source (TPU v4-512, where runs
+    # repeat bitwise across commits): the source runs themselves are the control and bar (re-runs optional).
+    primary = os.environ.get("TR0_PRIMARY", "rerun")
+    if primary not in ("rerun", "source"):
+        raise ValueError(f"TR0_PRIMARY must be rerun or source, got {primary!r}")
     tags = cell_tags(seeds)
+    not_run = []
     loss: dict[str, dict[int, float]] = {c: {} for c in (*tags, "src_control", "src_bar")}
     train_pre: dict[str, dict[int, float]] = {c: {} for c in tags}
     e_rep: dict[str, dict[int, dict]] = {c: {} for c in tags}
@@ -280,7 +286,7 @@ def main_read() -> None:
             tag = tags[cell][s]
             entry = read_json(f"{LAD_INDEX}/{tag}.json")
             if not entry or entry.get("paloma_macro_loss") is None:
-                missing.append(tag)
+                (not_run if primary == "source" and cell in ("control", "bar") else missing).append(tag)
                 continue
             loss[cell][s] = float(entry["paloma_macro_loss"])
             hw.add(str(entry.get("hardware")))
@@ -289,11 +295,6 @@ def main_read() -> None:
             if bar_src:
                 e_rep[cell][s] = e_against_bar(entry, bar_src, int(entry.get("num_steps") or STEPS))
     print("missing:", missing, flush=True)
-    # TR0_PRIMARY=rerun (H100): the gap is this commit's control and bar re-runs. =source (TPU v4-512, where runs
-    # repeat bitwise across commits): the source runs themselves are the control and bar.
-    primary = os.environ.get("TR0_PRIMARY", "rerun")
-    if primary not in ("rerun", "source"):
-        raise ValueError(f"TR0_PRIMARY must be rerun or source, got {primary!r}")
     base_c, base_b = (loss["control"], loss["bar"]) if primary == "rerun" else (loss["src_control"], loss["src_bar"])
     gap = paired(base_c, base_b)
     gain_trp = paired(base_c, loss["trp"])
@@ -360,7 +361,7 @@ def main_read() -> None:
         metrics["outcome_temperature_carrier_track"] = float(metrics["fraction_gap_closed_track"] >= CLOSE)
     metrics["cells_missing"] = float(len(missing))
     metrics["primary_is_source"] = float(primary == "source")
-    state = {"hardware": ",".join(sorted(hw)), "missing": missing,
+    state = {"hardware": ",".join(sorted(hw)), "missing": missing, "rerun_not_run": not_run,
              "effective_logit_scale_vs_bar_pre_trp": metrics.get("trp_ln_e_minus_bar_mean_pre"),
              "effective_logit_scale_vs_bar_pre_trk": metrics.get("trk_ln_e_minus_bar_mean_pre"),
              "effective_logit_scale_vs_bar_pre_control": metrics.get("control_ln_e_minus_bar_mean_pre")}  # fmt: skip
