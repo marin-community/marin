@@ -133,6 +133,13 @@ TREPLAY_VARIANTS = {"nonsi-tld-trp": "open", "nonsi-tld-trk": "track"}
 for _name, _mode in TREPLAY_VARIANTS.items():
     VARIANTS[_name] = ((*VARIANTS["nonsi-tld"][0], *LGT, f"logit_treplay={_mode}"), LGT)
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *TREPLAY_VARIANTS)
+# Node hyb (t0466): the parameter-group crossover at the speedrun (optimizer.hyb_group2). hyb-a = nonsi-tld's Muon
+# matrices (its mask and x r0 start) with the frozen bar's group 2 (MuonC's AdamW head/embeddings/gains at aux decay
+# --aux-wd, the same tl-d head schedule); hyb-b = the frozen bar's MuonC matrices (LR x --lr-mult, decay --matrix-wd,
+# x --mc-init-mult start) with nonsi-tld's group 2 (the AdamH head and MuonH's Adam groups).
+VARIANTS["hyb-a"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap"), ())
+VARIANTS["hyb-b"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap"), ())
+HYB_VARIANTS = ("hyb-a", "hyb-b")
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1341,6 +1348,9 @@ def ladder_label(
     rate (``rho_lr_mult``) multipliers; either other than 1 adds ``-m<lr>-r<rho>`` and the two settings, and at (1, 1)
     the label and extras are lna's / bsn's exactly. Node bnr: an initial-radius multiplier (``r0_mult``) other than 1
     adds ``-m<lr>-r<rho>-i<r0>`` and ``radial_r0_mult`` (with the bnt settings, so the label names all three)."""
+    if variant in HYB_VARIANTS:
+        return hyb_label(variant, lr_mult, matrix_wd, aux_wd, steps, head_lr_mult, ball_kappa_mult, radial_lr_mult,
+                         rho_lr_mult, r0_mult, psn, mc_init_mult, mc_init_law)  # fmt: skip
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
     if (mc_init_mult != 1.0 or mc_init_law) and variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1406,6 +1416,36 @@ def ladder_label(
         extra += (f"muonw_init_mult={mc_init_mult!r}",)
         label += f"-x{mc_init_mult:.3g}"
     return label, extra
+
+
+def hyb_label(
+    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None, head_lr_mult: float,
+    ball_kappa_mult, radial_lr_mult: float, rho_lr_mult: float, r0_mult: float, psn, mc_init_mult: float,
+    mc_init_law: bool,
+) -> tuple[str, tuple[str, ...]]:
+    """Node hyb: index label and --opt-set extras of the two crossover cells. hyb-a takes ``r0_mult`` (WN's start) and
+    ``aux_wd`` (the bar's AdamW decay); hyb-b takes ``lr_mult``, ``matrix_wd``, ``aux_wd`` and ``mc_init_mult`` (the
+    bar's MuonC settings). Every other ladder knob is refused, so a cell names everything it changes."""
+    if steps is None:
+        raise ValueError("hyb cells need the run's step count for matrix_anneal_start")
+    if head_lr_mult != 1.0 or ball_kappa_mult is not None or psn is not None or mc_init_law:
+        raise ValueError("hyb cells take no --head-lr-mult, --ball-kappa-mult, --psn or --mc-init-law")
+    if radial_lr_mult != 1.0 or rho_lr_mult != 1.0:
+        raise ValueError("hyb cells keep nonsi-tld's matrix LR and radius rate at x1")
+    start = (f"matrix_anneal_start={tld_start(steps)}",)
+    if variant == "hyb-a":
+        if mc_init_mult != 1.0:
+            raise ValueError("hyb-a's matrices are WN's: --r0-mult sets their start, not --mc-init-mult")
+        extra = (*start, f"radial_r0_mult={r0_mult!r}", f"muonw_aux_weight_decay={aux_wd}")
+        return f"{variant}-i{r0_mult:.3g}-a{aux_wd:g}", extra
+    if r0_mult != 1.0:
+        raise ValueError("hyb-b's matrices are MuonC's: --mc-init-mult sets their start, not --r0-mult")
+    # the bar's own three MuonW settings (its aux decay is unused here, but keeps the config the bar's but hyb_group2)
+    extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}",
+             *start)  # fmt: skip
+    if mc_init_mult != 1.0:
+        extra += (f"muonw_init_mult={mc_init_mult!r}",)
+    return f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}-x{mc_init_mult:.3g}", extra
 
 
 def ladder(args) -> None:
@@ -1655,6 +1695,12 @@ def ladder(args) -> None:
         metrics.update(psn_metrics)
         state.update(psn_state)
         metrics["psn_cell"] = {"learned": 1.0, "frozen": 2.0}.get(getattr(args, "psn", None) or "", 0.0)
+    if args.variant in HYB_VARIANTS:
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        metrics.update(hyb_cell=1.0 if args.variant == "hyb-a" else 2.0, lr_mult=args.lr_mult,
+                       matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, r0_mult=r0_mult,
+                       mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)))  # fmt: skip
     if args.variant in UH_TLD_VARIANTS or args.variant == "muonh-tld":
         metrics["matrix_anneal_start"] = tld_start(steps)
         metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
@@ -1666,7 +1712,7 @@ def ladder(args) -> None:
                     state[f"{key.replace('/', '_')}_at_{frac}"] = value
     if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
             or args.variant in NONSI_TLD_VARIANTS or args.variant in UH_TLD_VARIANTS
-            or args.variant == "muonh-tld"):  # fmt: skip
+            or args.variant == "muonh-tld" or args.variant in HYB_VARIANTS):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
     if elr_clg is not None:
         # Node clg: the controller's history from this run's keep/ copy: gate statistic, z path, angle area.
@@ -3303,7 +3349,7 @@ def main() -> None:
     p.add_argument(
         "--variant",
         choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS,
-                 *NONSI_TLD_VARIANTS, *UH_VARIANTS, "muonh-tld"),
+                 *NONSI_TLD_VARIANTS, *UH_VARIANTS, "muonh-tld", *HYB_VARIANTS),
         required=True,
     )
     p.add_argument("--ball-kappa-mult", type=float, default=None, help="node lbt: the law-cap ball's kappa multiplier")
@@ -3336,7 +3382,7 @@ def main() -> None:
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS, *NONSI_TLD_VARIANTS,
-                                         *UH_TLD_VARIANTS, "muonh-tld"), required=True)
+                                         *UH_TLD_VARIANTS, "muonh-tld", *HYB_VARIANTS), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")

@@ -337,6 +337,10 @@ _ADAM_LEAVES = re.compile(r"(?:^|\.)(value_embed|ve_lambda|ve_gate|qk_mult)$")
 # not scale invariant and keep a radius. experiments/grug/fast_track/test_radial_muonh.py checks this set numerically.
 RADIAL_FROZEN = re.compile(r"(?:^|\.)(?:stacked_blocks\.stacked\.attn\.(?:w_dkv|w_q|w_uk)|mlp\.w_latent_down)$")
 RADIAL_MODES = ("nonsi", "softcap")
+# Node hyb: the Muon-matrix groups (group 1) of either carrier; every other group is group 2. The same set as
+# angle_path_io.PATH_LABELS.
+HYB_MATRIX_LABELS = ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial")
+HYB_MODES = ("swap", "same")
 
 
 def power_anneal_schedule(base, peak, power, start=0, continuous=True):
@@ -652,6 +656,16 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     logit_treplay_path: str | None = None
     """With ``logit_treplay``: the URL (or path) of the per-step path JSON (``tr0.build_path``)."""
 
+    hyb_group2: str | None = None
+    """belay-wn node hyb (t0466, labelled mechanism test): a parameter-group crossover. Group 1 is every Muon matrix
+    (the ``HYB_MATRIX_LABELS`` groups: hidden 2-D / stacked slices, GatedNorms, kda_beta); group 2 is everything else
+    (head, embeddings, norm gains, biases, routers, every Adam-family group). The config's own carrier (MuonW/MuonC
+    with ``muonw``, else the MuonH / radial-MuonH path) keeps group 1, its mask and its init; ``swap`` takes group 2's
+    transforms from the OTHER carrier built from this same config's fields (MuonC's AdamW groups at
+    ``muonw_aux_weight_decay`` and ``muonw_head_lr_mult``, or MuonH's AdamH head and Adam groups), on the same injected
+    schedules. ``same`` composes both groups through the same hybrid code from the own carrier (bitwise the carrier;
+    the check's reproduction cell). None: off, nothing changes (bitwise)."""
+
     @property
     def elr_clg_geometry(self) -> str:
         return "full" if self.muonw else "tangent"
@@ -895,6 +909,27 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             """MuonW/MuonC groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal rules
             are on (node lmca): then the AdamW head runs at ``head_lr`` and the Muon matrices at ``angle_lr`` (x
             ``muonw_lr_mult``), and MuonC's ratio reads the annealed matrix LR, as KMA's AnnealMuonCConfig (mcs)."""
+            transforms = muonw_dict(learning_rate, adam_lr, head_lr, angle_lr)
+            if self.hyb_group2 is not None:
+                transforms = hyb_compose(transforms, transforms_dict(learning_rate, adam_lr, head_lr, angle_lr))
+            groups = optax.multi_transform(
+                {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
+            )
+            return clg_wrap(path_wrap(groups), angle_lr)
+
+        def hyb_compose(own, other):
+            """Node hyb: group 1 (``HYB_MATRIX_LABELS``) from ``own``, group 2 from ``other`` (``swap``) or from
+            ``own`` (``same``); a new dict, every transform object reused as its carrier built it."""
+            src = other if self.hyb_group2 == "swap" else own
+            own2 = {k for k in own if k not in HYB_MATRIX_LABELS}
+            src2 = {k for k in src if k not in HYB_MATRIX_LABELS}
+            if own2 != src2:
+                raise ValueError(f"hyb: the carriers' group-2 groups differ: {sorted(own2 ^ src2)}")
+            out = {k: v for k, v in own.items() if k in HYB_MATRIX_LABELS}
+            out.update({k: src[k] for k in own if k not in HYB_MATRIX_LABELS})
+            return {k: out[k] for k in own}  # the own carrier's group order
+
+        def muonw_dict(learning_rate, adam_lr, head_lr, angle_lr):
             matrix_lr = angle_lr * self.muonw_lr_mult
             # node lwh: the head's AdamW LR alone scaled; at 1.0 nothing is multiplied (default MuonW unchanged).
             if self.muonw_head_lr_mult != 1.0:
@@ -916,10 +951,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             }
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_group(head_lr)
-            groups = optax.multi_transform(
-                {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
-            )
-            return clg_wrap(path_wrap(groups), angle_lr)
+            return transforms
 
         def annealed_schedules():
             """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
@@ -963,8 +995,25 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def transforms_at(learning_rate, adam_lr, head_lr, angle_lr):
             """The recipe's MuonH groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal
             rules are on (then the AdamH head and the Muon matrices' angular steps take their annealed schedules)."""
-            same = angle_lr is learning_rate
             clg_angle_lr = angle_lr  # node clg: the schedule before radial_lr_mult (its peak is learning_rate)
+            transforms = transforms_dict(learning_rate, adam_lr, head_lr, angle_lr)
+            if self.hyb_group2 is not None:
+                transforms = hyb_compose(transforms, muonw_dict(learning_rate, adam_lr, head_lr, angle_lr))
+            groups = optax.multi_transform(
+                {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
+            )
+            if self.angle_alloc is None:
+                return clg_wrap(path_wrap(groups), clg_angle_lr)
+            # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
+            from experiments.grug.fast_track.angle_alloc import angle_alloc
+
+            return _named_scope_transform(
+                "opt_angle_alloc",
+                angle_alloc(groups, self.create_mask, self.angle_alloc, self.angle_alloc_stop_step),
+            )
+
+        def transforms_dict(learning_rate, adam_lr, head_lr, angle_lr):
+            same = angle_lr is learning_rate
             if self.radial_lr_mult != 1.0:
                 # node bnt: radial MuonH's matrix LR (and radius rate) alone; ``head_lr`` is bound already.
                 learning_rate = learning_rate * self.radial_lr_mult
@@ -1012,18 +1061,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 transforms["kda_beta"] = ball_at(angle_lr * self.ball_lr_mult * KDA_BETA_LR_MULT)
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_group(head_lr)
-            groups = optax.multi_transform(
-                {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
-            )
-            if self.angle_alloc is None:
-                return clg_wrap(path_wrap(groups), clg_angle_lr)
-            # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
-            from experiments.grug.fast_track.angle_alloc import angle_alloc
-
-            return _named_scope_transform(
-                "opt_angle_alloc",
-                angle_alloc(groups, self.create_mask, self.angle_alloc, self.angle_alloc_stop_step),
-            )
+            return transforms
 
         if not self.anneal_on:
             # The recipe's MuonH (and lad's radial variants) exactly as before: one schedule for head and matrices.
@@ -1145,6 +1183,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("logit_treplay wraps the radial-MuonH clg/group transform; not with angle_alloc or muonw")
         elif self.logit_treplay_path:
             raise ValueError("logit_treplay_path needs logit_treplay")
+        if self.hyb_group2 is not None:
+            if self.hyb_group2 not in HYB_MODES:
+                raise ValueError(f"hyb_group2 must be None or one of {HYB_MODES}, got {self.hyb_group2!r}")
+            if not self.muonw and self.radial_muonh is None:
+                raise ValueError("hyb_group2 crosses MuonC (muonw) with radial MuonH: one of them must be the carrier")
+            if (self.angle_alloc is not None or self.elr_clg is not None or self.logit_treplay is not None
+                    or self.ball_kappa_mult is not None or self.muonw_uh or self.angle_path == "replay"):  # fmt: skip
+                raise ValueError("hyb_group2 composes the plain carriers' groups; not with angle_alloc, elr_clg, "
+                                 "logit_treplay, the law ball, UH or an angle-path replay")  # fmt: skip
         if self.ball_kappa_mult is not None:
             if self.muonw or self.radial_muonh is not None:
                 raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")
