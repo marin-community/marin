@@ -635,6 +635,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     elr_clg_replay: str | None = None
     """With ``elr_clg=replay``: the URL (or path) of the source run's history JSON."""
 
+    angle_path: str | None = None
+    """belay-wn node htx (``angle_path.py``): ``log`` keeps every Muon slice's exact per-update angle in the optimizer
+    state (updates bitwise the inner ones; MuonH or MuonW/MuonC); ``replay`` rotates every Muon slice's sphere step to
+    the angle a ``log`` run took at that slice and update (``angle_path_source``), the radius change kept (MuonH path
+    only). None: off, nothing is wrapped (bitwise)."""
+    angle_path_source: str | None = None
+    """With ``angle_path=replay``: the URL (or path) of the source run's history .npz."""
+
     logit_treplay: str | None = None
     """belay-wn node tr0 (``logit_treplay.py``, labelled mechanism test): the model's log-temperature leaf s follows a
     prescribed per-step path instead of being learned (its ``logit_temp`` group is zeroed and a wrapper outside every
@@ -734,6 +742,22 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             from experiments.grug.fast_track.logit_treplay import logit_treplay
 
             return _named_scope_transform("opt_logit_treplay", logit_treplay(tx, self.logit_treplay, treplay_path))
+
+        path_source = None
+        if self.angle_path == "replay":
+            from experiments.grug.fast_track.angle_path import load_source
+
+            path_source = load_source(self.angle_path_source, num_train_steps)
+
+        def path_wrap(groups):
+            """Node htx: ``groups`` wrapped by the per-slice angle logger / replay; ``groups`` itself when off."""
+            if self.angle_path is None:
+                return groups
+            from experiments.grug.fast_track.angle_path import angle_path
+
+            return _named_scope_transform(
+                "opt_angle_path", angle_path(groups, self.create_mask, self.angle_path, num_train_steps, path_source)
+            )
 
         clg_replay = None
         if self.elr_clg == "replay":
@@ -895,7 +919,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
-            return clg_wrap(groups, angle_lr)
+            return clg_wrap(path_wrap(groups), angle_lr)
 
         def annealed_schedules():
             """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
@@ -992,7 +1016,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
             if self.angle_alloc is None:
-                return clg_wrap(groups, clg_angle_lr)
+                return clg_wrap(path_wrap(groups), clg_angle_lr)
             # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
             from experiments.grug.fast_track.angle_alloc import angle_alloc
 
@@ -1095,6 +1119,21 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("elr_clg wraps the MuonH sphere step or MuonC's step; not with angle_alloc, ball, UH")
         elif self.elr_clg_replay:
             raise ValueError("elr_clg_replay needs elr_clg=replay")
+        if self.angle_path is not None:
+            from experiments.grug.fast_track.angle_path_io import PATH_MODES
+
+            if self.angle_path not in PATH_MODES:
+                raise ValueError(f"angle_path must be None or one of {PATH_MODES}, got {self.angle_path!r}")
+            if (self.angle_path == "replay") != bool(self.angle_path_source):
+                raise ValueError("angle_path_source (the source history) goes with angle_path=replay, which needs it")
+            if (self.angle_alloc is not None or self.elr_clg is not None or self.logit_treplay is not None
+                    or self.ball_kappa_mult is not None or self.muonw_uh):  # fmt: skip
+                raise ValueError("angle_path wraps the plain group transform; not with angle_alloc, elr_clg, "
+                                 "logit_treplay, the law ball or UH")  # fmt: skip
+            if self.angle_path == "replay" and self.muonw:
+                raise ValueError("angle_path=replay rotates sphere steps: it needs the MuonH path (no muonw)")
+        elif self.angle_path_source:
+            raise ValueError("angle_path_source needs angle_path=replay")
         if self.logit_treplay is not None:
             from experiments.grug.fast_track.logit_treplay import TREPLAY_MODES
 

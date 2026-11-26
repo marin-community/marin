@@ -841,6 +841,8 @@ def run_one(args) -> None:
     os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl,{LAD_INDEX}-angles/angles-{sub}.jsonl")
     # node clg: the closed-loop ELR history (keep/ copy and a mirror beside LAD_INDEX, which a replay cell reads)
     os.environ.setdefault("LOOP_CLG_URL", f"{store()}/keep/clg-{sub}.json,{LAD_INDEX}-clg/clg-{sub}.json")
+    # node htx: the per-slice angle path history (keep/ copy and a mirror beside LAD_INDEX, which a replay cell reads)
+    os.environ.setdefault("LOOP_APATH_URL", f"{store()}/keep/apath-{sub}.npz,{LAD_INDEX}-apath/apath-{sub}.npz")
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -1474,6 +1476,24 @@ def ladder(args) -> None:
         elif source_seed is not None:
             raise ValueError("CLG_SOURCE_SEED is for ELR_CLG=replay")
         label += clg_label_suffix(elr_clg, None if source_seed is None else int(source_seed))
+    angle_path, apath_source = os.environ.get("ANGLE_PATH") or None, None
+    if angle_path is not None:
+        # Node htx (angle_path.py): log = every Muon slice's exact per-update angle (bitwise the run); replay = the
+        # sphere carrier's every slice rotated to the same-seed source run's logged angle (htx.source_url).
+        from experiments.belay_loop.htx import APATH_ENV_MODES, check_replay_source, source_url
+
+        if angle_path not in APATH_ENV_MODES:
+            raise ValueError(f"ANGLE_PATH must be one of {APATH_ENV_MODES}, got {angle_path!r}")
+        if elr_alloc is not None or elr_clg is not None or args.variant in TREPLAY_VARIANTS:
+            raise ValueError("ANGLE_PATH excludes ELR_ALLOC, ELR_CLG and the tr0 variants")
+        extra += (f"angle_path={angle_path}",)
+        if angle_path == "replay":
+            if args.variant not in NONSI_TLD_VARIANTS:
+                raise ValueError("ANGLE_PATH=replay rotates sphere steps: the nonsi-tld WN carrier only")
+            apath_source = os.environ.get("APATH_SOURCE_URL") or source_url(args.seed, args.rung, steps)
+            check_replay_source(apath_source, steps)
+            extra += (f"angle_path_source={apath_source}",)
+        label += {"log": "-aplog", "replay": "-aprep"}[angle_path]
     treplay_info = None
     if args.variant in TREPLAY_VARIANTS:
         # Node tr0: the prescribed log-temperature path from the same seed's clg control and bar (TREPLAY_SOURCE).
@@ -1501,6 +1521,9 @@ def ladder(args) -> None:
                "store_dir": f"{store()}/{tag}"}  # node lbx: where the read finds this run's checkpoints
     if treplay_info is not None:
         summary["treplay"] = treplay_info
+    if angle_path is not None:
+        summary["angle_path"] = angle_path
+        summary["angle_path_source"] = apath_source
     index_url = f"{LAD_INDEX}/{tag}.json"
     try:
         # Node lwh: the first copy (H100 or GB200) to finish counts; a later copy goes beside the index, not over it.
@@ -1667,6 +1690,14 @@ def ladder(args) -> None:
         tr_m, tr_s = run_report(summary)
         metrics.update(tr_m)
         state.update(tr_s)
+    if angle_path is not None:
+        # Node htx: the angle path's completeness, the replay's match to its source, and the logger against the
+        # independent every-10-step measurement from the parameters (angle_log).
+        from experiments.belay_loop.htx import run_report as htx_report
+
+        ap_m, ap_s = htx_report(tag, angle_path, apath_source, steps)
+        metrics.update(ap_m)
+        state.update(ap_s)
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
     small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series", "train_loss_by_step"))}
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
@@ -1677,6 +1708,10 @@ def ladder_entry(args) -> None:
     ``--seed X`` and then the replay cell of seed Y on X's z path, one after the other on this host (the replay needs
     X's finished history, and the chain holds no accelerator idle). A rerun skips a finished cell (its store summary).
     result.json carries both cells' metrics (``clg_`` / ``perm_`` prefixes) and the clg cell's loss as the arm's."""
+    if getattr(args, "htx_chain", False):
+        from experiments.belay_loop.htx import chain
+
+        return chain(args)
     then = getattr(args, "clg_then_replay_seed", None)
     if then is None:
         return ladder(args)
@@ -3294,6 +3329,8 @@ def main() -> None:
     p.add_argument("--smoke-eval", action="store_true", help="q0160 smoke: keep the end-of-run eval and checkpoint")
     p.add_argument("--clg-then-replay-seed", type=int, default=None,
                    help="node clg: after this ELR_CLG=clg cell, run the replay cell of this seed on its z path")
+    p.add_argument("--htx-chain", action="store_true",
+                   help="node htx: the bar with ANGLE_PATH=log, then nonsi-tld x2.83 replaying its angles (same seed)")
     p.add_argument("--smoke-max-diff", type=float, default=0.02)
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
