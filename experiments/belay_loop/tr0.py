@@ -312,7 +312,7 @@ def main_read() -> None:
     pfrac_trk = fraction({s: pooled_c[s] - loss["trk"][s] for s in loss["trk"] if s in pooled_c}, pgap)
     pairs = {
         "control_minus_bar": gap, "control_minus_trp": gain_trp, "control_minus_trk": gain_trk,
-        "trp_minus_bar": paired(loss["trp"], loss["bar"]), "trk_minus_bar": paired(loss["trk"], loss["bar"]),
+        "trp_minus_bar": paired(loss["trp"], base_b), "trk_minus_bar": paired(loss["trk"], base_b),
         "trk_minus_trp": paired(loss["trk"], loss["trp"]),
         "control_rerun_minus_clg": paired(loss["control"], loss["src_control"]),
         "bar_rerun_minus_clg": paired(loss["bar"], loss["src_bar"]),
