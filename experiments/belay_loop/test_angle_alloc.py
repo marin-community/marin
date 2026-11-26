@@ -44,6 +44,32 @@ def test_solve_weights_mean_and_bounds(seed):
         np.testing.assert_allclose(w, 1.0, atol=F32_TOL)
 
 
+def test_dither_raw():
+    import jax.numpy as jnp
+
+    n = 97
+    rows = {m: [np.asarray(aa.dither_raw(jnp.int32(c), n, m)) for c in range(1, 2 * aa.DITHER_BLOCK + 3)]
+            for m in aa.DITHER_MODES}  # fmt: skip
+    for m, rs in rows.items():
+        for r in rs:
+            assert set(np.unique(r).tolist()) <= {1.0 - aa.DITHER_DELTA, 1.0 + aa.DITHER_DELTA}, m
+        allv = np.concatenate(rs)
+        assert abs(float(np.mean(allv)) - 1.0) < 0.05, m  # unbiased +-delta
+    step, block = rows["dstep"], rows["dblock"]
+    assert not np.array_equal(step[0], step[1])  # fresh per step
+    assert all(np.array_equal(block[0], block[c]) for c in range(aa.DITHER_BLOCK))  # one draw per block
+    assert not np.array_equal(block[0], block[aa.DITHER_BLOCK])
+    # resumable: the same update count gives the same draw
+    np.testing.assert_array_equal(np.asarray(aa.dither_raw(jnp.int32(5), n, "dstep")), step[4])
+    sizes = np.random.default_rng(0).integers(1, 4_000_000, n).astype(np.float64)
+    pw = jnp.asarray(sizes / sizes.sum(), jnp.float32)
+    w = np.asarray(aa.solve_weights(jnp.asarray(step[3]), pw), np.float64)
+    assert abs(float(np.sum(np.asarray(pw, np.float64) * w)) - 1.0) <= F32_TOL * 4
+    np.testing.assert_allclose(w.max() / w.min(), 3.0, rtol=1e-5)  # the solve only rescales (clip never binds)
+    with pytest.raises(ValueError):
+        aa.angle_alloc(None, None, "sig", stop_step=5)
+
+
 def test_signal_fraction_bounds():
     import jax.numpy as jnp
 
@@ -131,8 +157,10 @@ def check_optimizer() -> None:
     runs, states = {}, {}
     with jax.set_mesh(mesh):
         grads = [jax.jit(lambda t=t: grads_at(t))() for t in range(total)]
-        for name in ("control", "one", "sig", "perm"):
-            cfg = base if name == "control" else dataclasses.replace(base, angle_alloc=name)
+        for name in ("control", "one", "sig", "perm", "dstep", "dblock", "dstop"):
+            cfg = (base if name == "control" else
+                   dataclasses.replace(base, angle_alloc="dstep", angle_alloc_stop_step=start) if name == "dstop" else
+                   dataclasses.replace(base, angle_alloc=name))  # fmt: skip
             tx = cfg.build(total)
             state = jax.jit(tx.init)(params)
             update = jax.jit(tx.update)
@@ -148,7 +176,13 @@ def check_optimizer() -> None:
         assert h0 == h1
         for k in keys:
             assert np.array_equal(np.asarray(u0[k]), np.asarray(u1[k])), (t, k)  # w = 1: bitwise the control
-    for name in ("sig", "perm"):
+    # dither stopped at the anneal start: bitwise the control from update start + 1 on, and dithered before it
+    for t in range(total):
+        (h0, u0), (h1, u1) = runs["control"][t], runs["dstop"][t]
+        assert h0 == h1
+        same = all(np.array_equal(np.asarray(u0[k]), np.asarray(u1[k])) for k in keys)
+        assert same == (t + 1 > start), t
+    for name in ("sig", "perm", "dstep", "dblock"):
         st = aa.find_alloc_states(states[name])[0]
         w_tree, sizes, ws = _leaves(st.weight), [], []
         for k in muon:
@@ -161,6 +195,8 @@ def check_optimizer() -> None:
         assert np.all(ws >= aa.ALLOC_W_MIN) and np.all(ws <= aa.ALLOC_W_MAX)
         assert abs(float(np.sum(sizes * ws) / np.sum(sizes)) - 1.0) <= 1e-5
         assert np.ptp(ws) > 1e-3, f"{name}: the allocation never moved a weight"
+        if name in aa.DITHER_MODES:
+            np.testing.assert_allclose(ws.max() / ws.min(), 3.0, rtol=1e-4)  # two levels, 1 -+ 0.5, rescaled
         # every non-head, non-Adam group is unchanged; the Muon matrices' angle is w x the control's (last step)
         (_, uc), (_, ua) = runs["control"][-1], runs[name][-1]
         for k in keys:
@@ -221,6 +257,7 @@ def test_validation_and_labels():
         _optimizer(**_NONSI_TLD, angle_alloc="bogus")
     with pytest.raises(ValueError):
         _optimizer(muonw=True, angle_alloc="sig")
+    assert speedrun_arm.ELR_DITHER_MODES == aa.DITHER_MODES
     assert _optimizer(**_NONSI_TLD).angle_alloc is None
     assert elra_read.CELLS["sigalloc"] == elra_read.CTRL + "-asig"
     assert elra_read.CELLS["permalloc"] == elra_read.CTRL + "-aperm"

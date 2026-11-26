@@ -1433,6 +1433,9 @@ def ladder(args) -> None:
         if args.variant in ("muonw", "muonc", *LMCA_VARIANTS):
             raise ValueError("ELR_ALLOC rotates MuonH sphere steps; it is not for the MuonW/MuonC variants")
         extra += (f"angle_alloc={elr_alloc}",)
+        if elr_alloc in ELR_DITHER_MODES:
+            # proposer j12274: the dither stops at tl-d's anneal start, so the anneal itself is the control's.
+            extra += (f"angle_alloc_stop_step={tld_start(steps)}",)
         label += f"-a{elr_alloc}"
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
@@ -1759,7 +1762,8 @@ HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
 AIR8_TAU = 0.125
-ELR_ALLOC_MODES = ("sig", "perm", "one")
+ELR_ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock")
+ELR_DITHER_MODES = ("dstep", "dblock")
 """Node elra: angle_alloc.ALLOC_MODES, kept here so the arm's parent imports no JAX (test_angle_alloc checks)."""
 ELR_HEAD_MODES = ("0", "1", "g")
 """ELR_HEAD: 0 the head keeps tl-d's path; 1 the head on g(u)**2 (tl-d's head power on the shape); g on g(u)."""

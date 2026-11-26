@@ -620,7 +620,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """belay-wn node elra (``angle_alloc.py``): reallocate each step's angle across the Muon matrices at fixed
     parameter-weighted mean, after the whole group transform. ``sig``: w_i from each matrix's own signal fraction;
     ``perm``: the same w permuted across matrices every 100 steps (control); ``one``: w = 1 (bitwise the inner update).
-    None: off, nothing is wrapped (bitwise). MuonH path only (the sphere / radial-sphere groups)."""
+    None: off, nothing is wrapped (bitwise). MuonH path only (the sphere / radial-sphere groups). ``dstep`` /
+    ``dblock`` (proposer j12274): information-free +-50% angle dither at fixed mean_p (the Jensen test)."""
+
+    angle_alloc_stop_step: int = 0
+    """With a dither ``angle_alloc``: w = 1 (the control's step) from update stop_step + 1 on; 0 never stops."""
 
     @property
     def anneal_on(self) -> bool:
@@ -931,7 +935,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
             from experiments.grug.fast_track.angle_alloc import angle_alloc
 
-            return _named_scope_transform("opt_angle_alloc", angle_alloc(groups, self.create_mask, self.angle_alloc))
+            return _named_scope_transform(
+                "opt_angle_alloc",
+                angle_alloc(groups, self.create_mask, self.angle_alloc, self.angle_alloc_stop_step),
+            )
 
         if not self.anneal_on:
             # The recipe's MuonH (and lad's radial variants) exactly as before: one schedule for head and matrices.

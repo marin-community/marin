@@ -26,6 +26,13 @@ index, so a resumed run draws the same permutations), then the same clip-and-ren
 
 ``one``: w = 1 everywhere (test mode; the update is the inner update bitwise).
 
+``dstep`` / ``dblock`` (proposer j12274, the Jensen test of the irreversible-noise law): w carries NO information,
+only variance. Each matrix draws w_raw = 1 + DITHER_DELTA * xi, xi = +-1 with probability 1/2, independently per matrix
+and per step (``dstep``) or per DITHER_BLOCK-step block (``dblock``), then the same clip-and-renormalize solve so
+mean_p(w) = 1 exactly (area unchanged in every step). From update ``stop_step`` + 1 on (the tl-d anneal start), w = 1
+(bitwise the control). The law dL = -a ln(area) + b mean(eta^2) predicts dL = b * DITHER_DELTA^2 * (the control's
+pre-anneal mean eta^2) for both; a purely restorable (fast-mode) noise term predicts ~0 for ``dblock``.
+
 The allocation itself rotates each matrix's step along its own great circle to w_i times its angle, keeping the
 step's radius change (the learned log-radius of nonsi) exactly as the control's:
 
@@ -51,7 +58,11 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-ALLOC_MODES = ("sig", "perm", "one")
+ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock")
+DITHER_MODES = ("dstep", "dblock")
+DITHER_DELTA = 0.5
+DITHER_BLOCK = 256
+DITHER_KEY = 12274
 ALLOC_LABELS = ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial")
 ALLOC_BETA = 0.95
 ALLOC_RHO0 = 0.71
@@ -157,10 +168,24 @@ STEP_PRESENT = 1e-6
 sphere projection's float32 rounding, ~1e-7 |W|; the smallest scheduled angle, at the end of tl-d, is ~1e-4)."""
 
 
-def angle_alloc(inner: optax.GradientTransformation, label_fn, mode: str) -> optax.GradientTransformation:
-    """``inner`` (the whole group transform) with the Muon matrices' angles reallocated (``mode`` in ALLOC_MODES)."""
+def dither_raw(count, n: int, mode: str):
+    """The dither modes' raw weights for update ``count`` (1-based): 1 +- DITHER_DELTA per slice, fresh per step
+    (``dstep``) or per DITHER_BLOCK-step block (``dblock``); a fixed key, so a resumed run draws the same values."""
+    index = count if mode == "dstep" else (count - 1) // DITHER_BLOCK
+    key = jax.random.fold_in(jax.random.PRNGKey(DITHER_KEY), index)
+    sign = jnp.where(jax.random.bernoulli(key, 0.5, (n,)), 1.0, -1.0)
+    return (1.0 + DITHER_DELTA * sign).astype(jnp.float32)
+
+
+def angle_alloc(
+    inner: optax.GradientTransformation, label_fn, mode: str, stop_step: int = 0
+) -> optax.GradientTransformation:
+    """``inner`` (the whole group transform) with the Muon matrices' angles reallocated (``mode`` in ALLOC_MODES).
+    ``stop_step`` > 0 (dither modes only): w = 1 from update stop_step + 1 on."""
     if mode not in ALLOC_MODES:
         raise ValueError(f"angle alloc mode must be one of {ALLOC_MODES}, got {mode!r}")
+    if stop_step < 0 or (stop_step and mode not in DITHER_MODES):
+        raise ValueError(f"angle alloc stop_step must be 0, or > 0 with a dither mode, got {stop_step} for {mode!r}")
     beta = ALLOC_BETA
 
     def is_alloc(label) -> bool:
@@ -217,6 +242,10 @@ def angle_alloc(inner: optax.GradientTransformation, label_fn, mode: str) -> opt
         s_vec = jnp.concatenate([_replicated(s_l[i]).reshape(-1) for i in idx])
         if mode == "one":
             w_vec = jnp.ones_like(s_vec)
+        elif mode in DITHER_MODES:
+            w_vec = solve_weights(dither_raw(count, s_vec.shape[0], mode), pw)
+            if stop_step:
+                w_vec = jnp.where(count > stop_step, jnp.ones_like(w_vec), w_vec)
         else:
             w_vec = solve_weights(s_vec, pw)
             if mode == "perm":
@@ -251,5 +280,6 @@ def find_alloc_states(opt_state):
     return [leaf for leaf in leaves if isinstance(leaf, AngleAllocState)]
 
 
-__all__ = ["ALLOC_MODES", "AngleAllocState", "angle_alloc", "find_alloc_states", "rho0_noise", "rotate_step",
+__all__ = ["ALLOC_MODES", "DITHER_MODES", "AngleAllocState", "angle_alloc", "dither_raw", "find_alloc_states",
+           "rho0_noise", "rotate_step",
            "signal_fraction", "solve_weights", "tangent_parts"]
