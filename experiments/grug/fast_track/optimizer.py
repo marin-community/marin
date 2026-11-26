@@ -616,6 +616,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """With ``matrix_elr_shape``: the head's step is ``peak * g(u)**head_anneal_power`` (tl-d's head rule on the new
     shape) in place of ``peak * s(t)**head_anneal_power``. False: the head keeps its path exactly."""
 
+    angle_alloc: str | None = None
+    """belay-wn node elra (``angle_alloc.py``): reallocate each step's angle across the Muon matrices at fixed
+    parameter-weighted mean, after the whole group transform. ``sig``: w_i from each matrix's own signal fraction;
+    ``perm``: the same w permuted across matrices every 100 steps (control); ``one``: w = 1 (bitwise the inner update).
+    None: off, nothing is wrapped (bitwise). MuonH path only (the sphere / radial-sphere groups)."""
+
     @property
     def anneal_on(self) -> bool:
         return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0 or self.matrix_elr_shape is not None
@@ -917,9 +923,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 transforms["kda_beta"] = ball_at(angle_lr * self.ball_lr_mult * KDA_BETA_LR_MULT)
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_at(head_lr)
-            return optax.multi_transform(
+            groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
+            if self.angle_alloc is None:
+                return groups
+            # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
+            from experiments.grug.fast_track.angle_alloc import angle_alloc
+
+            return _named_scope_transform("opt_angle_alloc", angle_alloc(groups, self.create_mask, self.angle_alloc))
 
         if not self.anneal_on:
             # The recipe's MuonH (and lad's radial variants) exactly as before: one schedule for head and matrices.
@@ -997,6 +1009,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("head_law_decay is the AdamH head's radius law; MuonW/MuonC's head is AdamW already")
             if not self.head_law_decay > 0:
                 raise ValueError("head_law_decay must be positive")
+        if self.angle_alloc is not None:
+            from experiments.grug.fast_track.angle_alloc import ALLOC_MODES
+
+            if self.angle_alloc not in ALLOC_MODES:
+                raise ValueError(f"angle_alloc must be None or one of {ALLOC_MODES}, got {self.angle_alloc!r}")
+            if self.muonw or self.ball_kappa_mult is not None:
+                raise ValueError("angle_alloc rotates sphere steps: it needs the MuonH path (no muonw, no law ball)")
         if self.ball_kappa_mult is not None:
             if self.muonw or self.radial_muonh is not None:
                 raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")

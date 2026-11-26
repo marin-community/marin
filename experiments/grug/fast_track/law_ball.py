@@ -174,6 +174,7 @@ class HiddenNormLog:
         labels = {jax.tree_util.keystr(p): lab for p, lab in jax.tree_util.tree_flatten_with_path(
             optimizer_config.create_mask(params))[0]}  # fmt: skip
         self.hidden_keys = [k for k, lab in labels.items() if lab in self.HIDDEN_LABELS]
+        self.shape_of = {jax.tree_util.keystr(path): tuple(getattr(x, "shape", ())) for path, x in flat}
         self.label_of = labels
         self.previous: dict[str, np.ndarray] = {}
         self.previous_step: int | None = None
@@ -235,8 +236,80 @@ class HiddenNormLog:
             for fam, values in fam_o.items():
                 out[f"lawball/occupancy/{fam}"] = float(np.mean(values))
         out.update(self.step_stats(opt_state))
+        out.update(self.alloc_stats(opt_state, step))
         self.previous_step = step
         return out
+
+    def alloc_stats(self, opt_state, step: int) -> dict:
+        """Node elra: the angle allocation's per-matrix weight w (last step, and its mean over the window since the
+        previous read), rho and signal fraction, per slice and by family (parameter-weighted), with the parameter-
+        weighted mean of w (1 by construction) and its range. Empty without ``angle_alloc``."""
+        from experiments.grug.fast_track.angle_alloc import find_alloc_states
+
+        out: dict = {}
+        for state in find_alloc_states(opt_state):
+            fields = ("weight", "weight_sum", "rho", "signal")
+            flat = {f: jax.tree_util.tree_flatten_with_path(getattr(state, f))[0] for f in fields}
+            keys = [jax.tree_util.keystr(p) for p, x in flat["weight"] if getattr(x, "ndim", 0) > 0]
+            if not keys:
+                continue
+            arrays = [x for f in fields for p, x in flat[f] if jax.tree_util.keystr(p) in keys]
+            got = jax.device_get(_gather(arrays + [state.count]))
+            n = len(keys)
+            count = int(got[-1])
+            prev = getattr(self, "_alloc_prev", None) or {}
+            span = count - prev.get("count", 0)
+            fam_w: dict = {}
+            all_w, all_wavg, all_p, all_rho, all_s = [], [], [], [], []
+            new_prev = {"count": count}
+            for j, key in enumerate(keys):
+                w, wsum, rho, sig = (np.asarray(got[f * n + j], np.float64).reshape(-1) for f in range(4))
+                name = self.name_of.get(key, key)
+                fam = family(name)
+                wavg = (wsum - prev.get(key, 0.0)) / max(span, 1)
+                new_prev[key] = wsum
+                size = self._alloc_size(key)  # every slice of a leaf has the same parameter count
+                for i in range(w.size):
+                    suffix = name if w.size == 1 else f"{name}/{i}"
+                    out[f"hidden/alloc_slice_w/{suffix}"] = float(w[i])
+                    out[f"hidden/alloc_slice_wavg/{suffix}"] = float(wavg[i])
+                    out[f"hidden/alloc_slice_rho/{suffix}"] = float(rho[i])
+                fam_w.setdefault(fam, [0.0, 0.0, 0.0, 0.0])
+                fam_w[fam][0] += size * float(np.sum(wavg))
+                fam_w[fam][1] += size * w.size
+                fam_w[fam][2] += size * float(np.sum(rho))
+                fam_w[fam][3] += size * float(np.sum(w))
+                all_w.extend(w.tolist())
+                all_wavg.extend(wavg.tolist())
+                all_rho.extend(rho.tolist())
+                all_s.extend(sig.tolist())
+                all_p.extend([size] * w.size)
+            self._alloc_prev = new_prev
+            p = np.asarray(all_p, np.float64) / max(float(np.sum(all_p)), 1.0)
+            for fam, (wsum, psum, rsum, wlast) in fam_w.items():
+                out[f"hidden/alloc_w/{fam}"] = wsum / psum
+                out[f"hidden/alloc_wlast/{fam}"] = wlast / psum
+                out[f"hidden/alloc_rho/{fam}"] = rsum / psum
+            w_arr, wavg_arr = np.asarray(all_w), np.asarray(all_wavg)
+            out["hidden/alloc_w_pmean"] = float(np.sum(p * w_arr))
+            out["hidden/alloc_wavg_pmean"] = float(np.sum(p * wavg_arr))
+            out["hidden/alloc_w_min"] = float(np.min(w_arr))
+            out["hidden/alloc_w_max"] = float(np.max(w_arr))
+            out["hidden/alloc_w_pstd"] = float(np.sqrt(np.sum(p * (w_arr - np.sum(p * w_arr)) ** 2)))
+            out["hidden/alloc_wavg_pstd"] = float(np.sqrt(np.sum(p * (wavg_arr - np.sum(p * wavg_arr)) ** 2)))
+            out["hidden/alloc_frac_at_min"] = float(np.mean(w_arr <= 0.2501))
+            out["hidden/alloc_frac_at_max"] = float(np.mean(w_arr >= 3.999))
+            out["hidden/alloc_rho_pmean"] = float(np.sum(p * np.asarray(all_rho)))
+            out["hidden/alloc_rho_min"] = float(np.min(all_rho))
+            out["hidden/alloc_rho_max"] = float(np.max(all_rho))
+            out["hidden/alloc_signal_pmean"] = float(np.sum(p * np.asarray(all_s)))
+            out["hidden/alloc_count"] = float(count)
+        return out
+
+    def _alloc_size(self, key: str) -> int:
+        from experiments.grug.fast_track.angle_alloc import slice_sizes
+
+        return slice_sizes(self.shape_of[key])[1]
 
     def step_stats(self, opt_state) -> dict:
         """Node uhs2: the last step's per-slice statistics of the MuonW/MuonC/UH matrix step (``MuonStepStats``), as

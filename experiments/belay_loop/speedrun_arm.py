@@ -585,7 +585,8 @@ def hidden_series_summary(recorder: Recorder, num_steps: int) -> dict:
     # Node mci: every read of the hidden-norm total and of each family's norm (every LOOP_HIDDEN_NORM_EVERY steps),
     # so a read can time the norm path (e.g. the step at which it reaches 90% of its end value).
     out["paths"] = {key: [[int(step), float(rows[step])] for step in sorted(rows)]
-                    for key, rows in recorder.series.items() if key == "hidden/norm_total" or key.startswith("hidden/norm/")}
+                    for key, rows in recorder.series.items() if key == "hidden/norm_total"
+                    or key.startswith(("hidden/norm/", "hidden/alloc_"))}  # fmt: skip
     return out
 
 
@@ -630,7 +631,7 @@ def hidden_state(summary: dict) -> dict:
         if "hidden/norm_total" in row:
             state[f"hidden_norm_total_at_{frac}"] = row["hidden/norm_total"]
     for key, value in final.items():
-        if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/")):
+        if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/", "hidden/alloc_")):
             state[key] = value
     for fam, marks in (summary.get("family_norm_marks") or {}).items():
         for mark, row in marks.items():
@@ -1004,6 +1005,7 @@ def run_one(args) -> None:
             "matrix_elr_shape": getattr(opt, "matrix_elr_shape", None),
             "head_elr_shape": getattr(opt, "head_elr_shape", False),
             "head_elr_power": getattr(opt, "head_elr_power", None),
+            "angle_alloc": getattr(opt, "angle_alloc", None),
             "ball_kappa_mult": opt.ball_kappa_mult,
             "ball_lr_mult": opt.ball_lr_mult,
             "law_ball_kappa": opt.law_ball_kappa,
@@ -1422,6 +1424,16 @@ def ladder(args) -> None:
         label += f"-e{elr_shape}" + {"0": "", "1": "h", "g": "hg"}[elr_head]
     elif elr_head != "0":
         raise ValueError("ELR_HEAD needs ELR_SHAPE")
+    elr_alloc = os.environ.get("ELR_ALLOC") or None
+    if elr_alloc is not None:
+        # Node elra: each step's angle reallocated across the Muon matrices at fixed parameter-weighted mean
+        # (angle_alloc.py): sig = by each matrix's signal fraction, perm = the same weights permuted (control).
+        if elr_alloc not in ELR_ALLOC_MODES:
+            raise ValueError(f"ELR_ALLOC must be one of {ELR_ALLOC_MODES}, got {elr_alloc!r}")
+        if args.variant in ("muonw", "muonc", *LMCA_VARIANTS):
+            raise ValueError("ELR_ALLOC rotates MuonH sphere steps; it is not for the MuonW/MuonC variants")
+        extra += (f"angle_alloc={elr_alloc}",)
+        label += f"-a{elr_alloc}"
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1747,6 +1759,8 @@ HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
 AIR8_TAU = 0.125
+ELR_ALLOC_MODES = ("sig", "perm", "one")
+"""Node elra: angle_alloc.ALLOC_MODES, kept here so the arm's parent imports no JAX (test_angle_alloc checks)."""
 ELR_HEAD_MODES = ("0", "1", "g")
 """ELR_HEAD: 0 the head keeps tl-d's path; 1 the head on g(u)**2 (tl-d's head power on the shape); g on g(u)."""
 
