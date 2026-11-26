@@ -1741,7 +1741,8 @@ def tld_stats(args) -> None:
 
 
 # optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
-ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "d2z")
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4", "d2z")
+MATCHED_AREA_SHAPES = {"fa1.3": (1.0, 1.3), "ld3.4": (2.0, 3.4)}  # optimizer.MATCHED_AREA_SHAPES (j12241)
 PWL_U_B, PWL_V_B = 0.318, 0.008 / 0.030
 HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
@@ -1772,6 +1773,9 @@ def elr_shape_metrics(shape: str | None, head: str | bool, steps: int) -> dict:
             return 1.0 / (1.0 + HOLD1T_K * min(max((u - HOLD1T_U0) / (1.0 - HOLD1T_U0), 0.0), 1.0))
         if shape == "pwl":
             return 1.0 - (1.0 - PWL_V_B) * u / PWL_U_B if u <= PWL_U_B else PWL_V_B * (1.0 - u) / (1.0 - PWL_U_B)
+        if shape in MATCHED_AREA_SHAPES:
+            a, b = MATCHED_AREA_SHAPES[shape]
+            return max(1.0 - u**a, 0.0) ** b
         if shape == "d2z":
             return 1.0 - u**D2Z_DECAY_POWER  # the zero-floor base s0; tl-d's anneals act on it below
         tau = AIR8_TAU if shape == "air8" else AIR_TAU

@@ -372,7 +372,11 @@ AIR_TAU = 1.41496
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
 compares shapes at matched warmup, terminal and cumulative LR."""
 
-ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl")
+ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4")
+MATCHED_AREA_SHAPES = {"fa1.3": (1.0, 1.3), "ld3.4": (2.0, 3.4)}
+"""Matched-area shapes (proposer j12241): g(u) = (1 - u**a)**b with (a, b) chosen so the mean post-warmup step is the
+recipe path's (0.434 of the peak with tl-d; fa1.3 1/2.3 = 0.4348, ld3.4 0.4346). fa1.3 = front-flat (1 - u)**1.3,
+ld3.4 = late-drop (1 - u**2)**3.4: same peak, warmup, steps and total angle, different time allocation. Terminal 0."""
 PWL_U_B = 0.318
 PWL_V_B = 0.008 / 0.030
 """pwl (node elrs): Hunyuan "From LR to ELR" piecewise-linear ELR, linear from the peak to (u_b, v_b * peak), then
@@ -426,6 +430,9 @@ def elr_shape_value(shape: str, u):
         early = 1.0 - (1.0 - PWL_V_B) * u / PWL_U_B
         late = PWL_V_B * (1.0 - u) / (1.0 - PWL_U_B)
         return jnp.where(u <= PWL_U_B, early, late)
+    if shape in MATCHED_AREA_SHAPES:
+        a, b = MATCHED_AREA_SHAPES[shape]
+        return jnp.power(jnp.clip(1.0 - jnp.power(u, a), 0.0, 1.0), b)
     raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
 
 

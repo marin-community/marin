@@ -300,3 +300,28 @@ def test_shape_updates():
         "import test_elr_shape as t; t.check_shape_updates()",
         device_count=2,
     )
+
+
+@pytest.mark.parametrize("shape", ("fa1.3", "ld3.4"))
+def test_matched_area_shapes(shape):
+    """j12241: (1 - u**a)**b at the recipe path's area, peak at T_w, terminal 0, monotone, continuous at T_w."""
+    assert speedrun_arm.MATCHED_AREA_SHAPES == opt.MATCHED_AREA_SHAPES
+    a, b = opt.MATCHED_AREA_SHAPES[shape]
+    for warm, total in ((30, 3030), (107, 10767)):
+        peak = 0.02
+        sched = opt.elr_shape_schedule(shape, peak, warm, total)
+        vals = np.asarray(sched(np.arange(0, total + 1)), dtype=np.float64)
+        assert math.isclose(vals[warm], peak, rel_tol=1e-6)
+        assert vals[total] <= F32_TOL * peak
+        assert np.all(np.diff(vals[warm:]) <= 1e-9)
+        assert abs(vals[warm] - vals[warm - 1]) <= peak / warm * (1 + 1e-5)
+    u = np.linspace(0.0, 1.0, 400_001)
+    g = np.asarray(opt.elr_shape_value(shape, u), dtype=np.float64)
+    assert np.allclose(g, (1 - u**a) ** b, atol=1e-6)
+    want = 1 / 2.3 if shape == "fa1.3" else math.sqrt(math.pi) / 2 * math.gamma(4.4) / math.gamma(4.9)
+    assert math.isclose(float(np.mean(g)), want, abs_tol=1e-3)
+    assert abs(float(np.mean(g)) - 0.4348) < 2e-3  # matched to the recipe path's area (0.434 with tl-d)
+    m = speedrun_arm.elr_shape_metrics(shape, "g", 3030)
+    assert m["elr_shape_applied"] == 1.0
+    assert math.isclose(m["elr_matrix_factor_mid"], float(opt.elr_shape_value(shape, (1515 - 30) / 3000)), rel_tol=1e-3)
+
