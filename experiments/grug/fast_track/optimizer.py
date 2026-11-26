@@ -679,6 +679,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     groups keep the recipe's schedules. None: off (bitwise the recipe)."""
     elr_hold_power: float | None = None
     """belay-wn node fh: the decay exponent q after the hold; set together with ``elr_hold``."""
+    elr_hold_floor: float | None = None
+    """belay-wn node fhq: the floor (fraction of peak) of the front-heavy angle base alone, in place of
+    ``min_lr_ratio`` (the q0.25-fm cell re-solves it so the annealed angle keeps the control's area at a directly set
+    q). Needs ``elr_hold``; the head, the radius rate and the Adam groups keep ``min_lr_ratio``. None: bitwise fh."""
 
     @property
     def elr_base_on(self) -> bool:
@@ -742,7 +746,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # Node fh: the angle alone on the front-heavy base (hold, then a faster power decay), tl-d's anneal on top.
             hold_base = _hold_power_schedule(
                 self.learning_rate,
-                self.learning_rate * self.min_lr_ratio,
+                self.learning_rate * (self.min_lr_ratio if self.elr_hold_floor is None else self.elr_hold_floor),
                 _convert_frac_or_steps(self.warmup, num_train_steps),
                 num_train_steps,
                 self.elr_hold,
@@ -1098,6 +1102,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                                  "muonh_decay_power, the MuonH or MuonC path, no matrix_elr_shape and no d5s knob")
             if not 0.0 < self.elr_hold < 1.0 or not self.elr_hold_power > 0.0:
                 raise ValueError(f"elr_hold in (0, 1) and elr_hold_power > 0, got {self.elr_hold}, {self.elr_hold_power}")
+        if self.elr_hold_floor is not None and (self.elr_hold is None or not 0.0 <= self.elr_hold_floor < 1.0):
+            raise ValueError(f"elr_hold_floor (node fhq) is fh's angle floor in [0, 1); it needs elr_hold, got "
+                             f"{self.elr_hold_floor}")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:
