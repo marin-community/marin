@@ -126,6 +126,24 @@ VARIANTS["muonc-tld-lgt"] = ((*VARIANTS["muonc-tld"][0], *LGT), LGT)
 LGT_VARIANTS = ("nonsi-tld-lgt", "muonc-tld-lgt")
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "nonsi-tld-lgt")
 LMCA_VARIANTS = (*LMCA_VARIANTS, "muonc-tld-lgt")
+# Node hlw (the 2026-11-20 10:00 ruling), ported for node d7h from ee2c5340f: nonsi + tl-d with the head logit
+# multiplier c from the closed-form head law (``hlw_law.training_c``: the derived law if it passes its five checks, else
+# the fallback fitted with d768 held out; 1.4401696257710037 at d768, as r3146/r3147), one variant per ladder rung so
+# each rung's c is fixed by the variant; ``ladder`` refuses another rung or step count.
+from experiments.belay_loop import hlw_law as _hlw_law  # noqa: E402  (pure Python, no JAX)
+
+HLW_VARIANTS = {f"nonsi-tld-hlw-{_s}": _s for _s in ("d512", "d768")}
+for _name, _setting in HLW_VARIANTS.items():
+    VARIANTS[_name] = (VARIANTS["nonsi-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *HLW_VARIANTS)
+# Node cmbc (q0335 / w0017): MuonC + tl-d with the same fixed head constant WN's hlw cell trains with (the w0016
+# equal-freedom transfer): muonc-tld's flags unchanged plus logit_mult = hlw_law.training_c(rung). The head stays
+# MuonC's AdamW; nothing else moves. Takes ELR_FH like muonc-tld (d5t's side cell).
+HLWC_VARIANTS = {f"muonc-tld-hlw-{_s}": _s for _s in ("d512", "d768")}
+for _name, _setting in HLWC_VARIANTS.items():
+    VARIANTS[_name] = (VARIANTS["muonc-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
+LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
+HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1402,6 +1420,9 @@ def ladder(args) -> None:
     rung_steps = belay_s7.RUNGS[args.rung][1]
     steps = args.num_steps or rung_steps
     head_lr_mult = getattr(args, "head_lr_mult", 1.0)
+    if args.variant in HLW_RUNG_VARIANTS and (HLW_RUNG_VARIANTS[args.variant] != args.rung or steps != rung_steps):
+        raise SystemExit(f"{args.variant} carries the law c of {HLW_RUNG_VARIANTS[args.variant]} at its full step count; "
+                         f"got rung {args.rung} with {steps} steps")
     radial_lr_mult, rho_lr_mult = getattr(args, "radial_lr_mult", 1.0), getattr(args, "rho_lr_mult", 1.0)
     r0_mult = getattr(args, "r0_mult", 1.0)
     label, extra = ladder_label(
@@ -2011,7 +2032,7 @@ def fh_cell_extras(
     return fh_extras(extra, fh, steps, knobs if fh_match else None, q, fm)
 
 
-FH_SIDE_C_VARIANTS = ("muonc-tld",)
+FH_SIDE_C_VARIANTS = ("muonc-tld", *HLWC_VARIANTS)  # node cmbc: also MuonC + tl-d with hlw's fixed head constant
 """Node d5t's side cell (side-c-<shape>, outside the goal): MuonC + tl-d with a WN schedule moved onto its matrix LR
 path at its own peak. ELR_FH (the same q, solved on the shared power-decay base) and ELR_AS act on ``angle_lr``, which
 MuonC's matrix LR (x muonw_lr_mult) and its decay ratio lambda_t = lambda angle_lr / peak both read; the AdamW head
