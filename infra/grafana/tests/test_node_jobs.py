@@ -9,7 +9,7 @@ from types import SimpleNamespace as Record
 import duckdb
 import pytest
 from config import ClusterTarget
-from conftest import bridge_config, install_finelog_dialect_macros
+from conftest import bridge_config, create_iris_job_tables, install_finelog_dialect_macros
 from server import create_app
 from starlette.testclient import TestClient
 
@@ -22,22 +22,7 @@ PARAMS = {"clusters": CLUSTER, "node": NODE, "from": 0, "to": 10 * MINUTE, "buck
 def _database() -> duckdb.DuckDBPyConnection:
     database = duckdb.connect()
     install_finelog_dialect_macros(database)
-    key = "cluster VARCHAR, root_job_id VARCHAR, root_submitted_at_ms BIGINT, job_id VARCHAR, submitted_at_ms BIGINT"
-    database.execute(
-        f"""CREATE TABLE "iris.controller_db__task_attempts"({key}, task_id VARCHAR, attempt_id BIGINT,
-               attempt_uid VARCHAR, state VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP,
-               node_name VARCHAR, worker_id VARCHAR, ts TIMESTAMP, seq BIGINT)"""
-    )
-    database.execute(f'CREATE TABLE "iris.controller_db__jobs"({key}, name VARCHAR, ts TIMESTAMP, seq BIGINT)')
-    database.execute(
-        f"""CREATE TABLE "iris.controller_db__job_config"({key}, res_cpu_millicores BIGINT, res_memory_bytes BIGINT,
-               accelerator_kind VARCHAR, accelerator_type VARCHAR, accelerators_per_task BIGINT,
-               ts TIMESTAMP, seq BIGINT)"""
-    )
-    database.execute(
-        """CREATE TABLE "iris.task"(cluster VARCHAR, task_id VARCHAR, attempt_id BIGINT, worker_id VARCHAR,
-               ts TIMESTAMP, cpu_millicores BIGINT, memory_mb BIGINT)"""
-    )
+    create_iris_job_tables(database)
     at = "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL {} MINUTE"
     # Job a: one attempt, minutes 1-3. Job b: one attempt from minute 2, still running. Job c: another node.
     for job, attempt_uid, node, started, finished, seq in (

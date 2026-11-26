@@ -13,7 +13,11 @@ import pyarrow.ipc as ipc
 import pytest
 import server
 from benchmarks import dashboard_query_cost as benchmark
+from conftest import create_iris_job_tables
 from starlette.testclient import TestClient
+
+# A configured cluster: the node jobs route rejects any other before querying.
+NODE_CLUSTER = "cw-us-east-02a"
 
 
 @pytest.mark.parametrize(
@@ -111,7 +115,7 @@ def test_dashboard_replay_rejects_unresolved_request_macros(value):
 def test_dashboard_replay_writes_evidence_and_reuses_only_warm_bridge_caches(tmp_path, monkeypatch):
     grafana_dir = Path(server.__file__).resolve().parent.parent
     variables = tmp_path / "variables.json"
-    variables.write_text(json.dumps({"nodes.json": {"cluster": ["cw-a"], "node": "node-a"}}))
+    variables.write_text(json.dumps({"nodes.json": {"cluster": [NODE_CLUSTER], "node": "node-a"}}))
     observed_clocks = []
     with duckdb.connect() as database:
         database.execute(
@@ -123,9 +127,13 @@ def test_dashboard_replay_writes_evidence_and_reuses_only_warm_bridge_caches(tmp
             """CREATE MACRO named_struct(k1, v1, k2, v2, k3, v3)
                        AS struct_pack(timestamp_ms := v1, seq := v2, value := v3)"""
         )
+        # Node details' job panels load with the rest; their tables are empty here.
+        create_iris_job_tables(database)
+        database.execute("CREATE MACRO to_timestamp_millis(value) AS to_timestamp(value / 1000.0)::TIMESTAMP")
+        database.execute("CREATE MACRO date_bin(width, moment) AS time_bucket(width, moment)")
         database.execute(
             """INSERT INTO "telemetry_v1.node_agent" VALUES
-                   ('cw-a', 'node-a', 'iris-node-agent', 'gpu_power_watts',
+                   ('cw-us-east-02a', 'node-a', 'iris-node-agent', 'gpu_power_watts',
                     '{"gpu_index":"0"}', 10770000, 1, 400)"""
         )
 
@@ -155,7 +163,8 @@ def test_dashboard_replay_writes_evidence_and_reuses_only_warm_bridge_caches(tmp
             )
         )
 
-    assert [page["query_count"] for page in result["pages"]] == [1, 0, 1, 0]
+    # A cold load runs the node overview's one source query and the job dataset's two.
+    assert [page["query_count"] for page in result["pages"]] == [3, 0, 3, 0]
     assert all(panel["status"] == 200 for page in result["pages"] for panel in page["panels"])
     power = next(panel for panel in result["pages"][0]["panels"] if panel["params"]["view"] == "power")
     assert len(power["response"]) == 1
@@ -164,9 +173,12 @@ def test_dashboard_replay_writes_evidence_and_reuses_only_warm_bridge_caches(tmp
     assert all(bridge == 10801 and real > 1_000_000_000 for bridge, real in observed_clocks)
     assert server.time.time() > 1_000_000_000
     evidence = tmp_path / "evidence" / "nodes" / "iteration-0"
-    with ipc.open_file(evidence / "query-0.arrow") as reader:
-        assert reader.read_all().num_rows == result["pages"][0]["query_rows"]
-    assert json.loads((evidence / "cold.json").read_text())["query_count"] == 1
+    saved_rows = 0
+    for index in range(3):
+        with ipc.open_file(evidence / f"query-{index}.arrow") as reader:
+            saved_rows += reader.read_all().num_rows
+    assert saved_rows == result["pages"][0]["query_rows"]
+    assert json.loads((evidence / "cold.json").read_text())["query_count"] == 3
     assert (evidence / "query-0.sql").read_text()
 
 
@@ -227,7 +239,7 @@ def test_dashboard_replay_producers_discovers_namespaces_and_counts_metadata_sep
 
 def test_dashboard_replay_cli_reports_failed_panels_after_saving_all_iterations(tmp_path, monkeypatch):
     variables = tmp_path / "variables.json"
-    variables.write_text(json.dumps({"nodes.json": {"cluster": ["cw-a"], "node": ["node-a"]}}))
+    variables.write_text(json.dumps({"nodes.json": {"cluster": [NODE_CLUSTER], "node": ["node-a"]}}))
     output = tmp_path / "evidence"
 
     class UnavailableUpstream:

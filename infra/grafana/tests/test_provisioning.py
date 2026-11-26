@@ -1377,14 +1377,15 @@ def test_home_opens_the_utilization_dashboard_on_its_own_short_range():
     assert links[0]["includeVars"] is False
 
 
-def test_node_details_job_row_queries_only_when_opened():
-    """Node details refreshes every minute on a 3-hour default range. Grafana sends no request for a
-    collapsed row, so the job row's dataset (the node's attempts and their usage) costs nothing
-    until someone opens it."""
-    nodes = json.loads((DASHBOARDS / "nodes.json").read_text())
-    rows = [panel for panel in nodes["panels"] if panel.get("title") == "Jobs on this node"]
+def test_node_details_opens_on_the_nodes_jobs_served_by_the_bounded_route():
+    """Node details leads with what ran on the node, open by default, ahead of its hardware panels.
+    Every load and minute refresh then fetches the job dataset, so its panels must use only the
+    bounded /v1/node/jobs route."""
+    panels = json.loads((DASHBOARDS / "nodes.json").read_text())["panels"]
+    rows = [index for index, panel in enumerate(panels) if panel["type"] == "row"]
 
-    assert len(rows) == 1
-    assert rows[0]["type"] == "row" and rows[0]["collapsed"] is True
-    urls = {target["url"] for panel in rows[0]["panels"] for target in panel["targets"]}
-    assert urls == {"/v1/node/jobs"}
+    assert [panels[index]["title"] for index in rows] == ["Jobs on this node", "Node hardware"]
+    assert rows[0] == 0 and all(panels[index]["collapsed"] is False for index in rows)
+    job_panels = panels[rows[0] + 1 : rows[1]]
+    assert len(job_panels) == 4
+    assert {target["url"] for panel in job_panels for target in panel["targets"]} == {"/v1/node/jobs"}
