@@ -340,7 +340,11 @@ RADIAL_MODES = ("nonsi", "softcap")
 # Node hyb: the Muon-matrix groups (group 1) of either carrier; every other group is group 2. The same set as
 # angle_path_io.PATH_LABELS.
 HYB_MATRIX_LABELS = ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial")
-HYB_MODES = ("swap", "same")
+# Node hys: group 2 split into its head part (2h: the output head's group, and the learned logit temperature when
+# on) and its fallback part (2f: every other group-2 group: embeddings, routers, gates, rel-pos, norm gains, AttnRes
+# queries, the kda Adam leaves). ``swap_head`` takes only 2h from the other carrier, ``swap_fallback`` only 2f.
+HYB_HEAD_LABELS = ("adamh", "logit_temp")
+HYB_MODES = ("swap", "same", "swap_head", "swap_fallback")
 
 
 def power_anneal_schedule(base, peak, power, start=0, continuous=True):
@@ -664,7 +668,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     transforms from the OTHER carrier built from this same config's fields (MuonC's AdamW groups at
     ``muonw_aux_weight_decay`` and ``muonw_head_lr_mult``, or MuonH's AdamH head and Adam groups), on the same injected
     schedules. ``same`` composes both groups through the same hybrid code from the own carrier (bitwise the carrier;
-    the check's reproduction cell). None: off, nothing changes (bitwise)."""
+    the check's reproduction cell). Node hys: ``swap_head`` takes only the head part of group 2 (``HYB_HEAD_LABELS``)
+    from the other carrier, ``swap_fallback`` only the rest of group 2. None: off, nothing changes (bitwise)."""
 
     @property
     def elr_clg_geometry(self) -> str:
@@ -920,14 +925,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def hyb_compose(own, other):
             """Node hyb: group 1 (``HYB_MATRIX_LABELS``) from ``own``, group 2 from ``other`` (``swap``) or from
             ``own`` (``same``); a new dict, every transform object reused as its carrier built it."""
-            src = other if self.hyb_group2 == "swap" else own
+            src = own if self.hyb_group2 == "same" else other
             own2 = {k for k in own if k not in HYB_MATRIX_LABELS}
             src2 = {k for k in src if k not in HYB_MATRIX_LABELS}
             if own2 != src2:
                 raise ValueError(f"hyb: the carriers' group-2 groups differ: {sorted(own2 ^ src2)}")
-            out = {k: v for k, v in own.items() if k in HYB_MATRIX_LABELS}
-            out.update({k: src[k] for k in own if k not in HYB_MATRIX_LABELS})
-            return {k: out[k] for k in own}  # the own carrier's group order
+
+            def swapped(k):
+                # node hys: the head part (2h) or the fallback part (2f) of group 2 alone
+                if k in HYB_MATRIX_LABELS:
+                    return False
+                if self.hyb_group2 == "swap_head":
+                    return k in HYB_HEAD_LABELS
+                if self.hyb_group2 == "swap_fallback":
+                    return k not in HYB_HEAD_LABELS
+                return True
+
+            return {k: (src[k] if swapped(k) else own[k]) for k in own}  # the own carrier's group order
 
         def muonw_dict(learning_rate, adam_lr, head_lr, angle_lr):
             matrix_lr = angle_lr * self.muonw_lr_mult

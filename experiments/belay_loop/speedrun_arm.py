@@ -139,7 +139,17 @@ NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *TREPLAY_VARIANTS)
 # x --mc-init-mult start) with nonsi-tld's group 2 (the AdamH head and MuonH's Adam groups).
 VARIANTS["hyb-a"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap"), ())
 VARIANTS["hyb-b"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap"), ())
-HYB_VARIANTS = ("hyb-a", "hyb-b")
+# Node hys: hyb's group 2 split into the head (2h) and the fallbacks (2f), on either carrier. hyb-an = WN's matrices and
+# AdamH head + the bar's AdamW fallbacks (embeddings, routers, gates, gains at --aux-wd); hyb-ah = WN's matrices and
+# fallbacks + the bar's AdamW head (at --aux-wd); hyb-bn = the bar's matrices and AdamW head + WN's fallbacks; hyb-bh =
+# the bar's matrices and fallbacks + WN's AdamH head.
+VARIANTS["hyb-an"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap_fallback"), ())
+VARIANTS["hyb-ah"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap_head"), ())
+VARIANTS["hyb-bn"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap_fallback"), ())
+VARIANTS["hyb-bh"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap_head"), ())
+HYB_WN_VARIANTS = ("hyb-a", "hyb-an", "hyb-ah")  # WN (radial MuonH) carrier
+HYB_VARIANTS = ("hyb-a", "hyb-b", "hyb-an", "hyb-ah", "hyb-bn", "hyb-bh")
+HYB_CELL_IDS = {"hyb-a": 1.0, "hyb-b": 2.0, "hyb-an": 3.0, "hyb-ah": 4.0, "hyb-bn": 5.0, "hyb-bh": 6.0}
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1433,7 +1443,7 @@ def hyb_label(
     if radial_lr_mult != 1.0 or rho_lr_mult != 1.0:
         raise ValueError("hyb cells keep nonsi-tld's matrix LR and radius rate at x1")
     start = (f"matrix_anneal_start={tld_start(steps)}",)
-    if variant == "hyb-a":
+    if variant in HYB_WN_VARIANTS:
         if mc_init_mult != 1.0:
             raise ValueError("hyb-a's matrices are WN's: --r0-mult sets their start, not --mc-init-mult")
         extra = (*start, f"radial_r0_mult={r0_mult!r}", f"muonw_aux_weight_decay={aux_wd}")
@@ -1698,7 +1708,7 @@ def ladder(args) -> None:
     if args.variant in HYB_VARIANTS:
         metrics["matrix_anneal_start"] = tld_start(steps)
         metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
-        metrics.update(hyb_cell=1.0 if args.variant == "hyb-a" else 2.0, lr_mult=args.lr_mult,
+        metrics.update(hyb_cell=HYB_CELL_IDS[args.variant], lr_mult=args.lr_mult,
                        matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, r0_mult=r0_mult,
                        mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)))  # fmt: skip
     if args.variant in UH_TLD_VARIANTS or args.variant == "muonh-tld":
