@@ -556,6 +556,7 @@ def family_radii(recorder: Recorder) -> dict:
 
 
 HIDDEN_NORM_EVERY = 100
+ANGLE_EVERY = 10  # q0277: per-slice angle and |W| every 10 steps (angle_log.py)
 HIDDEN_MARKS = (0.1, 0.3, 0.5, TLD_START_FRACTION, 1.0)
 
 
@@ -826,6 +827,8 @@ def run_one(args) -> None:
     os.environ.setdefault("MARIN_TEMP_PREFIX", f"{store()}/tmp")
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
     os.environ.setdefault("LOOP_HIDDEN_NORM_EVERY", str(HIDDEN_NORM_EVERY))  # node lbt (logging only)
+    os.environ.setdefault("LOOP_ANGLE_EVERY", str(ANGLE_EVERY))  # q0277 (logging only)
+    os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl")
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -961,6 +964,7 @@ def run_one(args) -> None:
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
         "train_loss_every10": train_loss_blocks(recorder.loss, 10),
+        "angle_url": os.environ.get("LOOP_ANGLE_URL") if int(os.environ.get("LOOP_ANGLE_EVERY") or 0) > 0 else None,
         "family_radius_ratio": family_radii(recorder),
         "hidden_series": hidden_series_summary(recorder, args.num_steps),
         "family_norm_marks": family_norm_marks(recorder),
@@ -1735,7 +1739,8 @@ def tld_stats(args) -> None:
 
 
 # optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
-ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "d2z")
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "d2z")
+PWL_U_B, PWL_V_B = 0.318, 0.008 / 0.030
 HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
@@ -1763,6 +1768,8 @@ def elr_shape_metrics(shape: str | None, head: str | bool, steps: int) -> dict:
             return (1.0 - min(max((u - 1.0 + r) / r, 0.0), 1.0)) ** 1.5
         if shape == "hold1t":
             return 1.0 / (1.0 + HOLD1T_K * min(max((u - HOLD1T_U0) / (1.0 - HOLD1T_U0), 0.0), 1.0))
+        if shape == "pwl":
+            return 1.0 - (1.0 - PWL_V_B) * u / PWL_U_B if u <= PWL_U_B else PWL_V_B * (1.0 - u) / (1.0 - PWL_U_B)
         if shape == "d2z":
             return 1.0 - u**D2Z_DECAY_POWER  # the zero-floor base s0; tl-d's anneals act on it below
         tau = AIR8_TAU if shape == "air8" else AIR_TAU

@@ -33,6 +33,7 @@ def test_arm_constants_match_optimizer():
     assert (speedrun_arm.HOLD1T_U0, speedrun_arm.HOLD1T_K) == (opt.HOLD1T_U0, opt.HOLD1T_K)
     assert speedrun_arm.AIR_TAU == opt.AIR_TAU
     assert speedrun_arm.AIR8_TAU == opt.AIR8_TAU
+    assert (speedrun_arm.PWL_U_B, speedrun_arm.PWL_V_B) == (opt.PWL_U_B, opt.PWL_V_B)
 
 
 @pytest.mark.parametrize("shape", opt.ELR_SHAPES)
@@ -122,7 +123,7 @@ def test_d2z_rule():
         _optimizer(**_NONSI_TLD, muonh_decay_power=0.7, matrix_elr_shape="d2z", head_elr_shape=True)
 
 
-@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8"))
+@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8", "pwl"))
 def test_elrs_shape_peak_terminal_monotone_continuous(shape):
     """Node elrs: each shape starts at the peak at T_w, ends at 0, never rises after T_w, and joins the warmup
     without a jump (the step from T_w - 1 to T_w is the warmup's own increment, peak / T_w)."""
@@ -139,14 +140,20 @@ def test_elrs_shape_peak_terminal_monotone_continuous(shape):
         assert float(np.max(-np.diff(vals[warm:]))) < 0.2 * peak
     u = np.linspace(0.0, 1.0, 200_001)
     mean = float(np.mean(np.asarray(opt.elr_shape_value(shape, u))))
-    assert math.isclose(mean, {"msqrt": 1 / 3, "pow0.4": 1 - 1 / 1.4, "air8": 0.25}[shape], abs_tol=2e-3)
+    pwl_mean = 0.5 * (1 + opt.PWL_V_B) * opt.PWL_U_B + 0.5 * opt.PWL_V_B * (1 - opt.PWL_U_B)
+    assert math.isclose(mean, {"msqrt": 1 / 3, "pow0.4": 1 - 1 / 1.4, "air8": 0.25, "pwl": pwl_mean}[shape], abs_tol=2e-3)
+    if shape == "pwl":  # Hunyuan Fig. 12's point (0.318, 0.008/0.030), continuous there, linear on both sides
+        for x, want in ((0.0, 1.0), (opt.PWL_U_B, opt.PWL_V_B), (1.0, 0.0), (opt.PWL_U_B / 2, (1 + opt.PWL_V_B) / 2),
+                        ((1 + opt.PWL_U_B) / 2, opt.PWL_V_B / 2)):  # fmt: skip
+            assert math.isclose(float(opt.elr_shape_value("pwl", x)), want, rel_tol=1e-5, abs_tol=1e-6), x
+        assert math.isclose(pwl_mean, 0.2925, abs_tol=5e-4)
     if shape == "air8":
         g = lambda x: ((1 + 8 * x) ** -0.5 - 1 / 3) / (2 / 3)  # noqa: E731  AIR, alpha = K/8, terminal 0
         for x in (0.0, 0.1, 0.5, 0.9, 1.0):
             assert math.isclose(float(opt.elr_shape_value("air8", x)), g(x), rel_tol=1e-5, abs_tol=1e-7)
 
 
-@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8"))
+@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8", "pwl"))
 def test_elrs_head_on_shape(shape):
     """ELR_HEAD=g (head_elr_power=1): the head's step is the shape itself, so head_lr == angle_lr at every step;
     ELR_HEAD=1 keeps tl-d's power on the shape (g**2)."""
@@ -166,6 +173,27 @@ def test_elrs_head_on_shape(shape):
 
     with pytest.raises(ValueError):
         _optimizer(**_NONSI_TLD, matrix_elr_shape=shape, head_elr_power=1.0)  # needs head_elr_shape
+
+
+def test_elrs_read_labels_and_control_path():
+    """The read's index labels are what the ladder writes for each cell, and its control path is the optimizer's."""
+    from experiments.belay_loop import elrs_read
+
+    steps = speedrun_arm.BASELINE_STEPS
+    ctrl, extra = speedrun_arm.ladder_label("nonsi-tld", 1.0, 0.1, 0.1, steps, r0_mult=elrs_read.R0)
+    assert elrs_read.CELLS["control_tld"] == ctrl and f"matrix_anneal_start={speedrun_arm.tld_start(steps)}" in extra
+    assert elrs_read.CELLS["msqrt-hg"] == ctrl + "-emsqrthg" and elrs_read.CELLS["pwl-hg"] == ctrl + "-epwlhg"
+    assert set(elrs_read.CELLS) == {"control_tld", "control_bar", "msqrt-hg", "pow0.4-hg", "air8-hg", "pwl-hg"}
+    bar, bar_extra = speedrun_arm.ladder_label("muonc-tld", 1.0, 0.2, 0.05, steps, mc_init_mult=elrs_read.R0)
+    assert elrs_read.CELLS["control_bar"] == bar and any("muonw_init_mult" in x for x in bar_extra), bar_extra
+    cfg = _ladder_like(steps)
+    sched = cfg.annealed_schedules(steps)
+    od = {k: getattr(cfg, k) for k in ("warmup", "min_lr_ratio", "muonh_decay_power", "matrix_anneal_start",
+                                       "matrix_anneal_power", "head_anneal_power")}  # fmt: skip
+    paths = elrs_read.control_paths(od, steps)
+    for t in (0, 15, 30, 31, 1000, 2404, 2405, 2600, 3029):
+        assert math.isclose(paths["matrix"][t], float(sched["angle_lr"](t)) / cfg.learning_rate, rel_tol=1e-4, abs_tol=1e-6)
+        assert math.isclose(paths["head"][t], float(sched["head_lr"](t)) / cfg.learning_rate, rel_tol=1e-4, abs_tol=1e-6)
 
 
 def test_air_matches_control_mean():

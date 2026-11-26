@@ -372,7 +372,14 @@ AIR_TAU = 1.41496
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
 compares shapes at matched warmup, terminal and cumulative LR."""
 
-ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t")
+ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl")
+PWL_U_B = 0.318
+PWL_V_B = 0.008 / 0.030
+"""pwl (node elrs): Hunyuan "From LR to ELR" piecewise-linear ELR, linear from the peak to (u_b, v_b * peak), then
+linear to 0. (u_b, v_b) is Figure 12's best point, read once in progress units (breakpoint step 1750 of a 200-step
+warmup and ~5075-step horizon: u_b = 0.318; value 0.008 of peak 0.030), as node elrk (b76dd55b6). No grid; their
+higher peak and shorter warmup are not part of the shape (fixed-peak ruling). Mean 0.5 * (1 + v_b) * u_b +
+0.5 * v_b * (1 - u_b) = 0.2925 of the peak."""
 ELR_TLD_SHAPES = ("d2z",)
 """Node elrw: shapes that rebuild tl-d's own path instead of replacing it by ``peak * g(u)``. d2z = the recipe's power-0.7
 decay with floor 0 (not ``min_lr_ratio``), tl-d's s^2 matrix anneal from ``matrix_anneal_start`` and (with
@@ -398,7 +405,8 @@ def elr_shape_value(shape: str, u):
     air:    affine inverse square root, ((1 + u/tau)**-0.5 - (1 + 1/tau)**-0.5) / (1 - (1 + 1/tau)**-0.5)
             (Yu et al. AIR: 1/sqrt(t) decay mapped affinely onto the peak and terminal values).
     wsd<r>: 1 for u < 1 - r, then (1 - (u - 1 + r) / r)**1.5.
-    hold1t: 1 for u < u0, then 1 / (1 + K (u - u0) / (1 - u0)) (ends at 1 / (1 + K) = 0.05, not 0)."""
+    hold1t: 1 for u < u0, then 1 / (1 + K (u - u0) / (1 - u0)) (ends at 1 / (1 + K) = 0.05, not 0).
+    pwl:    1 - (1 - v_b) u / u_b for u <= u_b, then v_b (1 - u) / (1 - u_b)."""
     if shape == "msqrt":
         return 1.0 - jnp.sqrt(u)
     if shape == "pow0.4":
@@ -414,6 +422,10 @@ def elr_shape_value(shape: str, u):
     if shape == "hold1t":
         x = jnp.clip((u - HOLD1T_U0) / (1.0 - HOLD1T_U0), 0.0, 1.0)
         return 1.0 / (1.0 + HOLD1T_K * x)
+    if shape == "pwl":
+        early = 1.0 - (1.0 - PWL_V_B) * u / PWL_U_B
+        late = PWL_V_B * (1.0 - u) / (1.0 - PWL_U_B)
+        return jnp.where(u <= PWL_U_B, early, late)
     raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
 
 

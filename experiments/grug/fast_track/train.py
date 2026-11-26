@@ -1280,6 +1280,15 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 hidden_hook(step_info)
 
             state_callbacks.add_hook(hidden_first_hook, every=1)
+        # belay-wn q0277: logging-only per-slice angle and |W| every LOOP_ANGLE_EVERY steps (Muon matrices and head).
+        angle_every = int(os.environ.get("LOOP_ANGLE_EVERY") or 0)
+        if angle_every > 0:
+            from experiments.grug.fast_track.angle_log import make_angle_hook
+
+            state_callbacks.add_hook(
+                make_angle_hook(config.optimizer, angle_every, os.environ.get("LOOP_ANGLE_URL") or None, stop_step),
+                every=1,
+            )
         if eval_cfg is not None:
             interval = eval_cfg.steps_per_eval
             eval_hooks: list[Callable[..., None]] = []
