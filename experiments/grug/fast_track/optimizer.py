@@ -1090,9 +1090,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         if (self.elr_hold is None) != (self.elr_hold_power is None):
             raise ValueError("elr_hold and elr_hold_power (node fh) are set together")
         if self.elr_hold is not None:
-            if self.matrix_elr_shape is not None or self.elr_base_on or self.muonh_decay_power is None or self.muonw:
+            # Node d5t's side cell: MuonC (+ tl-d) takes the same hold on its matrix LR path (angle_lr x muonw_lr_mult,
+            # decay ratio angle_lr / peak as Defazio's rule); plain MuonW and the unnormalized hyperball stay refused.
+            muonw_ok = not self.muonw or (self.muonc and not self.muonw_uh)
+            if self.matrix_elr_shape is not None or self.elr_base_on or self.muonh_decay_power is None or not muonw_ok:
                 raise ValueError("elr_hold (node fh) reshapes the recipe's MuonH power-decay angle: it needs "
-                                 "muonh_decay_power, the MuonH path (no muonw), no matrix_elr_shape and no d5s knob")
+                                 "muonh_decay_power, the MuonH or MuonC path, no matrix_elr_shape and no d5s knob")
             if not 0.0 < self.elr_hold < 1.0 or not self.elr_hold_power > 0.0:
                 raise ValueError(f"elr_hold in (0, 1) and elr_hold_power > 0, got {self.elr_hold}, {self.elr_hold_power}")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:

@@ -159,7 +159,7 @@ def test_guards():
     with pytest.raises(ValueError):
         sa.fh_cell_extras("nonsi-tld", None, _knobs(None), 0.2, True, extra, STEPS)  # own needs ELR_AS
     with pytest.raises(ValueError):
-        sa.fh_cell_extras("muonc-tld", None, _knobs(AS), 0.2, False, extra, STEPS)
+        sa.fh_cell_extras("muonw", None, _knobs(AS), 0.2, False, extra, STEPS)  # d5t allows muonc-tld (side cell)
     with pytest.raises(ValueError):
         sa.fh_cell_extras("nonsi-tld", "msqrt", _knobs(None), 0.2, False, extra, STEPS)
 

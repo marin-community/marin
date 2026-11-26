@@ -1425,8 +1425,11 @@ def ladder(args) -> None:
     knobs = elr_knobs_from_env()
     if any(v is not None for v in knobs.values()):
         # Node d5s: fixed-peak ELR axes on the nonsi-tld carrier (warmup %, tl-d anneal start fraction, floor).
-        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None:
-            raise ValueError("ELR_WU / ELR_AS / ELR_FL are node d5s's nonsi-tld knobs; not with ELR_SHAPE")
+        # Node d5t's side cell: MuonC + tl-d (muonc-tld) takes ELR_AS alone (its matrix LR's anneal start).
+        side_c = args.variant in FH_SIDE_C_VARIANTS and knobs.get("wu") is None and knobs.get("fl") is None
+        if (args.variant not in NONSI_TLD_VARIANTS and not side_c) or elr_shape is not None:
+            raise ValueError("ELR_WU / ELR_AS / ELR_FL are node d5s's nonsi-tld knobs (ELR_AS also on muonc-tld); "
+                             "not with ELR_SHAPE")
         extra, suffix = elr_knob_extras(extra, knobs, steps)
         label += suffix
     fh = fh_from_env()
@@ -1488,7 +1491,8 @@ def ladder(args) -> None:
                        mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
-    if args.variant in NONSI_TLD_VARIANTS and elr_shape is None:
+    side_c_path = args.variant in FH_SIDE_C_VARIANTS and (fh is not None or knobs.get("as") is not None)
+    if (args.variant in NONSI_TLD_VARIANTS or side_c_path) and elr_shape is None:
         # node d5s: the realized angle and head path (control too); node d5f: fh with ELR_AS, q matched per ELR_FH_MATCH
         metrics.update(elr_knob_metrics(knobs, steps, fh, fh_match))
     if head_lr_mult != 1.0:
@@ -1969,12 +1973,20 @@ def fh_cell_extras(
 ) -> tuple[tuple[str, ...], str]:
     """The ladder's fh branch (after d5s's knobs have set their extras): checks, then ``fh_extras``. ELR_FH goes with
     ELR_AS only among d5s's knobs (node d5f); ELR_FH_MATCH=own needs ELR_AS."""
-    if variant not in NONSI_TLD_VARIANTS or elr_shape is not None or any(
+    if variant not in (*NONSI_TLD_VARIANTS, *FH_SIDE_C_VARIANTS) or elr_shape is not None or any(
             v is not None for k, v in knobs.items() if k != "as"):  # fmt: skip
-        raise ValueError("ELR_FH is node fh's nonsi-tld angle path; not with ELR_SHAPE, ELR_WU or ELR_FL")
+        raise ValueError("ELR_FH is node fh's nonsi-tld angle path (node d5t: also muonc-tld's matrix LR path); "
+                         "not with ELR_SHAPE, ELR_WU or ELR_FL")
     if fh_match and knobs.get("as") is None:
         raise ValueError(f"{FH_MATCH_ENV}=own re-matches the area under ELR_AS's anneal start; it needs ELR_AS")
     return fh_extras(extra, fh, steps, knobs if fh_match else None)
+
+
+FH_SIDE_C_VARIANTS = ("muonc-tld",)
+"""Node d5t's side cell (side-c-<shape>, outside the goal): MuonC + tl-d with a WN schedule moved onto its matrix LR
+path at its own peak. ELR_FH (the same q, solved on the shared power-decay base) and ELR_AS act on ``angle_lr``, which
+MuonC's matrix LR (x muonw_lr_mult) and its decay ratio lambda_t = lambda angle_lr / peak both read; the AdamW head
+keeps tl-d's s^2 rule on the recipe base, as in the WN cells. Unset: the bar, bitwise."""
 
 
 FH_MATCH_ENV = "ELR_FH_MATCH"
