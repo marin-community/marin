@@ -367,6 +367,45 @@ def power_anneal_schedule(base, peak, power, start=0, continuous=True):
     return schedule
 
 
+AIR_TAU = 1.41496
+"""AIR's timescale in post-warmup progress units, set once (not per rung) so its mean post-warmup angular step equals
+nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
+compares shapes at matched warmup, terminal and cumulative LR."""
+
+ELR_SHAPES = ("msqrt", "pow0.4", "air")
+
+
+def elr_shape_value(shape: str, u):
+    """g(u) on post-warmup progress u in [0, 1], g(0) = 1, g(1) = 0.
+
+    msqrt:  1 - u**0.5 (Hy ELR post, modded-nanogpt #343).   pow0.4: 1 - u**0.4 (#345).
+    air:    affine inverse square root, ((1 + u/tau)**-0.5 - (1 + 1/tau)**-0.5) / (1 - (1 + 1/tau)**-0.5)
+            (Yu et al. AIR: 1/sqrt(t) decay mapped affinely onto the peak and terminal values)."""
+    if shape == "msqrt":
+        return 1.0 - jnp.sqrt(u)
+    if shape == "pow0.4":
+        return 1.0 - jnp.power(u, 0.4)
+    if shape == "air":
+        end = (1.0 + 1.0 / AIR_TAU) ** -0.5
+        return (jnp.power(1.0 + u / AIR_TAU, -0.5) - end) / (1.0 - end)
+    raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
+
+
+def elr_shape_schedule(shape: str, peak: float, warmup_steps: int, total_steps: int):
+    """The recipe's linear warmup to ``peak``, then ``peak * g(u)``, ``u = (step - warmup) / (total - warmup)``."""
+    if shape not in ELR_SHAPES:
+        raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
+    peak = float(peak)
+
+    def schedule(step):
+        step = jnp.asarray(step, jnp.float32)
+        warm = peak * step / max(warmup_steps, 1)
+        u = jnp.clip((step - warmup_steps) / max(total_steps - warmup_steps, 1), 0.0, 1.0)
+        return jnp.where(step < warmup_steps, warm, peak * jnp.maximum(elr_shape_value(shape, u), 0.0))
+
+    return schedule
+
+
 @OptimizerConfig.register_subclass("grug_fast_track_muonh_v1")
 @dataclass(frozen=True)
 class GrugMoeMuonHConfig(OptimizerConfig):
@@ -528,10 +567,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """MuonC's matrix decay lambda, used only in the cap law (the ball itself has no decay)."""
     ball_law_tau: float = 39.0
     """The law's momentum-noise factor tau (L13)."""
+    matrix_elr_shape: str | None = None
+    """belay-wn ELR-shape ruling (2026-11-24/25): replace every Muon matrix's angular-step path (``angle_lr``; tl-d's
+    late anneal included) by ``peak * g(u)`` after the recipe's own linear warmup, ``u`` = post-warmup progress, with
+    the peak, warmup and step count unchanged (``ELR_SHAPES``). None: off, nothing changes (bitwise)."""
+    head_elr_shape: bool = False
+    """With ``matrix_elr_shape``: the head's step is ``peak * g(u)**head_anneal_power`` (tl-d's head rule on the new
+    shape) in place of ``peak * s(t)**head_anneal_power``. False: the head keeps its path exactly."""
 
     @property
     def anneal_on(self) -> bool:
-        return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0
+        return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0 or self.matrix_elr_shape is not None
 
     @property
     def law_ball_kappa_star(self) -> float:
@@ -556,6 +602,24 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             num_train_steps,
             self.muonh_decay_power,
         )
+
+    def annealed_schedules(self, num_train_steps):
+        """tl-d's head and matrix-angle schedules as ``build`` injects them, or the ELR shape's when set."""
+        learning_rate_schedule = self.muonh_schedule(num_train_steps)
+        head_lr = power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power)
+        angle_lr = power_anneal_schedule(
+            learning_rate_schedule,
+            self.learning_rate,
+            self.matrix_anneal_power,
+            self.matrix_anneal_start,
+            self.matrix_anneal_continuous,
+        )
+        if self.matrix_elr_shape is not None:
+            warmup_steps = _convert_frac_or_steps(self.warmup, num_train_steps)
+            angle_lr = elr_shape_schedule(self.matrix_elr_shape, self.learning_rate, warmup_steps, num_train_steps)
+            if self.head_elr_shape:
+                head_lr = power_anneal_schedule(angle_lr, self.learning_rate, self.head_anneal_power)
+        return dict(head_lr=head_lr, angle_lr=angle_lr)
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.muonh_schedule(num_train_steps)
@@ -705,16 +769,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def annealed_schedules():
             """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
-            return dict(
-                head_lr=power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power),
-                angle_lr=power_anneal_schedule(
-                    learning_rate_schedule,
-                    self.learning_rate,
-                    self.matrix_anneal_power,
-                    self.matrix_anneal_start,
-                    self.matrix_anneal_continuous,
-                ),
-            )
+            return self.annealed_schedules(num_train_steps)
 
         if self.muonw:
             if not self.anneal_on:
@@ -854,6 +909,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_uh / muon_step_stats change MuonW's matrix step; they need muonw=true")
         if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
             raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
+        if self.matrix_elr_shape is not None and self.matrix_elr_shape not in ELR_SHAPES:
+            raise ValueError(f"matrix_elr_shape must be None or one of {ELR_SHAPES}, got {self.matrix_elr_shape!r}")
+        if self.head_elr_shape and self.matrix_elr_shape is None:
+            raise ValueError("head_elr_shape puts the head on matrix_elr_shape's path; it needs matrix_elr_shape")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:

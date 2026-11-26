@@ -1387,6 +1387,16 @@ def ladder(args) -> None:
         radial_lr_mult, rho_lr_mult, r0_mult, getattr(args, "psn", None),
         mc_init_mult=getattr(args, "mc_init_mult", 1.0), mc_init_law=bool(getattr(args, "mc_init_law", False)),
     )
+    elr_shape, elr_head = os.environ.get("ELR_SHAPE") or None, os.environ.get("ELR_HEAD", "0") == "1"
+    if elr_shape is not None:
+        # ELR-shape ruling (2026-11-24/25): every Muon matrix's angular step follows peak * g(u) after the recipe's
+        # warmup (tl-d's late matrix anneal replaced); ELR_HEAD=1 also puts the head on g(u)**head_anneal_power.
+        if elr_shape not in ELR_SHAPE_NAMES:
+            raise ValueError(f"ELR_SHAPE must be one of {ELR_SHAPE_NAMES}, got {elr_shape!r}")
+        extra += (f"matrix_elr_shape={elr_shape}",) + (("head_elr_shape=true",) if elr_head else ())
+        label += f"-e{elr_shape}" + ("h" if elr_head else "")
+    elif elr_head:
+        raise ValueError("ELR_HEAD=1 needs ELR_SHAPE")
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1436,6 +1446,7 @@ def ladder(args) -> None:
         metrics.update(mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)),
                        mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
+    metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
@@ -1702,6 +1713,40 @@ def tld_stats(args) -> None:
     }
     (run_dir() / "tld-schedule.json").write_text(json.dumps(report, indent=1, sort_keys=True))
     print(json.dumps(report, indent=1, sort_keys=True))
+
+
+# optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air")
+AIR_TAU = 1.41496
+
+
+def elr_shape_metrics(shape: str | None, head: bool, steps: int) -> dict:
+    """ELR-shape cells: the matrix angular-step path relative to its peak (pure Python, no JAX in the parent).
+    elr_shape_applied is 1 on a shape cell and 0 otherwise; the means are over every update of the run."""
+    if shape is None:
+        return {"elr_shape_applied": 0.0, "elr_head_shape": 0.0}
+    warm = max(round(0.01 * steps), 1)  # the recipe's 1% linear warmup (OptimizerConfig.warmup)
+
+    def g(u: float) -> float:
+        if shape == "msqrt":
+            return 1.0 - u**0.5
+        if shape == "pow0.4":
+            return 1.0 - u**0.4
+        end = (1.0 + 1.0 / AIR_TAU) ** -0.5
+        return ((1.0 + u / AIR_TAU) ** -0.5 - end) / (1.0 - end)
+
+    def at(t: int) -> float:
+        return t / warm if t < warm else max(g(min(max((t - warm) / max(steps - warm, 1), 0.0), 1.0)), 0.0)
+
+    path = [at(t) for t in range(steps)]
+    return {
+        "elr_shape_applied": 1.0,
+        "elr_head_shape": float(head),
+        "elr_matrix_mean_factor": sum(path) / steps,
+        "elr_matrix_factor_mid": at(steps // 2),
+        "elr_matrix_factor_at_0.8": at(int(0.8 * steps)),
+        "elr_matrix_factor_final": path[-1],
+    }
 
 
 def lwh_diffs(rung: str, seed: int, summary: dict) -> dict:
