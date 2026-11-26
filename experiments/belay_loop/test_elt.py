@@ -165,7 +165,7 @@ def test_env_labels_and_validation(tmp_path):
     t2.write_text(json.dumps(data))
     assert sa.elt_table_from_env({"ELR_TABLE": str(t2), "ELR_TABLE_SEQ": "bins"})["digest"] != d1
     # bad tables and combinations the optimizer refuses
-    data = {"N": STEPS, "sequences": {"hi": {"matrix_bins": [1.2, 0.5]}, "short": {"matrix": [0.5] * 10},
+    data = {"N": STEPS, "sequences": {"hi": {"matrix_bins": [2.5, 0.5]}, "short": {"matrix": [0.5] * 10},
                                       "both": {"matrix": "recipe", "matrix_bins": [0.5]}, "nomat": {"head": "recipe"}}}
     t3 = tmp_path / "bad.json"
     t3.write_text(json.dumps(data))
