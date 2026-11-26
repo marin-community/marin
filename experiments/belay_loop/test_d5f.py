@@ -10,6 +10,7 @@ schedule against the arm mirror, the old behaviour bitwise when the new knobs ar
 the real ladder configs (when the caches are readable) and the read's arithmetic."""
 
 import dataclasses
+import functools
 import math
 
 import numpy as np
@@ -17,6 +18,10 @@ import pytest
 
 from experiments.belay_loop import speedrun_arm as sa
 from experiments.belay_loop.test_fh import _NONSI_TLD, F32_TOL, R0, STEPS
+
+# The pure-Python q bisection (60 x a 10767-update path) takes seconds per call; the default 60 s per-test timeout
+# killed test_off_unchanged and test_real_ladder_configs in r8417 (no assertion failed).
+pytestmark = pytest.mark.timeout(1800)
 
 AS = 0.6
 START6 = int(round(AS * STEPS))
@@ -33,9 +38,14 @@ def _knobs(as_):
     return {"wu": None, "as": as_, "fl": None}
 
 
+@functools.lru_cache(maxsize=None)
+def _fh_power(hold, as_=None):
+    return sa.fh_power(hold, STEPS, None if as_ is None else _knobs(as_))
+
+
 def _q(cell):
     hold, as_, own = CELLS[cell]
-    return sa.fh_power(hold, STEPS, _knobs(as_) if own else None)
+    return _fh_power(hold, as_ if own else None)
 
 
 def _cfg(cell, steps=STEPS, **extra):
@@ -80,12 +90,12 @@ def test_q_and_area_independent():
         assert abs(area_q_start - target) < 1e-6, (cell, area_q_start, target)
         realized = _independent_area(hold, q, start)
         if as_ is not None and not own:
-            assert q == sa.fh_power(0.2, STEPS)  # fh0.2's own q, the earlier anneal on top
+            assert q == _fh_power(0.2)  # fh0.2's own q, the earlier anneal on top
             assert 0.41 < realized < target - 0.01  # the earlier anneal removes area (0.4192)
         else:
             assert abs(realized - target) < 1e-6
         print(f"{cell}: q = {q:.6f}, realized area {realized:.5f} (control {target:.5f})")
-    assert sa.fh_power(0.4, STEPS) < sa.fh_power(0.3, STEPS) < sa.fh_power(0.2, STEPS)
+    assert _fh_power(0.4) < _fh_power(0.3) < _fh_power(0.2)
     assert _q("fh0.2+as0.6m") > _q("fh0.2")  # the earlier anneal is paid for with a slower decay
 
 
@@ -123,14 +133,14 @@ def test_off_unchanged():
     """New knobs off: fh's q, extras, labels and metrics are what node fh's code gave (same function path)."""
     label, extra = sa.ladder_label("nonsi-tld", 1.0, 0.1, 0.1, STEPS, r0_mult=R0)
     for hold in (0.05, 0.1, 0.2):
-        assert sa.fh_power(hold, STEPS) == sa.fh_power(hold, STEPS, None)
+        assert sa.fh_power(hold, STEPS) == _fh_power(hold)  # _fh_power passes knobs=None
         e, suffix = sa.fh_extras(extra, hold, STEPS)
         assert suffix == f"-fh{hold:g}"
-        assert e == extra + (f"elr_hold={hold!r}", f"elr_hold_power={sa.fh_power(hold, STEPS)!r}")
+        assert e == extra + (f"elr_hold={hold!r}", f"elr_hold_power={_fh_power(hold)!r}")
         assert sa.fh_cell_extras("nonsi-tld", None, _knobs(None), hold, False, extra, STEPS) == (e, suffix)
     # fh's recorded exponents (commit f535d572e message: 0.614 / 0.528 / 0.356)
     for hold, q in ((0.05, 0.614), (0.1, 0.528), (0.2, 0.356)):
-        assert abs(sa.fh_power(hold, STEPS) - q) < 6e-4
+        assert abs(_fh_power(hold) - q) < 6e-4
     m0 = sa.elr_knob_metrics({}, STEPS)
     assert m0["elr_fh_applied"] == 0.0 and m0["elr_fh_match_own_anneal"] == 0.0
     assert sa.fh_match_from_env({}) is False and sa.fh_match_from_env({"ELR_FH_MATCH": ""}) is False
