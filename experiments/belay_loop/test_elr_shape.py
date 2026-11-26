@@ -40,7 +40,7 @@ def test_schedule_rule(shape):
     assert math.isclose(float(sched(50)), peak * 0.5, rel_tol=1e-6)
     assert math.isclose(float(sched(warm)), peak, rel_tol=1e-6)  # the peak is unchanged
     terminal = peak / (1 + opt.HOLD1T_K) if shape == "hold1t" else 0.0  # hold1t ends at 0.05 x peak (j12158)
-    assert abs(float(sched(total)) - terminal) < 1e-7 * peak  # float32: AIR's affine end rounds to ~5e-9 (r7285)
+    assert abs(float(sched(total)) - terminal) < 1e-6 * peak  # float32: AIR's affine end rounds to 5.1e-9 = 2.5e-7 peak (r7285, r7317)
     vals = np.asarray(sched(np.arange(warm, total + 1)))
     assert np.all(np.diff(vals) <= 1e-8)  # monotone decay after warmup
     u = 0.25
