@@ -20,13 +20,16 @@ _NONSI_TLD = dict(radial_muonh="nonsi", head_anneal_power=2.0, matrix_anneal_pow
 def _ladder_like(steps: int, **settings):
     from experiments.grug.fast_track.test_radial_muonh import _optimizer
 
-    base = _optimizer(**_NONSI_TLD, matrix_anneal_start=speedrun_arm.tld_start(steps), **settings)
-    return dataclasses.replace(base, warmup=0.01, min_lr_ratio=0.05, muonh_decay_power=0.7)
+    # the recipe's schedule settings go in with the shape (d2z's validation needs muonh_decay_power at construction)
+    recipe = dict(warmup=0.01, min_lr_ratio=0.05, muonh_decay_power=0.7)
+    return _optimizer(**_NONSI_TLD, matrix_anneal_start=speedrun_arm.tld_start(steps), **{**recipe, **settings})
 
 
 def test_arm_constants_match_optimizer():
-    assert speedrun_arm.ELR_SHAPE_NAMES == opt.ELR_SHAPES
+    assert speedrun_arm.ELR_SHAPE_NAMES == opt.ELR_ALL_SHAPES
+    assert (speedrun_arm.HOLD1T_U0, speedrun_arm.HOLD1T_K) == (opt.HOLD1T_U0, opt.HOLD1T_K)
     assert speedrun_arm.AIR_TAU == opt.AIR_TAU
+    assert speedrun_arm.AIR8_TAU == opt.AIR8_TAU
 
 
 @pytest.mark.parametrize("shape", opt.ELR_SHAPES)
@@ -36,7 +39,8 @@ def test_schedule_rule(shape):
     assert math.isclose(float(sched(0)), 0.0, abs_tol=1e-12)
     assert math.isclose(float(sched(50)), peak * 0.5, rel_tol=1e-6)
     assert math.isclose(float(sched(warm)), peak, rel_tol=1e-6)  # the peak is unchanged
-    assert abs(float(sched(total))) < 1e-9  # terminal 0
+    terminal = peak / (1 + opt.HOLD1T_K) if shape == "hold1t" else 0.0  # hold1t ends at 0.05 x peak (j12158)
+    assert abs(float(sched(total)) - terminal) < 1e-9
     vals = np.asarray(sched(np.arange(warm, total + 1)))
     assert np.all(np.diff(vals) <= 1e-8)  # monotone decay after warmup
     u = 0.25
@@ -53,7 +57,112 @@ def test_schedule_rule(shape):
     m = speedrun_arm.elr_shape_metrics(shape, False, total)
     g_mid = float(sched(total // 2)) / peak
     assert math.isclose(m["elr_matrix_factor_mid"], g_mid, rel_tol=1e-4, abs_tol=1e-6)
-    assert m["elr_shape_applied"] == 1.0 and m["elr_matrix_factor_final"] < 1e-3
+    assert m["elr_shape_applied"] == 1.0 and m["elr_matrix_factor_final"] < 1e-3 + terminal / peak
+
+
+def test_hold1t_rule():
+    """Node elrw hold1t: the peak held to u0 = 0.7937, then peak / (1 + 19 x), x = (u - u0) / (1 - u0), ending at
+    0.05 x peak; continuous at u0, convex in the tail; the arm's pure-Python path matches the optimizer's."""
+    peak, steps = 0.02, 3030
+    warm = 30
+    sched = opt.elr_shape_schedule("hold1t", peak, warm, steps)
+    u = lambda t: (t - warm) / (steps - warm)  # noqa: E731
+    vals = np.asarray(sched(np.arange(steps + 1)), dtype=np.float64)
+    for t in range(warm, steps + 1):
+        x = min(max((u(t) - opt.HOLD1T_U0) / (1 - opt.HOLD1T_U0), 0.0), 1.0)
+        assert math.isclose(vals[t], peak / (1 + 19 * x), rel_tol=1e-5), t
+    assert np.all(np.diff(vals[warm:]) <= 1e-9)
+    tail = vals[int(warm + 0.8 * (steps - warm)):]
+    assert np.all(np.diff(tail, 2) >= -1e-9)  # convex (inverse time)
+    assert float(np.max(-np.diff(vals[warm:]))) < 0.05 * peak  # no jump at u0
+    m = speedrun_arm.elr_shape_metrics("hold1t", "g", steps)
+    assert math.isclose(m["elr_matrix_mean_factor"], float(np.mean(vals[:steps])) / peak, rel_tol=1e-4)
+    assert math.isclose(m["elr_matrix_factor_final"], vals[steps - 1] / peak, rel_tol=1e-4)
+    assert m["elr_head_power"] == 1.0 and math.isclose(m["elr_head_mean_factor"], m["elr_matrix_mean_factor"])
+
+
+def test_d2z_rule():
+    """Node elrw d2z: tl-d's own path rebuilt on the recipe's power-0.7 decay with floor 0: before tld_start the matrix
+    step is the zero-floor base s0, from it s0 * (s0 / s0(start)); the head (ELR_HEAD=1) is peak * s0**2; it ends at 0;
+    learning_rate (the radius rate) and adam_lr stay the recipe's; the arm's pure-Python path matches."""
+    for steps in (3030, 10767):
+        ctrl = _ladder_like(steps)
+        d2z = _ladder_like(steps, matrix_elr_shape="d2z", head_elr_shape=True)
+        c, d = ctrl.annealed_schedules(steps), d2z.annealed_schedules(steps)
+        peak, warm, start = d2z.learning_rate, int(0.01 * steps), speedrun_arm.tld_start(steps)
+        assert opt._convert_frac_or_steps(d2z.warmup, steps) == warm
+        base0 = opt._power_decay_schedule(peak, 0.0, warm, steps, 0.7)
+        s_start = float(base0(start)) / peak
+        ts = np.arange(steps)
+        angle, head = np.asarray(d["angle_lr"](ts), np.float64), np.asarray(d["head_lr"](ts), np.float64)
+        for t in (0, 10, warm, 500, start - 1, start, start + 100, steps - 2, steps - 1):
+            s0 = float(base0(t)) / peak
+            want = peak * s0 * (1.0 if t < start else s0 / s_start)
+            assert math.isclose(angle[t], want, rel_tol=1e-5, abs_tol=1e-12), (steps, t)
+            assert math.isclose(head[t], peak * s0 * s0, rel_tol=1e-5, abs_tol=1e-12), (steps, t)
+        assert float(d["angle_lr"](steps)) < 1e-12 and float(d["head_lr"](steps)) < 1e-12  # decay to zero
+        assert np.all(np.diff(angle[warm:]) <= 1e-9) and np.all(np.diff(head[warm:]) <= 1e-9)
+        ctrl_angle = np.asarray(c["angle_lr"](ts), np.float64)
+        assert np.all(angle[warm:] <= ctrl_angle[warm:] + 1e-8)  # never above the recipe (lower floor)
+        assert d2z.muonh_schedule(steps) is not None
+        for t in (0, 100, start + 5, steps - 1):  # the radius rate and the fallbacks are the recipe's
+            assert float(d2z.muonh_schedule(steps)(t)) == float(ctrl.muonh_schedule(steps)(t))
+        m = speedrun_arm.elr_shape_metrics("d2z", "1", steps)
+        assert math.isclose(m["elr_matrix_mean_factor"], float(np.mean(angle)) / peak, rel_tol=1e-3)
+        assert math.isclose(m["elr_head_mean_factor"], float(np.mean(head)) / peak, rel_tol=1e-3)
+    from experiments.grug.fast_track.test_radial_muonh import _optimizer
+
+    with pytest.raises(ValueError):  # d2z's head is tl-d's power on s0, not head_elr_power
+        _optimizer(**_NONSI_TLD, matrix_anneal_start=2405, muonh_decay_power=0.7, matrix_elr_shape="d2z",
+                   head_elr_shape=True, head_elr_power=1.0)  # fmt: skip
+    with pytest.raises(ValueError):  # d2z needs tl-d's start
+        _optimizer(**_NONSI_TLD, muonh_decay_power=0.7, matrix_elr_shape="d2z", head_elr_shape=True)
+
+
+@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8"))
+def test_elrs_shape_peak_terminal_monotone_continuous(shape):
+    """Node elrs: each shape starts at the peak at T_w, ends at 0, never rises after T_w, and joins the warmup
+    without a jump (the step from T_w - 1 to T_w is the warmup's own increment, peak / T_w)."""
+    for warm, total in ((30, 3030), (108, 10767)):
+        peak = 0.02
+        sched = opt.elr_shape_schedule(shape, peak, warm, total)
+        vals = np.asarray(sched(np.arange(0, total + 1)), dtype=np.float64)
+        assert math.isclose(vals[warm], peak, rel_tol=1e-6)
+        assert vals[total] < 1e-9 and vals[total - 1] > 0.0
+        assert np.all(np.diff(vals[: warm + 1]) > 0)  # warmup rises
+        assert np.all(np.diff(vals[warm:]) <= 1e-9)  # decay never rises
+        assert abs(vals[warm] - vals[warm - 1]) <= peak / warm * (1 + 1e-5)  # continuous at T_w
+        # the largest post-warmup one-step drop stays a small fraction of the peak (no hidden jump)
+        assert float(np.max(-np.diff(vals[warm:]))) < 0.2 * peak
+    u = np.linspace(0.0, 1.0, 200_001)
+    mean = float(np.mean(np.asarray(opt.elr_shape_value(shape, u))))
+    assert math.isclose(mean, {"msqrt": 1 / 3, "pow0.4": 1 - 1 / 1.4, "air8": 0.25}[shape], abs_tol=2e-3)
+    if shape == "air8":
+        g = lambda x: ((1 + 8 * x) ** -0.5 - 1 / 3) / (2 / 3)  # noqa: E731  AIR, alpha = K/8, terminal 0
+        for x in (0.0, 0.1, 0.5, 0.9, 1.0):
+            assert math.isclose(float(opt.elr_shape_value("air8", x)), g(x), rel_tol=1e-5, abs_tol=1e-7)
+
+
+@pytest.mark.parametrize("shape", ("msqrt", "pow0.4", "air8"))
+def test_elrs_head_on_shape(shape):
+    """ELR_HEAD=g (head_elr_power=1): the head's step is the shape itself, so head_lr == angle_lr at every step;
+    ELR_HEAD=1 keeps tl-d's power on the shape (g**2)."""
+    steps = 3030
+    on_g = _ladder_like(steps, matrix_elr_shape=shape, head_elr_shape=True, head_elr_power=1.0)
+    on_2 = _ladder_like(steps, matrix_elr_shape=shape, head_elr_shape=True)
+    sg, s2 = on_g.annealed_schedules(steps), on_2.annealed_schedules(steps)
+    peak = on_g.learning_rate
+    for t in (0, 10, 30, 31, 500, 1515, 2405, 2900, 3029):
+        a = float(sg["angle_lr"](t))
+        assert float(sg["head_lr"](t)) == a
+        assert math.isclose(float(s2["head_lr"](t)), peak * (a / peak) ** 2, rel_tol=1e-5, abs_tol=1e-12)
+        assert float(s2["angle_lr"](t)) == a
+    m = speedrun_arm.elr_shape_metrics(shape, "g", steps)
+    assert m["elr_head_power"] == 1.0 and math.isclose(m["elr_head_mean_factor"], m["elr_matrix_mean_factor"])
+    from experiments.grug.fast_track.test_radial_muonh import _optimizer
+
+    with pytest.raises(ValueError):
+        _optimizer(**_NONSI_TLD, matrix_elr_shape=shape, head_elr_power=1.0)  # needs head_elr_shape
 
 
 def test_air_matches_control_mean():

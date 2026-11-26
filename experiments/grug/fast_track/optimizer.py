@@ -372,7 +372,20 @@ AIR_TAU = 1.41496
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
 compares shapes at matched warmup, terminal and cumulative LR."""
 
-ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5")
+ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t")
+ELR_TLD_SHAPES = ("d2z",)
+"""Node elrw: shapes that rebuild tl-d's own path instead of replacing it by ``peak * g(u)``. d2z = the recipe's power-0.7
+decay with floor 0 (not ``min_lr_ratio``), tl-d's s^2 matrix anneal from ``matrix_anneal_start`` and (with
+``head_elr_shape``) tl-d's head rule ``peak * s0**head_anneal_power`` on that zero-floor base s0."""
+ELR_ALL_SHAPES = (*ELR_SHAPES, *ELR_TLD_SHAPES)
+HOLD1T_U0 = 5500 / 6930  # 0.79365, tl-d's start fraction (as proposer j12181's 2c58636ad)
+HOLD1T_K = 19.0
+"""hold1t (node elrw, j12158 derivation P5): hold at the peak to u0 = 0.7937 (tl-d's start fraction), then the inverse-time
+tail 1 / (1 + K (u - u0) / (1 - u0)), K = 19, ending at 0.05 = the recipe's min_lr_ratio. One rule in progress."""
+AIR8_TAU = 0.125
+"""air8 (node elrs): AIR at the paper's default offset, alpha = K / 8 (Yu, Ma, Bin, He, arXiv 2610.40362, Eqs. 16-17,
+as node air / j12156 read them), i.e. tau = 1/8 in post-warmup progress units at every rung. Unlike ``air`` it is not
+area-matched: its mean post-warmup step is 0.250 of the peak (msqrt 1/3, pow0.4 0.286)."""
 WSD_TAIL_POWER = 1.5
 """wsd<r>: hold at the peak, then (1 - x)**1.5 to zero over the last fraction r of post-warmup progress (Li et al.
 2602.06797's functional-scaling-law optimum, as proposer j12164 read it)."""
@@ -384,18 +397,23 @@ def elr_shape_value(shape: str, u):
     msqrt:  1 - u**0.5 (Hy ELR post, modded-nanogpt #343).   pow0.4: 1 - u**0.4 (#345).
     air:    affine inverse square root, ((1 + u/tau)**-0.5 - (1 + 1/tau)**-0.5) / (1 - (1 + 1/tau)**-0.5)
             (Yu et al. AIR: 1/sqrt(t) decay mapped affinely onto the peak and terminal values).
-    wsd<r>: 1 for u < 1 - r, then (1 - (u - 1 + r) / r)**1.5."""
+    wsd<r>: 1 for u < 1 - r, then (1 - (u - 1 + r) / r)**1.5.
+    hold1t: 1 for u < u0, then 1 / (1 + K (u - u0) / (1 - u0)) (ends at 1 / (1 + K) = 0.05, not 0)."""
     if shape == "msqrt":
         return 1.0 - jnp.sqrt(u)
     if shape == "pow0.4":
         return 1.0 - jnp.power(u, 0.4)
-    if shape == "air":
-        end = (1.0 + 1.0 / AIR_TAU) ** -0.5
-        return (jnp.power(1.0 + u / AIR_TAU, -0.5) - end) / (1.0 - end)
+    if shape in ("air", "air8"):
+        tau = AIR_TAU if shape == "air" else AIR8_TAU
+        end = (1.0 + 1.0 / tau) ** -0.5
+        return (jnp.power(1.0 + u / tau, -0.5) - end) / (1.0 - end)
     if shape.startswith("wsd") and shape in ELR_SHAPES:
         r = float(shape.removeprefix("wsd"))
         x = jnp.clip((u - (1.0 - r)) / r, 0.0, 1.0)
         return jnp.power(1.0 - x, WSD_TAIL_POWER)
+    if shape == "hold1t":
+        x = jnp.clip((u - HOLD1T_U0) / (1.0 - HOLD1T_U0), 0.0, 1.0)
+        return 1.0 / (1.0 + HOLD1T_K * x)
     raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
 
 
@@ -580,6 +598,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     late anneal included) by ``peak * g(u)`` after the recipe's own linear warmup, ``u`` = post-warmup progress, with
     the peak, warmup and step count unchanged (``ELR_SHAPES``). None: off, nothing changes (bitwise)."""
     head_elr_shape: bool = False
+    head_elr_power: float | None = None
+    """Node elrs: with ``head_elr_shape``, the head's step is ``peak * g(u)**head_elr_power`` instead of
+    ``g(u)**head_anneal_power`` (1.0: the head follows the shape itself, no tl-d anneal on top). None: tl-d's power."""
     """With ``matrix_elr_shape``: the head's step is ``peak * g(u)**head_anneal_power`` (tl-d's head rule on the new
     shape) in place of ``peak * s(t)**head_anneal_power``. False: the head keeps its path exactly."""
 
@@ -622,11 +643,30 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             self.matrix_anneal_start,
             self.matrix_anneal_continuous,
         )
-        if self.matrix_elr_shape is not None:
+        if self.matrix_elr_shape == "d2z":
+            # Node elrw: tl-d's own rule on the recipe's decay with floor 0 (the radius rate keeps ``learning_rate``).
+            zero_floor = _power_decay_schedule(
+                self.learning_rate,
+                0.0,
+                _convert_frac_or_steps(self.warmup, num_train_steps),
+                num_train_steps,
+                self.muonh_decay_power,
+            )
+            angle_lr = power_anneal_schedule(
+                zero_floor,
+                self.learning_rate,
+                self.matrix_anneal_power,
+                self.matrix_anneal_start,
+                self.matrix_anneal_continuous,
+            )
+            if self.head_elr_shape:
+                head_lr = power_anneal_schedule(zero_floor, self.learning_rate, self.head_anneal_power)
+        elif self.matrix_elr_shape is not None:
             warmup_steps = _convert_frac_or_steps(self.warmup, num_train_steps)
             angle_lr = elr_shape_schedule(self.matrix_elr_shape, self.learning_rate, warmup_steps, num_train_steps)
             if self.head_elr_shape:
-                head_lr = power_anneal_schedule(angle_lr, self.learning_rate, self.head_anneal_power)
+                power = self.head_anneal_power if self.head_elr_power is None else self.head_elr_power
+                head_lr = power_anneal_schedule(angle_lr, self.learning_rate, power)
         return dict(head_lr=head_lr, angle_lr=angle_lr)
 
     def build(self, num_train_steps):
@@ -917,10 +957,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonw_uh / muon_step_stats change MuonW's matrix step; they need muonw=true")
         if self.head_anneal_power <= 0 or self.matrix_anneal_power <= 0 or self.matrix_anneal_start < 0:
             raise ValueError("anneal powers must be positive and matrix_anneal_start non-negative")
-        if self.matrix_elr_shape is not None and self.matrix_elr_shape not in ELR_SHAPES:
-            raise ValueError(f"matrix_elr_shape must be None or one of {ELR_SHAPES}, got {self.matrix_elr_shape!r}")
+        if self.matrix_elr_shape is not None and self.matrix_elr_shape not in ELR_ALL_SHAPES:
+            raise ValueError(f"matrix_elr_shape must be None or one of {ELR_ALL_SHAPES}, got {self.matrix_elr_shape!r}")
+        if self.matrix_elr_shape in ELR_TLD_SHAPES and (
+            self.muonh_decay_power is None or self.head_elr_power is not None or self.matrix_anneal_start <= 0
+        ):
+            raise ValueError("d2z rebuilds tl-d's path: it needs muonh_decay_power, matrix_anneal_start > 0 and no "
+                             "head_elr_power (the head keeps head_anneal_power on the zero-floor base)")
         if self.head_elr_shape and self.matrix_elr_shape is None:
             raise ValueError("head_elr_shape puts the head on matrix_elr_shape's path; it needs matrix_elr_shape")
+        if self.head_elr_power is not None and (not self.head_elr_shape or not self.head_elr_power > 0):
+            raise ValueError("head_elr_power needs head_elr_shape and must be positive")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:

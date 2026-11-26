@@ -524,6 +524,17 @@ def install_recorder(recorder: Recorder, num_steps: int, fraction_base: float, f
     levanter_wandb.WandbTracker.log = log_and_record
 
 
+def train_loss_blocks(loss: dict, width: int) -> dict:
+    """Node elrw: the logged train loss as means over blocks of ``width`` steps, keyed by the block's first step
+    (the mid-run gap and the ELR-law fit's curves; small enough for the index entry)."""
+    blocks: dict = {}
+    for step, value in loss.items():
+        if step is None:
+            continue
+        blocks.setdefault(int(step) // width * width, []).append(value)
+    return {str(k): statistics.fmean(v) for k, v in sorted(blocks.items())}
+
+
 def family_radii(recorder: Recorder) -> dict:
     """Per parameter family (layer indices folded): final weight norm over the first logged one (a log-radius
     exp(s) for a radial MuonH family, 1 for a plain MuonH family)."""
@@ -949,6 +960,7 @@ def run_one(args) -> None:
         "tokens_per_second": tokens_per_step / s_step if s_step else None,
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
+        "train_loss_every10": train_loss_blocks(recorder.loss, 10),
         "family_radius_ratio": family_radii(recorder),
         "hidden_series": hidden_series_summary(recorder, args.num_steps),
         "family_norm_marks": family_norm_marks(recorder),
@@ -983,6 +995,9 @@ def run_one(args) -> None:
             "muonw_law_kappa": opt.muonw_law_kappa if opt.muonw_init_law else None,
             "muonw_uh": opt.muonw_uh,
             "muon_step_stats": opt.muon_step_stats,
+            "matrix_elr_shape": getattr(opt, "matrix_elr_shape", None),
+            "head_elr_shape": getattr(opt, "head_elr_shape", False),
+            "head_elr_power": getattr(opt, "head_elr_power", None),
             "ball_kappa_mult": opt.ball_kappa_mult,
             "ball_lr_mult": opt.ball_lr_mult,
             "law_ball_kappa": opt.law_ball_kappa,
@@ -1387,16 +1402,20 @@ def ladder(args) -> None:
         radial_lr_mult, rho_lr_mult, r0_mult, getattr(args, "psn", None),
         mc_init_mult=getattr(args, "mc_init_mult", 1.0), mc_init_law=bool(getattr(args, "mc_init_law", False)),
     )
-    elr_shape, elr_head = os.environ.get("ELR_SHAPE") or None, os.environ.get("ELR_HEAD", "0") == "1"
+    elr_shape, elr_head = os.environ.get("ELR_SHAPE") or None, os.environ.get("ELR_HEAD", "0")
+    if elr_head not in ELR_HEAD_MODES:
+        raise ValueError(f"ELR_HEAD must be one of {ELR_HEAD_MODES}, got {elr_head!r}")
     if elr_shape is not None:
         # ELR-shape ruling (2026-11-24/25): every Muon matrix's angular step follows peak * g(u) after the recipe's
-        # warmup (tl-d's late matrix anneal replaced); ELR_HEAD=1 also puts the head on g(u)**head_anneal_power.
+        # warmup (tl-d's late matrix anneal replaced); ELR_HEAD=1 also puts the head on g(u)**head_anneal_power,
+        # ELR_HEAD=g (node elrs) on g(u) itself (the shape replaces the head's whole post-warmup path too).
         if elr_shape not in ELR_SHAPE_NAMES:
             raise ValueError(f"ELR_SHAPE must be one of {ELR_SHAPE_NAMES}, got {elr_shape!r}")
-        extra += (f"matrix_elr_shape={elr_shape}",) + (("head_elr_shape=true",) if elr_head else ())
-        label += f"-e{elr_shape}" + ("h" if elr_head else "")
-    elif elr_head:
-        raise ValueError("ELR_HEAD=1 needs ELR_SHAPE")
+        extra += (f"matrix_elr_shape={elr_shape}",) + {
+            "0": (), "1": ("head_elr_shape=true",), "g": ("head_elr_shape=true", "head_elr_power=1.0")}[elr_head]
+        label += f"-e{elr_shape}" + {"0": "", "1": "h", "g": "hg"}[elr_head]
+    elif elr_head != "0":
+        raise ValueError("ELR_HEAD needs ELR_SHAPE")
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1716,16 +1735,23 @@ def tld_stats(args) -> None:
 
 
 # optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
-ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5")
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "d2z")
+HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
+D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
+AIR8_TAU = 0.125
+ELR_HEAD_MODES = ("0", "1", "g")
+"""ELR_HEAD: 0 the head keeps tl-d's path; 1 the head on g(u)**2 (tl-d's head power on the shape); g on g(u)."""
 
 
-def elr_shape_metrics(shape: str | None, head: bool, steps: int) -> dict:
+def elr_shape_metrics(shape: str | None, head: str | bool, steps: int) -> dict:
     """ELR-shape cells: the matrix angular-step path relative to its peak (pure Python, no JAX in the parent).
-    elr_shape_applied is 1 on a shape cell and 0 otherwise; the means are over every update of the run."""
+    elr_shape_applied is 1 on a shape cell and 0 otherwise; the means are over every update of the run. ``head`` is
+    ELR_HEAD ("0", "1" = g**2, "g" = g; a bool means "1"/"0"); on a head-shaped cell the head's path is reported too."""
+    head = {True: "1", False: "0"}.get(head, head) if isinstance(head, bool) else head
     if shape is None:
         return {"elr_shape_applied": 0.0, "elr_head_shape": 0.0}
-    warm = max(round(0.01 * steps), 1)  # the recipe's 1% linear warmup (OptimizerConfig.warmup)
+    warm = max(int(0.01 * steps), 1)  # the recipe's 1% linear warmup (levanter _convert_frac_or_steps: int)
 
     def g(u: float) -> float:
         if shape == "msqrt":
@@ -1735,21 +1761,36 @@ def elr_shape_metrics(shape: str | None, head: bool, steps: int) -> dict:
         if shape.startswith("wsd"):
             r = float(shape.removeprefix("wsd"))
             return (1.0 - min(max((u - 1.0 + r) / r, 0.0), 1.0)) ** 1.5
-        end = (1.0 + 1.0 / AIR_TAU) ** -0.5
-        return ((1.0 + u / AIR_TAU) ** -0.5 - end) / (1.0 - end)
+        if shape == "hold1t":
+            return 1.0 / (1.0 + HOLD1T_K * min(max((u - HOLD1T_U0) / (1.0 - HOLD1T_U0), 0.0), 1.0))
+        if shape == "d2z":
+            return 1.0 - u**D2Z_DECAY_POWER  # the zero-floor base s0; tl-d's anneals act on it below
+        tau = AIR8_TAU if shape == "air8" else AIR_TAU
+        end = (1.0 + 1.0 / tau) ** -0.5
+        return ((1.0 + u / tau) ** -0.5 - end) / (1.0 - end)
 
     def at(t: int) -> float:
         return t / warm if t < warm else max(g(min(max((t - warm) / max(steps - warm, 1), 0.0), 1.0)), 0.0)
 
-    path = [at(t) for t in range(steps)]
-    return {
+    base = [at(t) for t in range(steps)]
+    path = base
+    if shape == "d2z":
+        # Node elrw: tl-d's continuous s^2 matrix anneal from tld_start on the zero-floor base; the head is s0**2.
+        start = tld_start(steps)
+        path = [b if t < start else b * (b / base[start]) for t, b in enumerate(base)]
+    out = {
         "elr_shape_applied": 1.0,
-        "elr_head_shape": float(head),
+        "elr_head_shape": float(head != "0"),
         "elr_matrix_mean_factor": sum(path) / steps,
         "elr_matrix_factor_mid": at(steps // 2),
         "elr_matrix_factor_at_0.8": at(int(0.8 * steps)),
         "elr_matrix_factor_final": path[-1],
     }
+    if head != "0":
+        power = 2.0 if head == "1" else 1.0
+        out["elr_head_power"] = power
+        out["elr_head_mean_factor"] = sum(p**power for p in (base if shape == "d2z" else path)) / steps
+    return out
 
 
 def lwh_diffs(rung: str, seed: int, summary: dict) -> dict:
