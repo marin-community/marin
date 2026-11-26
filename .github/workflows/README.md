@@ -54,8 +54,10 @@ Agentic lint runs when a non-draft PR from this repository
 opens, reopens, or becomes ready for review without the `agentic-lint` label.
 The author needs write access or must be `marin-ops-agent[bot]`. Removing the
 label requests review at the current head. Loom reuses any existing run for
-that PR number and head SHA. The Loom session reviews the published PR and
-adds the label after reporting its findings.
+that PR number and head SHA. The Loom session reviews the branch and the
+published PR title and description, then adds the label after reporting its
+findings. `manage-pr` leaves the label off at publication so that this review
+runs. Pushes and PR text edits do not start another review.
 
 Other GitHub agent entry points use the `github-automation` Loom profile.
 
