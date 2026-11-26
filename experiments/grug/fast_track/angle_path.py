@@ -174,9 +174,10 @@ def find_path_states(opt_state):
 
 
 def history_arrays(state: AnglePathState, layout: list[tuple[str, int]], names: list[str], mode: str,
-                   source_url: str | None) -> dict:
-    """The run's history as the arrays ``angle_path_io.write_npz`` stores (rows past ``count`` are zero)."""
-    got = jax.device_get((state.hist, state.count, state.nodir))
+                   source_url: str | None, got=None) -> dict:
+    """The run's history as the arrays ``angle_path_io.write_npz`` stores (rows past ``count`` are zero).
+    ``got``: (hist, count, nodir) already on the host."""
+    got = jax.device_get((state.hist, state.count, state.nodir)) if got is None else got
     hist, count = np.asarray(got[0], np.float32), int(got[1])
     if sum(n for _, n in layout) != hist.shape[2]:
         raise ValueError(f"angle_path: layout has {sum(n for _, n in layout)} slices, history {hist.shape[2]}")
@@ -220,18 +221,24 @@ def make_path_hook(optimizer_config, url: str | None, total: int | None, every: 
                     raise ValueError(f"param name/path counts differ: {len(names)} {len(flat)}")
                 name_of = {jax.tree_util.keystr(p): str(nm) for (p, _), nm in zip(flat, names, strict=True)}
                 holder["names"] = [name_of[k] for k, _ in holder["layout"]]
-            count = int(jax.device_get(st.count))
+            got = jax.device_get((st.hist, st.count, st.nodir))  # the whole history (a few MB), as clg's hook
+            count = int(got[1])
             if count < 1:
                 return
-            row = np.asarray(jax.device_get(st.hist[:, min(count, st.hist.shape[1]) - 1, :]), np.float64)
-            metrics = {f"angle_path/{f}_median": float(np.median(row[j])) for j, f in enumerate(FIELDS)}
-            ratio = row[0] / np.maximum(row[1], _TINY)
-            metrics["angle_path/applied_over_inner_median"] = float(np.median(ratio))
-            levanter.tracker.log(metrics, step=int(step_info.step))
             if urls and (last or done % write_every == 0) and holder.get("written") != done:
                 holder["written"] = done
                 src = getattr(optimizer_config, "angle_path_source", None)
-                write_npz(urls, history_arrays(st, holder["layout"], holder["names"], mode, src))
+                write_npz(urls, history_arrays(st, holder["layout"], holder["names"], mode, src, got))
+            if done % every == 0 or last:
+                try:
+                    row = np.asarray(got[0][:, min(count, got[0].shape[1]) - 1, :], np.float64)
+                    metrics = {f"angle_path/{f}_median": float(np.median(row[j])) for j, f in enumerate(FIELDS)}
+                    ratio = row[0] / np.maximum(row[1], _TINY)
+                    metrics["angle_path/applied_over_inner_median"] = float(np.median(ratio))
+                    metrics["angle_path/nodir"] = float(int(got[2]))
+                    levanter.tracker.log(metrics, step=int(step_info.step))
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[angle_path] tracker row failed (file writes continue): {exc!r}", flush=True)
         except Exception as exc:  # noqa: BLE001
             holder["dead"] = True
             print(f"[angle_path] hook failed (logging only, training continues): {exc!r}", flush=True)
