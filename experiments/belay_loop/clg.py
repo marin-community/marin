@@ -130,6 +130,9 @@ BAR = dict(variant="muonc-tld", lr_mult=1.0, matrix_wd=0.2, aux_wd=0.05, r0_mult
 
 def cell_tags(seeds=SEEDS, rung: str = "d512", steps: int = 3030) -> dict[str, dict[int, str]]:
     from experiments.belay_loop.speedrun_arm import ladder_label
+    from experiments.grug.fast_track import belay_s7
+
+    nsuffix = "" if steps == belay_s7.RUNGS[rung][1] else f"-n{steps}"  # as ``ladder``'s tag
 
     def base(cfg):
         label, _ = ladder_label(cfg["variant"], cfg["lr_mult"], cfg["matrix_wd"], cfg["aux_wd"], steps, 1.0, None, 1.0,
@@ -139,11 +142,11 @@ def cell_tags(seeds=SEEDS, rung: str = "d512", steps: int = 3030) -> dict[str, d
     wn, bar = base(WN), base(BAR)
     tags: dict[str, dict[int, str]] = {"control": {}, "clg": {}, "perm": {}, "bar": {}, "cclg": {}}
     for s in seeds:
-        tags["control"][s] = f"{rung}-{wn}{clg_label_suffix('log')}-s{s}"
-        tags["clg"][s] = f"{rung}-{wn}{clg_label_suffix('clg')}-s{s}"
-        tags["perm"][s] = f"{rung}-{wn}{clg_label_suffix('replay', source_seed(s, seeds))}-s{s}"
-        tags["bar"][s] = f"{rung}-{bar}{clg_label_suffix('log')}-s{s}"
-        tags["cclg"][s] = f"{rung}-{bar}{clg_label_suffix('clg')}-s{s}"
+        tags["control"][s] = f"{rung}-{wn}{clg_label_suffix('log')}-s{s}{nsuffix}"
+        tags["clg"][s] = f"{rung}-{wn}{clg_label_suffix('clg')}-s{s}{nsuffix}"
+        tags["perm"][s] = f"{rung}-{wn}{clg_label_suffix('replay', source_seed(s, seeds))}-s{s}{nsuffix}"
+        tags["bar"][s] = f"{rung}-{bar}{clg_label_suffix('log')}-s{s}{nsuffix}"
+        tags["cclg"][s] = f"{rung}-{bar}{clg_label_suffix('clg')}-s{s}{nsuffix}"
     return tags
 
 

@@ -31,10 +31,10 @@ def test_labels_and_sources():
     assert [clg.source_seed(s) for s in clg.SEEDS] == [4, 5, 6, 3]
     assert clg.CLG_ENV_MODES == ("log", "clg", "replay")
     tags = clg.cell_tags()
-    assert tags["control"][3] == "d512-nonsi-tld-m1-r1-i2.82843-clglog-s3"
-    assert tags["perm"][3] == "d512-nonsi-tld-m1-r1-i2.82843-clgrep4-s3"
-    assert tags["bar"][5] == "d512-muonc-tld-m1-w0.2-a0.05-x2.83-clglog-s5"
-    assert tags["cclg"][6] == "d512-muonc-tld-m1-w0.2-a0.05-x2.83-clg-s6"
+    assert tags["control"][3] == "d512-nonsi-tld-m1-r1-i2.82843-clglog-s3-n3030"
+    assert tags["perm"][3] == "d512-nonsi-tld-m1-r1-i2.82843-clgrep4-s3-n3030"
+    assert tags["bar"][5] == "d512-muonc-tld-m1-w0.2-a0.05-x2.83-clglog-s5-n3030"
+    assert tags["cclg"][6] == "d512-muonc-tld-m1-w0.2-a0.05-x2.83-clg-s6-n3030"
 
 
 def _history(zse, n):
