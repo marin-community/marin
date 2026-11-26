@@ -957,24 +957,6 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
             return self.annealed_schedules(num_train_steps)
 
-        if self.muonw:
-            if not self.anneal_on:
-                # lad4's MuonW / MuonC exactly as before: one schedule for head and matrices.
-                def muonw_optimizer(learning_rate, adam_lr):
-                    return muonw_transforms(learning_rate, adam_lr, learning_rate, learning_rate)
-
-                return optax.inject_hyperparams(muonw_optimizer)(
-                    learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
-                )
-
-            # node lmca: MuonW / MuonC with tl-d's head and late matrix anneals as their own injected hyperparameters.
-            def annealed_muonw_optimizer(learning_rate, adam_lr, head_lr, angle_lr):
-                return muonw_transforms(learning_rate, adam_lr, head_lr, angle_lr)
-
-            return optax.inject_hyperparams(annealed_muonw_optimizer)(
-                learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule, **annealed_schedules()
-            )
-
         def ball_at(lr):
             from experiments.grug.fast_track.law_ball import law_ball_muon
 
@@ -1062,6 +1044,26 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_group(head_lr)
             return transforms
+
+        # Node hyb: dispatched after every group builder (muonw_dict and transforms_dict) is defined, so a MuonC
+        # carrier's hyb_group2=swap can reach the MuonH group-2 rule.
+        if self.muonw:
+            if not self.anneal_on:
+                # lad4's MuonW / MuonC exactly as before: one schedule for head and matrices.
+                def muonw_optimizer(learning_rate, adam_lr):
+                    return muonw_transforms(learning_rate, adam_lr, learning_rate, learning_rate)
+
+                return optax.inject_hyperparams(muonw_optimizer)(
+                    learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule
+                )
+
+            # node lmca: MuonW / MuonC with tl-d's head and late matrix anneals as their own injected hyperparameters.
+            def annealed_muonw_optimizer(learning_rate, adam_lr, head_lr, angle_lr):
+                return muonw_transforms(learning_rate, adam_lr, head_lr, angle_lr)
+
+            return optax.inject_hyperparams(annealed_muonw_optimizer)(
+                learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule, **annealed_schedules()
+            )
 
         if not self.anneal_on:
             # The recipe's MuonH (and lad's radial variants) exactly as before: one schedule for head and matrices.
