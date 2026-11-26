@@ -51,13 +51,16 @@ def test_dither_raw():
     rows = {m: [np.asarray(aa.dither_raw(jnp.int32(c), n, m)) for c in range(1, 2 * aa.DITHER_BLOCK + 3)]
             for m in aa.DITHER_MODES}  # fmt: skip
     for m, rs in rows.items():
+        d = aa.DITHER_DELTAS[m]
         for r in rs:
-            assert set(np.unique(r).tolist()) <= {1.0 - aa.DITHER_DELTA, 1.0 + aa.DITHER_DELTA}, m
+            assert set(np.unique(r).tolist()) <= {1.0 - d, 1.0 + d}, m
         # unbiased +-delta, over the distinct draws only (dblock has 3 blocks here); 4 standard errors
         draws = np.unique(np.stack(rs), axis=0)
-        sem = aa.DITHER_DELTA / math.sqrt(draws.size)
+        sem = d / math.sqrt(draws.size)
         assert abs(float(np.mean(draws)) - 1.0) < 4 * sem, (m, float(np.mean(draws)), sem)
     step, block = rows["dstep"], rows["dblock"]
+    np.testing.assert_array_equal(rows["dstep25"][7] - 1.0, 0.5 * (step[7] - 1.0))  # same signs, half the amplitude
+    np.testing.assert_array_equal(rows["dblock25"][300] - 1.0, 0.5 * (block[300] - 1.0))
     assert not np.array_equal(step[0], step[1])  # fresh per step
     assert all(np.array_equal(block[0], block[c]) for c in range(aa.DITHER_BLOCK))  # one draw per block
     assert not np.array_equal(block[0], block[aa.DITHER_BLOCK])
@@ -163,7 +166,7 @@ def check_optimizer() -> None:
     runs, states = {}, {}
     with jax.set_mesh(mesh):
         grads = [jax.jit(lambda t=t: grads_at(t))() for t in range(total)]
-        for name in ("control", "one", "sig", "perm", "dstep", "dblock", "dstop"):
+        for name in ("control", "one", "sig", "perm", "dstep", "dblock", "dblock25", "dstop"):
             cfg = (base if name == "control" else
                    dataclasses.replace(base, angle_alloc="dstep", angle_alloc_stop_step=start) if name == "dstop" else
                    dataclasses.replace(base, angle_alloc=name))  # fmt: skip
@@ -188,7 +191,7 @@ def check_optimizer() -> None:
         assert h0 == h1
         same = all(np.array_equal(np.asarray(u0[k]), np.asarray(u1[k])) for k in keys)
         assert same == (t + 1 > start), t
-    for name in ("sig", "perm", "dstep", "dblock"):
+    for name in ("sig", "perm", "dstep", "dblock", "dblock25"):
         st = aa.find_alloc_states(states[name])[0]
         w_tree, sizes, ws = _leaves(st.weight), [], []
         for k in muon:
@@ -202,7 +205,8 @@ def check_optimizer() -> None:
         assert abs(float(np.sum(sizes * ws) / np.sum(sizes)) - 1.0) <= 1e-5
         assert np.ptp(ws) > 1e-3, f"{name}: the allocation never moved a weight"
         if name in aa.DITHER_MODES:
-            np.testing.assert_allclose(ws.max() / ws.min(), 3.0, rtol=1e-4)  # two levels, 1 -+ 0.5, rescaled
+            d = aa.DITHER_DELTAS[name]
+            np.testing.assert_allclose(ws.max() / ws.min(), (1 + d) / (1 - d), rtol=1e-4)  # two levels 1 -+ d, rescaled
         # every non-head, non-Adam group is unchanged; the Muon matrices' angle is w x the control's (last step)
         (_, uc), (_, ua) = runs["control"][-1], runs[name][-1]
         for k in keys:

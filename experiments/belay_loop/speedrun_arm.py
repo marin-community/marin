@@ -1762,8 +1762,8 @@ HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
 AIR8_TAU = 0.125
-ELR_ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock")
-ELR_DITHER_MODES = ("dstep", "dblock")
+ELR_ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock", "dstep25", "dblock25")
+ELR_DITHER_MODES = ("dstep", "dblock", "dstep25", "dblock25")
 """Node elra: angle_alloc.ALLOC_MODES, kept here so the arm's parent imports no JAX (test_angle_alloc checks)."""
 ELR_HEAD_MODES = ("0", "1", "g")
 """ELR_HEAD: 0 the head keeps tl-d's path; 1 the head on g(u)**2 (tl-d's head power on the shape); g on g(u)."""

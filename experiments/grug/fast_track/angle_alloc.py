@@ -32,6 +32,7 @@ and per step (``dstep``) or per DITHER_BLOCK-step block (``dblock``), then the s
 mean_p(w) = 1 exactly (area unchanged in every step). From update ``stop_step`` + 1 on (the tl-d anneal start), w = 1
 (bitwise the control). The law dL = -a ln(area) + b mean(eta^2) predicts dL = b * DITHER_DELTA^2 * (the control's
 pre-anneal mean eta^2) for both; a purely restorable (fast-mode) noise term predicts ~0 for ``dblock``.
+``dstep25`` / ``dblock25``: the same at +-0.25 (amplitude test: a quadratic Jensen cost is 1/4 of the +-0.5 cells').
 
 The allocation itself rotates each matrix's step along its own great circle to w_i times its angle, keeping the
 step's radius change (the learned log-radius of nonsi) exactly as the control's:
@@ -58,9 +59,10 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock")
-DITHER_MODES = ("dstep", "dblock")
+ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock", "dstep25", "dblock25")
+DITHER_MODES = ("dstep", "dblock", "dstep25", "dblock25")
 DITHER_DELTA = 0.5
+DITHER_DELTAS = {"dstep": 0.5, "dblock": 0.5, "dstep25": 0.25, "dblock25": 0.25}
 DITHER_BLOCK = 256
 DITHER_KEY = 12274
 ALLOC_LABELS = ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial")
@@ -171,10 +173,10 @@ sphere projection's float32 rounding, ~1e-7 |W|; the smallest scheduled angle, a
 def dither_raw(count, n: int, mode: str):
     """The dither modes' raw weights for update ``count`` (1-based): 1 +- DITHER_DELTA per slice, fresh per step
     (``dstep``) or per DITHER_BLOCK-step block (``dblock``); a fixed key, so a resumed run draws the same values."""
-    index = count if mode == "dstep" else (count - 1) // DITHER_BLOCK
+    index = count if mode.startswith("dstep") else (count - 1) // DITHER_BLOCK
     key = jax.random.fold_in(jax.random.PRNGKey(DITHER_KEY), index)
     sign = jnp.where(jax.random.bernoulli(key, 0.5, (n,)), 1.0, -1.0)
-    return (1.0 + DITHER_DELTA * sign).astype(jnp.float32)
+    return (1.0 + DITHER_DELTAS[mode] * sign).astype(jnp.float32)
 
 
 def angle_alloc(
