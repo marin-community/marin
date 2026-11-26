@@ -192,6 +192,23 @@ def test_inkling_rel_bias_band_matches_distance_bias_and_its_gradients():
         np.testing.assert_allclose(grad, expected_grad, rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.parametrize("seq_len,k_len,rel_extent", [(512, 512, 256), (1024, 1024, 512), (512, 640, 128), (256, 256, 384)])
+def test_dense_rel_bias_skew_equals_the_gather_and_has_no_gather(seq_len, k_len, rel_extent):
+    """Planner q0175: the gather-free dense expansion equals the element-wise gather exactly, forward and
+    backward, and lowers with no gather or scatter (the TPU defect: 2^28-element gather + sorted scatter-add)."""
+    from levanter.grug.attention._inkling_relpos import _dense_rel_bias_gather, rel_bias_band_width
+
+    band = jax.random.normal(jax.random.PRNGKey(4), (2, 3, seq_len, rel_bias_band_width(rel_extent)))
+    weights = jax.random.normal(jax.random.PRNGKey(5), (2, 3, seq_len, k_len))
+    fast = dense_rel_bias(band, seq_len, k_len)
+    np.testing.assert_array_equal(np.asarray(fast), np.asarray(_dense_rel_bias_gather(band, seq_len, k_len)))
+    g_fast = jax.grad(lambda x: jnp.sum(dense_rel_bias(x, seq_len, k_len) * weights))(band)
+    g_ref = jax.grad(lambda x: jnp.sum(_dense_rel_bias_gather(x, seq_len, k_len) * weights))(band)
+    np.testing.assert_array_equal(np.asarray(g_fast), np.asarray(g_ref))
+    hlo = jax.jit(jax.grad(lambda x: jnp.sum(dense_rel_bias(x, seq_len, k_len) * weights))).lower(band).as_text()
+    assert "gather" not in hlo and "scatter" not in hlo
+
+
 def test_inkling_rel_bias_compact_and_band_layouts_round_trip():
     compact = jax.random.normal(jax.random.PRNGKey(2), (1, 2, 256, 128))
     band = compact_to_band(compact)

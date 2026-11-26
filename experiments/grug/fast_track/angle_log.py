@@ -79,7 +79,9 @@ class AngleLog:
         self.label_of = {k: labels[k] for k in self.keys}
         self.snapshot: list | None = None
         self.snapshot_step: int | None = None
-        self.url, self.flush = url, max(int(flush), 1)
+        # ``url`` may name several copies, comma-separated (the run's own keep/ store and a mirror the read can reach)
+        self.urls = [u for u in (url or "").split(",") if u]
+        self.url, self.flush = (self.urls[0] if self.urls else None), max(int(flush), 1)
         self.rows: list[dict] = []
         self.loaded = False
 
@@ -128,25 +130,31 @@ class AngleLog:
         self.loaded = True
         if not self.url:
             return
-        try:
-            import fsspec
+        import fsspec
 
-            with fsspec.open(self.url, "r") as f:
-                old = [json.loads(line) for line in f if line.strip()]
-            self.rows = [r for r in old if r.get("step", 0) < before_step] + self.rows
-        except FileNotFoundError:
-            return
-        except Exception as exc:  # noqa: BLE001
-            print(f"[angle_log] could not reload {self.url}: {exc!r}", flush=True)
+        for url in self.urls:
+            try:
+                with fsspec.open(url, "r") as f:
+                    old = [json.loads(line) for line in f if line.strip()]
+                self.rows = [r for r in old if r.get("step", 0) < before_step] + self.rows
+                return
+            except FileNotFoundError:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                print(f"[angle_log] could not reload {url}: {exc!r}", flush=True)
 
     def write(self) -> None:
         if not self.url or jax.process_index() != 0:
             return
         import fsspec
 
-        with fsspec.open(self.url, "w") as f:
-            for r in self.rows:
-                f.write(json.dumps(r, sort_keys=True) + "\n")
+        text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in self.rows)
+        for url in self.urls:
+            try:
+                with fsspec.open(url, "w") as f:
+                    f.write(text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[angle_log] could not write {url}: {exc!r}", flush=True)
 
 
 def make_angle_hook(optimizer_config, every: int, url: str | None, total: int | None = None, flush: int = 10):

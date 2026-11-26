@@ -46,7 +46,10 @@ def check_angle_hook(tmp: str) -> None:
     logged: list = []
     levanter.tracker.log = lambda metrics, step=None, **kw: logged.append((step, dict(metrics)))
     total, every = 23, 10
-    url = f"{tmp}/angles.jsonl"
+    import os
+
+    os.makedirs(f"{tmp}/mirror", exist_ok=True)  # (object stores need no directory)
+    url = f"{tmp}/angles.jsonl,{tmp}/mirror/angles.jsonl"  # keep/ copy plus the read's mirror
     mesh = Mesh(np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)), ("replica_dcn", "data", "expert", "model"),
                 axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
     cfg = _optimizer(radial_muonh="nonsi", head_anneal_power=2.0, matrix_anneal_power=2.0, matrix_anneal_start=15)
@@ -67,7 +70,8 @@ def check_angle_hook(tmp: str) -> None:
                 hook = angle_log.make_angle_hook(cfg, every, url, total, flush=1)
             hook(SimpleNamespace(state=SimpleNamespace(model=params, opt_state=state), next_step=t + 1, step=t))
     labels = _leaves(cfg.create_mask(params))
-    rows = [json.loads(line) for line in open(url) if line.strip()]
+    rows = [json.loads(line) for line in open(f"{tmp}/angles.jsonl") if line.strip()]
+    assert open(f"{tmp}/mirror/angles.jsonl").read() == open(f"{tmp}/angles.jsonl").read()
     assert [r["step"] for r in rows] == [10, 20], [r["step"] for r in rows]
     assert [s for s, _ in logged if any(k.startswith("angle/") for k in _)] == [10, 20]
     for r in rows:

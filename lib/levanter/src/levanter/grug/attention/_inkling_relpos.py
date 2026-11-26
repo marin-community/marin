@@ -93,7 +93,34 @@ def inkling_rel_bias(
 
 
 def dense_rel_bias(band: Float[Array, "B H Q W"], q_len: int, k_len: int) -> Float[Array, "B H Q K"]:
-    """Expand a banded bias to the dense ``[B,H,Q,K]`` additive logit term (reference path)."""
+    """Expand a banded bias to the dense ``[B,H,Q,K]`` additive logit term (reference path).
+
+    Pure data movement (pad/reshape/slice), so the transpose (the band gradient) is data movement too.
+    The element-wise ``take_along_axis`` form (``_dense_rel_bias_gather``) lowered on TPU to a 2^28-element
+    gather and, in the backward pass, a sorted scatter-add over the same indices: about 97% of device
+    time and ~185 s per d512 step on v4 (planner q0175: profiles r2504, r2510, r2447).
+
+    Row ``i`` of query block ``t`` (``i0 = 128 t``) puts band column ``x`` at key ``j = i0 - L + x``. Padding
+    each block's ``[W]`` rows to ``R = K + L + 128`` and re-reading the flattened ``[T, R]`` with row length
+    ``R - 128`` shifts row ``t`` right by ``128 t``; the wrap-around reads land in the previous row's zero
+    padding (``R - 128 t >= W`` while ``128 t <= K``). Dropping the first ``L`` columns leaves keys ``0..K-1``.
+    """
+    b, h, s, w = band.shape
+    if q_len != s or s % REL_BIAS_BLOCK or k_len < s:
+        return _dense_rel_bias_gather(band, q_len, k_len)
+    rel_extent = rel_extent_of_band(band)
+    blocks = s // REL_BIAS_BLOCK
+    row = k_len + rel_extent + REL_BIAS_BLOCK
+    x = band.reshape(b, h, blocks, REL_BIAS_BLOCK, w).transpose(0, 1, 3, 2, 4)  # [B, H, phase, block, W]
+    x = jnp.pad(x, ((0, 0), (0, 0), (0, 0), (0, 0), (0, row - w)))
+    flat = x.reshape(b, h, REL_BIAS_BLOCK, blocks * row)[..., : blocks * (row - REL_BIAS_BLOCK)]
+    skewed = flat.reshape(b, h, REL_BIAS_BLOCK, blocks, row - REL_BIAS_BLOCK)
+    dense = skewed[..., rel_extent : rel_extent + k_len]  # [B, H, phase, block, K]
+    return dense.transpose(0, 1, 3, 2, 4).reshape(b, h, s, k_len)
+
+
+def _dense_rel_bias_gather(band: Float[Array, "B H Q W"], q_len: int, k_len: int) -> Float[Array, "B H Q K"]:
+    """The element-wise gather form of :func:`dense_rel_bias` (any ``q_len``/``k_len``; slow on TPU)."""
     rel_extent = rel_extent_of_band(band)
     i_idx = jnp.arange(q_len)[:, None]
     j_idx = jnp.arange(k_len)[None, :]

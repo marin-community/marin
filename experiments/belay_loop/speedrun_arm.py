@@ -828,7 +828,8 @@ def run_one(args) -> None:
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
     os.environ.setdefault("LOOP_HIDDEN_NORM_EVERY", str(HIDDEN_NORM_EVERY))  # node lbt (logging only)
     os.environ.setdefault("LOOP_ANGLE_EVERY", str(ANGLE_EVERY))  # q0277 (logging only)
-    os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl")
+    # the run's keep/ copy (elrf) and a mirror beside LAD_INDEX, so a CoreWeave CPU read reaches TPU arms' angles too
+    os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl,{LAD_INDEX}-angles/angles-{sub}.jsonl")
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -964,7 +965,8 @@ def run_one(args) -> None:
         "train_loss_final": recorder.loss[max(recorder.loss)] if recorder.loss else None,
         "train_loss_last50": statistics.fmean(recorder.loss[s] for s in last_steps) if last_steps else None,
         "train_loss_every10": train_loss_blocks(recorder.loss, 10),
-        "angle_url": os.environ.get("LOOP_ANGLE_URL") if int(os.environ.get("LOOP_ANGLE_EVERY") or 0) > 0 else None,
+        "angle_url": (os.environ.get("LOOP_ANGLE_URL") or "").split(",")[-1] or None
+        if int(os.environ.get("LOOP_ANGLE_EVERY") or 0) > 0 else None,
         "family_radius_ratio": family_radii(recorder),
         "hidden_series": hidden_series_summary(recorder, args.num_steps),
         "family_norm_marks": family_norm_marks(recorder),
