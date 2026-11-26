@@ -831,6 +831,8 @@ def run_one(args) -> None:
     os.environ.setdefault("LOOP_ANGLE_EVERY", str(ANGLE_EVERY))  # q0277 (logging only)
     # the run's keep/ copy (elrf) and a mirror beside LAD_INDEX, so a CoreWeave CPU read reaches TPU arms' angles too
     os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl,{LAD_INDEX}-angles/angles-{sub}.jsonl")
+    # node clg: the closed-loop ELR history (keep/ copy and a mirror beside LAD_INDEX, which a replay cell reads)
+    os.environ.setdefault("LOOP_CLG_URL", f"{store()}/keep/clg-{sub}.json,{LAD_INDEX}-clg/clg-{sub}.json")
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -1437,12 +1439,37 @@ def ladder(args) -> None:
             # proposer j12274: the dither stops at tl-d's anneal start, so the anneal itself is the control's.
             extra += (f"angle_alloc_stop_step={tld_start(steps)}",)
         label += f"-a{elr_alloc}"
+    elr_clg, clg_source = os.environ.get("ELR_CLG") or None, None
+    nsuffix = "" if steps == rung_steps else f"-n{steps}"
+    if elr_clg is not None:
+        # Node clg (elr_clg.py): log = hypergradient statistics only (bitwise the control); clg = the closed-loop
+        # global angle multiplier; replay = another seed's clg z path (CLG_SOURCE_SEED), the information-free control.
+        from experiments.belay_loop.clg import CLG_ENV_MODES, clg_label_suffix
+
+        if elr_clg not in CLG_ENV_MODES:
+            raise ValueError(f"ELR_CLG must be one of {CLG_ENV_MODES}, got {elr_clg!r}")
+        if args.variant not in (*NONSI_TLD_VARIANTS, *LMCA_VARIANTS):
+            raise ValueError("ELR_CLG is for the nonsi-tld WN carrier and the MuonC + tl-d bar")
+        extra += (f"elr_clg={elr_clg}",)
+        source_seed = os.environ.get("CLG_SOURCE_SEED")
+        if elr_clg == "replay":
+            if source_seed is None or int(source_seed) == args.seed:
+                raise ValueError("ELR_CLG=replay needs CLG_SOURCE_SEED, a different seed's clg run")
+            clg_source = f"{LAD_INDEX}-clg/clg-{args.rung}-{label}{clg_label_suffix('clg')}-s{int(source_seed)}{nsuffix}.json"
+            data = read_json(clg_source)
+            if data is None or data.get("mode") != "clg" or int(data.get("count", 0)) < steps:
+                raise RuntimeError(f"replay source {clg_source} is missing or incomplete "
+                                   f"({None if data is None else (data.get('mode'), data.get('count'))})")
+            extra += (f"elr_clg_replay={clg_source}",)
+        elif source_seed is not None:
+            raise ValueError("CLG_SOURCE_SEED is for ELR_CLG=replay")
+        label += clg_label_suffix(elr_clg, None if source_seed is None else int(source_seed))
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
             raise ValueError("--step-stats is for the MuonW/MuonC bars (UH logs them always)")
         extra += UH_STATS
-    tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
+    tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
         return ladder_smoke(args, label, extra, steps, rung_steps, tag)
@@ -1598,9 +1625,55 @@ def ladder(args) -> None:
             or args.variant in NONSI_TLD_VARIANTS or args.variant in UH_TLD_VARIANTS
             or args.variant == "muonh-tld"):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
+    if elr_clg is not None:
+        # Node clg: the controller's history from this run's keep/ copy: gate statistic, z path, angle area.
+        from experiments.belay_loop.clg import clg_metrics
+
+        history = None
+        try:
+            history = read_json(f"{store()}/keep/clg-{tag}.json")
+        except Exception as exc:  # noqa: BLE001
+            log(f"clg history unreadable: {exc!r}")
+        clg_m, clg_s = clg_metrics(history, steps)
+        metrics.update(clg_m)
+        state.update(clg_s)
+        if clg_source is not None:
+            metrics["clg_source_seed"] = float(os.environ["CLG_SOURCE_SEED"])
+            summary["clg_source"] = clg_source
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
     small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series"))}
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
+
+
+def ladder_entry(args) -> None:
+    """``ladder``, or node clg's chained pair: with ``--clg-then-replay-seed Y`` (and ELR_CLG=clg), the clg cell of
+    ``--seed X`` and then the replay cell of seed Y on X's z path, one after the other on this host (the replay needs
+    X's finished history, and the chain holds no accelerator idle). A rerun skips a finished cell (its store summary).
+    result.json carries both cells' metrics (``clg_`` / ``perm_`` prefixes) and the clg cell's loss as the arm's."""
+    then = getattr(args, "clg_then_replay_seed", None)
+    if then is None:
+        return ladder(args)
+    if os.environ.get("ELR_CLG") != "clg" or then == args.seed:
+        raise ValueError("--clg-then-replay-seed needs ELR_CLG=clg and a different seed")
+    results = {}
+    for cell, seed, env in (("clg", args.seed, {"ELR_CLG": "clg"}),
+                            ("perm", then, {"ELR_CLG": "replay", "CLG_SOURCE_SEED": str(args.seed)})):  # fmt: skip
+        os.environ.update(env)
+        if cell == "clg":
+            os.environ.pop("CLG_SOURCE_SEED", None)
+        ladder(dataclasses.replace(args, seed=seed) if dataclasses.is_dataclass(args) else
+               argparse.Namespace(**{**vars(args), "seed": seed}))  # fmt: skip
+        results[cell] = json.loads((run_dir() / "result.json").read_text())
+        (run_dir() / f"result-{cell}.json").write_text(json.dumps(results[cell], indent=1, sort_keys=True))
+        progress(0.5 if cell == "clg" else 1.0, cell=cell, seed=seed,
+                 validation_loss=results[cell]["metrics"].get("validation_loss"))
+    metrics = {f"{cell}_{k}": v for cell, r in results.items() for k, v in r["metrics"].items()}
+    state = {f"{cell}_{k}": v for cell, r in results.items() for k, v in r["state"].items()}
+    metrics["validation_loss"] = results["clg"]["metrics"]["validation_loss"]
+    metrics["perm_validation_loss"] = results["perm"]["metrics"]["validation_loss"]
+    extra = {"cells": {cell: {"tag": r.get("tag"), "tracking_url": r.get("tracking_url")} for cell, r in results.items()},
+             "rung": args.rung}
+    write_result(metrics, state, results["clg"]["tracking_url"], extra)
 
 
 SMOKE_INDEX = f"{LAD_INDEX}-l16-smoke"
@@ -3182,6 +3255,8 @@ def main() -> None:
     p.add_argument("--smoke-reference-accum", type=int, default=None, help="node l16 smoke: compare with this layout")
     p.add_argument("--smoke-reference-hw", default="", help="q0160: the reference smoke's hardware suffix ('' = GPU)")
     p.add_argument("--smoke-eval", action="store_true", help="q0160 smoke: keep the end-of-run eval and checkpoint")
+    p.add_argument("--clg-then-replay-seed", type=int, default=None,
+                   help="node clg: after this ELR_CLG=clg cell, run the replay cell of this seed on its z path")
     p.add_argument("--smoke-max-diff", type=float, default=0.02)
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
@@ -3220,7 +3295,8 @@ def main() -> None:
          "bm8-read": ladder_read.main_bm8, "bnt-read": ladder_read.main_bnt,
          "bnr-read": ladder_read.main_bnr, "bn3-read": ladder_read.main_bn3}[args.command]()  # fmt: skip
         return
-    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
+    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check,
+                "ladder": ladder_entry,
                 "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}
     commands[args.command](args)
 

@@ -626,6 +626,19 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     angle_alloc_stop_step: int = 0
     """With a dither ``angle_alloc``: w = 1 (the control's step) from update stop_step + 1 on; 0 never stops."""
 
+    elr_clg: str | None = None
+    """belay-wn node clg (``elr_clg.py``): the closed-loop global ELR multiplier on the Muon matrices, after the
+    whole group transform. ``log``: the hypergradient statistics only (updates bitwise the inner ones); ``clg``: the
+    angle times exp(z), z driven by the measured hypergradient, never above the peak; ``replay``: z from another
+    run's ``clg`` history (``elr_clg_replay``). None: off, nothing is wrapped (bitwise). On the MuonH path the step is
+    rotated along its sphere (tangent geometry); with ``muonw`` (MuonC, labelled side cell) the update is scaled."""
+    elr_clg_replay: str | None = None
+    """With ``elr_clg=replay``: the URL (or path) of the source run's history JSON."""
+
+    @property
+    def elr_clg_geometry(self) -> str:
+        return "full" if self.muonw else "tangent"
+
     @property
     def anneal_on(self) -> bool:
         return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0 or self.matrix_elr_shape is not None
@@ -694,6 +707,25 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     def build(self, num_train_steps):
         learning_rate_schedule = self.muonh_schedule(num_train_steps)
         adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=self.adam_lr)
+
+        clg_replay = None
+        if self.elr_clg == "replay":
+            from experiments.grug.fast_track.elr_clg import load_replay
+
+            clg_replay = load_replay(self.elr_clg_replay, num_train_steps)
+
+        def clg_wrap(groups, angle_lr):
+            """Node clg: ``groups`` wrapped by the closed-loop ELR multiplier (``frac`` = this update's matrix-angle
+            schedule over its peak); ``groups`` itself when ``elr_clg`` is off."""
+            if self.elr_clg is None:
+                return groups
+            from experiments.grug.fast_track.elr_clg import elr_clg
+
+            frac = angle_lr / self.learning_rate
+            return _named_scope_transform(
+                "opt_elr_clg",
+                elr_clg(groups, self.create_mask, self.elr_clg, self.elr_clg_geometry, num_train_steps, frac, clg_replay),
+            )
 
         def muonh_at(lr):
             return optax.chain(
@@ -833,9 +865,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             }
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_at(head_lr)
-            return optax.multi_transform(
+            groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
+            return clg_wrap(groups, angle_lr)
 
         def annealed_schedules():
             """tl-d's injected head and matrix schedules (``power_anneal_schedule`` on the MuonH schedule)."""
@@ -880,6 +913,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             """The recipe's MuonH groups. ``head_lr`` / ``angle_lr`` are ``learning_rate`` itself unless tl-d's anneal
             rules are on (then the AdamH head and the Muon matrices' angular steps take their annealed schedules)."""
             same = angle_lr is learning_rate
+            clg_angle_lr = angle_lr  # node clg: the schedule before radial_lr_mult (its peak is learning_rate)
             if self.radial_lr_mult != 1.0:
                 # node bnt: radial MuonH's matrix LR (and radius rate) alone; ``head_lr`` is bound already.
                 learning_rate = learning_rate * self.radial_lr_mult
@@ -931,7 +965,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
             if self.angle_alloc is None:
-                return groups
+                return clg_wrap(groups, clg_angle_lr)
             # node elra: the Muon matrices' angles reallocated across matrices at fixed parameter-weighted mean.
             from experiments.grug.fast_track.angle_alloc import angle_alloc
 
@@ -1023,6 +1057,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError(f"angle_alloc must be None or one of {ALLOC_MODES}, got {self.angle_alloc!r}")
             if self.muonw or self.ball_kappa_mult is not None:
                 raise ValueError("angle_alloc rotates sphere steps: it needs the MuonH path (no muonw, no law ball)")
+        if self.elr_clg is not None:
+            from experiments.grug.fast_track.elr_clg import CLG_MODES
+
+            if self.elr_clg not in CLG_MODES:
+                raise ValueError(f"elr_clg must be None or one of {CLG_MODES}, got {self.elr_clg!r}")
+            if (self.elr_clg == "replay") != bool(self.elr_clg_replay):
+                raise ValueError("elr_clg_replay (the source history) goes with elr_clg=replay, and that mode needs it")
+            if self.angle_alloc is not None or self.ball_kappa_mult is not None or self.muonw_uh:
+                raise ValueError("elr_clg wraps the MuonH sphere step or MuonC's step; not with angle_alloc, ball, UH")
+        elif self.elr_clg_replay:
+            raise ValueError("elr_clg_replay needs elr_clg=replay")
         if self.ball_kappa_mult is not None:
             if self.muonw or self.radial_muonh is not None:
                 raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")
