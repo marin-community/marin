@@ -159,8 +159,5 @@ def test_nodes_to_inspect_ranks_nodes_idlest_first_from_the_sm_rasters_fetch(acc
 
     # Same source and cache key as the SM raster, so the table adds no hub query to a load.
     assert ranking.sources == raster.sources and ranking.cache_key == raster.cache_key
-    assert [(row["node"], row["gpus"], row["gpu_model"]) for row in rows] == [
-        ("idle-node", 2, "B200"),
-        ("node-a", 1, "H200"),
-    ]
+    assert [(row["node"], row["gpus"]) for row in rows] == [("idle-node", 2), ("node-a", 1)]
     assert [row["busy_share"] for row in rows] == pytest.approx([10.0, 50.0])

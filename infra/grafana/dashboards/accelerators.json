@@ -1757,7 +1757,7 @@
       "id": 19,
       "type": "table",
       "title": "Nodes to inspect",
-      "description": "One row per GPU node: its mean SM activity over the range from the same samples as the raster below, idlest first. Click a node to open it in Node details with its hardware and jobs, on this range.",
+      "description": "One row per GPU node: its mean SM activity over the range from the same samples as the raster below, idlest first, with its Kubernetes labels (empty without the CoreWeave read token). Click a node to open it in Node details with its hardware and jobs, on this range.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -1820,14 +1820,62 @@
               "type": "number"
             },
             {
-              "selector": "gpu_model",
-              "text": "gpu_model",
-              "type": "string"
-            },
-            {
               "selector": "busy_share",
               "text": "busy_share",
               "type": "number"
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "k8s"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/nodes",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "cluster",
+                "value": "${cluster:csv}"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "node",
+              "text": "node",
+              "type": "string"
+            },
+            {
+              "selector": "rack_name",
+              "text": "rack",
+              "type": "string"
+            },
+            {
+              "selector": "rack_slot",
+              "text": "slot",
+              "type": "string"
+            },
+            {
+              "selector": "node_pool",
+              "text": "node pool",
+              "type": "string"
+            },
+            {
+              "selector": "instance_type",
+              "text": "instance type",
+              "type": "string"
+            },
+            {
+              "selector": "ib_fabric",
+              "text": "IB fabric",
+              "type": "string"
             }
           ]
         }
@@ -1857,6 +1905,27 @@
               {
                 "id": "displayName",
                 "value": "busy share (SM active)"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "continuous-RdYlGr"
+                }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
               }
             ]
           },
@@ -1876,19 +1945,77 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "instance type"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
           }
         ]
       },
       "options": {
         "showHeader": true,
-        "cellHeight": "sm",
-        "sortBy": [
-          {
-            "displayName": "busy share (SM active)",
-            "desc": false
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "node",
+            "mode": "outer"
           }
-        ]
-      }
+        },
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "exclude",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "busy_share",
+                "config": {
+                  "id": "isNull",
+                  "options": {}
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "busy_share",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "cluster": 0,
+              "node": 1,
+              "busy_share": 2,
+              "gpus": 3,
+              "instance type": 4,
+              "node pool": 5,
+              "rack": 6,
+              "slot": 7,
+              "IB fabric": 8
+            }
+          }
+        }
+      ]
     },
     {
       "id": 17,

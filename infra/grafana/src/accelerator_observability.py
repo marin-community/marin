@@ -490,17 +490,8 @@ GROUP BY 1 ORDER BY lag_seconds DESC
         ),
         # Which node to inspect: the SM raster's samples averaged per node, idlest first.
         "node_busy": (
-            """
-SELECT sm.cluster, sm.node, COUNT(DISTINCT sm.gpu) AS gpus, model.gpu_model, AVG(sm.value) AS busy_share
-FROM devices AS sm
-LEFT JOIN (
-    SELECT cluster, node, MAX(series) AS gpu_model
-    FROM devices WHERE kind = 'latest' AND name = 'gpu_power_watts'
-    GROUP BY 1, 2
-) AS model ON model.cluster = sm.cluster AND model.node = sm.node
-WHERE sm.kind = 'sm'
-GROUP BY 1, 2, 4 ORDER BY busy_share, 1, 2
-""".strip()
+            "SELECT cluster, node, COUNT(DISTINCT gpu) AS gpus, AVG(value) AS busy_share "
+            "FROM devices WHERE kind = 'sm' GROUP BY 1, 2 ORDER BY busy_share, 1, 2"
         ),
         "temperature_distribution": (
             "SELECT t, series, SUM(value) AS value FROM devices "
