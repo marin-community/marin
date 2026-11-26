@@ -372,7 +372,22 @@ AIR_TAU = 1.41496
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
 compares shapes at matched warmup, terminal and cumulative LR."""
 
-ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4")
+ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4", "flat0.03", "flat0.3")
+FLAT_SHAPES = {"flat0.03": 0.03, "flat0.3": 0.3}
+"""Area-matched flat shapes (proposer j12414): linear from the peak to a level c over u in [0, u1], hold c to
+u2 = 0.79365 (tl-d's anneal start fraction), then c (1 - x)**2 to 0 with x = (u - u2) / (1 - u2). c is solved in closed
+form so the mean post-warmup step equals the recipe path's (FLAT_AREA = 0.43357 of peak, as AIR_TAU), so the total
+angle is unchanged and only its time allocation moves. At fixed area a flat path minimizes the mean squared step
+(Jensen); flat0.03 has mean g^2 0.2138, flat0.3 0.2404, against the recipe's 0.258."""
+FLAT_AREA = 0.43357
+FLAT_U2 = 5500 / 6930
+FLAT_Q = 2.0
+
+
+def flat_level(u1: float) -> float:
+    """The hold level c of flat<u1>: u1 (1 + c) / 2 + c (u2 - u1) + c (1 - u2) / (q + 1) = FLAT_AREA."""
+    return (FLAT_AREA - u1 / 2.0) / (u1 / 2.0 + (FLAT_U2 - u1) + (1.0 - FLAT_U2) / (FLAT_Q + 1.0))
+
 MATCHED_AREA_SHAPES = {"fa1.3": (1.0, 1.3), "ld3.4": (2.0, 3.4)}
 """Matched-area shapes (proposer j12241): g(u) = (1 - u**a)**b with (a, b) chosen so the mean post-warmup step is the
 recipe path's (0.434 of the peak with tl-d; fa1.3 1/2.3 = 0.4348, ld3.4 0.4346). fa1.3 = front-flat (1 - u)**1.3,
@@ -433,6 +448,13 @@ def elr_shape_value(shape: str, u):
     if shape in MATCHED_AREA_SHAPES:
         a, b = MATCHED_AREA_SHAPES[shape]
         return jnp.power(jnp.clip(1.0 - jnp.power(u, a), 0.0, 1.0), b)
+    if shape in FLAT_SHAPES:
+        u1 = FLAT_SHAPES[shape]
+        c = flat_level(u1)
+        drop = 1.0 - (1.0 - c) * u / u1
+        x = jnp.clip((u - FLAT_U2) / (1.0 - FLAT_U2), 0.0, 1.0)
+        tail = c * jnp.power(1.0 - x, FLAT_Q)
+        return jnp.where(u <= u1, drop, jnp.where(u <= FLAT_U2, c, tail))
     raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
 
 

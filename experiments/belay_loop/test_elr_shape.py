@@ -325,3 +325,36 @@ def test_matched_area_shapes(shape):
     assert m["elr_shape_applied"] == 1.0
     assert math.isclose(m["elr_matrix_factor_mid"], float(opt.elr_shape_value(shape, (1515 - 30) / 3000)), rel_tol=1e-3)
 
+
+
+@pytest.mark.parametrize("shape", ("flat0.03", "flat0.3"))
+def test_flat_shapes(shape):
+    """j12414: area-matched flat shapes. Peak at T_w, terminal 0, monotone non-increasing, mean step = the recipe's
+    0.43357 of peak, mean squared step below the recipe's 0.258, continuous at u1 and u2, metrics mirror the optimizer."""
+    assert speedrun_arm.FLAT_SHAPES == opt.FLAT_SHAPES
+    assert (speedrun_arm.FLAT_AREA, speedrun_arm.FLAT_U2, speedrun_arm.FLAT_Q) == (opt.FLAT_AREA, opt.FLAT_U2, opt.FLAT_Q)
+    u1 = opt.FLAT_SHAPES[shape]
+    c = opt.flat_level(u1)
+    for warm, total in ((30, 3030), (107, 10767)):
+        peak = 0.02
+        sched = opt.elr_shape_schedule(shape, peak, warm, total)
+        vals = np.asarray(sched(np.arange(0, total + 1)), dtype=np.float64)
+        assert math.isclose(vals[warm], peak, rel_tol=1e-6)
+        assert vals[total] <= F32_TOL * peak
+        assert np.all(np.diff(vals[warm:]) <= 1e-9)
+    u = np.linspace(0.0, 1.0, 400_001)
+    g = np.asarray(opt.elr_shape_value(shape, u), dtype=np.float64)
+    assert math.isclose(float(np.mean(g)), opt.FLAT_AREA, abs_tol=2e-4)
+    assert float(np.mean(g**2)) < 0.25
+    want_sq = {"flat0.03": 0.2138, "flat0.3": 0.2404}[shape]
+    assert math.isclose(float(np.mean(g**2)), want_sq, abs_tol=5e-4)
+    for knot in (u1, opt.FLAT_U2):
+        left = float(opt.elr_shape_value(shape, np.float32(knot - 1e-6)))
+        right = float(opt.elr_shape_value(shape, np.float32(knot + 1e-6)))
+        assert math.isclose(left, c, abs_tol=1e-4) and math.isclose(right, c, abs_tol=1e-4)
+    for steps in (3030, 10767):
+        m = speedrun_arm.elr_shape_metrics(shape, "0", steps)
+        assert m["elr_shape_applied"] == 1.0
+        warm = int(0.01 * steps)
+        mid = (steps // 2 - warm) / (steps - warm)
+        assert math.isclose(m["elr_matrix_factor_mid"], float(opt.elr_shape_value(shape, mid)), rel_tol=1e-3)

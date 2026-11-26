@@ -1741,7 +1741,10 @@ def tld_stats(args) -> None:
 
 
 # optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
-ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4", "d2z")
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5", "air8", "hold1t", "pwl", "fa1.3", "ld3.4", "flat0.03",
+                   "flat0.3", "d2z")
+FLAT_SHAPES = {"flat0.03": 0.03, "flat0.3": 0.3}  # optimizer.FLAT_SHAPES (j12414)
+FLAT_AREA, FLAT_U2, FLAT_Q = 0.43357, 5500 / 6930, 2.0
 MATCHED_AREA_SHAPES = {"fa1.3": (1.0, 1.3), "ld3.4": (2.0, 3.4)}  # optimizer.MATCHED_AREA_SHAPES (j12241)
 PWL_U_B, PWL_V_B = 0.318, 0.008 / 0.030
 HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
@@ -1776,6 +1779,12 @@ def elr_shape_metrics(shape: str | None, head: str | bool, steps: int) -> dict:
         if shape in MATCHED_AREA_SHAPES:
             a, b = MATCHED_AREA_SHAPES[shape]
             return max(1.0 - u**a, 0.0) ** b
+        if shape in FLAT_SHAPES:
+            u1 = FLAT_SHAPES[shape]
+            c = (FLAT_AREA - u1 / 2) / (u1 / 2 + (FLAT_U2 - u1) + (1 - FLAT_U2) / (FLAT_Q + 1))
+            if u <= u1:
+                return 1.0 - (1.0 - c) * u / u1
+            return c if u <= FLAT_U2 else c * (1.0 - (u - FLAT_U2) / (1.0 - FLAT_U2)) ** FLAT_Q
         if shape == "d2z":
             return 1.0 - u**D2Z_DECAY_POWER  # the zero-floor base s0; tl-d's anneals act on it below
         tau = AIR8_TAU if shape == "air8" else AIR_TAU
