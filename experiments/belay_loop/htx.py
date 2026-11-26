@@ -42,6 +42,14 @@ R0 = 2.8284271247461903
 BAR = dict(variant="muonc-tld", lr_mult=1.0, matrix_wd=0.2, aux_wd=0.05, r0_mult=1.0, mc_init_mult=R0)
 WN = dict(variant="nonsi-tld", lr_mult=1.0, matrix_wd=0.1, aux_wd=0.1, r0_mult=R0, mc_init_mult=1.0)
 APATH_ENV_MODES = ("log", "replay")
+# Earlier H100 x8 runs of the same two plain cells at these seeds (ledger ids; Paloma macro loss): the re-run check
+# (this commit's angle-path cells, bitwise their plain cells, against them) and a pooled per-seed control - bar.
+PRIOR_H100 = {
+    "bar": {0: (3.0228357315063477, "r7321"), 1: (3.0286192893981934, "r7322"), 2: (3.0392391681671143, "r7323"),
+            3: (3.028383255004883, "r8041")},
+    "control": {0: (3.0290026664733887, "r7318"), 1: (3.030050277709961, "r7319"), 2: (3.030043601989746, "r7320"),
+                3: (3.0356030464172363, "r8033")},
+}  # fmt: skip
 MATCH_TOL = 0.01  # the node's per-slice angle match criterion (1%)
 ANGLE_FLOOR = 1e-5  # below this a float32 parameter's angle is rounding-limited (~4e-8 / angle relative error)
 TIE = 0.002
@@ -373,6 +381,22 @@ def main_read() -> None:
     for cell in tags:
         for s, v in loss[cell].items():
             metrics[f"{cell}_validation_loss_s{s}"] = v
+    # the earlier H100 runs of the plain bar and control: re-run differences, and pooled per-seed references
+    prior = {c: {s: v for s, (v, _) in PRIOR_H100[c].items() if s in seeds} for c in PRIOR_H100}
+    pooled = {c: {s: statistics.fmean([d[s] for d in (loss[c], prior[c]) if s in d])
+                  for s in seeds if s in loss[c] or s in prior[c]} for c in ("bar", "control")}  # fmt: skip
+    for name, p in {"bar_rerun_minus_prior": _paired(loss["bar"], prior["bar"]),
+                    "control_rerun_minus_prior": _paired(loss["control"], prior["control"]),
+                    "pooled_control_minus_bar": _paired(pooled["control"], pooled["bar"]),
+                    "replay_minus_pooled_bar": _paired(loss["replay"], pooled["bar"]),
+                    "pooled_control_minus_replay": _paired(pooled["control"], loss["replay"])}.items():  # fmt: skip
+        pairs[name] = p
+        if "mean" in p:
+            metrics[name] = p["mean"]
+            if "se" in p:
+                metrics[f"{name}_se"] = p["se"]
+            for s, d in p["per_seed"].items():
+                metrics[f"{name}_s{s}"] = d
     # angle match and allocation, per seed
     match_all: list[float] = []
     alloc: dict[str, list[float]] = {}
