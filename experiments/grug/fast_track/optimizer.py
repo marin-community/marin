@@ -644,10 +644,28 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``g(u)**head_anneal_power`` (1.0: the head follows the shape itself, no tl-d anneal on top). None: tl-d's power."""
     """With ``matrix_elr_shape``: the head's step is ``peak * g(u)**head_anneal_power`` (tl-d's head rule on the new
     shape) in place of ``peak * s(t)**head_anneal_power``. False: the head keeps its path exactly."""
+    elr_warmup: float | None = None
+    """belay-wn node d5s (ruling 2026-11-25, fixed-peak ELR axes): the warmup fraction of the base ELR path that the
+    Muon matrices' angular step and the head's step are built on (tl-d's anneals then act on it as before). The base is
+    the recipe's power decay ``_power_decay_schedule(peak, peak * floor, int(elr_warmup N), N, muonh_decay_power)``;
+    the log-radius rate and every Adam group keep the recipe's schedule. None: the recipe's ``warmup`` (bitwise off)."""
+    elr_floor: float | None = None
+    """belay-wn node d5s: the floor (fraction of peak) of that base ELR path, in place of ``min_lr_ratio`` for the
+    matrices' angle and the head only. None: ``min_lr_ratio`` (bitwise off). The tl-d anneal start is the existing
+    ``matrix_anneal_start`` (d5s's as0.6/as0.9 cells set it to round(f N))."""
+
+    @property
+    def elr_base_on(self) -> bool:
+        return self.elr_warmup is not None or self.elr_floor is not None
 
     @property
     def anneal_on(self) -> bool:
-        return self.head_anneal_power != 1.0 or self.matrix_anneal_power != 1.0 or self.matrix_elr_shape is not None
+        return (
+            self.head_anneal_power != 1.0
+            or self.matrix_anneal_power != 1.0
+            or self.matrix_elr_shape is not None
+            or self.elr_base_on
+        )
 
     @property
     def law_ball_kappa_star(self) -> float:
@@ -676,6 +694,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     def annealed_schedules(self, num_train_steps):
         """tl-d's head and matrix-angle schedules as ``build`` injects them, or the ELR shape's when set."""
         learning_rate_schedule = self.muonh_schedule(num_train_steps)
+        if self.elr_base_on:
+            # Node d5s: the angle and head base path at its own warmup / floor; the radius rate keeps the recipe's.
+            learning_rate_schedule = _power_decay_schedule(
+                self.learning_rate,
+                self.learning_rate * (self.min_lr_ratio if self.elr_floor is None else self.elr_floor),
+                _convert_frac_or_steps(self.warmup if self.elr_warmup is None else self.elr_warmup, num_train_steps),
+                num_train_steps,
+                self.muonh_decay_power,
+            )
         head_lr = power_anneal_schedule(learning_rate_schedule, self.learning_rate, self.head_anneal_power)
         angle_lr = power_anneal_schedule(
             learning_rate_schedule,
@@ -1009,6 +1036,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("head_elr_shape puts the head on matrix_elr_shape's path; it needs matrix_elr_shape")
         if self.head_elr_power is not None and (not self.head_elr_shape or not self.head_elr_power > 0):
             raise ValueError("head_elr_power needs head_elr_shape and must be positive")
+        if self.elr_base_on and (self.matrix_elr_shape is not None or self.muonh_decay_power is None or self.muonw):
+            raise ValueError("elr_warmup / elr_floor (node d5s) rebuild the recipe's MuonH power-decay ELR base: they "
+                             "need muonh_decay_power, the MuonH path (no muonw) and no matrix_elr_shape")
+        if self.elr_warmup is not None and not 0.0 < self.elr_warmup < 1.0:
+            raise ValueError(f"elr_warmup is a fraction of the run in (0, 1), got {self.elr_warmup}")
+        if self.elr_floor is not None and not 0.0 <= self.elr_floor < 1.0:
+            raise ValueError(f"elr_floor is a fraction of the peak in [0, 1), got {self.elr_floor}")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:

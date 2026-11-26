@@ -1422,6 +1422,13 @@ def ladder(args) -> None:
         label += f"-e{elr_shape}" + {"0": "", "1": "h", "g": "hg"}[elr_head]
     elif elr_head != "0":
         raise ValueError("ELR_HEAD needs ELR_SHAPE")
+    knobs = elr_knobs_from_env()
+    if any(v is not None for v in knobs.values()):
+        # Node d5s: fixed-peak ELR axes on the nonsi-tld carrier (warmup %, tl-d anneal start fraction, floor).
+        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None:
+            raise ValueError("ELR_WU / ELR_AS / ELR_FL are node d5s's nonsi-tld knobs; not with ELR_SHAPE")
+        extra, suffix = elr_knob_extras(extra, knobs, steps)
+        label += suffix
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1472,6 +1479,8 @@ def ladder(args) -> None:
                        mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
+    if args.variant in NONSI_TLD_VARIANTS and elr_shape is None:
+        metrics.update(elr_knob_metrics(knobs, steps))  # node d5s: the realized angle and head path (control too)
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
@@ -1534,8 +1543,9 @@ def ladder(args) -> None:
                 metrics[f"paloma_macro_loss_diff_{label.replace('-', '_')}_vs_{ref}"] = mine - other["paloma_macro_loss"]
     if args.variant in NONSI_TLD_VARIANTS:
         metrics.update(radial_lr_mult=radial_lr_mult, rho_lr_mult=rho_lr_mult, r0_mult=r0_mult)
-        metrics["matrix_anneal_start"] = tld_start(steps)
-        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        start = knob_anneal_start(knobs, steps)  # node d5s's ELR_AS; tld_start(steps) when off
+        metrics["matrix_anneal_start"] = start
+        metrics["matrix_anneal_start_fraction"] = start / steps
         # Node lna's pre-registered comparison: the same-commit MuonC + tl-d control (lbt's / lbx's index), when it
         # has finished; the node's read (``lna-read``) waits for any that are missing and reports every rung.
         mine = summary["paloma_macro_loss"]
@@ -1812,6 +1822,96 @@ def elr_shape_metrics(shape: str | None, head: str | bool, steps: int) -> dict:
         power = 2.0 if head == "1" else 1.0
         out["elr_head_power"] = power
         out["elr_head_mean_factor"] = sum(p**power for p in (base if shape == "d2z" else path)) / steps
+    return out
+
+
+ELR_KNOB_ENV = {"wu": "ELR_WU", "as": "ELR_AS", "fl": "ELR_FL"}
+"""Node d5s (ruling 2026-11-25, step 1): fixed-peak ELR axes on nonsi-tld. ELR_WU = warmup in percent of the run
+(recipe 1), ELR_AS = tl-d's late matrix anneal start as a fraction of the run (recipe TLD_START_FRACTION), ELR_FL =
+the floor of the angle/head base path as a fraction of peak (recipe 0.05). Unset: the recipe, bitwise."""
+RECIPE_WARMUP, RECIPE_FLOOR, RECIPE_DECAY_POWER = 0.01, 0.05, 0.7
+
+
+def elr_knobs_from_env(env=None) -> dict:
+    env = os.environ if env is None else env
+    out = {}
+    for key, name in ELR_KNOB_ENV.items():
+        raw = env.get(name) or None
+        out[key] = None if raw is None else float(raw)
+    if out["wu"] is not None and not 0.0 < out["wu"] < 100.0:
+        raise ValueError(f"ELR_WU is a warmup percentage in (0, 100), got {out['wu']}")
+    if out["as"] is not None and not 0.0 < out["as"] < 1.0:
+        raise ValueError(f"ELR_AS is an anneal-start fraction in (0, 1), got {out['as']}")
+    if out["fl"] is not None and not 0.0 <= out["fl"] < 1.0:
+        raise ValueError(f"ELR_FL is a floor fraction in [0, 1), got {out['fl']}")
+    return out
+
+
+def knob_anneal_start(knobs: dict, steps: int) -> int:
+    """tl-d's matrix anneal start: round(ELR_AS x steps), or tld_start(steps) when ELR_AS is unset."""
+    return tld_start(steps) if knobs.get("as") is None else int(round(knobs["as"] * steps))
+
+
+def elr_knob_extras(extra: tuple[str, ...], knobs: dict, steps: int) -> tuple[tuple[str, ...], str]:
+    """The --opt-set extras and label suffix of a d5s cell: matrix_anneal_start replaced for ELR_AS, elr_warmup /
+    elr_floor added for ELR_WU / ELR_FL. Each axis adds its own suffix (-wu<pct>, -as<f>, -fl<f>)."""
+    suffix = ""
+    if knobs.get("wu") is not None:
+        extra += (f"elr_warmup={knobs['wu'] / 100.0!r}",)
+        suffix += f"-wu{knobs['wu']:g}"
+    if knobs.get("as") is not None:
+        starts = [x for x in extra if x.startswith("matrix_anneal_start=")]
+        if len(starts) != 1:
+            raise ValueError(f"ELR_AS needs exactly one matrix_anneal_start extra, got {starts}")
+        extra = tuple(f"matrix_anneal_start={knob_anneal_start(knobs, steps)}" if x in starts else x for x in extra)
+        suffix += f"-as{knobs['as']:g}"
+    if knobs.get("fl") is not None:
+        extra += (f"elr_floor={knobs['fl']!r}",)
+        suffix += f"-fl{knobs['fl']:g}"
+    return extra, suffix
+
+
+def elr_knob_paths(knobs: dict, steps: int) -> dict:
+    """Pure-Python mirror of ``annealed_schedules`` for nonsi-tld with d5s's knobs: per update t < steps, the matrix
+    angle and the head step relative to peak, and the log-radius rate (the recipe's base, unchanged)."""
+    wu = RECIPE_WARMUP if knobs.get("wu") is None else knobs["wu"] / 100.0
+    floor = RECIPE_FLOOR if knobs.get("fl") is None else knobs["fl"]
+
+    def base_at(t: int, warm: int, fl: float) -> float:
+        if t < warm:
+            return t / max(warm, 1)
+        u = min(max((t - warm) / max(steps - warm, 1), 0.0), 1.0)
+        return fl + (1.0 - fl) * (1.0 - u**RECIPE_DECAY_POWER)
+
+    warm = int(wu * steps)  # levanter _convert_frac_or_steps: int(fraction x steps)
+    start = knob_anneal_start(knobs, steps)
+    base = [base_at(t, warm, floor) for t in range(steps)]
+    b0 = base_at(start, warm, floor)
+    angle = [b if t < start else b * (b / b0) for t, b in enumerate(base)]
+    head = [b * b for b in base]
+    radius = [base_at(t, int(RECIPE_WARMUP * steps), RECIPE_FLOOR) for t in range(steps)]
+    return {"angle": angle, "head": head, "radius": radius, "warmup_steps": warm, "start": start, "floor": floor}
+
+
+def elr_knob_metrics(knobs: dict, steps: int) -> dict:
+    """The realized nonsi-tld angle/head path summaries (a control reports the recipe's, elr_knob_applied 0)."""
+    p = elr_knob_paths(knobs, steps)
+    angle, head = p["angle"], p["head"]
+    out = {
+        "elr_knob_applied": float(any(v is not None for v in knobs.values())),
+        "elr_warmup_steps": float(p["warmup_steps"]),
+        "elr_warmup_fraction": p["warmup_steps"] / steps,
+        "elr_floor": p["floor"],
+        "elr_anneal_start": float(p["start"]),
+        "elr_anneal_start_fraction": p["start"] / steps,
+        "elr_matrix_mean_factor": sum(angle) / steps,
+        "elr_matrix_mean_sq_factor": sum(a * a for a in angle) / steps,
+        "elr_head_mean_factor": sum(head) / steps,
+        "elr_matrix_factor_final": angle[-1],
+        "elr_head_factor_final": head[-1],
+    }
+    for f in (0.05, 0.1, 0.25, 0.5, 0.7, 0.8, 0.9):
+        out[f"elr_matrix_factor_at_{f:g}"] = angle[int(f * steps)]
     return out
 
 
