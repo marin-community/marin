@@ -40,7 +40,7 @@ def test_schedule_rule(shape):
     assert math.isclose(float(sched(50)), peak * 0.5, rel_tol=1e-6)
     assert math.isclose(float(sched(warm)), peak, rel_tol=1e-6)  # the peak is unchanged
     terminal = peak / (1 + opt.HOLD1T_K) if shape == "hold1t" else 0.0  # hold1t ends at 0.05 x peak (j12158)
-    assert abs(float(sched(total)) - terminal) < 1e-9
+    assert abs(float(sched(total)) - terminal) < 1e-7 * peak  # float32: AIR's affine end rounds to ~5e-9 (r7285)
     vals = np.asarray(sched(np.arange(warm, total + 1)))
     assert np.all(np.diff(vals) <= 1e-8)  # monotone decay after warmup
     u = 0.25
@@ -197,7 +197,7 @@ def test_validation_and_off_identity():
         assert math.isclose(float(off["head_lr"](t)), peak * s * s, rel_tol=1e-6, abs_tol=1e-12)
         # On: the head is unchanged; the matrices follow the shape; head_elr_shape puts the head on g**2.
         assert float(on_s["head_lr"](t)) == float(off["head_lr"](t))
-        g = float(opt.elr_shape_schedule("msqrt", peak, 108, steps)(t))
+        g = float(opt.elr_shape_schedule("msqrt", peak, int(0.01 * steps), steps)(t))  # levanter's int(1%) = 107
         assert math.isclose(float(on_s["angle_lr"](t)), g, rel_tol=1e-6, abs_tol=1e-12)
         assert math.isclose(float(head_h["head_lr"](t)), peak * (g / peak) ** 2, rel_tol=1e-5, abs_tol=1e-12)
 
@@ -243,7 +243,7 @@ def check_shape_updates() -> None:
         (h0, u0), (h1, u1) = runs["tld"][t], runs["msqrt"][t]
         assert h1["head_lr"] == h0["head_lr"] and h1["learning_rate"] == h0["learning_rate"]
         assert h1["adam_lr"] == h0["adam_lr"]
-        np.testing.assert_allclose(h1["angle_lr"], float(want(t)), rtol=1e-6, atol=1e-12)
+        np.testing.assert_allclose(h1["angle_lr"], float(want(t)), rtol=1e-5, atol=1e-12)  # f32 hyperparams (r7285)
         for k, label in labels.items():
             if label == "adamh" or label.startswith("adam"):
                 np.testing.assert_allclose(np.asarray(u1[k]), np.asarray(u0[k]), rtol=1e-6, atol=1e-7)
