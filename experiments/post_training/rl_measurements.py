@@ -42,7 +42,7 @@ from experiments.post_training.rl_scoring import (
     score_membership,
     score_slices,
 )
-from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
+from experiments.post_training.task_curation.task_store import TASK_SPEC_COLUMN
 
 
 class InvalidComparison(ValueError):
