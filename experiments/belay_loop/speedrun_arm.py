@@ -125,6 +125,14 @@ VARIANTS["muonc-tld-lgt"] = ((*VARIANTS["muonc-tld"][0], *LGT), LGT)
 LGT_VARIANTS = ("nonsi-tld-lgt", "muonc-tld-lgt")
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "nonsi-tld-lgt")
 LMCA_VARIANTS = (*LMCA_VARIANTS, "muonc-tld-lgt")
+# Node tr0 (t0407, labelled mechanism test): WN nonsi + tl-d with the log-temperature leaf s on a prescribed path built
+# from the same seed's logged effective logit scales of node clg's control and bar (experiments/belay_loop/tr0.py;
+# fast_track/logit_treplay.py). ``trp``: open loop, s(t) = ln E_bar(t) - ln E_ctrl(t); ``trk``: closed loop, the run's
+# own E = exp(s) |W_head| |g| held on E_bar(t). The ladder arm builds the path file and adds logit_treplay_path.
+TREPLAY_VARIANTS = {"nonsi-tld-trp": "open", "nonsi-tld-trk": "track"}
+for _name, _mode in TREPLAY_VARIANTS.items():
+    VARIANTS[_name] = ((*VARIANTS["nonsi-tld"][0], *LGT, f"logit_treplay={_mode}"), LGT)
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *TREPLAY_VARIANTS)
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1033,7 +1041,9 @@ def run_one(args) -> None:
         // (config.trainer.grad_accum_microbatches * HARDWARE[kind] * tasks),
         "eval_batch_size": config.eval.eval_batch_size if config.eval is not None else None,
         "stop_after_steps": stop_after,
-        "train_loss_by_step": {str(s): v for s, v in sorted(recorder.loss.items()) if stop_after is not None},
+        # node tr0: KEEP_TRAIN_LOSS=1 keeps every step's train loss in a full run's summary too (paired loss paths)
+        "train_loss_by_step": {str(s): v for s, v in sorted(recorder.loss.items())
+                               if stop_after is not None or os.environ.get("KEEP_TRAIN_LOSS") == "1"},
         "step_durations": {str(s): v for s, v in sorted(recorder.duration.items()) if stop_after is not None},
         "early_train_loss": recorder.early_loss,
         "step0_reference": recorder.step0_reference,
@@ -1464,6 +1474,14 @@ def ladder(args) -> None:
         elif source_seed is not None:
             raise ValueError("CLG_SOURCE_SEED is for ELR_CLG=replay")
         label += clg_label_suffix(elr_clg, None if source_seed is None else int(source_seed))
+    treplay_info = None
+    if args.variant in TREPLAY_VARIANTS:
+        # Node tr0: the prescribed log-temperature path from the same seed's clg control and bar (TREPLAY_SOURCE).
+        from experiments.belay_loop.tr0 import build_path
+
+        path_url = f"{LAD_INDEX}-treplay/{args.rung}-{label}-s{args.seed}{nsuffix}.json"
+        treplay_info = build_path(TREPLAY_VARIANTS[args.variant], args.rung, args.seed, steps, path_url)
+        extra += (f"logit_treplay_path={path_url}",)
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1481,6 +1499,8 @@ def ladder(args) -> None:
     )  # fmt: skip
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps,
                "store_dir": f"{store()}/{tag}"}  # node lbx: where the read finds this run's checkpoints
+    if treplay_info is not None:
+        summary["treplay"] = treplay_info
     index_url = f"{LAD_INDEX}/{tag}.json"
     try:
         # Node lwh: the first copy (H100 or GB200) to finish counts; a later copy goes beside the index, not over it.
@@ -1640,8 +1660,15 @@ def ladder(args) -> None:
         if clg_source is not None:
             metrics["clg_source_seed"] = float(os.environ["CLG_SOURCE_SEED"])
             summary["clg_source"] = clg_source
+    if treplay_info is not None or os.environ.get("KEEP_TRAIN_LOSS") == "1":
+        # Node tr0: the realized E path against the bar's, the path's own marks, train loss at the u marks.
+        from experiments.belay_loop.tr0 import run_report
+
+        tr_m, tr_s = run_report(summary)
+        metrics.update(tr_m)
+        state.update(tr_s)
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
-    small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series"))}
+    small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series", "train_loss_by_step"))}
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
 
 
@@ -1715,6 +1742,14 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         "paloma_macro_loss_at_stop": summary.get("paloma_macro_loss"),
         "hardware_tpu": float(is_tpu(summary.get("hardware") or "")),
     }
+    tr0_ok = True
+    if args.variant in TREPLAY_VARIANTS:
+        # Node tr0: the prescribed s / E followed at every logged step of the smoke.
+        from experiments.belay_loop.tr0 import smoke_report
+
+        tr0_m, tr0_ok = smoke_report(summary, extra, TREPLAY_VARIANTS[args.variant])
+        metrics.update(tr0_m)
+        log(f"tr0 smoke: {tr0_m}")
     if args.smoke_reference_accum is not None:
         ref_tag = f"{tag}-smoke{args.stop_after}-a{args.smoke_reference_accum}{args.smoke_reference_hw}"
         ref_url = f"{SMOKE_INDEX}/{ref_tag}.json"
@@ -1760,6 +1795,8 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         if not any(k.startswith("lawball/") for k in final):
             raise RuntimeError("lawball smoke: no lawball/ rows were logged (the cap check needs them)")
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": stag})
+    if not tr0_ok:
+        raise SystemExit("tr0 smoke: the run did not follow its prescribed path (tr0_smoke_max_abs_err)")
 
 
 def tld_schedule_report(rung: str, variant: str, seed: int, steps: int) -> dict:

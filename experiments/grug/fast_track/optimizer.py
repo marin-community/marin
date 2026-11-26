@@ -635,6 +635,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     elr_clg_replay: str | None = None
     """With ``elr_clg=replay``: the URL (or path) of the source run's history JSON."""
 
+    logit_treplay: str | None = None
+    """belay-wn node tr0 (``logit_treplay.py``, labelled mechanism test): the model's log-temperature leaf s follows a
+    prescribed per-step path instead of being learned (its ``logit_temp`` group is zeroed and a wrapper outside every
+    group sets s's update). ``open``: s_t = path[t] (a multiplier on the head output); ``track``: s chosen each step so
+    that exp(s) |W_head|_F |g_final_norm|_2 = exp(path[t]). Needs ``learned_logit_temp`` and ``logit_treplay_path``.
+    None: off, nothing is wrapped (bitwise)."""
+    logit_treplay_path: str | None = None
+    """With ``logit_treplay``: the URL (or path) of the per-step path JSON (``tr0.build_path``)."""
+
     @property
     def elr_clg_geometry(self) -> str:
         return "full" if self.muonw else "tangent"
@@ -708,6 +717,24 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         learning_rate_schedule = self.muonh_schedule(num_train_steps)
         adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=self.adam_lr)
 
+        treplay_path = None
+        if self.logit_treplay is not None:
+            from experiments.grug.fast_track.logit_treplay import load_path
+
+            treplay_path = load_path(self.logit_treplay_path, num_train_steps, self.logit_treplay)
+
+        def logit_temp_group(lr):
+            """Node lgt's learned s, or node tr0's prescribed s (no group step; the outer wrapper sets it)."""
+            return optax.set_to_zero() if treplay_path is not None else logit_temp_at(lr)
+
+        def treplay_wrap(tx):
+            """Node tr0: ``tx`` wrapped by the prescribed log-temperature path; ``tx`` itself when off."""
+            if treplay_path is None:
+                return tx
+            from experiments.grug.fast_track.logit_treplay import logit_treplay
+
+            return _named_scope_transform("opt_logit_treplay", logit_treplay(tx, self.logit_treplay, treplay_path))
+
         clg_replay = None
         if self.elr_clg == "replay":
             from experiments.grug.fast_track.elr_clg import load_replay
@@ -718,14 +745,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             """Node clg: ``groups`` wrapped by the closed-loop ELR multiplier (``frac`` = this update's matrix-angle
             schedule over its peak); ``groups`` itself when ``elr_clg`` is off."""
             if self.elr_clg is None:
-                return groups
+                return treplay_wrap(groups)
             from experiments.grug.fast_track.elr_clg import elr_clg
 
             frac = angle_lr / self.learning_rate
-            return _named_scope_transform(
+            return treplay_wrap(_named_scope_transform(
                 "opt_elr_clg",
                 elr_clg(groups, self.create_mask, self.elr_clg, self.elr_clg_geometry, num_train_steps, frac, clg_replay),
-            )
+            ))
 
         def muonh_at(lr):
             return optax.chain(
@@ -864,7 +891,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "embed": adamw_at(adam_lr),
             }
             if self.learned_logit_temp:
-                transforms["logit_temp"] = logit_temp_at(head_lr)
+                transforms["logit_temp"] = logit_temp_group(head_lr)
             groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -960,7 +987,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 transforms["muonh"] = ball_at(angle_lr * self.ball_lr_mult)
                 transforms["kda_beta"] = ball_at(angle_lr * self.ball_lr_mult * KDA_BETA_LR_MULT)
             if self.learned_logit_temp:
-                transforms["logit_temp"] = logit_temp_at(head_lr)
+                transforms["logit_temp"] = logit_temp_group(head_lr)
             groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
@@ -1068,6 +1095,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("elr_clg wraps the MuonH sphere step or MuonC's step; not with angle_alloc, ball, UH")
         elif self.elr_clg_replay:
             raise ValueError("elr_clg_replay needs elr_clg=replay")
+        if self.logit_treplay is not None:
+            from experiments.grug.fast_track.logit_treplay import TREPLAY_MODES
+
+            if self.logit_treplay not in TREPLAY_MODES:
+                raise ValueError(f"logit_treplay must be None or one of {TREPLAY_MODES}, got {self.logit_treplay!r}")
+            if not self.learned_logit_temp or not self.logit_treplay_path:
+                raise ValueError("logit_treplay drives the logit_log_temp leaf: it needs learned_logit_temp and a path")
+            if self.angle_alloc is not None or self.muonw or self.radial_muonh is None:
+                raise ValueError("logit_treplay wraps the radial-MuonH clg/group transform; not with angle_alloc or muonw")
+        elif self.logit_treplay_path:
+            raise ValueError("logit_treplay_path needs logit_treplay")
         if self.ball_kappa_mult is not None:
             if self.muonw or self.radial_muonh is not None:
                 raise ValueError("the law-cap ball replaces the MuonH matrices; it excludes muonw and radial_muonh")
