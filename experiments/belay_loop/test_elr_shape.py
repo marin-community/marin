@@ -41,10 +41,18 @@ def test_schedule_rule(shape):
     assert np.all(np.diff(vals) <= 1e-8)  # monotone decay after warmup
     u = 0.25
     t = warm + u * (total - warm)
-    want = {"msqrt": 1 - u**0.5, "pow0.4": 1 - u**0.4}.get(shape)
+    want = {"msqrt": 1 - u**0.5, "pow0.4": 1 - u**0.4, "wsd0.2": 1.0, "wsd0.5": 1.0}.get(shape)
     if want is not None:
         assert math.isclose(float(sched(t)), peak * want, rel_tol=1e-5)
+    if shape.startswith("wsd"):
+        r = float(shape.removeprefix("wsd"))
+        t = warm + (1 - r / 2) * (total - warm)  # halfway down the tail: 0.5**1.5
+        assert math.isclose(float(sched(t)), peak * 0.5**1.5, rel_tol=1e-4)
+        t = warm + (1 - r) * (total - warm) - 1  # still holding
+        assert math.isclose(float(sched(t)), peak, rel_tol=1e-6)
     m = speedrun_arm.elr_shape_metrics(shape, False, total)
+    g_mid = float(sched(total // 2)) / peak
+    assert math.isclose(m["elr_matrix_factor_mid"], g_mid, rel_tol=1e-4, abs_tol=1e-6)
     assert m["elr_shape_applied"] == 1.0 and m["elr_matrix_factor_final"] < 1e-3
 
 

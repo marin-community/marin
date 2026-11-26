@@ -1716,7 +1716,7 @@ def tld_stats(args) -> None:
 
 
 # optimizer.ELR_SHAPES / AIR_TAU, kept here so the arm's parent imports no JAX before train_child (test_elr_shape).
-ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air")
+ELR_SHAPE_NAMES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5")
 AIR_TAU = 1.41496
 
 
@@ -1732,6 +1732,9 @@ def elr_shape_metrics(shape: str | None, head: bool, steps: int) -> dict:
             return 1.0 - u**0.5
         if shape == "pow0.4":
             return 1.0 - u**0.4
+        if shape.startswith("wsd"):
+            r = float(shape.removeprefix("wsd"))
+            return (1.0 - min(max((u - 1.0 + r) / r, 0.0), 1.0)) ** 1.5
         end = (1.0 + 1.0 / AIR_TAU) ** -0.5
         return ((1.0 + u / AIR_TAU) ** -0.5 - end) / (1.0 - end)
 

@@ -372,7 +372,10 @@ AIR_TAU = 1.41496
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
 compares shapes at matched warmup, terminal and cumulative LR."""
 
-ELR_SHAPES = ("msqrt", "pow0.4", "air")
+ELR_SHAPES = ("msqrt", "pow0.4", "air", "wsd0.2", "wsd0.5")
+WSD_TAIL_POWER = 1.5
+"""wsd<r>: hold at the peak, then (1 - x)**1.5 to zero over the last fraction r of post-warmup progress (Li et al.
+2602.06797's functional-scaling-law optimum, as proposer j12164 read it)."""
 
 
 def elr_shape_value(shape: str, u):
@@ -380,7 +383,8 @@ def elr_shape_value(shape: str, u):
 
     msqrt:  1 - u**0.5 (Hy ELR post, modded-nanogpt #343).   pow0.4: 1 - u**0.4 (#345).
     air:    affine inverse square root, ((1 + u/tau)**-0.5 - (1 + 1/tau)**-0.5) / (1 - (1 + 1/tau)**-0.5)
-            (Yu et al. AIR: 1/sqrt(t) decay mapped affinely onto the peak and terminal values)."""
+            (Yu et al. AIR: 1/sqrt(t) decay mapped affinely onto the peak and terminal values).
+    wsd<r>: 1 for u < 1 - r, then (1 - (u - 1 + r) / r)**1.5."""
     if shape == "msqrt":
         return 1.0 - jnp.sqrt(u)
     if shape == "pow0.4":
@@ -388,6 +392,10 @@ def elr_shape_value(shape: str, u):
     if shape == "air":
         end = (1.0 + 1.0 / AIR_TAU) ** -0.5
         return (jnp.power(1.0 + u / AIR_TAU, -0.5) - end) / (1.0 - end)
+    if shape.startswith("wsd") and shape in ELR_SHAPES:
+        r = float(shape.removeprefix("wsd"))
+        x = jnp.clip((u - (1.0 - r)) / r, 0.0, 1.0)
+        return jnp.power(1.0 - x, WSD_TAIL_POWER)
     raise ValueError(f"matrix_elr_shape must be one of {ELR_SHAPES}, got {shape!r}")
 
 
