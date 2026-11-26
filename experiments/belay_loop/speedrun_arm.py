@@ -1429,6 +1429,13 @@ def ladder(args) -> None:
             raise ValueError("ELR_WU / ELR_AS / ELR_FL are node d5s's nonsi-tld knobs; not with ELR_SHAPE")
         extra, suffix = elr_knob_extras(extra, knobs, steps)
         label += suffix
+    fh = fh_from_env()
+    if fh is not None:
+        # Node fh: front-heavy area-matched angle path (hold the peak to u_h, then a faster power decay, tl-d on top).
+        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None or any(v is not None for v in knobs.values()):
+            raise ValueError("ELR_FH is node fh's nonsi-tld angle path; not with ELR_SHAPE or the d5s knobs")
+        extra, suffix = fh_extras(extra, fh, steps)
+        label += suffix
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1480,7 +1487,7 @@ def ladder(args) -> None:
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     if args.variant in NONSI_TLD_VARIANTS and elr_shape is None:
-        metrics.update(elr_knob_metrics(knobs, steps))  # node d5s: the realized angle and head path (control too)
+        metrics.update(elr_knob_metrics(knobs, steps, fh))  # node d5s: the realized angle and head path (control too)
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
@@ -1871,33 +1878,93 @@ def elr_knob_extras(extra: tuple[str, ...], knobs: dict, steps: int) -> tuple[tu
     return extra, suffix
 
 
-def elr_knob_paths(knobs: dict, steps: int) -> dict:
+FH_ENV = "ELR_FH"
+"""Node fh: the hold fraction u_h of the front-heavy angle path (post-warmup progress). Unset: the recipe, bitwise."""
+FH_AREA = 0.43357  # the recipe's mean post-warmup annealed angle (optimizer.AIR_TAU's docstring)
+
+
+def fh_from_env(env=None) -> float | None:
+    env = os.environ if env is None else env
+    raw = env.get(FH_ENV) or None
+    if raw is None:
+        return None
+    hold = float(raw)
+    if not 0.0 < hold < 0.79:
+        raise ValueError(f"ELR_FH is a hold fraction in (0, 0.79), got {hold}")
+    return hold
+
+
+def elr_knob_paths(knobs: dict, steps: int, fh: tuple[float, float] | None = None) -> dict:
     """Pure-Python mirror of ``annealed_schedules`` for nonsi-tld with d5s's knobs: per update t < steps, the matrix
-    angle and the head step relative to peak, and the log-radius rate (the recipe's base, unchanged)."""
+    angle and the head step relative to peak, and the log-radius rate (the recipe's base, unchanged). ``fh`` =
+    (u_h, q), node fh: the angle alone on the hold-then-power base (optimizer ``_hold_power_schedule``)."""
     wu = RECIPE_WARMUP if knobs.get("wu") is None else knobs["wu"] / 100.0
     floor = RECIPE_FLOOR if knobs.get("fl") is None else knobs["fl"]
 
-    def base_at(t: int, warm: int, fl: float) -> float:
+    def base_at(t: int, warm: int, fl: float, hold: float = 0.0, power: float = RECIPE_DECAY_POWER) -> float:
         if t < warm:
             return t / max(warm, 1)
         u = min(max((t - warm) / max(steps - warm, 1), 0.0), 1.0)
-        return fl + (1.0 - fl) * (1.0 - u**RECIPE_DECAY_POWER)
+        x = min(max((u - hold) / (1.0 - hold), 0.0), 1.0)
+        return fl + (1.0 - fl) * (1.0 - x**power)
 
     warm = int(wu * steps)  # levanter _convert_frac_or_steps: int(fraction x steps)
     start = knob_anneal_start(knobs, steps)
     base = [base_at(t, warm, floor) for t in range(steps)]
-    b0 = base_at(start, warm, floor)
-    angle = [b if t < start else b * (b / b0) for t, b in enumerate(base)]
     head = [b * b for b in base]
+    if fh is not None:
+        base = [base_at(t, warm, floor, *fh) for t in range(steps)]
+        b0 = base_at(start, warm, floor, *fh)
+    else:
+        b0 = base_at(start, warm, floor)
+    angle = [b if t < start else b * (b / b0) for t, b in enumerate(base)]
     radius = [base_at(t, int(RECIPE_WARMUP * steps), RECIPE_FLOOR) for t in range(steps)]
     return {"angle": angle, "head": head, "radius": radius, "warmup_steps": warm, "start": start, "floor": floor}
 
 
-def elr_knob_metrics(knobs: dict, steps: int) -> dict:
-    """The realized nonsi-tld angle/head path summaries (a control reports the recipe's, elr_knob_applied 0)."""
-    p = elr_knob_paths(knobs, steps)
+def post_warmup_mean(path: list[float], warm: int) -> float:
+    return sum(path[warm:]) / max(len(path) - warm, 1)
+
+
+def fh_power(hold: float, steps: int) -> float:
+    """Node fh: the exponent q of the front-heavy path with hold ``hold`` whose annealed angle has the recipe
+    control's own area (post-warmup mean over this run's updates; equal warmups, so also the whole-run mean).
+    Bisection on q (the area rises with q); |area - control area| < 1e-7."""
+    ctrl = elr_knob_paths({}, steps)
+    target = post_warmup_mean(ctrl["angle"], ctrl["warmup_steps"])
+
+    def area(q: float) -> float:
+        p = elr_knob_paths({}, steps, (hold, q))
+        return post_warmup_mean(p["angle"], p["warmup_steps"])
+
+    lo, hi = 1e-3, 8.0
+    if not area(lo) < target < area(hi):
+        raise ValueError(f"no q in [{lo}, {hi}] matches the control area {target} at hold {hold}")
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if area(mid) < target else (lo, mid)
+    q = 0.5 * (lo + hi)
+    if abs(area(q) - target) > 1e-7:
+        raise ValueError(f"fh_power did not converge: area {area(q)} vs {target}")
+    return q
+
+
+def fh_extras(extra: tuple[str, ...], fh: float, steps: int) -> tuple[tuple[str, ...], str]:
+    """Node fh: the --opt-set extras (elr_hold, the solved elr_hold_power) and the label suffix -fh<u_h>."""
+    return extra + (f"elr_hold={fh!r}", f"elr_hold_power={fh_power(fh, steps)!r}"), f"-fh{fh:g}"
+
+
+def elr_knob_metrics(knobs: dict, steps: int, fh: float | None = None) -> dict:
+    """The realized nonsi-tld angle/head path summaries (a control reports the recipe's, elr_knob_applied 0).
+    ``fh``: node fh's hold fraction (the q it solves is reported as elr_fh_power)."""
+    fh_pair = None if fh is None else (fh, fh_power(fh, steps))
+    p = elr_knob_paths(knobs, steps, fh_pair)
     angle, head = p["angle"], p["head"]
     out = {
+        "elr_fh_applied": float(fh is not None),
+        "elr_fh_hold": 0.0 if fh is None else fh,
+        "elr_fh_power": RECIPE_DECAY_POWER if fh_pair is None else fh_pair[1],
+        "elr_matrix_post_warmup_mean_factor": post_warmup_mean(angle, p["warmup_steps"]),
         "elr_knob_applied": float(any(v is not None for v in knobs.values())),
         "elr_warmup_steps": float(p["warmup_steps"]),
         "elr_warmup_fraction": p["warmup_steps"] / steps,
@@ -1910,7 +1977,7 @@ def elr_knob_metrics(knobs: dict, steps: int) -> dict:
         "elr_matrix_factor_final": angle[-1],
         "elr_head_factor_final": head[-1],
     }
-    for f in (0.05, 0.1, 0.25, 0.5, 0.7, 0.8, 0.9):
+    for f in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95):
         out[f"elr_matrix_factor_at_{f:g}"] = angle[int(f * steps)]
     return out
 

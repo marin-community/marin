@@ -251,6 +251,22 @@ def _power_decay_schedule(peak: float, floor: float, warmup_steps: int, total_st
     return schedule
 
 
+def _hold_power_schedule(peak: float, floor: float, warmup_steps: int, total_steps: int, hold: float, power: float):
+    """Node fh: linear warmup to ``peak``, hold ``peak`` for post-warmup progress ``p <= hold``, then
+    ``floor + (peak - floor) * (1 - x**power)`` with ``x = (p - hold) / (1 - hold)``: the recipe's power decay
+    compressed into ``[hold, 1]`` (same peak, warmup, floor and end)."""
+
+    def schedule(step):
+        step = jnp.asarray(step, jnp.float32)
+        warm = peak * step / max(warmup_steps, 1)
+        progress = jnp.clip((step - warmup_steps) / max(total_steps - warmup_steps, 1), 0.0, 1.0)
+        x = jnp.clip((progress - hold) / (1.0 - hold), 0.0, 1.0)
+        decayed = floor + (peak - floor) * (1.0 - x**power)
+        return jnp.where(step < warmup_steps, warm, decayed)
+
+    return schedule
+
+
 def scale_with_grug_muonh(
     momentum: float,
     nesterov: bool,
@@ -654,6 +670,16 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     matrices' angle and the head only. None: ``min_lr_ratio`` (bitwise off). The tl-d anneal start is the existing
     ``matrix_anneal_start`` (d5s's as0.6/as0.9 cells set it to round(f N))."""
 
+    elr_hold: float | None = None
+    """belay-wn node fh (front-heavy, area-matched): the Muon matrices' angle base holds the peak for post-warmup
+    progress ``u <= elr_hold``, then decays as ``floor + (peak - floor) (1 - x**elr_hold_power)``,
+    ``x = (u - elr_hold) / (1 - elr_hold)`` (``_hold_power_schedule``); tl-d's late matrix anneal then acts on it as
+    before (``matrix_anneal_start``, continuous). The arm solves ``elr_hold_power`` so the annealed angle's area equals
+    the recipe's (speedrun_arm.fh_power). The head (tl-d's rule on the recipe base), the log-radius rate and the Adam
+    groups keep the recipe's schedules. None: off (bitwise the recipe)."""
+    elr_hold_power: float | None = None
+    """belay-wn node fh: the decay exponent q after the hold; set together with ``elr_hold``."""
+
     @property
     def elr_base_on(self) -> bool:
         return self.elr_warmup is not None or self.elr_floor is not None
@@ -665,6 +691,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             or self.matrix_anneal_power != 1.0
             or self.matrix_elr_shape is not None
             or self.elr_base_on
+            or self.elr_hold is not None
         )
 
     @property
@@ -711,6 +738,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             self.matrix_anneal_start,
             self.matrix_anneal_continuous,
         )
+        if self.elr_hold is not None:
+            # Node fh: the angle alone on the front-heavy base (hold, then a faster power decay), tl-d's anneal on top.
+            hold_base = _hold_power_schedule(
+                self.learning_rate,
+                self.learning_rate * self.min_lr_ratio,
+                _convert_frac_or_steps(self.warmup, num_train_steps),
+                num_train_steps,
+                self.elr_hold,
+                self.elr_hold_power,
+            )
+            angle_lr = power_anneal_schedule(
+                hold_base,
+                self.learning_rate,
+                self.matrix_anneal_power,
+                self.matrix_anneal_start,
+                self.matrix_anneal_continuous,
+            )
         if self.matrix_elr_shape == "d2z":
             # Node elrw: tl-d's own rule on the recipe's decay with floor 0 (the radius rate keeps ``learning_rate``).
             zero_floor = _power_decay_schedule(
@@ -1043,6 +1087,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"elr_warmup is a fraction of the run in (0, 1), got {self.elr_warmup}")
         if self.elr_floor is not None and not 0.0 <= self.elr_floor < 1.0:
             raise ValueError(f"elr_floor is a fraction of the peak in [0, 1), got {self.elr_floor}")
+        if (self.elr_hold is None) != (self.elr_hold_power is None):
+            raise ValueError("elr_hold and elr_hold_power (node fh) are set together")
+        if self.elr_hold is not None:
+            if self.matrix_elr_shape is not None or self.elr_base_on or self.muonh_decay_power is None or self.muonw:
+                raise ValueError("elr_hold (node fh) reshapes the recipe's MuonH power-decay angle: it needs "
+                                 "muonh_decay_power, the MuonH path (no muonw), no matrix_elr_shape and no d5s knob")
+            if not 0.0 < self.elr_hold < 1.0 or not self.elr_hold_power > 0.0:
+                raise ValueError(f"elr_hold in (0, 1) and elr_hold_power > 0, got {self.elr_hold}, {self.elr_hold_power}")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:
