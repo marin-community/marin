@@ -144,6 +144,31 @@ for _name, _setting in HLWC_VARIANTS.items():
     VARIANTS[_name] = (VARIANTS["muonc-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
 HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
+# Node tr0 (t0407, labelled mechanism test): WN nonsi + tl-d with the log-temperature leaf s on a prescribed path built
+# from the same seed's logged effective logit scales of node clg's control and bar (experiments/belay_loop/tr0.py;
+# fast_track/logit_treplay.py). ``trp``: open loop, s(t) = ln E_bar(t) - ln E_ctrl(t); ``trk``: closed loop, the run's
+# own E = exp(s) |W_head| |g| held on E_bar(t). The ladder arm builds the path file and adds logit_treplay_path.
+TREPLAY_VARIANTS = {"nonsi-tld-trp": "open", "nonsi-tld-trk": "track"}
+for _name, _mode in TREPLAY_VARIANTS.items():
+    VARIANTS[_name] = ((*VARIANTS["nonsi-tld"][0], *LGT, f"logit_treplay={_mode}"), LGT)
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *TREPLAY_VARIANTS)
+# Node hyb (t0466): the parameter-group crossover at the speedrun (optimizer.hyb_group2). hyb-a = nonsi-tld's Muon
+# matrices (its mask and x r0 start) with the frozen bar's group 2 (MuonC's AdamW head/embeddings/gains at aux decay
+# --aux-wd, the same tl-d head schedule); hyb-b = the frozen bar's MuonC matrices (LR x --lr-mult, decay --matrix-wd,
+# x --mc-init-mult start) with nonsi-tld's group 2 (the AdamH head and MuonH's Adam groups).
+VARIANTS["hyb-a"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap"), ())
+VARIANTS["hyb-b"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap"), ())
+# Node hys: hyb's group 2 split into the head (2h) and the fallbacks (2f), on either carrier. hyb-an = WN's matrices and
+# AdamH head + the bar's AdamW fallbacks (embeddings, routers, gates, gains at --aux-wd); hyb-ah = WN's matrices and
+# fallbacks + the bar's AdamW head (at --aux-wd); hyb-bn = the bar's matrices and AdamW head + WN's fallbacks; hyb-bh =
+# the bar's matrices and fallbacks + WN's AdamH head.
+VARIANTS["hyb-an"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap_fallback"), ())
+VARIANTS["hyb-ah"] = (("radial_muonh=nonsi", *LMCA_ANNEAL, "hyb_group2=swap_head"), ())
+VARIANTS["hyb-bn"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap_fallback"), ())
+VARIANTS["hyb-bh"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swap_head"), ())
+HYB_WN_VARIANTS = ("hyb-a", "hyb-an", "hyb-ah")  # WN (radial MuonH) carrier
+HYB_VARIANTS = ("hyb-a", "hyb-b", "hyb-an", "hyb-ah", "hyb-bn", "hyb-bh")
+HYB_CELL_IDS = {"hyb-a": 1.0, "hyb-b": 2.0, "hyb-an": 3.0, "hyb-ah": 4.0, "hyb-bn": 5.0, "hyb-bh": 6.0}
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -604,7 +629,8 @@ def hidden_series_summary(recorder: Recorder, num_steps: int) -> dict:
     # Node mci: every read of the hidden-norm total and of each family's norm (every LOOP_HIDDEN_NORM_EVERY steps),
     # so a read can time the norm path (e.g. the step at which it reaches 90% of its end value).
     out["paths"] = {key: [[int(step), float(rows[step])] for step in sorted(rows)]
-                    for key, rows in recorder.series.items() if key == "hidden/norm_total" or key.startswith("hidden/norm/")}
+                    for key, rows in recorder.series.items() if key == "hidden/norm_total"
+                    or key.startswith(("hidden/norm/", "hidden/alloc_"))}  # fmt: skip
     return out
 
 
@@ -649,7 +675,7 @@ def hidden_state(summary: dict) -> dict:
         if "hidden/norm_total" in row:
             state[f"hidden_norm_total_at_{frac}"] = row["hidden/norm_total"]
     for key, value in final.items():
-        if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/")):
+        if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/", "hidden/alloc_")):
             state[key] = value
     for fam, marks in (summary.get("family_norm_marks") or {}).items():
         for mark, row in marks.items():
@@ -849,6 +875,10 @@ def run_one(args) -> None:
     os.environ.setdefault("LOOP_ANGLE_EVERY", str(ANGLE_EVERY))  # q0277 (logging only)
     # the run's keep/ copy (elrf) and a mirror beside LAD_INDEX, so a CoreWeave CPU read reaches TPU arms' angles too
     os.environ.setdefault("LOOP_ANGLE_URL", f"{store()}/keep/angles-{sub}.jsonl,{LAD_INDEX}-angles/angles-{sub}.jsonl")
+    # node clg: the closed-loop ELR history (keep/ copy and a mirror beside LAD_INDEX, which a replay cell reads)
+    os.environ.setdefault("LOOP_CLG_URL", f"{store()}/keep/clg-{sub}.json,{LAD_INDEX}-clg/clg-{sub}.json")
+    # node htx: the per-slice angle path history (keep/ copy and a mirror beside LAD_INDEX, which a replay cell reads)
+    os.environ.setdefault("LOOP_APATH_URL", f"{store()}/keep/apath-{sub}.npz,{LAD_INDEX}-apath/apath-{sub}.npz")
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
@@ -1023,6 +1053,7 @@ def run_one(args) -> None:
             "matrix_elr_shape": getattr(opt, "matrix_elr_shape", None),
             "head_elr_shape": getattr(opt, "head_elr_shape", False),
             "head_elr_power": getattr(opt, "head_elr_power", None),
+            "angle_alloc": getattr(opt, "angle_alloc", None),
             "ball_kappa_mult": opt.ball_kappa_mult,
             "ball_lr_mult": opt.ball_lr_mult,
             "law_ball_kappa": opt.law_ball_kappa,
@@ -1048,7 +1079,9 @@ def run_one(args) -> None:
         // (config.trainer.grad_accum_microbatches * HARDWARE[kind] * tasks),
         "eval_batch_size": config.eval.eval_batch_size if config.eval is not None else None,
         "stop_after_steps": stop_after,
-        "train_loss_by_step": {str(s): v for s, v in sorted(recorder.loss.items()) if stop_after is not None},
+        # node tr0: KEEP_TRAIN_LOSS=1 keeps every step's train loss in a full run's summary too (paired loss paths)
+        "train_loss_by_step": {str(s): v for s, v in sorted(recorder.loss.items())
+                               if stop_after is not None or os.environ.get("KEEP_TRAIN_LOSS") == "1"},
         "step_durations": {str(s): v for s, v in sorted(recorder.duration.items()) if stop_after is not None},
         "early_train_loss": recorder.early_loss,
         "step0_reference": recorder.step0_reference,
@@ -1344,6 +1377,9 @@ def ladder_label(
     rate (``rho_lr_mult``) multipliers; either other than 1 adds ``-m<lr>-r<rho>`` and the two settings, and at (1, 1)
     the label and extras are lna's / bsn's exactly. Node bnr: an initial-radius multiplier (``r0_mult``) other than 1
     adds ``-m<lr>-r<rho>-i<r0>`` and ``radial_r0_mult`` (with the bnt settings, so the label names all three)."""
+    if variant in HYB_VARIANTS:
+        return hyb_label(variant, lr_mult, matrix_wd, aux_wd, steps, head_lr_mult, ball_kappa_mult, radial_lr_mult,
+                         rho_lr_mult, r0_mult, psn, mc_init_mult, mc_init_law)  # fmt: skip
     if head_lr_mult != 1.0 and variant not in ("muonw", "muonc"):
         raise ValueError("--head-lr-mult is MuonW's AdamW head LR multiplier; only for muonw/muonc")
     if (mc_init_mult != 1.0 or mc_init_law) and variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1411,6 +1447,36 @@ def ladder_label(
     return label, extra
 
 
+def hyb_label(
+    variant: str, lr_mult: float, matrix_wd: float, aux_wd: float, steps: int | None, head_lr_mult: float,
+    ball_kappa_mult, radial_lr_mult: float, rho_lr_mult: float, r0_mult: float, psn, mc_init_mult: float,
+    mc_init_law: bool,
+) -> tuple[str, tuple[str, ...]]:
+    """Node hyb: index label and --opt-set extras of the two crossover cells. hyb-a takes ``r0_mult`` (WN's start) and
+    ``aux_wd`` (the bar's AdamW decay); hyb-b takes ``lr_mult``, ``matrix_wd``, ``aux_wd`` and ``mc_init_mult`` (the
+    bar's MuonC settings). Every other ladder knob is refused, so a cell names everything it changes."""
+    if steps is None:
+        raise ValueError("hyb cells need the run's step count for matrix_anneal_start")
+    if head_lr_mult != 1.0 or ball_kappa_mult is not None or psn is not None or mc_init_law:
+        raise ValueError("hyb cells take no --head-lr-mult, --ball-kappa-mult, --psn or --mc-init-law")
+    if radial_lr_mult != 1.0 or rho_lr_mult != 1.0:
+        raise ValueError("hyb cells keep nonsi-tld's matrix LR and radius rate at x1")
+    start = (f"matrix_anneal_start={tld_start(steps)}",)
+    if variant in HYB_WN_VARIANTS:
+        if mc_init_mult != 1.0:
+            raise ValueError("hyb-a's matrices are WN's: --r0-mult sets their start, not --mc-init-mult")
+        extra = (*start, f"radial_r0_mult={r0_mult!r}", f"muonw_aux_weight_decay={aux_wd}")
+        return f"{variant}-i{r0_mult:.3g}-a{aux_wd:g}", extra
+    if r0_mult != 1.0:
+        raise ValueError("hyb-b's matrices are MuonC's: --mc-init-mult sets their start, not --r0-mult")
+    # the bar's own three MuonW settings (its aux decay is unused here, but keeps the config the bar's but hyb_group2)
+    extra = (f"muonw_lr_mult={lr_mult}", f"muonw_matrix_weight_decay={matrix_wd}", f"muonw_aux_weight_decay={aux_wd}",
+             *start)  # fmt: skip
+    if mc_init_mult != 1.0:
+        extra += (f"muonw_init_mult={mc_init_mult!r}",)
+    return f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}-x{mc_init_mult:.3g}", extra
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1474,12 +1540,76 @@ def ladder(args) -> None:
             raise ValueError(f"{ELT_TABLE_ENV} is node elt's nonsi-tld angle table; not with ELR_SHAPE, ELR_FH or d5s knobs")
         extra, suffix = elt_table_extras(extra, table, steps)
         label += suffix
+    elr_alloc = os.environ.get("ELR_ALLOC") or None
+    if elr_alloc is not None:
+        # Node elra: each step's angle reallocated across the Muon matrices at fixed parameter-weighted mean
+        # (angle_alloc.py): sig = by each matrix's signal fraction, perm = the same weights permuted (control).
+        if elr_alloc not in ELR_ALLOC_MODES:
+            raise ValueError(f"ELR_ALLOC must be one of {ELR_ALLOC_MODES}, got {elr_alloc!r}")
+        if args.variant in ("muonw", "muonc", *LMCA_VARIANTS):
+            raise ValueError("ELR_ALLOC rotates MuonH sphere steps; it is not for the MuonW/MuonC variants")
+        extra += (f"angle_alloc={elr_alloc}",)
+        if elr_alloc in ELR_DITHER_MODES:
+            # proposer j12274: the dither stops at tl-d's anneal start, so the anneal itself is the control's.
+            extra += (f"angle_alloc_stop_step={tld_start(steps)}",)
+        label += f"-a{elr_alloc}"
+    elr_clg, clg_source = os.environ.get("ELR_CLG") or None, None
+    nsuffix = "" if steps == rung_steps else f"-n{steps}"
+    if elr_clg is not None:
+        # Node clg (elr_clg.py): log = hypergradient statistics only (bitwise the control); clg = the closed-loop
+        # global angle multiplier; replay = another seed's clg z path (CLG_SOURCE_SEED), the information-free control.
+        from experiments.belay_loop.clg import CLG_ENV_MODES, clg_label_suffix
+
+        if elr_clg not in CLG_ENV_MODES:
+            raise ValueError(f"ELR_CLG must be one of {CLG_ENV_MODES}, got {elr_clg!r}")
+        if args.variant not in (*NONSI_TLD_VARIANTS, *LMCA_VARIANTS):
+            raise ValueError("ELR_CLG is for the nonsi-tld WN carrier and the MuonC + tl-d bar")
+        extra += (f"elr_clg={elr_clg}",)
+        source_seed = os.environ.get("CLG_SOURCE_SEED")
+        if elr_clg == "replay":
+            if source_seed is None or int(source_seed) == args.seed:
+                raise ValueError("ELR_CLG=replay needs CLG_SOURCE_SEED, a different seed's clg run")
+            clg_source = f"{LAD_INDEX}-clg/clg-{args.rung}-{label}{clg_label_suffix('clg')}-s{int(source_seed)}{nsuffix}.json"
+            data = read_json(clg_source)
+            if data is None or data.get("mode") != "clg" or int(data.get("count", 0)) < steps:
+                raise RuntimeError(f"replay source {clg_source} is missing or incomplete "
+                                   f"({None if data is None else (data.get('mode'), data.get('count'))})")
+            extra += (f"elr_clg_replay={clg_source}",)
+        elif source_seed is not None:
+            raise ValueError("CLG_SOURCE_SEED is for ELR_CLG=replay")
+        label += clg_label_suffix(elr_clg, None if source_seed is None else int(source_seed))
+    angle_path, apath_source = os.environ.get("ANGLE_PATH") or None, None
+    if angle_path is not None:
+        # Node htx (angle_path.py): log = every Muon slice's exact per-update angle (bitwise the run); replay = the
+        # sphere carrier's every slice rotated to the same-seed source run's logged angle (htx.source_url).
+        from experiments.belay_loop.htx import APATH_ENV_MODES, check_replay_source, source_url
+
+        if angle_path not in APATH_ENV_MODES:
+            raise ValueError(f"ANGLE_PATH must be one of {APATH_ENV_MODES}, got {angle_path!r}")
+        if elr_alloc is not None or elr_clg is not None or args.variant in TREPLAY_VARIANTS:
+            raise ValueError("ANGLE_PATH excludes ELR_ALLOC, ELR_CLG and the tr0 variants")
+        extra += (f"angle_path={angle_path}",)
+        if angle_path == "replay":
+            if args.variant not in NONSI_TLD_VARIANTS:
+                raise ValueError("ANGLE_PATH=replay rotates sphere steps: the nonsi-tld WN carrier only")
+            apath_source = os.environ.get("APATH_SOURCE_URL") or source_url(args.seed, args.rung, steps)
+            check_replay_source(apath_source, steps)
+            extra += (f"angle_path_source={apath_source}",)
+        label += {"log": "-aplog", "replay": "-aprep"}[angle_path]
+    treplay_info = None
+    if args.variant in TREPLAY_VARIANTS:
+        # Node tr0: the prescribed log-temperature path from the same seed's clg control and bar (TREPLAY_SOURCE).
+        from experiments.belay_loop.tr0 import build_path
+
+        path_url = f"{LAD_INDEX}-treplay/{args.rung}-{label}-s{args.seed}{nsuffix}.json"
+        treplay_info = build_path(TREPLAY_VARIANTS[args.variant], args.rung, args.seed, steps, path_url)
+        extra += (f"logit_treplay_path={path_url}",)
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
             raise ValueError("--step-stats is for the MuonW/MuonC bars (UH logs them always)")
         extra += UH_STATS
-    tag = f"{args.rung}-{label}-s{args.seed}" + ("" if steps == rung_steps else f"-n{steps}")
+    tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
         return ladder_smoke(args, label, extra, steps, rung_steps, tag)
@@ -1491,6 +1621,11 @@ def ladder(args) -> None:
     )  # fmt: skip
     summary = {**summary, "label": label, "loop_run_id": os.environ.get("LOOP_RUN_ID"), "rung_steps": rung_steps,
                "store_dir": f"{store()}/{tag}"}  # node lbx: where the read finds this run's checkpoints
+    if treplay_info is not None:
+        summary["treplay"] = treplay_info
+    if angle_path is not None:
+        summary["angle_path"] = angle_path
+        summary["angle_path_source"] = apath_source
     index_url = f"{LAD_INDEX}/{tag}.json"
     try:
         # Node lwh: the first copy (H100 or GB200) to finish counts; a later copy goes beside the index, not over it.
@@ -1629,6 +1764,12 @@ def ladder(args) -> None:
         metrics.update(psn_metrics)
         state.update(psn_state)
         metrics["psn_cell"] = {"learned": 1.0, "frozen": 2.0}.get(getattr(args, "psn", None) or "", 0.0)
+    if args.variant in HYB_VARIANTS:
+        metrics["matrix_anneal_start"] = tld_start(steps)
+        metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
+        metrics.update(hyb_cell=HYB_CELL_IDS[args.variant], lr_mult=args.lr_mult,
+                       matrix_wd=args.matrix_wd, aux_wd=args.aux_wd, r0_mult=r0_mult,
+                       mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)))  # fmt: skip
     if args.variant in UH_TLD_VARIANTS or args.variant == "muonh-tld":
         metrics["matrix_anneal_start"] = tld_start(steps)
         metrics["matrix_anneal_start_fraction"] = tld_start(steps) / steps
@@ -1640,11 +1781,76 @@ def ladder(args) -> None:
                     state[f"{key.replace('/', '_')}_at_{frac}"] = value
     if (args.variant in TLD_VARIANTS or args.variant in LMCA_VARIANTS or args.variant in LAWBALL_VARIANTS
             or args.variant in NONSI_TLD_VARIANTS or args.variant in UH_TLD_VARIANTS
-            or args.variant == "muonh-tld"):  # fmt: skip
+            or args.variant == "muonh-tld" or args.variant in HYB_VARIANTS):  # fmt: skip
         metrics.update(tld_schedule_report(args.rung, args.variant, args.seed, steps))
+    if elr_clg is not None:
+        # Node clg: the controller's history from this run's keep/ copy: gate statistic, z path, angle area.
+        from experiments.belay_loop.clg import clg_metrics
+
+        history = None
+        try:
+            history = read_json(f"{store()}/keep/clg-{tag}.json")
+        except Exception as exc:  # noqa: BLE001
+            log(f"clg history unreadable: {exc!r}")
+        clg_m, clg_s = clg_metrics(history, steps)
+        metrics.update(clg_m)
+        state.update(clg_s)
+        if clg_source is not None:
+            metrics["clg_source_seed"] = float(os.environ["CLG_SOURCE_SEED"])
+            summary["clg_source"] = clg_source
+    if treplay_info is not None or os.environ.get("KEEP_TRAIN_LOSS") == "1":
+        # Node tr0: the realized E path against the bar's, the path's own marks, train loss at the u marks.
+        from experiments.belay_loop.tr0 import run_report
+
+        tr_m, tr_s = run_report(summary)
+        metrics.update(tr_m)
+        state.update(tr_s)
+    if angle_path is not None:
+        # Node htx: the angle path's completeness, the replay's match to its source, and the logger against the
+        # independent every-10-step measurement from the parameters (angle_log).
+        from experiments.belay_loop.htx import run_report as htx_report
+
+        ap_m, ap_s = htx_report(tag, angle_path, apath_source, steps)
+        metrics.update(ap_m)
+        state.update(ap_s)
     # node psn: the per-slice norm dicts stay in the store's summary and the index entry, not in result.json
-    small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series"))}
+    small = {k: v for k, v in summary.items() if not k.startswith(("param_norms", "lgs_series", "train_loss_by_step"))}
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: small}, "rung": args.rung, "tag": tag})
+
+
+def ladder_entry(args) -> None:
+    """``ladder``, or node clg's chained pair: with ``--clg-then-replay-seed Y`` (and ELR_CLG=clg), the clg cell of
+    ``--seed X`` and then the replay cell of seed Y on X's z path, one after the other on this host (the replay needs
+    X's finished history, and the chain holds no accelerator idle). A rerun skips a finished cell (its store summary).
+    result.json carries both cells' metrics (``clg_`` / ``perm_`` prefixes) and the clg cell's loss as the arm's."""
+    if getattr(args, "htx_chain", False):
+        from experiments.belay_loop.htx import chain
+
+        return chain(args)
+    then = getattr(args, "clg_then_replay_seed", None)
+    if then is None:
+        return ladder(args)
+    if os.environ.get("ELR_CLG") != "clg" or then == args.seed:
+        raise ValueError("--clg-then-replay-seed needs ELR_CLG=clg and a different seed")
+    results = {}
+    for cell, seed, env in (("clg", args.seed, {"ELR_CLG": "clg"}),
+                            ("perm", then, {"ELR_CLG": "replay", "CLG_SOURCE_SEED": str(args.seed)})):  # fmt: skip
+        os.environ.update(env)
+        if cell == "clg":
+            os.environ.pop("CLG_SOURCE_SEED", None)
+        ladder(dataclasses.replace(args, seed=seed) if dataclasses.is_dataclass(args) else
+               argparse.Namespace(**{**vars(args), "seed": seed}))  # fmt: skip
+        results[cell] = json.loads((run_dir() / "result.json").read_text())
+        (run_dir() / f"result-{cell}.json").write_text(json.dumps(results[cell], indent=1, sort_keys=True))
+        progress(0.5 if cell == "clg" else 1.0, cell=cell, seed=seed,
+                 validation_loss=results[cell]["metrics"].get("validation_loss"))
+    metrics = {f"{cell}_{k}": v for cell, r in results.items() for k, v in r["metrics"].items()}
+    state = {f"{cell}_{k}": v for cell, r in results.items() for k, v in r["state"].items()}
+    metrics["validation_loss"] = results["clg"]["metrics"]["validation_loss"]
+    metrics["perm_validation_loss"] = results["perm"]["metrics"]["validation_loss"]
+    extra = {"cells": {cell: {"tag": r.get("tag"), "tracking_url": r.get("tracking_url")} for cell, r in results.items()},
+             "rung": args.rung}
+    write_result(metrics, state, results["clg"]["tracking_url"], extra)
 
 
 SMOKE_INDEX = f"{LAD_INDEX}-l16-smoke"
@@ -1686,6 +1892,14 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         "paloma_macro_loss_at_stop": summary.get("paloma_macro_loss"),
         "hardware_tpu": float(is_tpu(summary.get("hardware") or "")),
     }
+    tr0_ok = True
+    if args.variant in TREPLAY_VARIANTS:
+        # Node tr0: the prescribed s / E followed at every logged step of the smoke.
+        from experiments.belay_loop.tr0 import smoke_report
+
+        tr0_m, tr0_ok = smoke_report(summary, extra, TREPLAY_VARIANTS[args.variant])
+        metrics.update(tr0_m)
+        log(f"tr0 smoke: {tr0_m}")
     if args.smoke_reference_accum is not None:
         ref_tag = f"{tag}-smoke{args.stop_after}-a{args.smoke_reference_accum}{args.smoke_reference_hw}"
         ref_url = f"{SMOKE_INDEX}/{ref_tag}.json"
@@ -1731,6 +1945,8 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         if not any(k.startswith("lawball/") for k in final):
             raise RuntimeError("lawball smoke: no lawball/ rows were logged (the cap check needs them)")
     write_result(metrics, state, summary["tracking_url"], {"runs": {label: summary}, "rung": args.rung, "tag": stag})
+    if not tr0_ok:
+        raise SystemExit("tr0 smoke: the run did not follow its prescribed path (tr0_smoke_max_abs_err)")
 
 
 def tld_schedule_report(rung: str, variant: str, seed: int, steps: int) -> dict:
@@ -1810,6 +2026,9 @@ HOLD1T_U0, HOLD1T_K = TLD_START_FRACTION, 19.0
 D2Z_DECAY_POWER = 0.7  # the recipe's MuonH power decay (muonh_decay_power), floor 0 instead of min_lr_ratio
 AIR_TAU = 1.41496
 AIR8_TAU = 0.125
+ELR_ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock", "dstep25", "dblock25", "sigb", "permb")
+ELR_DITHER_MODES = ("dstep", "dblock", "dstep25", "dblock25")
+"""Node elra: angle_alloc.ALLOC_MODES, kept here so the arm's parent imports no JAX (test_angle_alloc checks)."""
 ELR_HEAD_MODES = ("0", "1", "g")
 """ELR_HEAD: 0 the head keeps tl-d's path; 1 the head on g(u)**2 (tl-d's head power on the shape); g on g(u)."""
 
@@ -3564,7 +3783,7 @@ def main() -> None:
     p.add_argument(
         "--variant",
         choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS,
-                 *NONSI_TLD_VARIANTS, *UH_VARIANTS, "muonh-tld"),
+                 *NONSI_TLD_VARIANTS, *UH_VARIANTS, "muonh-tld", *HYB_VARIANTS),
         required=True,
     )
     p.add_argument("--ball-kappa-mult", type=float, default=None, help="node lbt: the law-cap ball's kappa multiplier")
@@ -3588,12 +3807,16 @@ def main() -> None:
     p.add_argument("--smoke-reference-accum", type=int, default=None, help="node l16 smoke: compare with this layout")
     p.add_argument("--smoke-reference-hw", default="", help="q0160: the reference smoke's hardware suffix ('' = GPU)")
     p.add_argument("--smoke-eval", action="store_true", help="q0160 smoke: keep the end-of-run eval and checkpoint")
+    p.add_argument("--clg-then-replay-seed", type=int, default=None,
+                   help="node clg: after this ELR_CLG=clg cell, run the replay cell of this seed on its z path")
+    p.add_argument("--htx-chain", action="store_true",
+                   help="node htx: the bar with ANGLE_PATH=log, then nonsi-tld x2.83 replaying its angles (same seed)")
     p.add_argument("--smoke-max-diff", type=float, default=0.02)
     p.add_argument("--smoke-max-step-s", type=float, default=4.0)
     p = sub.add_parser("tld-stats")
     p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
     p.add_argument("--variant", choices=(*TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS, *NONSI_TLD_VARIANTS,
-                                         *UH_TLD_VARIANTS, "muonh-tld"), required=True)
+                                         *UH_TLD_VARIANTS, "muonh-tld", *HYB_VARIANTS), required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--num-steps", type=int, required=True)
     sub.add_parser("lad-read")
@@ -3626,7 +3849,8 @@ def main() -> None:
          "bm8-read": ladder_read.main_bm8, "bnt-read": ladder_read.main_bnt,
          "bnr-read": ladder_read.main_bnr, "bn3-read": ladder_read.main_bn3}[args.command]()  # fmt: skip
         return
-    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check, "ladder": ladder,
+    commands = {"pair": pair, "single": single, "seedset": seedset, "run-one": run_one, "check": check,
+                "ladder": ladder_entry,
                 "tld-stats": tld_stats, "bsn-eqtime": bsn_eqtime}
     commands[args.command](args)
 

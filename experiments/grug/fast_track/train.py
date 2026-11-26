@@ -1289,6 +1289,22 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 make_angle_hook(config.optimizer, angle_every, os.environ.get("LOOP_ANGLE_URL") or None, stop_step),
                 every=1,
             )
+        # belay-wn node clg: the closed-loop ELR controller's scalars every 10 updates and its whole history file.
+        if getattr(config.optimizer, "elr_clg", None) is not None:
+            from experiments.grug.fast_track.elr_clg import make_clg_hook
+
+            state_callbacks.add_hook(
+                make_clg_hook(config.optimizer, os.environ.get("LOOP_CLG_URL") or None, stop_step),
+                every=1,
+            )
+        # belay-wn node htx: the per-slice angle path's history file (logged or replayed) and its medians.
+        if getattr(config.optimizer, "angle_path", None) is not None:
+            from experiments.grug.fast_track.angle_path import make_path_hook
+
+            state_callbacks.add_hook(
+                make_path_hook(config.optimizer, os.environ.get("LOOP_APATH_URL") or None, stop_step),
+                every=1,
+            )
         if eval_cfg is not None:
             interval = eval_cfg.steps_per_eval
             eval_hooks: list[Callable[..., None]] = []
