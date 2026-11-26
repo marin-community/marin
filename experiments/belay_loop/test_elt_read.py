@@ -82,3 +82,26 @@ def test_synthetic_read(tmp_path, monkeypatch):
         got[lab["dis2"]].pop(s)
     with pytest.raises(SystemExit):
         er.main()
+
+
+def test_committed_table():
+    """The committed table (elt_seq's sequences): every cell validates with the arm's own rules and the optimizer's
+    schedules build; opt-fp stays at or below the peak; labels are distinct; predictions exist for every cell."""
+    import json as _json
+    from pathlib import Path
+
+    from experiments.belay_loop.test_elt import _cfg, _paths
+
+    data = _json.loads(Path(er.TABLE).read_text())
+    lab = er.labels()
+    assert len(set(lab.values())) == len(er.CELLS)
+    for c in (*er.TABLE_CELLS, "wn-max"):
+        m = sa.elt_table_metrics(sa.elt_table_from_env(er.cell_env(c)), er.STEPS)
+        print(c, {k: round(v, 4) for k, v in m.items() if k in ("elt_area_ratio_vs_control", "elr_matrix_factor_at_0.05")})
+    a, h, _ = _paths(_cfg(er.STEPS, er.TABLE, "opt-fp"), er.STEPS)
+    assert a.max() <= 1.0 + 1e-6
+    a0, h0, _ = _paths(_cfg(er.STEPS), er.STEPS)
+    np.testing.assert_array_equal(h, h0)  # head on the recipe
+    for model, preds in data["predictions"].items():
+        for c in ("recipe", "fh0.2", "fh0.1", *er.TABLE_CELLS):
+            assert c in preds, (model, c)
