@@ -74,7 +74,9 @@ def test_axes_change_what_they_name():
     assert wu["wu0.25"]["warmup_steps"] == 26 and wu["wu4"]["warmup_steps"] == 430
     for c in wu:
         assert wu[c]["start"] == ctrl["start"]
-        assert math.isclose(wu[c]["angle"][-1], ctrl["angle"][-1], rel_tol=1e-9)  # same end point
+        # nearly the same end point: the last update's progress and s(start) shift slightly with the warmup
+        assert math.isclose(wu[c]["angle"][-1], ctrl["angle"][-1], rel_tol=0.02)
+        assert wu[c]["head"][wu[c]["warmup_steps"]] == 1.0 and wu[c]["angle"][wu[c]["warmup_steps"]] == 1.0
     as6 = sa.elr_knob_paths(sa.elr_knobs_from_env(CELLS["as0.6"]), STEPS)
     as9 = sa.elr_knob_paths(sa.elr_knobs_from_env(CELLS["as0.9"]), STEPS)
     assert as6["start"] == round(0.6 * STEPS) and as9["start"] == round(0.9 * STEPS)
