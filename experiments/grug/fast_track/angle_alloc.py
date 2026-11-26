@@ -32,6 +32,9 @@ and per step (``dstep``) or per DITHER_BLOCK-step block (``dblock``), then the s
 mean_p(w) = 1 exactly (area unchanged in every step). From update ``stop_step`` + 1 on (the tl-d anneal start), w = 1
 (bitwise the control). The law dL = -a ln(area) + b mean(eta^2) predicts dL = b * DITHER_DELTA^2 * (the control's
 pre-anneal mean eta^2) for both; a purely restorable (fast-mode) noise term predicts ~0 for ``dblock``.
+``sigb`` / ``permb`` (proposer j12274): ``sig`` / ``perm`` with w clipped to BOUNDED_W = [0.75, 1.25] instead of
+[0.25, 4]. The dither cells measured +0.0146 for +-0.5 held 256 steps but ~0 (+0.0015 +- 0.0018) for +-0.25, so a
+signal allocation kept inside +-25% should keep the first-order gain a Cov(w, g) without the heterogeneity cost.
 ``dstep25`` / ``dblock25``: the same at +-0.25 (amplitude test: a quadratic Jensen cost is 1/4 of the +-0.5 cells').
 
 The allocation itself rotates each matrix's step along its own great circle to w_i times its angle, keeping the
@@ -59,7 +62,9 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock", "dstep25", "dblock25")
+ALLOC_MODES = ("sig", "perm", "one", "dstep", "dblock", "dstep25", "dblock25", "sigb", "permb")
+BOUNDED_MODES = ("sigb", "permb")
+BOUNDED_W = (0.75, 1.25)
 DITHER_MODES = ("dstep", "dblock", "dstep25", "dblock25")
 DITHER_DELTA = 0.5
 DITHER_DELTAS = {"dstep": 0.5, "dblock": 0.5, "dstep25": 0.25, "dblock25": 0.25}
@@ -249,10 +254,11 @@ def angle_alloc(
             if stop_step:
                 w_vec = jnp.where(count > stop_step, jnp.ones_like(w_vec), w_vec)
         else:
-            w_vec = solve_weights(s_vec, pw)
-            if mode == "perm":
+            lo, hi = BOUNDED_W if mode in BOUNDED_MODES else (ALLOC_W_MIN, ALLOC_W_MAX)
+            w_vec = solve_weights(s_vec, pw, lo, hi)
+            if mode in ("perm", "permb"):
                 key = jax.random.fold_in(jax.random.PRNGKey(PERM_KEY), (count - 1) // PERM_EVERY)
-                w_vec = solve_weights(w_vec[jax.random.permutation(key, w_vec.shape[0])], pw)
+                w_vec = solve_weights(w_vec[jax.random.permutation(key, w_vec.shape[0])], pw, lo, hi)
 
         # Pass 2: rotate each matrix's step to w_i times its angle.
         out_u = list(flat_u)

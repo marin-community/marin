@@ -166,7 +166,7 @@ def check_optimizer() -> None:
     runs, states = {}, {}
     with jax.set_mesh(mesh):
         grads = [jax.jit(lambda t=t: grads_at(t))() for t in range(total)]
-        for name in ("control", "one", "sig", "perm", "dstep", "dblock", "dblock25", "dstop"):
+        for name in ("control", "one", "sig", "perm", "dstep", "dblock", "dblock25", "sigb", "permb", "dstop"):
             cfg = (base if name == "control" else
                    dataclasses.replace(base, angle_alloc="dstep", angle_alloc_stop_step=start) if name == "dstop" else
                    dataclasses.replace(base, angle_alloc=name))  # fmt: skip
@@ -191,7 +191,7 @@ def check_optimizer() -> None:
         assert h0 == h1
         same = all(np.array_equal(np.asarray(u0[k]), np.asarray(u1[k])) for k in keys)
         assert same == (t + 1 > start), t
-    for name in ("sig", "perm", "dstep", "dblock", "dblock25"):
+    for name in ("sig", "perm", "dstep", "dblock", "dblock25", "sigb", "permb"):
         st = aa.find_alloc_states(states[name])[0]
         w_tree, sizes, ws = _leaves(st.weight), [], []
         for k in muon:
@@ -202,6 +202,8 @@ def check_optimizer() -> None:
             sizes.extend([size] * n)
         ws, sizes = np.asarray(ws), np.asarray(sizes, np.float64)
         assert np.all(ws >= aa.ALLOC_W_MIN) and np.all(ws <= aa.ALLOC_W_MAX)
+        if name in aa.BOUNDED_MODES:
+            assert np.all(ws >= aa.BOUNDED_W[0] - 1e-6) and np.all(ws <= aa.BOUNDED_W[1] + 1e-6), (name, ws)
         assert abs(float(np.sum(sizes * ws) / np.sum(sizes)) - 1.0) <= 1e-5
         assert np.ptp(ws) > 1e-3, f"{name}: the allocation never moved a weight"
         if name in aa.DITHER_MODES:
