@@ -53,8 +53,10 @@ def test_dither_raw():
     for m, rs in rows.items():
         for r in rs:
             assert set(np.unique(r).tolist()) <= {1.0 - aa.DITHER_DELTA, 1.0 + aa.DITHER_DELTA}, m
-        allv = np.concatenate(rs)
-        assert abs(float(np.mean(allv)) - 1.0) < 0.05, m  # unbiased +-delta
+        # unbiased +-delta, over the distinct draws only (dblock has 3 blocks here); 4 standard errors
+        draws = np.unique(np.stack(rs), axis=0)
+        sem = aa.DITHER_DELTA / math.sqrt(draws.size)
+        assert abs(float(np.mean(draws)) - 1.0) < 4 * sem, (m, float(np.mean(draws)), sem)
     step, block = rows["dstep"], rows["dblock"]
     assert not np.array_equal(step[0], step[1])  # fresh per step
     assert all(np.array_equal(block[0], block[c]) for c in range(aa.DITHER_BLOCK))  # one draw per block
@@ -117,8 +119,12 @@ def test_rotate_step_exact(w):
         # the radius change is the inner step's, the angle is w times it
         r_new = np.linalg.norm(p[i].astype(np.float64) + out[i])
         assert abs(r_new / np.linalg.norm(p[i]) - 1.01) < 1e-5
-        cos = np.dot((p[i] + out[i]).ravel().astype(np.float64), p[i].ravel()) / (r_new * np.linalg.norm(p[i]))
-        assert abs(math.acos(min(cos, 1.0)) - w * th) < 2e-4 * max(w * th, 1e-3) + 2e-6
+        # angle in float64 by atan2 (the earlier acos of a cosine built from a float32 sum lost ~2e-5 rad near cos = 1)
+        q64, p64 = p[i].astype(np.float64) + out[i].astype(np.float64), p[i].astype(np.float64)
+        ph = p64 / np.linalg.norm(p64)
+        along = float(np.sum(q64 * ph))
+        across = float(np.linalg.norm(q64 - along * ph))
+        assert abs(math.atan2(across, along) - w * th) < 2e-4 * max(w * th, 1e-3) + 2e-6
 
 
 def check_optimizer() -> None:
