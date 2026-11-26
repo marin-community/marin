@@ -7,12 +7,14 @@ from enum import StrEnum
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from levanter.optim.config import OptimizerConfig, _convert_frac_or_steps
 from levanter.optim.util import CoefficientType
 from levanter.utils.jax_utils import leaf_key_paths
 
 from experiments.grug.fast_track.adamh import scale_by_adamh, scale_by_adamh_law
+from experiments.grug.fast_track.elr_table import load_elr_table
 from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, _target_named_sharding
 
 
@@ -383,6 +385,25 @@ def power_anneal_schedule(base, peak, power, start=0, continuous=True):
     return schedule
 
 
+def table_schedule(base, frac, peak: float, warmup_steps: int, steps: int):
+    """Node elt: ``base`` itself when ``frac`` is None; else a per-update lookup table. The table's values are
+    ``base`` evaluated (jitted, float32) at every update for ``"recipe"`` and the warmup updates, and
+    ``float32(peak * frac[t])`` after the warmup. Update ``steps`` (past the end) repeats the last update's value."""
+    if frac is None:
+        return base
+    ts = jnp.arange(steps + 1, dtype=jnp.int32)
+    vals = np.array(jax.device_get(jax.jit(base)(ts)), dtype=np.float32)
+    if not isinstance(frac, str):
+        vals[warmup_steps:steps] = (float(peak) * frac[warmup_steps:]).astype(np.float32)
+        vals[steps] = vals[steps - 1]
+    table = jnp.asarray(vals)
+
+    def schedule(step):
+        return table[jnp.clip(jnp.asarray(step, jnp.int32), 0, steps)]
+
+    return schedule
+
+
 AIR_TAU = 1.41496
 """AIR's timescale in post-warmup progress units, set once (not per rung) so its mean post-warmup angular step equals
 nonsi + tl-d's (0.43357 of peak: 1% warmup, power-0.7 decay to 0.05, s^2 late anneal from 0.7937): the AIR paper
@@ -684,6 +705,16 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``min_lr_ratio`` (the q0.25-fm cell re-solves it so the annealed angle keeps the control's area at a directly set
     q). Needs ``elr_hold``; the head, the radius rate and the Adam groups keep ``min_lr_ratio``. None: bitwise fh."""
 
+    elr_table: str | None = None
+    """belay-wn node elt (ruling 2026-11-26, step (1): an arbitrary per-step angle sequence): a JSON file (absolute, or
+    relative to the repository root) whose ``sequences[elr_table_seq]`` gives the Muon matrices' angle and the head's
+    step per update as fractions of the fixed peak (``load_elr_table``). It replaces the whole realized path (tl-d's
+    anneal is not applied on top: node elm's sequences are the annealed path). The recipe's warmup steps stay the
+    recipe's own float32 values; the log-radius rate and the Adam groups keep the recipe's schedules. An entry
+    ``"recipe"`` is the recipe's own path evaluated per step (bitwise the recipe). None: off."""
+    elr_table_seq: str | None = None
+    """belay-wn node elt: the sequence name in ``elr_table`` (set together)."""
+
     @property
     def elr_base_on(self) -> bool:
         return self.elr_warmup is not None or self.elr_floor is not None
@@ -696,6 +727,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             or self.matrix_elr_shape is not None
             or self.elr_base_on
             or self.elr_hold is not None
+            or self.elr_table is not None
         )
 
     @property
@@ -783,6 +815,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if self.head_elr_shape:
                 power = self.head_anneal_power if self.head_elr_power is None else self.head_elr_power
                 head_lr = power_anneal_schedule(angle_lr, self.learning_rate, power)
+        if self.elr_table is not None:
+            # Node elt: the per-step table replaces the realized angle (and, when the entry gives one, the head) path.
+            warmup_steps = _convert_frac_or_steps(self.warmup, num_train_steps)
+            fracs = load_elr_table(self.elr_table, self.elr_table_seq, num_train_steps, warmup_steps)
+            angle_lr = table_schedule(angle_lr, fracs["matrix"], self.learning_rate, warmup_steps, num_train_steps)
+            head_lr = table_schedule(head_lr, fracs["head"], self.learning_rate, warmup_steps, num_train_steps)
         return dict(head_lr=head_lr, angle_lr=angle_lr)
 
     def build(self, num_train_steps):
@@ -1105,6 +1143,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         if self.elr_hold_floor is not None and (self.elr_hold is None or not 0.0 <= self.elr_hold_floor < 1.0):
             raise ValueError(f"elr_hold_floor (node fhq) is fh's angle floor in [0, 1); it needs elr_hold, got "
                              f"{self.elr_hold_floor}")
+        if (self.elr_table is None) != (self.elr_table_seq is None):
+            raise ValueError("elr_table and elr_table_seq (node elt) are set together")
+        if self.elr_table is not None and (
+            self.matrix_elr_shape is not None or self.elr_base_on or self.elr_hold is not None or self.muonw
+            or self.muonh_decay_power is None
+        ):  # fmt: skip
+            raise ValueError("elr_table (node elt) replaces the recipe's MuonH angle path: it needs muonh_decay_power, "
+                             "the MuonH path (no muonw) and no matrix_elr_shape, d5s knob or elr_hold")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:

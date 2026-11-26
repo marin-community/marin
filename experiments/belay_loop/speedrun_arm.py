@@ -28,6 +28,7 @@ Commands:
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -1444,6 +1445,14 @@ def ladder(args) -> None:
         # Node d5f: also with d5s's anneal start (ELR_AS) alone; ELR_FH_MATCH=own re-solves q under that start.
         extra, suffix = fh_cell_extras(args.variant, elr_shape, knobs, fh, fh_match, extra, steps, fh_q, fh_fm)
         label += suffix
+    table = elt_table_from_env()
+    if table is not None:
+        # Node elt: an arbitrary per-update angle (and head) sequence from a table; no other ELR knob with it.
+        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None or fh is not None or any(
+                v is not None for v in knobs.values()):  # fmt: skip
+            raise ValueError(f"{ELT_TABLE_ENV} is node elt's nonsi-tld angle table; not with ELR_SHAPE, ELR_FH or d5s knobs")
+        extra, suffix = elt_table_extras(extra, table, steps)
+        label += suffix
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
@@ -1495,9 +1504,11 @@ def ladder(args) -> None:
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     side_c_path = args.variant in FH_SIDE_C_VARIANTS and (fh is not None or knobs.get("as") is not None)
-    if (args.variant in NONSI_TLD_VARIANTS or side_c_path) and elr_shape is None:
+    if (args.variant in NONSI_TLD_VARIANTS or side_c_path) and elr_shape is None and table is None:
         # node d5s: the realized angle and head path (control too); node d5f: fh with ELR_AS, q matched per ELR_FH_MATCH
         metrics.update(elr_knob_metrics(knobs, steps, fh, fh_match, fh_q, fh_fm))
+    if table is not None:
+        metrics.update(elt_table_metrics(table, steps))
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
@@ -2062,6 +2073,90 @@ def fh_floor_match(hold: float, q: float, steps: int) -> float:
     if abs(area(f) - target) > 1e-7:
         raise ValueError(f"fh_floor_match did not converge: area {area(f)} vs {target}")
     return f
+
+
+ELT_TABLE_ENV, ELT_SEQ_ENV = "ELR_TABLE", "ELR_TABLE_SEQ"
+"""Node elt (ruling 2026-11-26, step (1)): ELR_TABLE is a JSON file (repository-relative, committed with the arm;
+node elm's elm_sequences.json is read as is) and ELR_TABLE_SEQ a sequence name in it. The sequence replaces the whole
+realized matrix angle path after the recipe's warmup (and the head's, when it gives one): optimizer ``elr_table``.
+Label suffix -t<name>-<8 hex of the entry's content>, so a changed table never reuses another table's index entry.
+Unset: the recipe, bitwise."""
+
+
+def elt_table_from_env(env=None) -> dict | None:
+    from experiments.grug.fast_track.elr_table import _resolve_table_path
+
+    env = os.environ if env is None else env
+    path, seq = env.get(ELT_TABLE_ENV) or None, env.get(ELT_SEQ_ENV) or None
+    if path is None and seq is None:
+        return None
+    if path is None or seq is None:
+        raise ValueError(f"{ELT_TABLE_ENV} and {ELT_SEQ_ENV} are set together")
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", seq):
+        raise ValueError(f"{ELT_SEQ_ENV} must be a plain name, got {seq!r}")
+    data = json.loads(_resolve_table_path(path).read_text())
+    if seq not in data.get("sequences", {}):
+        raise ValueError(f"{path}: no sequence {seq!r}")
+    entry = data["sequences"][seq]
+    digest = hashlib.sha256(json.dumps(
+        {k: entry[k] for k in sorted(entry) if k in ("matrix", "matrix_bins", "head", "head_bins")},
+        sort_keys=True).encode()).hexdigest()[:8]  # fmt: skip
+    return {"path": path, "seq": seq, "entry": entry, "file_n": data.get("N"), "digest": digest}
+
+
+def elt_table_extras(extra: tuple[str, ...], table: dict, steps: int) -> tuple[tuple[str, ...], str]:
+    elt_table_paths(table, steps)  # validate here (before training) with the optimizer's own rules
+    return extra + (f"elr_table={table['path']}", f"elr_table_seq={table['seq']}"), f"-t{table['seq']}-{table['digest']}"
+
+
+def elt_table_paths(table: dict, steps: int) -> dict:
+    """Pure-Python/numpy mirror of the optimizer's table path: the recipe's (elr_knob_paths) warmup and any group the
+    entry leaves as recipe or absent, the table's fractions elsewhere."""
+    from experiments.grug.fast_track.elr_table import ELR_TABLE_RECIPE, table_fractions
+
+    ctrl = elr_knob_paths({}, steps)
+    warm = ctrl["warmup_steps"]
+    out = {"warmup_steps": warm, "start": ctrl["start"], "floor": ctrl["floor"], "radius": ctrl["radius"]}
+    for key, rec in (("matrix", ctrl["angle"]), ("head", ctrl["head"])):
+        frac = table_fractions(table["entry"], key, steps, warm, table.get("file_n"))
+        if frac is None or isinstance(frac, str) and frac == ELR_TABLE_RECIPE:
+            path = list(rec)
+        else:
+            path = list(rec[:warm]) + [float(x) for x in frac[warm:]]
+        out["angle" if key == "matrix" else "head"] = path
+        out[f"{key}_from_table"] = frac is not None and not isinstance(frac, str)
+    if not out["matrix_from_table"] and table["entry"].get("matrix") != ELR_TABLE_RECIPE:
+        raise ValueError("elr_table entry gives no matrix path")
+    return out
+
+
+def elt_table_metrics(table: dict, steps: int) -> dict:
+    """The realized table path's summaries (the same names as elr_knob_metrics where they mean the same), its area
+    over the recipe control's, and its distance from the recipe path."""
+    p = elt_table_paths(table, steps)
+    ctrl = elr_knob_paths({}, steps)
+    angle, head, warm = p["angle"], p["head"], p["warmup_steps"]
+    ctrl_area = post_warmup_mean(ctrl["angle"], warm)
+    out = {
+        "elt_table_applied": 1.0,
+        "elt_table_matrix_from_table": float(p["matrix_from_table"]),
+        "elt_table_head_from_table": float(p["head_from_table"]),
+        "elt_table_file_n": float(table.get("file_n") or 0),
+        "elr_matrix_post_warmup_mean_factor": post_warmup_mean(angle, warm),
+        "elt_area_ratio_vs_control": post_warmup_mean(angle, warm) / ctrl_area,
+        "elt_head_area_ratio_vs_control": post_warmup_mean(head, warm) / post_warmup_mean(ctrl["head"], warm),
+        "elt_matrix_max_abs_diff_vs_control": max(abs(a - b) for a, b in zip(angle, ctrl["angle"])),
+        "elr_warmup_steps": float(warm),
+        "elr_matrix_mean_factor": sum(angle) / steps,
+        "elr_matrix_mean_sq_factor": sum(a * a for a in angle) / steps,
+        "elr_head_mean_factor": sum(head) / steps,
+        "elr_matrix_factor_final": angle[-1],
+        "elr_head_factor_final": head[-1],
+    }
+    for f in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95):
+        out[f"elr_matrix_factor_at_{f:g}"] = angle[int(f * steps)]
+        out[f"elr_head_factor_at_{f:g}"] = head[int(f * steps)]
+    return out
 
 
 def elr_knob_metrics(
