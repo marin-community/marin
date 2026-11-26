@@ -259,3 +259,137 @@ def test_elt_updates(tmp_path):
 
 def test_area_helper_sanity():
     assert math.isclose(sa.post_warmup_mean([0.0, 1.0, 0.5], 1), 0.75)
+
+
+# ---------------------------------------------------------------- rewritten elt (j13199): overshoot and wn-max
+
+C_HLW_D512 = 1.6955231892511016  # plan j13199's d512 hlw head constant
+
+
+def _os_table(path, steps):
+    bins = [1.2] * 3 + [1.1] * 3 + BINS[6:]
+    p = path / f"elt-os-{steps}.json"
+    p.write_text(json.dumps({"N": 10767, "sequences": {"os": {"matrix_bins": bins, "head": "recipe"},
+                                                       "toohigh": {"matrix_bins": [2.5] + BINS[1:]}}}))
+    return str(p), bins
+
+
+@pytest.mark.parametrize("steps", (3030, STEPS))
+def test_overshoot_table(steps, tmp_path):
+    """Steps above the peak (the ruling's early overshoot) are taken as given; the head and radius stay the recipe's;
+    the mirror matches; a table beyond ELR_TABLE_MAX is refused."""
+    t, bins = _os_table(tmp_path, steps)
+    a0, h0, r0 = _paths(_cfg(steps), steps)
+    a, h, r = _paths(_cfg(steps, t, "os"), steps)
+    warm = int(sa.RECIPE_WARMUP * steps)
+    s = np.arange(steps, dtype=np.float64)
+    idx = np.minimum(((s[warm:] - warm) / (steps - warm) * M).astype(int), M - 1)
+    np.testing.assert_allclose(a[warm:steps], np.asarray(bins)[idx], rtol=2e-7, atol=0)
+    assert a[warm:steps].max() > 1.19
+    np.testing.assert_array_equal(h, h0)
+    np.testing.assert_array_equal(r, r0)
+    table = sa.elt_table_from_env({"ELR_TABLE": t, "ELR_TABLE_SEQ": "os"})
+    m = sa.elt_table_metrics(table, steps)
+    np.testing.assert_allclose(a[:steps], sa.elt_table_paths(table, steps)["angle"], rtol=1e-5, atol=F32_TOL)
+    assert m["elr_matrix_factor_at_0.05"] > 1.0
+    with pytest.raises(ValueError):
+        _cfg(steps, t, "toohigh").annealed_schedules(steps)
+
+
+def test_wnmax_variant_labels_and_extras(tmp_path):
+    from experiments.belay_loop import hlw_law
+
+    assert hlw_law.training_c("d512") == C_HLW_D512
+    opt, model = sa.VARIANTS["hyb-an-hlw-d512"]
+    assert opt == sa.VARIANTS["hyb-an"][0] and model == (f"logit_mult={C_HLW_D512!r}",)
+    assert model == sa.VARIANTS["nonsi-tld-hlw-d512"][1]
+    assert "hyb-an-hlw-d512" in sa.HYB_WN_VARIANTS and sa.HLW_RUNG_VARIANTS["hyb-an-hlw-d512"] == "d512"
+    label, extra = sa.ladder_label("hyb-an-hlw-d512", 1.0, 0.1, 0.05, STEPS, r0_mult=R0)
+    l_an, e_an = sa.ladder_label("hyb-an", 1.0, 0.1, 0.05, STEPS, r0_mult=R0)
+    assert extra == e_an and label == l_an.replace("hyb-an", "hyb-an-hlw-d512", 1)
+    t, _ = _os_table(tmp_path, STEPS)
+    e, suffix = sa.elt_table_extras(extra, sa.elt_table_from_env({"ELR_TABLE": t, "ELR_TABLE_SEQ": "os"}), STEPS)
+    assert e == extra + (f"elr_table={t}", "elr_table_seq=os")
+
+
+def test_wnmax_real_config(tmp_path):
+    """hyb-an-hlw-d512 + a table differs from hyb-an only in logit_mult (model) and the table (optimizer)."""
+    import dataclasses
+
+    t, _ = _os_table(tmp_path, STEPS)
+    label, extra = sa.ladder_label("hyb-an-hlw-d512", 1.0, 0.1, 0.05, STEPS, r0_mult=R0)
+    e = sa.elt_table_extras(extra, sa.elt_table_from_env({"ELR_TABLE": t, "ELR_TABLE_SEQ": "os"}), STEPS)[0]
+    try:
+        c0, _ = sa.build_config("hyb-an", 172, STEPS, "elt-an", "/tmp/elt-an", "d512", extra)
+        c1, _ = sa.build_config("hyb-an-hlw-d512", 172, STEPS, "elt-max", "/tmp/elt-max", "d512", e)
+    except Exception as exc:  # noqa: BLE001 - building reads the eval sets' records from the caches
+        pytest.skip(f"config build needs the data caches: {exc!r}")
+    diff = {f.name for f in dataclasses.fields(c1.optimizer) if getattr(c1.optimizer, f.name) != getattr(c0.optimizer, f.name)}
+    assert diff == {"elr_table", "elr_table_seq"}
+    assert c1.optimizer.hyb_group2 == "swap_fallback"
+    mdiff = {f.name for f in dataclasses.fields(c1.model) if getattr(c1.model, f.name) != getattr(c0.model, f.name)}
+    assert mdiff == {"logit_mult"} and c1.model.logit_mult == C_HLW_D512
+
+
+def check_wnmax_updates(table: str) -> None:
+    """hyb-an's optimizer (swap_fallback) with the recipe table is hyb-an bitwise on the toy model; with the overshoot
+    table its angle_lr follows the mirror and its learning_rate / head_lr / adam_lr are hyb-an's."""
+    import equinox as eqx
+    import jax
+    import jax.numpy as jnp
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.belay_loop.test_hyb import _HYB_A
+    from experiments.grug.fast_track.model import Transformer
+    from experiments.grug.fast_track.test_radial_muonh import _config, _optimizer
+    from experiments.grug.fast_track.test_tld_anneal import _leaves
+
+    total = 40
+    an = {**_HYB_A, "hyb_group2": "swap_fallback", "warmup": sa.RECIPE_WARMUP, "min_lr_ratio": sa.RECIPE_FLOOR,
+          "muonh_decay_power": sa.RECIPE_DECAY_POWER, "matrix_anneal_start": sa.tld_start(total)}  # fmt: skip
+    mesh = Mesh(np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)  # fmt: skip
+    with jax.set_mesh(mesh):
+        model = Transformer.init(_config(dense=True), key=jax.random.key(0))
+    params = eqx.filter(model, eqx.is_array)
+    cfgs = {"an": _optimizer(**an), "rec": _optimizer(**an, elr_table=table, elr_table_seq="recipe"),
+            "os": _optimizer(**an, elr_table=table, elr_table_seq="os")}
+    runs = {}
+    with jax.set_mesh(mesh):
+        grads = jax.jit(lambda ps: jax.tree.map(lambda p: 0.01 * jnp.sin(37.0 * p + 1.0), ps))(params)
+        for name, cfg in cfgs.items():
+            tx = cfg.build(total)
+            state = jax.jit(tx.init)(params)
+            update = jax.jit(tx.update)
+            steps = []
+            for _ in range(total):
+                updates, state = update(grads, state, params)
+                steps.append(({k: float(v) for k, v in state.hyperparams.items()}, _leaves(updates)))
+            runs[name] = steps
+    peak = cfgs["an"].learning_rate
+    p = sa.elt_table_paths(sa.elt_table_from_env({"ELR_TABLE": table, "ELR_TABLE_SEQ": "os"}), total)
+    for t in range(total):
+        (h0, u0), (h1, u1), (h2, _) = (runs[k][t] for k in ("an", "rec", "os"))
+        assert h1 == h0, t
+        for k in u0:
+            np.testing.assert_array_equal(np.asarray(u1[k]), np.asarray(u0[k]))
+        for k in ("learning_rate", "head_lr", "adam_lr"):
+            if k in h0:
+                assert h2[k] == h0[k], (t, k)
+        np.testing.assert_allclose(h2["angle_lr"] / peak, p["angle"][t], rtol=1e-6, atol=F32_TOL)
+    print(f"hyb-an + recipe table = hyb-an bitwise over {total} toy updates; overshoot table angle follows the mirror")
+
+
+def test_wnmax_updates(tmp_path):
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    t = tmp_path / "elt-wnmax-40.json"
+    t.write_text(json.dumps({"N": 40, "sequences": {"recipe": {"matrix": "recipe", "head": "recipe"},
+                                                    "os": {"matrix_bins": [1.2] * 3 + [1.1] * 3 + BINS[6:]}}}))
+    run_on_cpu_devices(
+        f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); "
+        f"import test_elt as t; t.check_wnmax_updates({str(t)!r})",
+        device_count=2,
+    )

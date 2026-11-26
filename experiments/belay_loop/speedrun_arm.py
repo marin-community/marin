@@ -169,6 +169,13 @@ VARIANTS["hyb-bh"] = (("muonw=true", "muonc=true", *LMCA_ANNEAL, "hyb_group2=swa
 HYB_WN_VARIANTS = ("hyb-a", "hyb-an", "hyb-ah")  # WN (radial MuonH) carrier
 HYB_VARIANTS = ("hyb-a", "hyb-b", "hyb-an", "hyb-ah", "hyb-bn", "hyb-bh")
 HYB_CELL_IDS = {"hyb-a": 1.0, "hyb-b": 2.0, "hyb-an": 3.0, "hyb-ah": 4.0, "hyb-bn": 5.0, "hyb-bh": 6.0}
+# Node elt (wn-max, plan j13199): hyb-an (WN's matrices and AdamH head + the bar's AdamW fallbacks at --aux-wd) with
+# hlw's fixed d512 head constant (model logit_mult = hlw_law.training_c("d512"), as nonsi-tld-hlw-d512); takes ELR_TABLE.
+VARIANTS["hyb-an-hlw-d512"] = (VARIANTS["hyb-an"][0], (f"logit_mult={_hlw_law.training_c('d512')!r}",))
+HYB_WN_VARIANTS = (*HYB_WN_VARIANTS, "hyb-an-hlw-d512")
+HYB_VARIANTS = (*HYB_VARIANTS, "hyb-an-hlw-d512")
+HYB_CELL_IDS["hyb-an-hlw-d512"] = 7.0
+HLW_RUNG_VARIANTS["hyb-an-hlw-d512"] = "d512"
 # Node uhs2 (L143/L144): the unnormalized hyperball (UH, ``unnorm_hyperball.py``) on the MuonW/MuonC path: MuonH's
 # relative step -eta_t |W| O/|O| with no rescale to the sphere, plus MuonC-form (``uhc``) or MuonW-form (``uhw``) decay
 # -eta_t lambda_t W; the head and Adam groups are MuonC's AdamW (aux decay, head x1); ``-tld``: tl-d's head s(t)^2 and
@@ -1535,9 +1542,10 @@ def ladder(args) -> None:
     table = elt_table_from_env()
     if table is not None:
         # Node elt: an arbitrary per-update angle (and head) sequence from a table; no other ELR knob with it.
-        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None or fh is not None or any(
-                v is not None for v in knobs.values()):  # fmt: skip
-            raise ValueError(f"{ELT_TABLE_ENV} is node elt's nonsi-tld angle table; not with ELR_SHAPE, ELR_FH or d5s knobs")
+        if (args.variant not in NONSI_TLD_VARIANTS and args.variant not in HYB_WN_VARIANTS) or elr_shape is not None \
+                or fh is not None or any(v is not None for v in knobs.values()):  # fmt: skip
+            raise ValueError(f"{ELT_TABLE_ENV} is node elt's WN (nonsi-tld / hyb WN-carrier) angle table; not with "
+                             "ELR_SHAPE, ELR_FH or d5s knobs")
         extra, suffix = elt_table_extras(extra, table, steps)
         label += suffix
     elr_alloc = os.environ.get("ELR_ALLOC") or None

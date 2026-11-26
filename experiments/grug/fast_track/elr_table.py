@@ -12,6 +12,10 @@ from pathlib import Path
 import numpy as np
 
 ELR_TABLE_RECIPE = "recipe"
+ELR_TABLE_MAX = 2.0
+"""The largest step a table may give, as a multiple of the peak. The 2026-11-26 ruling allows the model-derived early
+overshoot above the peak (about 1.1-1.25x before u ~ 0.1) as part of the derived sequence; the cap only guards
+against a malformed table."""
 
 
 def _resolve_table_path(path: str) -> Path:
@@ -49,8 +53,8 @@ def table_fractions(entry: dict, key: str, steps: int, warmup_steps: int, file_n
         idx = np.minimum(((s - warmup_steps) / (steps - warmup_steps) * len(v)).astype(int), len(v) - 1)
         out = np.where(s < warmup_steps, np.nan, v[np.clip(idx, 0, len(v) - 1)])
     post = out[warmup_steps:]
-    if not np.all(np.isfinite(post)) or post.min() < 0.0 or post.max() > 1.0 + 1e-12:
-        raise ValueError(f"elr_table {key}: post-warmup fractions must lie in [0, 1] (the peak is fixed)")
+    if not np.all(np.isfinite(post)) or post.min() < 0.0 or post.max() > ELR_TABLE_MAX + 1e-12:
+        raise ValueError(f"elr_table {key}: post-warmup fractions must lie in [0, {ELR_TABLE_MAX}] (of the peak)")
     return out
 
 
