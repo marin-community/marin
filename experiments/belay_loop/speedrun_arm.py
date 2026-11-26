@@ -1430,11 +1430,13 @@ def ladder(args) -> None:
         extra, suffix = elr_knob_extras(extra, knobs, steps)
         label += suffix
     fh = fh_from_env()
+    fh_match = fh_match_from_env()
+    if fh_match and fh is None:
+        raise ValueError(f"{FH_MATCH_ENV} needs ELR_FH")
     if fh is not None:
         # Node fh: front-heavy area-matched angle path (hold the peak to u_h, then a faster power decay, tl-d on top).
-        if args.variant not in NONSI_TLD_VARIANTS or elr_shape is not None or any(v is not None for v in knobs.values()):
-            raise ValueError("ELR_FH is node fh's nonsi-tld angle path; not with ELR_SHAPE or the d5s knobs")
-        extra, suffix = fh_extras(extra, fh, steps)
+        # Node d5f: also with d5s's anneal start (ELR_AS) alone; ELR_FH_MATCH=own re-solves q under that start.
+        extra, suffix = fh_cell_extras(args.variant, elr_shape, knobs, fh, fh_match, extra, steps)
         label += suffix
     if getattr(args, "step_stats", False):
         # Node uhs2: the MuonC bars log the same per-slice step statistics as UH (the update is unchanged).
@@ -1487,7 +1489,8 @@ def ladder(args) -> None:
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     if args.variant in NONSI_TLD_VARIANTS and elr_shape is None:
-        metrics.update(elr_knob_metrics(knobs, steps, fh))  # node d5s: the realized angle and head path (control too)
+        # node d5s: the realized angle and head path (control too); node d5f: fh with ELR_AS, q matched per ELR_FH_MATCH
+        metrics.update(elr_knob_metrics(knobs, steps, fh, fh_match))
     if head_lr_mult != 1.0:
         metrics.update(lwh_diffs(args.rung, args.seed, summary))
     metrics["grad_accum_microbatches"] = summary.get("grad_accum_microbatches") or 1
@@ -1926,15 +1929,18 @@ def post_warmup_mean(path: list[float], warm: int) -> float:
     return sum(path[warm:]) / max(len(path) - warm, 1)
 
 
-def fh_power(hold: float, steps: int) -> float:
+def fh_power(hold: float, steps: int, knobs: dict | None = None) -> float:
     """Node fh: the exponent q of the front-heavy path with hold ``hold`` whose annealed angle has the recipe
     control's own area (post-warmup mean over this run's updates; equal warmups, so also the whole-run mean).
-    Bisection on q (the area rises with q); |area - control area| < 1e-7."""
+    Bisection on q (the area rises with q); |area - control area| < 1e-7. ``knobs`` (node d5f, ELR_FH_MATCH=own):
+    the candidate path takes d5s's anneal start from them (ELR_AS) while the target stays the recipe control's area;
+    None is node fh's own q (the recipe's anneal start), bitwise as before."""
     ctrl = elr_knob_paths({}, steps)
     target = post_warmup_mean(ctrl["angle"], ctrl["warmup_steps"])
+    cand = {} if knobs is None else {"as": knobs.get("as")}
 
     def area(q: float) -> float:
-        p = elr_knob_paths({}, steps, (hold, q))
+        p = elr_knob_paths(cand, steps, (hold, q))
         return post_warmup_mean(p["angle"], p["warmup_steps"])
 
     lo, hi = 1e-3, 8.0
@@ -1949,21 +1955,55 @@ def fh_power(hold: float, steps: int) -> float:
     return q
 
 
-def fh_extras(extra: tuple[str, ...], fh: float, steps: int) -> tuple[tuple[str, ...], str]:
-    """Node fh: the --opt-set extras (elr_hold, the solved elr_hold_power) and the label suffix -fh<u_h>."""
-    return extra + (f"elr_hold={fh!r}", f"elr_hold_power={fh_power(fh, steps)!r}"), f"-fh{fh:g}"
+def fh_extras(
+    extra: tuple[str, ...], fh: float, steps: int, match_knobs: dict | None = None
+) -> tuple[tuple[str, ...], str]:
+    """Node fh: the --opt-set extras (elr_hold, the solved elr_hold_power) and the label suffix -fh<u_h>. Node d5f:
+    ``match_knobs`` (ELR_FH_MATCH=own) solves q under ELR_AS's anneal start and adds an ``m`` to the suffix."""
+    q = fh_power(fh, steps, match_knobs)
+    return extra + (f"elr_hold={fh!r}", f"elr_hold_power={q!r}"), f"-fh{fh:g}" + ("" if match_knobs is None else "m")
 
 
-def elr_knob_metrics(knobs: dict, steps: int, fh: float | None = None) -> dict:
+def fh_cell_extras(
+    variant: str, elr_shape, knobs: dict, fh: float, fh_match: bool, extra: tuple[str, ...], steps: int
+) -> tuple[tuple[str, ...], str]:
+    """The ladder's fh branch (after d5s's knobs have set their extras): checks, then ``fh_extras``. ELR_FH goes with
+    ELR_AS only among d5s's knobs (node d5f); ELR_FH_MATCH=own needs ELR_AS."""
+    if variant not in NONSI_TLD_VARIANTS or elr_shape is not None or any(
+            v is not None for k, v in knobs.items() if k != "as"):  # fmt: skip
+        raise ValueError("ELR_FH is node fh's nonsi-tld angle path; not with ELR_SHAPE, ELR_WU or ELR_FL")
+    if fh_match and knobs.get("as") is None:
+        raise ValueError(f"{FH_MATCH_ENV}=own re-matches the area under ELR_AS's anneal start; it needs ELR_AS")
+    return fh_extras(extra, fh, steps, knobs if fh_match else None)
+
+
+FH_MATCH_ENV = "ELR_FH_MATCH"
+"""Node d5f: with ELR_FH and ELR_AS together, which anneal start q's area match uses. Unset or 'recipe': fh's own q
+(solved under the recipe's anneal start, as node fh defines the cell), so the earlier anneal then lowers the area as
+d5s's as<f> cell does (fh0.2 + as0.6: 0.4192 vs 0.4336). 'own': q re-solved under the cell's own anneal start, so the
+annealed angle keeps the control's area (label -fh<u_h>m)."""
+
+
+def fh_match_from_env(env=None) -> bool:
+    env = os.environ if env is None else env
+    raw = (env.get(FH_MATCH_ENV) or "recipe").strip()
+    if raw not in ("recipe", "own"):
+        raise ValueError(f"{FH_MATCH_ENV} is 'recipe' or 'own', got {raw!r}")
+    return raw == "own"
+
+
+def elr_knob_metrics(knobs: dict, steps: int, fh: float | None = None, fh_match: bool = False) -> dict:
     """The realized nonsi-tld angle/head path summaries (a control reports the recipe's, elr_knob_applied 0).
-    ``fh``: node fh's hold fraction (the q it solves is reported as elr_fh_power)."""
-    fh_pair = None if fh is None else (fh, fh_power(fh, steps))
+    ``fh``: node fh's hold fraction (the q it solves is reported as elr_fh_power); ``fh_match`` (node d5f): q solved
+    under the knobs' own anneal start (ELR_FH_MATCH=own)."""
+    fh_pair = None if fh is None else (fh, fh_power(fh, steps, knobs if fh_match else None))
     p = elr_knob_paths(knobs, steps, fh_pair)
     angle, head = p["angle"], p["head"]
     out = {
         "elr_fh_applied": float(fh is not None),
         "elr_fh_hold": 0.0 if fh is None else fh,
         "elr_fh_power": RECIPE_DECAY_POWER if fh_pair is None else fh_pair[1],
+        "elr_fh_match_own_anneal": float(bool(fh_match)),
         "elr_matrix_post_warmup_mean_factor": post_warmup_mean(angle, p["warmup_steps"]),
         "elr_knob_applied": float(any(v is not None for v in knobs.values())),
         "elr_warmup_steps": float(p["warmup_steps"]),
