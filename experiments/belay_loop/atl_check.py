@@ -71,6 +71,13 @@ def main():
         assert opt.radial_muonh == want["carrier"]
         assert opt.radial_r0_mult == math.sqrt(8)
         assert opt.adam_lr_mult == want["A"]
+        # j14145 (d7m): token_embed LR multiplier, absent = 1.0 (recipe update, token_embed in the Adam group).
+        want_e = want.get("E", 1.0)
+        assert opt.embed_lr_mult == want_e, (opt.embed_lr_mult, want_e)
+        if want_e != 1.0:
+            assert opt.embed_optimizer == "ademamix", opt.embed_optimizer
+        else:
+            assert opt.embed_optimizer == "adam_group", opt.embed_optimizer
         assert opt.radial_muonh_cap == want["cap"]
         assert cfg.model.logit_mult == (hlw_law.training_c(rung) if want["head"] == "hlw" else 1.0)
         fitted = sa.fit_hardware(cfg, cell["hardware"], cell["chips"] // 4 if cell["hardware"] == "GB200" else 1)

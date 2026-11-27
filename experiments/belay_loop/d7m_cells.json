@@ -1,0 +1,155 @@
+{
+ "source": "2a2781fe8 = atl1 source 619c728da + EMBED_LR_MULT port of e2c0c1ab8 (ate's code); this commit adds the manifest and the check's embed assertion",
+ "owner": "j14145 (proposer, H100 matched-comparison stream)",
+ "references": {
+  "r7837": 2.600862979888916,
+  "r8815": 2.601926803588867
+ },
+ "arms": [
+  {
+   "name": "d7m-d768-s8-ctl",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant nonsi-tld --seed 8 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): WN recipe ctl (nonsi-tld x2.83, Adam x1), seed 8, H100-east, N 30389, batch 128. Finished frozen bar r7837 CE 2.60086; adds a d768 H100 gap pair.",
+   "coordinates": {
+    "carrier": "nonsi",
+    "C": 1,
+    "A": 1,
+    "alpha_over_K": null,
+    "cap": 0.0,
+    "head": "recipe",
+    "tail": "tld"
+   },
+   "role": "ctl",
+   "budget": 30389,
+   "seed": 8,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r7837"
+  },
+  {
+   "name": "d7m-d768-s8-locked-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 8 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): locked recipe at Adam x1 (softcap + hlw d768, AIR a/K 1/4, C 1.05, cap 2), seed 8; the Adam-x1 margin reported beside the counted one.",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "x1",
+   "ctl": "d7m-d768-s8-ctl",
+   "budget": 30389,
+   "seed": 8,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r7837"
+  },
+  {
+   "name": "d7m-d768-s8-locked-e4",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 EMBED_LR_MULT=4 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 8 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): registered counting recipe (plan rev 809): locked + token_embed LR x4 (EMBED_LR_MULT 4, Adam group x1, uncoupled), seed 8. Counted margin = this minus the in-block ctl.",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air",
+    "E": 4.0
+   },
+   "role": "decision",
+   "ctl": "d7m-d768-s8-ctl",
+   "budget": 30389,
+   "seed": 8,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r7837"
+  },
+  {
+   "name": "d7m-d768-s15-ctl",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant nonsi-tld --seed 15 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): WN recipe ctl (nonsi-tld x2.83, Adam x1), seed 15, H100-east, N 30389, batch 128. Finished frozen bar r8815 CE 2.60193; adds a d768 H100 gap pair.",
+   "coordinates": {
+    "carrier": "nonsi",
+    "C": 1,
+    "A": 1,
+    "alpha_over_K": null,
+    "cap": 0.0,
+    "head": "recipe",
+    "tail": "tld"
+   },
+   "role": "ctl",
+   "budget": 30389,
+   "seed": 15,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r8815"
+  },
+  {
+   "name": "d7m-d768-s15-locked-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 15 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): locked recipe at Adam x1 (softcap + hlw d768, AIR a/K 1/4, C 1.05, cap 2), seed 15; the Adam-x1 margin reported beside the counted one.",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "x1",
+   "ctl": "d7m-d768-s15-ctl",
+   "budget": 30389,
+   "seed": 15,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r8815"
+  },
+  {
+   "name": "d7m-d768-s15-locked-e4",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-d7m-j14145 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 EMBED_LR_MULT=4 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 15 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "setup": "d7m (j14145): registered counting recipe (plan rev 809): locked + token_embed LR x4 (EMBED_LR_MULT 4, Adam group x1, uncoupled), seed 15. Counted margin = this minus the in-block ctl.",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air",
+    "E": 4.0
+   },
+   "role": "decision",
+   "ctl": "d7m-d768-s15-ctl",
+   "budget": 30389,
+   "seed": 15,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "chips": 8,
+   "device": "h100-east",
+   "bar_run": "r8815"
+  }
+ ],
+ "decision": "Counted d768 margin per block = e4 - ctl, pooled with ekt's d768 e4 cells (atlx s7, atl1 s24) and the d768 H100 strict gap into the goal read; Adam-x1 margin (a1 - ctl) beside it."
+}
