@@ -132,7 +132,7 @@ LMCA_VARIANTS = (*LMCA_VARIANTS, "muonc-tld-lgt")
 # each rung's c is fixed by the variant; ``ladder`` refuses another rung or step count.
 from experiments.belay_loop import hlw_law as _hlw_law  # noqa: E402  (pure Python, no JAX)
 
-HLW_VARIANTS = {f"nonsi-tld-hlw-{_s}": _s for _s in ("d512", "d768")}
+HLW_VARIANTS = {f"nonsi-tld-hlw-{_s}": _s for _s in ("d512", "d768", "d1024", "d1280")}  # d1024/d1280: d7x, scr
 for _name, _setting in HLW_VARIANTS.items():
     VARIANTS[_name] = (VARIANTS["nonsi-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *HLW_VARIANTS)
@@ -146,12 +146,28 @@ LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
 HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
 # AIR joint search: softcap carries the same accepted head law and radius start.
 SOFTCAP_HLW_VARIANTS = {}
-for _setting in ("d512", "speedrun"):
+for _setting in ("d512", "speedrun", "d768", "d1024", "d1280"):  # d768-d1280: node scr (softcap at every rung)
     _variant = f"softcap-tld-hlw-{_setting}"
     SOFTCAP_HLW_VARIANTS[_variant] = _setting
     VARIANTS[_variant] = (VARIANTS["tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *SOFTCAP_HLW_VARIANTS)
-HLW_RUNG_VARIANTS["softcap-tld-hlw-d512"] = "d512"
+for _setting in ("d512", "d768", "d1024", "d1280"):
+    HLW_RUNG_VARIANTS[f"softcap-tld-hlw-{_setting}"] = _setting
+# Node scr: softcap's bound size as a knob. RADIAL_CAP=<c> sets radial_muonh_cap (the log-radius bound, radius within
+# r0 e^{+-c}; the recipe's softcap is c = 2) on a softcap variant and adds ``-c<c>`` to its label. Unset: nothing moves.
+RADIAL_CAP_ENV = "RADIAL_CAP"
+
+
+def radial_cap_from_env(variant: str, env=None) -> float | None:
+    raw = (os.environ if env is None else env).get(RADIAL_CAP_ENV)
+    if raw is None or raw == "":
+        return None
+    cap = float(raw)
+    if not (math.isfinite(cap) and cap > 0):
+        raise ValueError(f"{RADIAL_CAP_ENV} must be a positive log-radius bound, got {raw!r}")
+    if "radial_muonh=softcap" not in VARIANTS[variant][0]:
+        raise ValueError(f"{RADIAL_CAP_ENV} is softcap's bound; {variant} is not a softcap variant")
+    return cap
 # Node tr0 (t0407, labelled mechanism test): WN nonsi + tl-d with the log-temperature leaf s on a prescribed path built
 # from the same seed's logged effective logit scales of node clg's control and bar (experiments/belay_loop/tr0.py;
 # fast_track/logit_treplay.py). ``trp``: open loop, s(t) = ln E_bar(t) - ln E_ctrl(t); ``trk``: closed loop, the run's
@@ -1420,8 +1436,9 @@ def ladder_label(
         return f"{variant}-psn-{psn}", extra
     if tuned and variant not in NONSI_TLD_VARIANTS:
         raise ValueError("--radial-lr-mult / --rho-lr-mult are nonsi + tl-d's step sizes (node bnt); only for nonsi-tld")
-    if r0_mult != 1.0 and variant not in NONSI_TLD_VARIANTS:
-        raise ValueError("--r0-mult is nonsi + tl-d's initial radius multiplier (node bnr); only for nonsi-tld")
+    if r0_mult != 1.0 and variant not in NONSI_TLD_VARIANTS and variant != "tld":
+        # node scr: softcap + tl-d (``tld``) takes the same x r0 start as the nonsi-tld carriers.
+        raise ValueError("--r0-mult is nonsi + tl-d's initial radius multiplier (node bnr); only for nonsi-tld / tld")
     if variant in TLD_VARIANTS or variant in NONSI_TLD_VARIANTS:
         if steps is None:
             raise ValueError("tl-d variants need the run's step count for matrix_anneal_start")
@@ -1659,6 +1676,11 @@ def ladder(args) -> None:
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
             raise ValueError("--step-stats is for the MuonW/MuonC bars (UH logs them always)")
         extra += UH_STATS
+    radial_cap = radial_cap_from_env(args.variant)
+    if radial_cap is not None:
+        # Node scr: softcap's log-radius bound c (the variant's 2.0 replaced; later --opt-set settings win).
+        extra += (f"radial_muonh_cap={radial_cap!r}",)
+        label += f"-c{radial_cap:g}"
     adam_mult = adam_lr_mult_from_env()
     if adam_mult != 1.0:
         # Node alr (the 2026-11-26 Adam LR fairness ruling): the Adam group's peak LR x ADAM_LR_MULT, any variant.
@@ -1713,6 +1735,10 @@ def ladder(args) -> None:
         metrics.update(mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)),
                        mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
     metrics["adam_lr_mult"] = adam_mult  # node alr
+    metrics["radial_muonh_cap"] = float(radial_cap if radial_cap is not None
+                                        else 2.0 if "radial_muonh=softcap" in VARIANTS[args.variant][0] else 0.0)
+    metrics["logit_mult"] = float(next((float(m.split("=", 1)[1]) for m in VARIANTS[args.variant][1]
+                                        if m.startswith("logit_mult=")), 1.0))  # node scr: hlw constant logged
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     side_c_path = args.variant in FH_SIDE_C_VARIANTS and (fh is not None or knobs.get("as") is not None)
