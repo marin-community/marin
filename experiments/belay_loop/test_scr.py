@@ -117,6 +117,17 @@ def test_read_aggregation():
     assert m["softcap_beats_nonsi_every_rung"] == 1.0
     mean, sd = scr_read.posterior_one(-0.003)
     assert abs(m["sc_minus_ctl_d1280_post_mean"] - mean) < 1e-12 and mean < 0
-    assert abs(m["sc_minus_ctl_pooled_slope_per_log2_width_mean"]) < 1e-9
+    # The intercept prior shrinks a constant nonzero effect and can induce a slope.
+    design = np.column_stack([np.ones(len(scr_read.RUNGS)),
+                              [math.log2(scr_read.WIDTH[r] / 512) for r in scr_read.RUNGS]])
+    precision = np.diag([scr_read.PRIOR_SD**-2, scr_read.SLOPE_SD**-2])
+    expected = np.linalg.solve(
+        design.T @ design / scr_read.PAIR_SD**2 + precision,
+        design.T @ np.full(len(scr_read.RUNGS), -0.003) / scr_read.PAIR_SD**2,
+    )
+    np.testing.assert_allclose(
+        [m["sc_minus_ctl_pooled_a_mean"], m["sc_minus_ctl_pooled_slope_per_log2_width_mean"]],
+        expected, rtol=1e-12, atol=1e-12,
+    )
     assert m["d512_best_cap"] in (1.0, 0.5, 0.25)
     assert abs(st["d512/sc/log_growth_u0.8_to_1/attn"] - math.log(1.2 / 1.1)) < 1e-12

@@ -53,6 +53,27 @@ def _angles(before, after):
     return out
 
 
+@jax.jit
+def step_geometry(before, after):
+    """Per-sphere parameter displacement and mean output-row norm before the step."""
+    out = []
+    for a, b in zip(before, after, strict=True):
+        a32, b32 = a.astype(jnp.float32), b.astype(jnp.float32)
+        axes = slice_axes(a32)
+        norm = jnp.sqrt(jnp.sum(a32 * a32, axis=axes, keepdims=True))
+        unit = a32 / jnp.maximum(norm, 1e-30)
+        delta = b32 - a32
+        radial = jnp.sum(delta * unit, axis=axes, keepdims=True)
+        tangent = delta - radial * unit
+        tangent_norm = jnp.sqrt(jnp.sum(tangent * tangent, axis=axes, keepdims=True))
+        # Weight layout is [..., input, output]: reduce input to get output-row norms.
+        row_norm = jnp.sqrt(jnp.sum(a32 * a32, axis=-2))
+        row_axes = tuple(range(row_norm.ndim)) if a32.ndim == 2 else tuple(range(1, row_norm.ndim))
+        mean_row_norm = jnp.mean(row_norm, axis=row_axes, keepdims=True)
+        out.append(tuple(_replicated(x) for x in (mean_row_norm, tangent_norm, radial)))
+    return out
+
+
 def slice_angles_numpy(before: np.ndarray, after: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Reference (float64 arccos form) for the tests."""
     axes = (0, 1) if before.ndim == 2 else tuple(range(1, before.ndim))
@@ -95,13 +116,16 @@ class AngleLog:
 
     def measure(self, params, step: int) -> dict:
         """Angle between the kept W_{step-1} and W_step, per slice; returns the W&B row and keeps a .jsonl row."""
-        pairs = jax.device_get(_angles(self.snapshot, self._leaves(params)))
+        current = self._leaves(params)
+        pairs = jax.device_get(_angles(self.snapshot, current))
+        geometry = jax.device_get(step_geometry(self.snapshot, current))
         self.snapshot = None
         out: dict = {}
         row: dict = {"step": step - 1, "slices": {}}
         fam_angles: dict[str, list] = {}
+        geometry_families: dict[str, list] = {}
         fam_sq: dict[str, float] = {}
-        for k, (angle, norm) in zip(self.keys, pairs, strict=True):
+        for k, (angle, norm), geom in zip(self.keys, pairs, geometry, strict=True):
             name = self.name_of[k]
             angle, norm = np.asarray(angle, np.float64).reshape(-1), np.asarray(norm, np.float64).reshape(-1)
             fam = family(name)
@@ -109,10 +133,15 @@ class AngleLog:
             fam_sq[fam] = fam_sq.get(fam, 0.0) + float(np.sum(norm**2))
             row["slices"][name] = {"angle": [float(a) for a in angle], "norm": [float(n) for n in norm],
                                    "label": self.label_of[k]}  # fmt: skip
+            for metric, values in zip(("weight_row_norm", "update_tangent_norm", "radial_update"), geom, strict=True):
+                values = np.asarray(values, np.float64).reshape(-1).tolist()
+                row["slices"][name][metric] = values
+                geometry_families.setdefault(f"geometry/{metric}/{fam}", []).extend(values)
             for i, (a, n) in enumerate(zip(angle, norm, strict=True)):
                 suffix = name if angle.size == 1 else f"{name}/{i}"
                 out[f"angle/slice/{suffix}"] = float(a)
                 out[f"wnorm/slice/{suffix}"] = float(n)
+        out.update({key: float(np.mean(vals)) for key, vals in geometry_families.items()})
         for fam, vals in fam_angles.items():
             out[f"angle/{fam}_median"] = float(np.median(vals))
             out[f"angle/{fam}_mean"] = float(np.mean(vals))

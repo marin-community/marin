@@ -406,9 +406,7 @@ def check_recipe_assumptions(config) -> dict:
 
 
 def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir: str = "checkpoints"):
-    """Point W&B at the campaign's project and checkpoints at this arm's store; leave the training recipe alone.
-    ``checkpoint_dir`` is per attempt on GB200, so a preempted GB200 run restarts from scratch (the 2026-11-17
-    ruling's safeguard) while an H100 run resumes from its latest checkpoint."""
+    """Point online tracking and resumable checkpoints at this arm's durable store."""
     trainer_cfg = config.trainer
     trainer = trainer_cfg.trainer
     tracker = dataclasses.replace(
@@ -444,7 +442,7 @@ class Recorder:
     """Every value the run logs to W&B that this arm reports, captured at the tracker's ``log`` call."""
 
     KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/|muonstep/"
-                      r"|cbar/|train/aux/logit_log_temp$)")
+                      r"|cbar/|angle/hidden_median$|geometry/|train/aux/logit_log_temp$)")
 
     def __init__(self):
         self.url = None
@@ -556,7 +554,7 @@ class Recorder:
                 # Node lgt: the learned log-temperature s (signed; params/norm/ would give |s| only).
                 if step is not None:
                     self.series.setdefault(LGT_LOG_TEMP_KEY, {})[int(step)] = number
-            elif key.startswith(("hidden/", "lawball/", "muonstep/", "cbar/")):  # cbar/: node sto (update_cos.py)
+            elif key.startswith(("hidden/", "lawball/", "muonstep/", "cbar/", "geometry/", "angle/")):
                 if step is not None:
                     self.series.setdefault(key, {})[int(step)] = number
             else:
@@ -708,6 +706,18 @@ def hidden_state(summary: dict) -> dict:
     for key, value in final.items():
         if key.startswith(("lawball/occupancy/", "lawball/w_over_cap/", "hidden/norm/", "hidden/alloc_")):
             state[key] = value
+    for metric in ("weight_row_norm", "update_tangent_norm", "radial_update"):
+        measured = {
+            key.removeprefix(f"geometry/{metric}/"): value
+            for key, value in final.items()
+            if key.startswith(f"geometry/{metric}/")
+        }
+        state[metric] = statistics.median(measured.values()) if measured else None
+        state.update({f"{metric}/{family}": value for family, value in measured.items()})
+    state["weight_matrix_norm"] = final.get("hidden/norm_total")
+    state["effective_angular_step"] = final.get("angle/hidden_median")
+    state["gradient_alignment"] = None
+    state["gradient_alignment_status"] = "not measured: parameter hook has no raw gradients"
     for fam, marks in (summary.get("family_norm_marks") or {}).items():
         for mark, row in marks.items():
             state[f"weight_matrix_norm/{fam}/{mark}"] = row["norm"]
@@ -933,10 +943,7 @@ def run_one(args) -> None:
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
     config = fit_hardware(config, kind, tasks)
-    if kind == "H100" or is_tpu(kind):
-        checkpoint_dir = "checkpoints"
-    else:
-        checkpoint_dir = "checkpoints-gang" if gang else f"checkpoints-attempt-{attempt}"
+    checkpoint_dir = "checkpoints-gang" if gang else "checkpoints"
     config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id, checkpoint_dir=checkpoint_dir)
     opt = config.optimizer
     log(
@@ -964,7 +971,7 @@ def run_one(args) -> None:
     # summary.json (checked above) is this arm's completion record. A train.py completion marker without it means an
     # earlier attempt finished its final eval but was preempted before the summary was written (r1967); the marker
     # would make _run_grug_local return at once with no eval logged. Remove it so this attempt trains and evaluates
-    # (a single GB200 tray restarts from scratch anyway; an H100 host resumes from its last checkpoint). Not for a gang,
+    # from its latest checkpoint. Not for a gang,
     # whose trays would race on the marker.
     marker = config.trainer.completion_marker_path
     if marker is not None and not gang and stop_after is None:
@@ -996,8 +1003,7 @@ def run_one(args) -> None:
     recorder.step0_reference = math.log(config.model.vocab_size)
     recorder.step0_floor = STEP0_FLOOR * max(1.0, config.model.logit_mult) ** 2
     norms_first_url = f"{store()}/{sub}/norms_first.json"
-    resumes = kind == "H100" or is_tpu(kind) or gang  # a single GB200 tray restarts from scratch per attempt
-    saved = read_json(norms_first_url) if resumes and stop_after is None else None
+    saved = read_json(norms_first_url) if stop_after is None else None
     if saved:
         recorder.norms_first = (saved["step"], saved["norms"])
         log(f"{sub}: first weight norms from step {saved['step']} restored from {norms_first_url}")
@@ -1005,7 +1011,7 @@ def run_one(args) -> None:
         recorder.norms_first_url = norms_first_url
     recorder.max_step_s = getattr(args, "max_step_s", None)
     records_url = f"{store()}/{sub}/step_records.json"
-    if resumes and stop_after is None:
+    if stop_after is None:
         prior = read_json(records_url) or {}
         recorder.prior_loss = {int(k): v for k, v in (prior.get("loss") or {}).items()}
         recorder.prior_duration = {int(k): v for k, v in (prior.get("duration") or {}).items()}
@@ -1812,21 +1818,7 @@ def ladder(args) -> None:
         start = knob_anneal_start(knobs, steps)  # node d5s's ELR_AS; tld_start(steps) when off
         metrics["matrix_anneal_start"] = start
         metrics["matrix_anneal_start_fraction"] = start / steps
-        # Node lna's pre-registered comparison: the same-commit MuonC + tl-d control (lbt's / lbx's index), when it
-        # has finished; the node's read (``lna-read``) waits for any that are missing and reports every rung.
-        mine = summary["paloma_macro_loss"]
-        name = label.replace("-", "_")
-        index = LNA_CONTROL_INDEX.get(args.rung)
-        try:
-            other = read_json(f"{index}/{args.rung}-{LNA_CONTROL_LABEL}-s{args.seed}.json") if index else None
-        except Exception as exc:  # noqa: BLE001
-            log(f"control {LNA_CONTROL_LABEL} unreadable now: {exc!r}")
-            other = None
-        if other and other.get("num_steps") == other.get("rung_steps") == steps:
-            metrics["muonc_tld_reference_paloma_macro_loss"] = other["paloma_macro_loss"]
-            metrics[f"{args.rung}/{name}_minus_muonc_tld"] = mine - other["paloma_macro_loss"]
-        else:
-            log(f"control {LNA_CONTROL_LABEL} at {args.rung} not finished yet; the node's read reports it")
+        # Frozen-bar comparisons use the registered ledger pair in the node read.
     state = radius_state(summary)
     state.update(hidden_state(summary))
     if (summary.get("lgs_series") or args.variant in ("nonsi-tld-lgs", "nonsi-tld-lawhead", *LGT_VARIANTS)

@@ -1,0 +1,456 @@
+{
+  "source": "83cd66674b1513c0cc36200ebc0fc9a016c5f663",
+  "references": {
+    "r9072": {
+      "validation_loss": 2.599869728088379,
+      "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r9072-d768-muonc-tld-m1-w0-1-a0-05-x2-83-s24-1126195314"
+    },
+    "r9076": {
+      "validation_loss": 2.5954625606536865,
+      "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r9076-d768-nonsi-tld-m1-r1-i2-82843-s24-1127014336"
+    },
+    "r3852": {
+      "validation_loss": 2.392134666442871,
+      "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r3852-d1024-muonc-tld-m1-w0-1-a0-05-x2-83-s1-1121185620"
+    },
+    "r3847": {
+      "validation_loss": 2.394989490509033,
+      "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r3847-d1024-nonsi-tld-m1-r1-i2-82843-s1-1121185553"
+    },
+    "r2108": {
+      "validation_loss": 2.263751983642578,
+      "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r2108-d1280-muonc-tld-m1-w0-2-a0-05-s1-gang"
+    }
+  },
+  "arms": [
+    {
+      "name": "d768-ctl",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant nonsi-tld --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: WN recipe control; new source checks; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 1,
+        "alpha_over_K": null,
+        "cap": 0.0,
+        "head": "recipe",
+        "tail": "tld"
+      },
+      "expected": {
+        "metric": "validation_loss",
+        "value": 2.5954625606536865,
+        "tolerance": 0.006
+      }
+    },
+    {
+      "name": "d768-softcap-c1-a2",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d768-softcap-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d768-softcap-c1.1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=2.8; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d768-softcap-c1.1-a4",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=4 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=4; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 4,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d768-nonsi-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant nonsi-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 8,
+      "device": "h100-east",
+      "setup": "ATL d768: nonsi + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 24, H100 block, N=30389, batch=128. Finished bar r9072 CE=2.599869728088379; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r9076, CE=2.5954625606536865 (measured).",
+      "budget": 30389,
+      "seed": 24,
+      "rung": "d768",
+      "batch": 128,
+      "hardware": "H100",
+      "bar_run": "r9072",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 0.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1024-ctl",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=4 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant nonsi-tld --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: WN recipe control; new source checks; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 1,
+        "alpha_over_K": null,
+        "cap": 0.0,
+        "head": "recipe",
+        "tail": "tld"
+      },
+      "expected": {
+        "metric": "validation_loss",
+        "value": 2.394989490509033,
+        "tolerance": 0.006
+      }
+    },
+    {
+      "name": "d1024-softcap-c1-a2",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant softcap-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1024-softcap-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant softcap-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1024-softcap-c1.1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant softcap-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=2.8; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1024-softcap-c1.1-a4",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=4 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant softcap-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=4; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 4,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1024-nonsi-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant nonsi-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 4,
+      "device": "gb200",
+      "setup": "ATL d1024: nonsi + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 1, GB200 block, N=39210, batch=256. Finished bar r3852 CE=2.392134666442871; pair through this block control, counting its observation once. One-seed search; not a win claim. Control reproduction reference r3847, CE=2.394989490509033 (measured).",
+      "budget": 39210,
+      "seed": 1,
+      "rung": "d1024",
+      "batch": 256,
+      "hardware": "GB200",
+      "bar_run": "r3852",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 0.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1280-ctl",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=16 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant nonsi-tld --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: WN recipe control; new source checks; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 1,
+        "alpha_over_K": null,
+        "cap": 0.0,
+        "head": "recipe",
+        "tail": "tld"
+      }
+    },
+    {
+      "name": "d1280-softcap-c1-a2",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant softcap-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1280-softcap-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant softcap-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1280-softcap-c1.1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant softcap-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=2.8; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1280-softcap-c1.1-a4",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=4 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant softcap-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: softcap + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1.1, Adam multiplier A=4; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "softcap",
+        "C": 1.1,
+        "A": 4,
+        "alpha_over_K": 0.25,
+        "cap": 2.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    },
+    {
+      "name": "d1280-nonsi-c1-a2.8",
+      "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=2.8 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant nonsi-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+      "chips": 16,
+      "device": "gb200",
+      "setup": "ATL d1280: nonsi + hlw, AIR own tail, alpha/K=1/4, cumulative multiplier C=1, Adam multiplier A=2.8; seed 1, GB200 block, N=20023, batch=1024. Finished bar r2108 CE=2.263751983642578; pair through this block control, counting its observation once. One-seed search; not a win claim. No finished identical WN control exists at d1280; this block measures that missing bridge.",
+      "budget": 20023,
+      "seed": 1,
+      "rung": "d1280",
+      "batch": 1024,
+      "hardware": "GB200",
+      "bar_run": "r2108",
+      "coordinates": {
+        "carrier": "nonsi",
+        "C": 1,
+        "A": 2.8,
+        "alpha_over_K": 0.25,
+        "cap": 0.0,
+        "head": "hlw",
+        "tail": "air"
+      }
+    }
+  ],
+  "read_contract": {
+    "metric": "rungs_with_best_cell_below_ctl_by_0p004",
+    "source": "stored ledger and runs/<id>/result.json; no W&B summaries unless missing field, flagged",
+    "inference": "atr joint zero-mean GP with log-A/log-C trends, seed-by-variant, source offsets and hierarchical hardware gaps; matched bar bridge counted once",
+    "convergence": "max R-hat <=1.05 and bulk/tail ESS >=400 for every hyperparameter and reported probability",
+    "scope": "raw per-cell final CE and differences are measured; posterior values only from admitted converged joint read",
+    "next": "all cells lose at a rung flags width transfer as broken before atu spends budget",
+    "prior": "Zero mean; per-setting log2 A and log2 C slopes N(0,0.01^2), curvatures N(0,0.005^2); source offset N(0,0.0015^2); run SD hyperprior centered 0.0014, 90% range 0.001-0.0033; seed-by-variant SD lognormal center 0.0027, 95% range 0.0012-0.0055; hierarchical gap tau half-normal 0.002 with sensitivity 0.001 and 0.0036; sigma_hw half-normal 0.0015. Use updated atr model, marginalizing all hyperparameters."
+  },
+  "telemetry": {
+    "measured": "Per-family weight_matrix_norm, mean output-row weight_row_norm (reduce input axis -2), actual update_tangent_norm and signed radial_update in parameter units, effective_angular_step in radians every 10 steps; per-step train loss, final validation loss and throughput. Geometry is the final parameter displacement after the sphere step and learned-radius step, not a raw preconditioned direction.",
+    "unavailable": "gradient_alignment is null with an explicit reason: the parameter hook has no raw gradients. Direct radial state s and raw step a are not exposed to tracking; use norm-derived log-radius, labelled derived, per j13531."
+  },
+  "verification": {
+    "dispatch_checks": [
+      "r11921",
+      "r11923"
+    ],
+    "dispatch_result": "Both resolved and passed all 18 cells. Original training configurations unchanged since those checks.",
+    "unit_check": "r11924: 17 passed, one inherited SCR read assertion failed. The new telemetry test and existing sharded angle-hook, AIR and carrier checks passed. The read assertion was replaced with an independent NumPy Gaussian regression solve; follow-up check is separate.",
+    "lint": "r11928: added checker and telemetry test pass the required lint entry point after formatting. r11924 retains the raw whole-file lint failures for inherited speedrun_arm.py and angle_log.py; no whole-file lint-clean claim.",
+    "qualification": "Native interrupted/uninterrupted continuation requested from infra, especially stable single-tray GB200 resume; gates admission, not launch."
+  }
+}
