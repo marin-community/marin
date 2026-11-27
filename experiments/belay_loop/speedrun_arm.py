@@ -604,6 +604,38 @@ def install_recorder(recorder: Recorder, num_steps: int, fraction_base: float, f
     levanter_wandb.WandbTracker.log = log_and_record
 
 
+TPU_GANG_SHUTDOWN_S = 150
+
+
+def leave_tpu_gang(sub: str) -> None:
+    """A whole TPU slice's processes leave JAX together, after task 0 has written the arm's records. One process that exits
+    while the others still run makes the coordination service fail every other one: in wsl-check r13744 JAX process 0
+    (it hosts the service and the W&B run) was still finishing W&B when the other hosts exited, aborted with SIGABRT, and
+    failed the whole job though task 0 had written its result. So every process waits at a barrier until task 0 is done,
+    then all shut JAX's distributed runtime down together (bounded, then exit regardless: r0645's hang was on GPUs)."""
+    import threading
+
+    from jax.experimental import multihost_utils
+
+    multihost_utils.sync_global_devices(f"speedrun-arm-done-{sub}")
+    log(f"{sub}: task {task_index()}: every process is done; leaving JAX together")
+    sys.stdout.flush()
+
+    def shutdown():
+        import jax
+
+        try:
+            jax.distributed.shutdown()
+        except Exception as exc:  # noqa: BLE001  the run and its records are complete
+            log(f"{sub}: jax.distributed.shutdown failed (ignored, the records are written): {exc!r}")
+
+    worker = threading.Thread(target=shutdown, daemon=True)
+    worker.start()
+    worker.join(TPU_GANG_SHUTDOWN_S)
+    if worker.is_alive():
+        log(f"{sub}: jax.distributed.shutdown still running after {TPU_GANG_SHUTDOWN_S}s; exiting anyway")
+
+
 def train_loss_blocks(loss: dict, width: int) -> dict:
     """Node elrw: the logged train loss as means over blocks of ``width`` steps, keyed by the block's first step
     (the mid-run gap and the ELR-law fit's curves; small enough for the index entry)."""
@@ -1052,12 +1084,25 @@ def run_one(args) -> None:
     begin = time.time()
     fast_train._run_grug_local(config)
     wall = time.time() - begin
+    tpu_gang = gang and is_tpu(kind)
     if not primary():
         # Task 0 logs to W&B and writes the summary; the other trays only train. Leave without JAX teardown (r0645).
         log(f"{sub}: task {task_index()} of {tasks} finished training after {wall:.0f}s")
+        if tpu_gang:
+            leave_tpu_gang(sub)
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)
+    if not recorder.url and tpu_gang:
+        # A whole TPU slice: JAX numbers TPU processes by the slice's own layout, so the process that runs the online W&B run
+        # (JAX process 0) need not be the loop's task 0, which writes the records (wsl-check r13738: task 0 was process 9).
+        # Every process logs the same values; the URL is that run's, by its fixed gang id.
+        import jax
+
+        if jax.process_index() != 0:
+            tracker_cfg = config.trainer.trainer.tracker
+            recorder.url = f"https://wandb.ai/{tracker_cfg.entity}/{tracker_cfg.project}/runs/{wandb_id}"
+            log(f"{sub}: W&B runs on JAX process 0, not on this task (JAX process {jax.process_index()}); its run is {recorder.url}")
 
     last_needed = (args.num_steps if stop_after is None else min(stop_after, args.num_steps)) - 1
     timing_from = TIMING_FROM_STEP if stop_after is None else STEP_GATE_FROM
@@ -1176,21 +1221,13 @@ def run_one(args) -> None:
         summary["param_norms_last"] = recorder.norms_last[1] if recorder.norms_last else {}
         summary["param_norm_steps"] = [recorder.norms_first[0] if recorder.norms_first else None,
                                        recorder.norms_last[0] if recorder.norms_last else None]  # fmt: skip
-    if not recorder.url and gang:
-        # A whole TPU slice: JAX numbers TPU processes by the slice's own layout, so the process that runs the online W&B run
-        # (JAX process 0) need not be the loop's task 0, which writes the records (wsl-check r13738: task 0 was process 9).
-        # Every process logs the same values; the URL is that run's, by its fixed gang id.
-        import jax
-
-        if jax.process_index() != 0:
-            tracker_cfg = config.trainer.trainer.tracker
-            recorder.url = f"https://wandb.ai/{tracker_cfg.entity}/{tracker_cfg.project}/runs/{wandb_id}"
-            log(f"{sub}: W&B runs on JAX process 0, not on this task (JAX process {jax.process_index()}); its run is {recorder.url}")
     if not recorder.url:
         raise RuntimeError(f"{sub}: no online W&B run URL was captured")
     write_json(summary_url, summary)
     (run_dir() / f"{sub}.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
     log(f"{sub}: paloma macro {summary['paloma_macro_loss']}, {s_step if s_step is None else round(s_step, 4)} s/step, {recorder.url}")
+    if gang and is_tpu(kind):
+        leave_tpu_gang(sub)
     # The run, its W&B finish and its summary are complete. Leave without interpreter teardown: in bs's smoke
     # r0645 the process hung for an hour in JAX's distributed shutdown after this point until it was killed.
     sys.stdout.flush()
