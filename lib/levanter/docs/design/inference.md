@@ -82,6 +82,7 @@ uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
 Set `expected_policy_id` to require the installed policy to match when the
 request enters generation. A mismatch returns `FAILED_PRECONDITION`. Each
 choice reports the actual `policy_id` and `model_version` used to generate it.
+A running server rejects reuse of a previously installed policy ID.
 
 Set `expected_logprob_mode` to require behavior or raw policy log probabilities.
 The response identifies the mode and fills the matching per-choice score field.
