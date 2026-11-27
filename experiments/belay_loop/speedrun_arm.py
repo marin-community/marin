@@ -2385,10 +2385,9 @@ recipe path). Unset: nothing changes."""
 
 
 def air_table(kind: str, steps: int) -> dict:
-    """Node air: the elt-style table dict for AIR cell ``kind`` at ``steps`` updates, written to a JSON file whose path
-    depends only on the content (a preempted rerun on another host writes the same file again)."""
-    import tempfile
-
+    """Node air: the elt-style table dict for AIR cell ``kind`` at ``steps`` updates, written into this checkout at a
+    repository-relative path that depends only on the content (the optimizer resolves it against the repository root,
+    so the config is the same on any host, and a preempted rerun writes the same file again)."""
     from experiments.belay_loop.air_paths import AIR_KINDS, air_entry
 
     if kind not in AIR_KINDS:
@@ -2396,12 +2395,13 @@ def air_table(kind: str, steps: int) -> dict:
     ctrl = elr_knob_paths({}, steps)
     entry = air_entry(kind, ctrl["angle"], ctrl["warmup_steps"], ctrl["start"])
     digest = table_digest(entry)
-    path = Path(tempfile.gettempdir()) / "belay-air" / f"{kind}-n{steps}-{digest}.json"
+    rel = f"experiments/belay_loop/elt_tables/air-gen/{kind}-n{steps}-{digest}.json"
+    path = Path(__file__).resolve().parents[2] / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"N": steps, "sequences": {kind: entry}}))
     os.replace(tmp, path)
-    return {"path": str(path), "seq": kind, "entry": entry, "file_n": steps, "digest": digest}
+    return {"path": rel, "seq": kind, "entry": entry, "file_n": steps, "digest": digest}
 
 
 def air_table_from_env(steps: int, env=None) -> dict | None:
