@@ -22,8 +22,15 @@ CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
 SETUP_COMPLETED_METRIC = "setup_completed"
-TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
 TASK_ROLLOUT_COLUMN = "task_rollout_spec"
+TASK_TIMING_KEYS = (
+    GRADING_SECONDS_METRIC,
+    SETUP_SECONDS_METRIC,
+    "timing/inference_queue_wait",
+    "timing/inference_generation",
+    "inference/queue_timeouts",
+    "inference/scheduled_requests",
+)
 
 LENGTH_STOP_REASON = "length"
 MAX_TURNS_STOP_REASON = "max_turns"

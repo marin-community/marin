@@ -5,6 +5,7 @@ import asyncio
 import numpy as np
 from rigging.task_errors import RetrySettings
 import pytest
+from rigging.inference_clock import current_inference_clock
 from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
@@ -116,6 +117,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     try:
         (result,) = await worker.generate(request)
@@ -134,6 +136,9 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
 async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(agent_harnesses, worker_config):
     class WaitingClient:
         async def generate(self, _request):
+            clock = current_inference_clock()
+            assert clock is not None
+            clock.scheduled()
             await asyncio.Future()
 
     async def agent(context, complete):
@@ -165,6 +170,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     try:
         (result,) = await worker.generate(request)
@@ -221,6 +227,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
         concurrent_training_machine_tasks=1,
         retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     try:
         async with asyncio.timeout(5), asyncio.TaskGroup() as group:
