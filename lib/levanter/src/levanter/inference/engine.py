@@ -117,7 +117,7 @@ class InferenceEngineConfig:
         if self.max_queued_tokens < self.max_seqs_in_prefill:
             raise ValueError("max_queued_tokens must be >= max_seqs_in_prefill")
 
-    def validate_request_lengths(self, prompt_length: int, n_generations: int) -> None:
+    def validate_request_size(self, prompt_length: int, n_generations: int) -> None:
         """Check per-request admission limits without touching device state."""
         max_prefill = self.max_prefill_size or self.max_seq_len
         if not 0 < prompt_length <= max_prefill:
@@ -1104,7 +1104,7 @@ class InferenceEngine:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
         for request in requests:
-            self.config.validate_request_lengths(len(request.prompt_tokens), request.n_generations)
+            self.config.validate_request_size(len(request.prompt_tokens), request.n_generations)
 
 
     def generate(self, requests: Sequence[Request], step_callback=None) -> GenerationResult:

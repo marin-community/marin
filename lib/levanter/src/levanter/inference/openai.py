@@ -521,6 +521,13 @@ def _stop_tokens_error(config: InferenceEngineConfig, stops: list[list[int]] | N
     return None
 
 
+def _validate_http_request_size(config: InferenceEngineConfig, prompt_length: int, num_choices: int) -> None:
+    try:
+        config.validate_request_size(prompt_length, num_choices)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 async def _create_completion(ctx: InferenceContext, request: CompletionRequest) -> Completion:
     """Create a text completion using OpenAI API format."""
     try:
@@ -554,10 +561,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
-            try:
-                ctx.config.service.validate_request_lengths(len(prompt_tokens), num_choices)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            _validate_http_request_size(ctx.config.service, len(prompt_tokens), num_choices)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -728,10 +732,7 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
         if error := _stop_tokens_error(ctx.config.service, stop_tokens, ctx.model.Vocab.size):
             raise HTTPException(status_code=400, detail=error)
 
-        try:
-            ctx.config.service.validate_request_lengths(len(prompt_tokens), num_choices)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _validate_http_request_size(ctx.config.service, len(prompt_tokens), num_choices)
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
@@ -826,7 +827,7 @@ class _GrpcInference:
 
         config = ctx.engine.config
         try:
-            ctx.config.service.validate_request_lengths(len(prompt), num_choices)
+            ctx.config.service.validate_request_size(len(prompt), num_choices)
         except ValueError as exc:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         if not max_tokens or len(prompt) + max_tokens > config.max_seq_len:

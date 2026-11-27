@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 TEST_MODEL_NAME = "tiny-random-llama"
 TEST_MAX_SEQ_LEN = 64
+_GRPC_TEST_TIMEOUT = 30
 TEST_CHAT_TEMPLATE = (
     "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}assistant: {% endif %}"
@@ -628,7 +629,7 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
             inference_pb2.GenerateRequest(
                 prompt_token_ids=prompt, max_new_tokens=2, temperature=0, seed=17, num_choices=2
             ),
-            timeout=30,
+            timeout=_GRPC_TEST_TIMEOUT,
         )
         assert list(result.prompt_token_ids) == prompt
         assert len(result.choices) == 2
@@ -650,14 +651,14 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
                     inference_pb2.TokenSequence(token_ids=[stop]),
                 ],
             ),
-            timeout=30,
+            timeout=_GRPC_TEST_TIMEOUT,
         )
         assert [list(choice.token_ids) for choice in stopped.choices] == [[stop], [stop]]
 
         with pytest.raises(grpc.RpcError) as invalid:
             stub.Generate(
                 inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=TEST_MAX_SEQ_LEN),
-                timeout=30,
+                timeout=_GRPC_TEST_TIMEOUT,
             )
         assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
@@ -679,7 +680,7 @@ def test_invalid_openai_prompt_does_not_fail_grpc_generation(test_client):
         stub = inference_pb2_grpc.InferenceStub(channel)
         generation = stub.Generate.future(
             inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=1, temperature=0),
-            timeout=30,
+            timeout=_GRPC_TEST_TIMEOUT,
         )
         response = client.post(
             "/v1/completions",
