@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -568,6 +569,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     it. At 1.0 nothing is multiplied (bitwise the recipe)."""
     router_lr_mult: float = 1.0
     """LR multiplier of the router weights alone (of ``adam_lr`` or, with ``router_group=muonh``, the MuonH LR)."""
+    embed_lr_mult: float = 1.0
+    """Proposer j13431: LR of ``token_embed`` alone, as a multiple of the Adam-group LR (after ``adam_lr_mult``).
+    Needs ``embed_optimizer`` other than ``adam_group`` (``ademamix`` keeps the Adam group's own moments and no decay,
+    so at 1.0 the table's update is the recipe's). Large-vocabulary theory (Hayou & Liu 2025, arXiv 2506.15025) puts
+    the optimal embedding LR at about sqrt(width) times the hidden LR, above the shared Adam LR."""
     embed_optimizer: EmbedOptimizer = EmbedOptimizer.ADAM_GROUP
     """How ``token_embed`` (the input table alone) is optimized, at the Adam LR (``EmbedOptimizer``)."""
     embed_weight_decay: float = 0.0
@@ -1116,7 +1122,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "null_gain": adamw_at(adam_lr),
                 "embed2": adamw_at(adam_lr),
                 "router": adamw_at(adam_lr * self.router_lr_mult),
-                "embed": adamw_at(adam_lr),
+                "embed": adamw_at(adam_lr if self.embed_lr_mult == 1.0 else adam_lr * self.embed_lr_mult),
             }
             if self.learned_logit_temp:
                 transforms["logit_temp"] = logit_temp_group(head_lr)
@@ -1186,7 +1192,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "null_gain": adam_at(adam_lr),
                 "embed2": adam_at(adam_lr),
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
-                "embed": embed_at(adam_lr),
+                "embed": embed_at(adam_lr if self.embed_lr_mult == 1.0 else adam_lr * self.embed_lr_mult),
             }
             if self.radial_muonh is not None and self.radial_radius_frozen:
                 # node psn: the learned-radius leaves on the plain sphere step at the same angular LR (radius fixed).
@@ -1254,6 +1260,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"kda_beta_group must be kda_beta or adam, got {self.kda_beta_group!r}")
         if self.embed_weight_decay and self.embed_optimizer not in (EmbedOptimizer.ADEMAMIX, EmbedOptimizer.ADAM):
             raise ValueError("embed_weight_decay needs embed_optimizer ademamix or adam")
+        if self.embed_lr_mult != 1.0 and self.embed_optimizer == EmbedOptimizer.ADAM_GROUP:
+            raise ValueError("embed_lr_mult needs token_embed in its own group (embed_optimizer other than adam_group)")
+        if not (math.isfinite(self.embed_lr_mult) and self.embed_lr_mult > 0.0):
+            raise ValueError(f"embed_lr_mult must be positive and finite, got {self.embed_lr_mult!r}")
         if self.radial_muonh is not None and self.radial_muonh not in RADIAL_MODES:
             raise ValueError(f"radial_muonh must be None or one of {RADIAL_MODES}, got {self.radial_muonh!r}")
         if self.radial_muonh == "softcap" and not self.radial_muonh_cap > 0:

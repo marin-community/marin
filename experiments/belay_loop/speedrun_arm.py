@@ -1541,6 +1541,27 @@ def adam_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str,
     return (*extra, f"adam_lr_mult={mult!r}"), f"-al{mult:g}"
 
 
+EMBED_LR_MULT_ENV = "EMBED_LR_MULT"
+"""Proposer j13431: ``token_embed``'s LR alone as a multiple of the Adam-group LR (on top of ADAM_LR_MULT). Moves the
+table to its own group with the Adam group's moments and no decay (embed_optimizer=ademamix), so 1.0 is the recipe's
+update. Unset adds nothing (run, label and tag exactly as before)."""
+
+
+def embed_lr_mult_from_env(env=None) -> float | None:
+    raw = (os.environ if env is None else env).get(EMBED_LR_MULT_ENV)
+    if raw is None or raw == "":
+        return None
+    mult = float(raw)
+    if not (math.isfinite(mult) and 0.0 < mult <= 64.0):
+        raise ValueError(f"{EMBED_LR_MULT_ENV} is a positive multiplier up to 64, got {raw!r}")
+    return mult
+
+
+def embed_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str, ...], str]:
+    """The optimizer overrides and label suffix for a separate token_embed LR multiplier."""
+    return (*extra, "embed_optimizer=ademamix", f"embed_lr_mult={mult!r}"), f"-el{mult:g}"
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1692,6 +1713,10 @@ def ladder(args) -> None:
         # Node alr (the 2026-11-26 Adam LR fairness ruling): the Adam group's peak LR x ADAM_LR_MULT, any variant.
         extra, suffix = adam_lr_mult_extras(extra, adam_mult)
         label += suffix
+    embed_mult = embed_lr_mult_from_env()
+    if embed_mult is not None:
+        extra, suffix = embed_lr_mult_extras(extra, embed_mult)
+        label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
@@ -1745,6 +1770,7 @@ def ladder(args) -> None:
                                         else 2.0 if "radial_muonh=softcap" in VARIANTS[args.variant][0] else 0.0)
     metrics["logit_mult"] = float(next((float(m.split("=", 1)[1]) for m in VARIANTS[args.variant][1]
                                         if m.startswith("logit_mult=")), 1.0))  # node scr: hlw constant logged
+    metrics["embed_lr_mult"] = 1.0 if embed_mult is None else embed_mult  # proposer j13431
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     side_c_path = args.variant in FH_SIDE_C_VARIANTS and (fh is not None or knobs.get("as") is not None)
