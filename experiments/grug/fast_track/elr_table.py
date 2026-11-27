@@ -12,10 +12,11 @@ from pathlib import Path
 import numpy as np
 
 ELR_TABLE_RECIPE = "recipe"
-ELR_TABLE_MAX = 2.0
+ELR_TABLE_MAX = 4.0
 """The largest step a table may give, as a multiple of the peak. The 2026-11-26 ruling allows the model-derived early
 overshoot above the peak (about 1.1-1.25x before u ~ 0.1) as part of the derived sequence; the cap only guards
-against a malformed table."""
+against a malformed table. 2.0 at elt (aac97ba64); 4.0 since node sto, whose stability probe scans the early
+first-bin factor up to 4x (its tables are elt_tables/sto_sequences.json)."""
 
 
 def _resolve_table_path(path: str) -> Path:

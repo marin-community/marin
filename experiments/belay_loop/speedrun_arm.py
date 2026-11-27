@@ -420,7 +420,7 @@ class Recorder:
     """Every value the run logs to W&B that this arm reports, captured at the tracker's ``log`` call."""
 
     KEEP = re.compile(r"^(train/loss|throughput/duration|throughput/total_tokens|eval/|params/norm/|hidden/|lawball/|muonstep/"
-                      r"|train/aux/logit_log_temp$)")
+                      r"|cbar/|train/aux/logit_log_temp$)")
 
     def __init__(self):
         self.url = None
@@ -532,7 +532,7 @@ class Recorder:
                 # Node lgt: the learned log-temperature s (signed; params/norm/ would give |s| only).
                 if step is not None:
                     self.series.setdefault(LGT_LOG_TEMP_KEY, {})[int(step)] = number
-            elif key.startswith(("hidden/", "lawball/", "muonstep/")):
+            elif key.startswith(("hidden/", "lawball/", "muonstep/", "cbar/")):  # cbar/: node sto (update_cos.py)
                 if step is not None:
                     self.series.setdefault(key, {})[int(step)] = number
             else:
@@ -897,6 +897,10 @@ def run_one(args) -> None:
         # q0160's TPU smoke: stopped after ``stop_after`` steps with the end-of-run eval and checkpoint kept, so the
         # eval and the store's checkpoint path are exercised too.
         config = dataclasses.replace(config, stop_after_steps=stop_after)
+        if os.environ.get("SMOKE_NO_CKPT") == "1":
+            # Node sto: a short probe keeps its end eval but saves no checkpoints, so a preempted attempt retrains
+            # from step 0 and every per-step series (train loss, c-bar) stays whole.
+            config = dataclasses.replace(config, trainer=dataclasses.replace(config.trainer, save_checkpoints=False))
     elif stop_after is not None:
         # Node l16's smoke: the full run's schedule, stopped after ``stop_after`` steps, no eval, no checkpoints.
         trainer_cfg = dataclasses.replace(config.trainer, save_checkpoints=False)
@@ -1943,6 +1947,14 @@ def ladder_smoke(args, label: str, extra: tuple[str, ...], steps: int, rung_step
         log(f"smoke vs {ref_tag}: max |dloss| {max_diff:.4f} over {len(common)} steps, "
             f"{summary['step_time_s']:.3f} vs {ref['step_time_s']:.3f} s/step, pass={metrics['smoke_pass']}")  # fmt: skip
     state = {"tokens_per_second": summary["tokens_per_second"], "validation_loss": None}
+    if os.environ.get("STO") == "1":
+        # Node sto: c-bar (update_cos.py) by schedule bin, the loss-spike count and the losses at the stop (sto.py).
+        from experiments.belay_loop.sto import arm_report
+
+        sto_m, sto_s = arm_report(summary, steps)
+        metrics.update(sto_m)
+        state.update(sto_s)
+        log(f"sto: {sto_m}")
     if args.variant in LAWBALL_VARIANTS:
         # Node bsb: the ball's logged caps and occupancy at the smoke's hidden-norm reads (step 0 and every 100).
         final = (summary.get("hidden_series") or {}).get("final") or {}

@@ -1289,6 +1289,12 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 make_angle_hook(config.optimizer, angle_every, os.environ.get("LOOP_ANGLE_URL") or None, stop_step),
                 every=1,
             )
+        # belay-wn node sto: logging-only c-bar (cosine of consecutive Muon direction steps) every LOOP_CBAR_EVERY steps.
+        cbar_every = int(os.environ.get("LOOP_CBAR_EVERY") or 0)
+        if cbar_every > 0:
+            from experiments.grug.fast_track.update_cos import make_update_cos_hook
+
+            state_callbacks.add_hook(make_update_cos_hook(config.optimizer, cbar_every), every=1)
         # belay-wn node clg: the closed-loop ELR controller's scalars every 10 updates and its whole history file.
         if getattr(config.optimizer, "elr_clg", None) is not None:
             from experiments.grug.fast_track.elr_clg import make_clg_hook
