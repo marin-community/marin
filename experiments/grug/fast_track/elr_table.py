@@ -71,4 +71,17 @@ def load_elr_table(path: str, seq: str, steps: int, warmup_steps: int) -> dict:
     out = {k: table_fractions(entry, k, steps, warmup_steps, file_n) for k in ("matrix", "head")}
     if out["matrix"] is None:
         raise ValueError(f"elr_table {path}:{seq} gives no matrix path")
+    out["recipe_last"] = recipe_last(entry)
     return out
+
+
+def recipe_last(entry: dict) -> bool:
+    """Node air: ``"recipe_last": true`` keeps the recipe's own (float32) value at the run's last update for the matrix
+    path given as a list or bins, so a table whose terminal is the recipe's terminal matches it bitwise. Absent or false:
+    the table's value (as before)."""
+    raw = entry.get("recipe_last", False)
+    if not isinstance(raw, bool):
+        raise ValueError(f"elr_table recipe_last must be true or false, got {raw!r}")
+    if raw and isinstance(entry.get("matrix"), str):
+        raise ValueError("elr_table recipe_last needs a matrix list or bins (the recipe matrix is the recipe already)")
+    return raw

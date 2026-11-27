@@ -393,16 +393,20 @@ def power_anneal_schedule(base, peak, power, start=0, continuous=True):
     return schedule
 
 
-def table_schedule(base, frac, peak: float, warmup_steps: int, steps: int):
+def table_schedule(base, frac, peak: float, warmup_steps: int, steps: int, keep_last: bool = False):
     """Node elt: ``base`` itself when ``frac`` is None; else a per-update lookup table. The table's values are
     ``base`` evaluated (jitted, float32) at every update for ``"recipe"`` and the warmup updates, and
-    ``float32(peak * frac[t])`` after the warmup. Update ``steps`` (past the end) repeats the last update's value."""
+    ``float32(peak * frac[t])`` after the warmup. Update ``steps`` (past the end) repeats the last update's value.
+    Node air: ``keep_last`` keeps ``base``'s own value at the last update (``steps - 1``) as well."""
     if frac is None:
         return base
     ts = jnp.arange(steps + 1, dtype=jnp.int32)
     vals = np.array(jax.device_get(jax.jit(base)(ts)), dtype=np.float32)
     if not isinstance(frac, str):
+        last = vals[steps - 1]
         vals[warmup_steps:steps] = (float(peak) * frac[warmup_steps:]).astype(np.float32)
+        if keep_last:
+            vals[steps - 1] = last
         vals[steps] = vals[steps - 1]
     table = jnp.asarray(vals)
 
@@ -878,7 +882,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # Node elt: the per-step table replaces the realized angle (and, when the entry gives one, the head) path.
             warmup_steps = _convert_frac_or_steps(self.warmup, num_train_steps)
             fracs = load_elr_table(self.elr_table, self.elr_table_seq, num_train_steps, warmup_steps)
-            angle_lr = table_schedule(angle_lr, fracs["matrix"], self.learning_rate, warmup_steps, num_train_steps)
+            angle_lr = table_schedule(
+                angle_lr, fracs["matrix"], self.learning_rate, warmup_steps, num_train_steps, fracs["recipe_last"]
+            )
             head_lr = table_schedule(head_lr, fracs["head"], self.learning_rate, warmup_steps, num_train_steps)
         return dict(head_lr=head_lr, angle_lr=angle_lr)
 
@@ -1303,12 +1309,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                              f"{self.elr_hold_floor}")
         if (self.elr_table is None) != (self.elr_table_seq is None):
             raise ValueError("elr_table and elr_table_seq (node elt) are set together")
+        # Node air's side cell: MuonC (+ tl-d) takes the table on its matrix LR path (angle_lr x muonw_lr_mult, decay
+        # ratio angle_lr / peak as Defazio's rule), as d5t's side cell takes elr_hold; plain MuonW and UH stay refused.
+        table_muonw_ok = not self.muonw or (self.muonc and not self.muonw_uh)
         if self.elr_table is not None and (
-            self.matrix_elr_shape is not None or self.elr_base_on or self.elr_hold is not None or self.muonw
+            self.matrix_elr_shape is not None or self.elr_base_on or self.elr_hold is not None or not table_muonw_ok
             or self.muonh_decay_power is None
         ):  # fmt: skip
             raise ValueError("elr_table (node elt) replaces the recipe's MuonH angle path: it needs muonh_decay_power, "
-                             "the MuonH path (no muonw) and no matrix_elr_shape, d5s knob or elr_hold")
+                             "the MuonH or MuonC path and no matrix_elr_shape, d5s knob or elr_hold")
         if self.muonw_head_lr_mult != 1.0 and not self.muonw:
             raise ValueError("muonw_head_lr_mult is MuonW's AdamW head LR multiplier; it needs muonw=true")
         if self.muonw_head_lr_mult <= 0:

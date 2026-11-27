@@ -1544,12 +1544,20 @@ def ladder(args) -> None:
         extra, suffix = fh_cell_extras(args.variant, elr_shape, knobs, fh, fh_match, extra, steps, fh_q, fh_fm)
         label += suffix
     table = elt_table_from_env()
+    air = air_table_from_env(steps)
+    if air is not None:
+        # Node air: AIR's matrix path, built for this step count, through elt's table (MuonC: the labelled side cell).
+        if table is not None:
+            raise ValueError(f"{AIR_ENV} builds its own table; not with {ELT_TABLE_ENV}")
+        table = air
     if table is not None:
         # Node elt: an arbitrary per-update angle (and head) sequence from a table; no other ELR knob with it.
-        if (args.variant not in NONSI_TLD_VARIANTS and args.variant not in HYB_WN_VARIANTS) or elr_shape is not None \
-                or fh is not None or any(v is not None for v in knobs.values()):  # fmt: skip
-            raise ValueError(f"{ELT_TABLE_ENV} is node elt's WN (nonsi-tld / hyb WN-carrier) angle table; not with "
-                             "ELR_SHAPE, ELR_FH or d5s knobs")
+        # Node air: also MuonC + tl-d (muonc-tld, cmbc's hlwc forms) on its matrix LR path, as d5t's ELR_FH side cell.
+        table_ok = args.variant in NONSI_TLD_VARIANTS or args.variant in HYB_WN_VARIANTS \
+            or args.variant in FH_SIDE_C_VARIANTS
+        if not table_ok or elr_shape is not None or fh is not None or any(v is not None for v in knobs.values()):
+            raise ValueError(f"{ELT_TABLE_ENV} / {AIR_ENV} are the WN (nonsi-tld / hyb WN-carrier) or MuonC + tl-d "
+                             "angle table; not with ELR_SHAPE, ELR_FH or d5s knobs")
         extra, suffix = elt_table_extras(extra, table, steps)
         label += suffix
     elr_alloc = os.environ.get("ELR_ALLOC") or None
@@ -2358,10 +2366,48 @@ def elt_table_from_env(env=None) -> dict | None:
     if seq not in data.get("sequences", {}):
         raise ValueError(f"{path}: no sequence {seq!r}")
     entry = data["sequences"][seq]
-    digest = hashlib.sha256(json.dumps(
-        {k: entry[k] for k in sorted(entry) if k in ("matrix", "matrix_bins", "head", "head_bins")},
-        sort_keys=True).encode()).hexdigest()[:8]  # fmt: skip
-    return {"path": path, "seq": seq, "entry": entry, "file_n": data.get("N"), "digest": digest}
+    return {"path": path, "seq": seq, "entry": entry, "file_n": data.get("N"), "digest": table_digest(entry)}
+
+
+def table_digest(entry: dict) -> str:
+    """8 hex of the entry's path content (node air: ``recipe_last`` too, when set; absent keys leave elt's digests)."""
+    keys = ("matrix", "matrix_bins", "head", "head_bins", "recipe_last")
+    return hashlib.sha256(json.dumps({k: entry[k] for k in sorted(entry) if k in keys}, sort_keys=True).encode()
+                          ).hexdigest()[:8]  # fmt: skip
+
+
+AIR_ENV = "ELR_AIR"
+"""Node air (the person's AIR ruling, 2026-11-26): ELR_AIR=air | air-tld builds AIR's matrix angle path for this run's
+step count on the host (air_paths.air_entry: alpha = K/8, the recipe's warmup, terminal and cumulative angle, p solved
+from the sum) and runs it through node elt's table (optimizer ``elr_table``), with the recipe's own last value. Label
+suffix -t<kind>-<8 hex of the path>. On muonc-tld it is the labelled side cell (MuonC's matrix LR path, the same
+recipe path). Unset: nothing changes."""
+
+
+def air_table(kind: str, steps: int) -> dict:
+    """Node air: the elt-style table dict for AIR cell ``kind`` at ``steps`` updates, written to a JSON file whose path
+    depends only on the content (a preempted rerun on another host writes the same file again)."""
+    import tempfile
+
+    from experiments.belay_loop.air_paths import AIR_KINDS, air_entry
+
+    if kind not in AIR_KINDS:
+        raise ValueError(f"{AIR_ENV} must be one of {AIR_KINDS}, got {kind!r}")
+    ctrl = elr_knob_paths({}, steps)
+    entry = air_entry(kind, ctrl["angle"], ctrl["warmup_steps"], ctrl["start"])
+    digest = table_digest(entry)
+    path = Path(tempfile.gettempdir()) / "belay-air" / f"{kind}-n{steps}-{digest}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"N": steps, "sequences": {kind: entry}}))
+    os.replace(tmp, path)
+    return {"path": str(path), "seq": kind, "entry": entry, "file_n": steps, "digest": digest}
+
+
+def air_table_from_env(steps: int, env=None) -> dict | None:
+    env = os.environ if env is None else env
+    kind = env.get(AIR_ENV) or None
+    return None if kind is None else air_table(kind, steps)
 
 
 def elt_table_extras(extra: tuple[str, ...], table: dict, steps: int) -> tuple[tuple[str, ...], str]:
@@ -2383,8 +2429,11 @@ def elt_table_paths(table: dict, steps: int) -> dict:
             path = list(rec)
         else:
             path = list(rec[:warm]) + [float(x) for x in frac[warm:]]
+        from_table = frac is not None and not isinstance(frac, str)
+        if key == "matrix" and from_table and table["entry"].get("recipe_last", False):
+            path[-1] = rec[-1]  # node air: the recipe's own last value (optimizer table_schedule keep_last)
         out["angle" if key == "matrix" else "head"] = path
-        out[f"{key}_from_table"] = frac is not None and not isinstance(frac, str)
+        out[f"{key}_from_table"] = from_table
     if not out["matrix_from_table"] and table["entry"].get("matrix") != ELR_TABLE_RECIPE:
         raise ValueError("elr_table entry gives no matrix path")
     return out
@@ -2416,6 +2465,12 @@ def elt_table_metrics(table: dict, steps: int) -> dict:
     for f in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95):
         out[f"elr_matrix_factor_at_{f:g}"] = angle[int(f * steps)]
         out[f"elr_head_factor_at_{f:g}"] = head[int(f * steps)]
+    out["elt_table_recipe_last"] = float(bool(table["entry"].get("recipe_last", False)))
+    out["elt_area_ratio_whole_run_vs_control"] = sum(angle) / sum(ctrl["angle"])
+    out["elt_matrix_factor_final_minus_control"] = angle[-1] - ctrl["angle"][-1]
+    out["elt_matrix_factor_peak"] = max(angle)
+    for k, v in (table["entry"].get("air") or {}).items():  # node air: p/peak, alpha, K, eta_min, the solved floor
+        out[f"elr_{k}"] = float(v) if not isinstance(v, str) else v
     return out
 
 
