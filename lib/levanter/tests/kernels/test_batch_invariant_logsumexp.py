@@ -8,6 +8,7 @@ import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.kernels.logsumexp import batch_invariant_log_softmax, batch_invariant_logsumexp
+from levanter.testing.devices import use_test_devices
 
 # Actual TPUv4 predictor logits from the two-layer Snowball first-token STOP
 # counterexample. Ordinary logsumexp shifted all 23 logprobs by one FP32 ULP
@@ -40,8 +41,10 @@ STOP_LOGITS = np.array(
     ],
     dtype=np.float32,
 )
+STOP_LOGITS.setflags(write=False)
 
 
+@pytest.mark.tpu
 def test_stop_logprobs_match_across_row_counts_and_positions():
     normalize = jax.jit(batch_invariant_log_softmax)
     expected = np.asarray(normalize(jnp.asarray(STOP_LOGITS)))
@@ -82,6 +85,20 @@ def test_normalizer_gathers_vocabulary_and_preserves_row_sharding():
         assert normalizers.sharding.spec == P("data")
 
 
+@pytest.mark.multidevice
+def test_normalizer_preserves_auto_row_sharding():
+    with use_test_devices(2) as devices:
+        mesh = Mesh(devices, ("data",), axis_types=(AxisType.Auto,))
+        values = np.random.default_rng(1).normal(size=(32, 128)).astype(np.float32)
+        with jax.set_mesh(mesh):
+            logits = jax.device_put(values, NamedSharding(mesh, P("data", None)))
+            actual = jax.jit(batch_invariant_logsumexp)(logits)
+        assert actual.sharding.spec == P("data")
+        # The default TPU exp and log have a lower accuracy target than the kernel.
+        reference = np.logaddexp.reduce(values.astype(np.float64), axis=-1)
+        np.testing.assert_allclose(actual, reference, rtol=1e-5)
+
+
 def test_logprobs_with_masked_vocabulary_match_reference():
     logits = jnp.array([[2.0, -jnp.inf, 1.0], [-jnp.inf, 0.0, -jnp.inf]])
     actual = jax.jit(batch_invariant_log_softmax)(logits)
@@ -91,7 +108,7 @@ def test_logprobs_with_masked_vocabulary_match_reference():
 def test_selected_logprobs_match_separately_normalized_distribution():
     for rows in (1, 4, 129):
         logits = jnp.asarray(np.random.default_rng(rows).normal(size=(rows, 23)).astype(np.float32))
-        targets = jnp.arange(rows) % 23
+        targets = jnp.arange(rows) % logits.shape[-1]
         selected = jax.jit(
             lambda x, ids: jnp.take_along_axis(x, ids[:, None], axis=-1).squeeze(-1) - batch_invariant_logsumexp(x)
         )(logits, targets)
