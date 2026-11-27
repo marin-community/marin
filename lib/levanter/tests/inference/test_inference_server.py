@@ -706,6 +706,8 @@ def _assert_grpc_policy_fence(stub, server):
 
     assert server.reload(lambda model: model, expected_version=1, policy_id="policy-b") == 2
     with pytest.raises(ValueError):
+        server.reload(lambda model: model, expected_version=2, policy_id="policy-a")
+    with pytest.raises(ValueError):
         server.reload(lambda model: model, expected_version=1, policy_id="policy-c")
     with pytest.raises(grpc.RpcError) as stale:
         generate("policy-a")

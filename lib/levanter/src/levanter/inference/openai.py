@@ -195,6 +195,9 @@ class InferenceContext:
         self.model_lock = threading.Lock()
         self._model_version = 0
         self._policy_id = config.initial_policy_id
+        self._published_policy_ids: set[str] = set()
+        if self._policy_id is not None:
+            self._published_policy_ids.add(self._policy_id)
         self.inference_thread = threading.Thread(target=self._inference_loop, daemon=True)
         self.batch_thread = threading.Thread(target=self._batch_processing_loop, daemon=True)
         self._next_request_id = 0
@@ -229,7 +232,7 @@ class InferenceContext:
             if expected_version is not None and expected_version != self._model_version:
                 raise ValueError(f"Expected model version {expected_version}, serving {self._model_version}")
             if policy_id is not None and (
-                not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH or policy_id == self._policy_id
+                not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH or policy_id in self._published_policy_ids
             ):
                 raise ValueError("A weight update requires a new, nonempty policy ID")
 
@@ -247,6 +250,8 @@ class InferenceContext:
             self.model, self.engine = model, engine
             self._model_version += 1
             self._policy_id = policy_id
+            if policy_id is not None:
+                self._published_policy_ids.add(policy_id)
             return self._model_version
 
     def submit_request(
