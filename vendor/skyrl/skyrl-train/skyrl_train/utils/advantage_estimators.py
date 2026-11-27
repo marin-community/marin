@@ -137,6 +137,7 @@ def compute_rloo_outcome_advantage(
     token_level_rewards: torch.Tensor,
     response_mask: torch.Tensor,
     index: np.ndarray,
+    exclude_from_baseline: Optional[np.ndarray] = None,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -150,6 +151,7 @@ def compute_rloo_outcome_advantage(
         - token_level_rewards: Float[torch.Tensor, "batch_size seqlen"]
         - response_mask: Float[torch.Tensor, "batch_size seqlen"]
         - index: np.ndarray (batch_size)
+        - exclude_from_baseline: True for rows omitted from the baseline and assigned zero advantage
 
     Returns:
         - advantages: Float[torch.Tensor, "batch_size seqlen"]
@@ -163,13 +165,17 @@ def compute_rloo_outcome_advantage(
     with torch.no_grad():
         bsz = scores.shape[0]
         for i in range(bsz):
-            id2score[index[i]].append(scores[i])
+            if exclude_from_baseline is None or not exclude_from_baseline[i]:
+                id2score[index[i]].append(scores[i])
         for idx in id2score:
             if len(id2score[idx]) == 1:
                 id2mean[idx] = torch.tensor(0.0, device=scores.device)
             elif len(id2score[idx]) > 1:
                 id2mean[idx] = torch.mean(torch.stack(id2score[idx]))
         for i in range(bsz):
+            if exclude_from_baseline is not None and exclude_from_baseline[i]:
+                scores[i] = 0.0
+                continue
             response_num = len(id2score[index[i]])
             if response_num > 1:
                 factor = response_num / (response_num - 1)
@@ -426,6 +432,7 @@ def compute_grpo_outcome_advantage(
     index: np.ndarray,
     epsilon: float = 1e-6,
     grpo_norm_by_std: bool = True,
+    exclude_from_baseline: Optional[np.ndarray] = None,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -437,6 +444,7 @@ def compute_grpo_outcome_advantage(
         - index: np.ndarray (batch_size)
         - epsilon: float
         - grpo_norm_by_std: bool
+        - exclude_from_baseline: True for rows omitted from the baseline and assigned zero advantage
 
     Returns:
         - advantages: Float[torch.Tensor, "batch_size seqlen"]
@@ -448,14 +456,19 @@ def compute_grpo_outcome_advantage(
     id2score = defaultdict(list)
     id2mean = {}
     id2std = {}
+    groups_with_exclusions = set()
 
     with torch.no_grad():
         bsz = scores.shape[0]
         for i in range(bsz):
-            id2score[index[i]].append(scores[i])
+            if exclude_from_baseline is not None and exclude_from_baseline[i]:
+                groups_with_exclusions.add(index[i])
+            else:
+                id2score[index[i]].append(scores[i])
         for idx in id2score:
             if len(id2score[idx]) == 1:
-                id2mean[idx] = torch.tensor(0.0)
+                # A cohort reduced to one eligible response has no group-relative signal.
+                id2mean[idx] = id2score[idx][0] if idx in groups_with_exclusions else torch.tensor(0.0)
                 id2std[idx] = torch.tensor(1.0)
             elif len(id2score[idx]) > 1:
                 id2mean[idx] = torch.mean(torch.tensor(id2score[idx]))
@@ -463,7 +476,9 @@ def compute_grpo_outcome_advantage(
             else:
                 raise ValueError(f"no score in prompt index: {idx}")
         for i in range(bsz):
-            if grpo_norm_by_std:
+            if exclude_from_baseline is not None and exclude_from_baseline[i]:
+                scores[i] = 0.0
+            elif grpo_norm_by_std:
                 scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
             else:
                 scores[i] = scores[i] - id2mean[index[i]]

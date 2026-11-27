@@ -2447,6 +2447,8 @@ class RayPPOTrainer:
             gamma = self.cfg.trainer.algorithm.gamma
             grpo_norm_by_std = self.cfg.trainer.algorithm.grpo_norm_by_std
             last_step_rewards = token_level_rewards[is_last_step]
+            last_step_rows = is_last_step.cpu().numpy()
+            exclusions = data.metadata.get("exclude_from_baseline")
             unshaped_outcomes = data.metadata.get("unshaped_outcomes") if bool(
                 getattr(config, "rloo_clamp_all_fail_positive_advantage", False)
             ) else None
@@ -2459,11 +2461,12 @@ class RayPPOTrainer:
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
                 response_mask=response_mask[is_last_step],
-                index=index[is_last_step.cpu().numpy()],
+                index=index[last_step_rows],
                 adv_estimator=adv_estimator,
                 config=config,
                 gamma=gamma,
                 grpo_norm_by_std=grpo_norm_by_std,
+                exclude_from_baseline=None if exclusions is None else np.asarray(exclusions)[last_step_rows],
                 group_advantage_invariant=self.group_advantage_invariant,
                 unshaped_outcomes=last_step_outcomes,
             )
