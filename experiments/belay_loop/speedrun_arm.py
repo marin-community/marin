@@ -469,6 +469,7 @@ class Recorder:
         self.records_url = None
         self.eval_step = None
         self.step0_floor = STEP0_FLOOR  # node lgs: x logit_mult^2 (the init logits' excess loss scales with c^2)
+        self.run_id = None  # the W&B run id this arm logs to: only that run's URL is taken (a disabled run's is not)
 
     def all_loss(self):
         return {**self.prior_loss, **self.loss}
@@ -527,7 +528,9 @@ class Recorder:
     def record(self, tracker, metrics, step):
         if self.url is None:
             try:
-                self.url = tracker.run.url
+                url = tracker.run.url
+                if url and (self.run_id is None or str(url).rstrip("/").endswith(f"/runs/{self.run_id}")):
+                    self.url = url
             except Exception:  # noqa: BLE001
                 pass
         norms = {}
@@ -1025,6 +1028,7 @@ def run_one(args) -> None:
     log(f"XLA_FLAGS={os.environ.get('XLA_FLAGS')}")
 
     recorder = Recorder()
+    recorder.run_id = wandb_id
     recorder.step0_reference = math.log(config.model.vocab_size)
     recorder.step0_floor = STEP0_FLOOR * max(1.0, config.model.logit_mult) ** 2
     norms_first_url = f"{store()}/{sub}/norms_first.json"
@@ -1172,6 +1176,16 @@ def run_one(args) -> None:
         summary["param_norms_last"] = recorder.norms_last[1] if recorder.norms_last else {}
         summary["param_norm_steps"] = [recorder.norms_first[0] if recorder.norms_first else None,
                                        recorder.norms_last[0] if recorder.norms_last else None]  # fmt: skip
+    if not recorder.url and gang:
+        # A whole TPU slice: JAX numbers TPU processes by the slice's own layout, so the process that runs the online W&B run
+        # (JAX process 0) need not be the loop's task 0, which writes the records (wsl-check r13738: task 0 was process 9).
+        # Every process logs the same values; the URL is that run's, by its fixed gang id.
+        import jax
+
+        if jax.process_index() != 0:
+            tracker_cfg = config.trainer.trainer.tracker
+            recorder.url = f"https://wandb.ai/{tracker_cfg.entity}/{tracker_cfg.project}/runs/{wandb_id}"
+            log(f"{sub}: W&B runs on JAX process 0, not on this task (JAX process {jax.process_index()}); its run is {recorder.url}")
     if not recorder.url:
         raise RuntimeError(f"{sub}: no online W&B run URL was captured")
     write_json(summary_url, summary)

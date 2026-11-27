@@ -120,6 +120,21 @@ def test_a_whole_slice_is_data_parallel_over_its_hosts(tpu_env, monkeypatch, var
         sa.fit_hardware(built(variant), kind, 16)
 
 
+def test_the_recorder_takes_only_its_own_runs_url():
+    """On a whole slice the loop's task 0 may be any JAX process; a process other than JAX's 0 has a disabled W&B run whose
+    URL is not the arm's (wsl-check r13738)."""
+    run = type("Run", (), {})()
+    tracker = type("Tracker", (), {"run": run})()
+    recorder = sa.Recorder()
+    recorder.run_id = "bs-r1-x-gang"
+    run.url = "https://wandb.ai/e/p/runs/dummy-x5hq15zk"
+    recorder.record(tracker, {}, 0)
+    assert recorder.url is None
+    run.url = "https://wandb.ai/e/p/runs/bs-r1-x-gang"
+    recorder.record(tracker, {}, 1)
+    assert recorder.url == run.url
+
+
 def test_a_batch_that_does_not_split_is_refused(tpu_env):
     tpu_env("v5e-8", 8)
     kind, _ = sa.detect_hardware()
