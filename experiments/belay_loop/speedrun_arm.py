@@ -151,6 +151,10 @@ for _setting in ("d512", "speedrun", "d768", "d1024", "d1280"):  # d768-d1280: n
     SOFTCAP_HLW_VARIANTS[_variant] = _setting
     VARIANTS[_variant] = (VARIANTS["tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *SOFTCAP_HLW_VARIANTS)
+# Operator center recipe (the person, 2026-11-27): softcap carrier + tl-d's s^2 head, no hlw head constant; tld's flags
+# exactly, listed with the WN carriers so the AIR angle path and --r0-mult apply at every rung.
+VARIANTS["softcap-tld"] = (VARIANTS["tld"][0], ())
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, "softcap-tld")
 for _setting in ("d512", "d768", "d1024", "d1280"):
     HLW_RUNG_VARIANTS[f"softcap-tld-hlw-{_setting}"] = _setting
 # Node scr: softcap's bound size as a knob. RADIAL_CAP=<c> sets radial_muonh_cap (the log-radius bound, radius within
