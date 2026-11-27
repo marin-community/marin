@@ -117,6 +117,16 @@ class InferenceEngineConfig:
         if self.max_queued_tokens < self.max_seqs_in_prefill:
             raise ValueError("max_queued_tokens must be >= max_seqs_in_prefill")
 
+    def validate_request_lengths(self, prompt_length: int, n_generations: int) -> None:
+        """Check per-request admission limits without touching device state."""
+        max_prefill = self.max_prefill_size or self.max_seq_len
+        if not 0 < prompt_length <= max_prefill:
+            raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
+        if prompt_length >= self.max_seq_len:
+            raise ValueError("Prompts must leave room for generation within max_seq_len")
+        if not 1 <= n_generations <= self.max_seqs:
+            raise ValueError("Requested choices exceed the configured capacity")
+
     @property
     def imputed_max_tokens_per_round(self) -> int:
         """Return explicit `max_tokens_per_round` or default to `max_seqs` when unset."""
@@ -1115,23 +1125,12 @@ class InferenceEngine:
     def _validate_generation_requests(self, requests: Sequence[Request]) -> None:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
-        max_prefill = self.config.max_prefill_size or self.model.Pos.size
-        if any(not 0 < len(request.prompt_tokens) <= max_prefill for request in requests):
-            raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
-        if any(len(request.prompt_tokens) >= self.config.max_seq_len for request in requests):
-            raise ValueError("Prompts must leave room for generation within max_seq_len")
-        if any(request.n_generations < 1 for request in requests):
-            raise ValueError("Every request must ask for at least one generation")
+        for request in requests:
+            self.config.validate_request_lengths(len(request.prompt_tokens), request.n_generations)
 
         page_table = self.gen_state.decode_state.page_table
         if any(self._prefill_page_count(request, page_table.page_size) > page_table.num_pages for request in requests):
             raise ValueError("A prompt and its clones must fit within the KV page table")
-
-        max_needed = max(int(r.n_generations) for r in requests)
-        if max_needed > page_table.max_seqs:
-            raise ValueError(
-                f"A request asks for {max_needed} generations, exceeding max_seqs ({page_table.max_seqs})."
-            )
 
     def generate(self, requests: Sequence[Request], step_callback=None) -> GenerationResult:
         """Generate tokens for a batch of Requests.

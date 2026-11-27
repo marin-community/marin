@@ -670,3 +670,23 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
         json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 1, "stop": stops},
     )
     assert response.status_code == 400
+
+
+def test_invalid_openai_prompt_does_not_fail_grpc_generation(test_client):
+    client, server = test_client
+    prompt = [18, 7, 3]
+    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        generation = stub.Generate.future(
+            inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=1, temperature=0),
+            timeout=30,
+        )
+        response = client.post(
+            "/v1/completions",
+            json={"model": TEST_MODEL_NAME, "prompt": "", "max_tokens": 1},
+        )
+        result = generation.result()
+
+    assert response.status_code == 400
+    assert list(result.prompt_token_ids) == prompt
+    assert len(result.choices[0].token_ids) == 1
