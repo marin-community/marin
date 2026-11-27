@@ -55,7 +55,8 @@ def capture_command(cell):
 
 
 def main():
-    manifest = json.loads(Path("experiments/belay_loop/atl_cells.json").read_text())
+    # Node atl1: ATL_CELLS names another manifest of the same schema (atl1_cells.json); the default is atl's own.
+    manifest = json.loads(Path(os.environ.get("ATL_CELLS", "experiments/belay_loop/atl_cells.json")).read_text())
     report = []
     for cell in manifest["arms"]:
         cfg, captured = capture_command(cell)

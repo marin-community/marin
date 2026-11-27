@@ -1,0 +1,177 @@
+{
+ "source": "aeb2fdc980abdfcab49e0d870aa2b926ba9c65fb (atl's source; this commit adds only this manifest, the read and the check's manifest knob)",
+ "parent_manifest": "experiments/belay_loop/atl_cells.json",
+ "references": {
+  "r9072": {
+   "validation_loss": 2.599869728088379,
+   "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r9072-d768-muonc-tld-m1-w0-1-a0-05-x2-83-s24-1126195314"
+  },
+  "r9076": {
+   "validation_loss": 2.5954625606536865,
+   "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r9076-d768-nonsi-tld-m1-r1-i2-82843-s24-1127014336"
+  },
+  "r3852": {
+   "validation_loss": 2.392134666442871,
+   "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r3852-d1024-muonc-tld-m1-w0-1-a0-05-x2-83-s1-1121185620"
+  },
+  "r3847": {
+   "validation_loss": 2.394989490509033,
+   "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r3847-d1024-nonsi-tld-m1-r1-i2-82843-s1-1121185553"
+  },
+  "r2108": {
+   "validation_loss": 2.263751983642578,
+   "tracking_url": "https://wandb.ai/understanding-sam/research-loop-belay-wn/runs/bs-r2108-d1280-muonc-tld-m1-w0-2-a0-05-s1-gang"
+  }
+ },
+ "arms": [
+  {
+   "name": "d768-softcap-c1.05-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 8,
+   "device": "h100-east",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): softcap + hlw, AIR own tail, alpha/K=1/4, C=1.05, Adam x1, cap 2; the planned decision cell; seed 24, H100 block, N=30389, batch=128, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d768-ctl). Finished bar r9072 CE=2.599869728088379. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 30389,
+   "seed": 24,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "bar_run": "r9072",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "decision",
+   "ctl": "d768-ctl"
+  },
+  {
+   "name": "d1024-softcap-c1.05-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=4 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1024 --variant softcap-tld-hlw-d1024 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 4,
+   "device": "gb200",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): softcap + hlw, AIR own tail, alpha/K=1/4, C=1.05, Adam x1, cap 2; the planned decision cell; seed 1, GB200 block, N=39210, batch=256, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d1024-ctl). Finished bar r3852 CE=2.392134666442871. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 39210,
+   "seed": 1,
+   "rung": "d1024",
+   "batch": 256,
+   "hardware": "GB200",
+   "bar_run": "r3852",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "decision",
+   "ctl": "d1024-ctl"
+  },
+  {
+   "name": "d1280-softcap-c1.05-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=16 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d1280 --variant softcap-tld-hlw-d1280 --seed 1 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 16,
+   "device": "gb200",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): softcap + hlw, AIR own tail, alpha/K=1/4, C=1.05, Adam x1, cap 2; the planned decision cell; seed 1, GB200 block, N=20023, batch=1024, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d1280-ctl). Finished bar r2108 CE=2.263751983642578. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 20023,
+   "seed": 1,
+   "rung": "d1280",
+   "batch": 1024,
+   "hardware": "GB200",
+   "bar_run": "r2108",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "decision",
+   "ctl": "d1280-ctl"
+  },
+  {
+   "name": "d768-softcap-c1-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 8,
+   "device": "h100-east",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): softcap + hlw, AIR own tail, alpha/K=1/4, C=1, Adam x1, cap 2; side cell on idle h100-east (not the decision cell); seed 24, H100 block, N=30389, batch=128, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d768-ctl). Finished bar r9072 CE=2.599869728088379. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 30389,
+   "seed": 24,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "bar_run": "r9072",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.0,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "side",
+   "ctl": "d768-ctl"
+  },
+  {
+   "name": "d768-softcap-c1.1-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.1 RADIAL_CAP=2 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant softcap-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 8,
+   "device": "h100-east",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): softcap + hlw, AIR own tail, alpha/K=1/4, C=1.1, Adam x1, cap 2; side cell on idle h100-east (not the decision cell); seed 24, H100 block, N=30389, batch=128, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d768-ctl). Finished bar r9072 CE=2.599869728088379. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 30389,
+   "seed": 24,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "bar_run": "r9072",
+   "coordinates": {
+    "carrier": "softcap",
+    "C": 1.1,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 2.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "side",
+   "ctl": "d768-ctl"
+  },
+  {
+   "name": "d768-nonsi-c1.05-a1",
+   "command": "env LAD_INDEX=s3://marin-us-east-04a/kaiyuew/research-loop/index-atl-j13772 PSN_SLICE_NORMS=1 KEEP_TRAIN_LOSS=1 LOOP_HIDDEN_NORM_EVERY=10 ADAM_LR_MULT=1 LOOP_CHIPS=8 ELR_AIR=air AIR_ALPHA_DIV=4 AIR_CUM_MULT=1.05 bash experiments/belay_loop/arm.sh gpu ladder --rung d768 --variant nonsi-tld-hlw-d768 --seed 24 --r0-mult 2.8284271247461903 --grad-accum 1",
+   "chips": 8,
+   "device": "h100-east",
+   "setup": "ATL1 (Adam-x1 go/no-go, w0024/w0025): nonsi + hlw, AIR own tail, alpha/K=1/4, C=1.05, Adam x1; side cell on idle h100-east (not the decision cell); seed 24, H100 block, N=30389, batch=128, added to atl's block (same source aeb2fdc98, LAD_INDEX index-atl-j13772, hardware and ctl d768-ctl). Finished bar r9072 CE=2.599869728088379. Adam group at the bar's x1 (ADAM_LR_MULT=1), so its margin counts under w0024. One seed; read = cell minus atl's ctl.",
+   "budget": 30389,
+   "seed": 24,
+   "rung": "d768",
+   "batch": 128,
+   "hardware": "H100",
+   "bar_run": "r9072",
+   "coordinates": {
+    "carrier": "nonsi",
+    "C": 1.05,
+    "A": 1,
+    "alpha_over_K": 0.25,
+    "cap": 0.0,
+    "head": "hlw",
+    "tail": "air"
+   },
+   "role": "side",
+   "ctl": "d768-ctl"
+  }
+ ],
+ "decision": "If any rung's decision-cell lead (atl ctl CE minus cell CE) is >= 0.009, atu proceeds at 4+ bar-matched blocks per rung (j13915); otherwise no further ladder arms.",
+ "telemetry": {
+  "measured": "Per-family weight_matrix_norm, mean output-row weight_row_norm (reduce input axis -2), actual update_tangent_norm and signed radial_update in parameter units, effective_angular_step in radians every 10 steps; per-step train loss, final validation loss and throughput. Geometry is the final parameter displacement after the sphere step and learned-radius step, not a raw preconditioned direction.",
+  "unavailable": "gradient_alignment is null with an explicit reason: the parameter hook has no raw gradients. Direct radial state s and raw step a are not exposed to tracking; use norm-derived log-radius, labelled derived, per j13531."
+ }
+}
