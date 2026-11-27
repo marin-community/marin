@@ -144,6 +144,14 @@ for _name, _setting in HLWC_VARIANTS.items():
     VARIANTS[_name] = (VARIANTS["muonc-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
 HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
+# AIR joint search: softcap carries the same accepted head law and radius start.
+SOFTCAP_HLW_VARIANTS = {}
+for _setting in ("d512", "speedrun"):
+    _variant = f"softcap-tld-hlw-{_setting}"
+    SOFTCAP_HLW_VARIANTS[_variant] = _setting
+    VARIANTS[_variant] = (VARIANTS["tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
+NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *SOFTCAP_HLW_VARIANTS)
+HLW_RUNG_VARIANTS["softcap-tld-hlw-d512"] = "d512"
 # Node tr0 (t0407, labelled mechanism test): WN nonsi + tl-d with the log-temperature leaf s on a prescribed path built
 # from the same seed's logged effective logit scales of node clg's control and bar (experiments/belay_loop/tr0.py;
 # fast_track/logit_treplay.py). ``trp``: open loop, s(t) = ln E_bar(t) - ln E_ctrl(t); ``trk``: closed loop, the run's
@@ -1036,6 +1044,7 @@ def run_one(args) -> None:
         "optimizer": {
             "learning_rate": opt.learning_rate,
             "adam_lr": opt.adam_lr,
+            "adam_lr_mult": opt.adam_lr_mult,
             "radial_muonh": opt.radial_muonh,
             "radial_muonh_cap": opt.radial_muonh_cap,
             "radial_lr_mult": opt.radial_lr_mult,
@@ -1488,6 +1497,27 @@ def hyb_label(
     return f"{variant}-m{lr_mult:g}-w{matrix_wd:g}-a{aux_wd:g}-x{mc_init_mult:.3g}", extra
 
 
+ADAM_LR_MULT_ENV = "ADAM_LR_MULT"
+"""Node alr (the person's 2026-11-26 ruling): the Adam group's peak LR (token_embed, routers, gates, norm gains, the
+other Adam leaves) as a multiple of the recipe's MoeHeuristic adam_lr, applied the same way to WN and MuonC. Unset or 1
+adds nothing (the run, label and tag are exactly the recipe's)."""
+
+
+def adam_lr_mult_from_env(env=None) -> float:
+    raw = (os.environ if env is None else env).get(ADAM_LR_MULT_ENV)
+    if raw is None or raw == "":
+        return 1.0
+    mult = float(raw)
+    if not (math.isfinite(mult) and 0.0 < mult <= 16.0):
+        raise ValueError(f"{ADAM_LR_MULT_ENV} is a positive multiplier of adam_lr up to 16, got {raw!r}")
+    return mult
+
+
+def adam_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str, ...], str]:
+    """The optimizer override and label suffix for an Adam LR multiplier other than 1."""
+    return (*extra, f"adam_lr_mult={mult!r}"), f"-al{mult:g}"
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1629,6 +1659,11 @@ def ladder(args) -> None:
         if args.variant not in ("muonw", "muonc", *LMCA_VARIANTS):
             raise ValueError("--step-stats is for the MuonW/MuonC bars (UH logs them always)")
         extra += UH_STATS
+    adam_mult = adam_lr_mult_from_env()
+    if adam_mult != 1.0:
+        # Node alr (the 2026-11-26 Adam LR fairness ruling): the Adam group's peak LR x ADAM_LR_MULT, any variant.
+        extra, suffix = adam_lr_mult_extras(extra, adam_mult)
+        label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
@@ -1677,6 +1712,7 @@ def ladder(args) -> None:
         # Node mci: the Muon matrices' starting size (1 / 0 at the defaults).
         metrics.update(mc_init_mult=float(getattr(args, "mc_init_mult", 1.0)),
                        mc_init_law=float(bool(getattr(args, "mc_init_law", False))))
+    metrics["adam_lr_mult"] = adam_mult  # node alr
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))
     side_c_path = args.variant in FH_SIDE_C_VARIANTS and (fh is not None or knobs.get("as") is not None)
@@ -2384,7 +2420,7 @@ suffix -t<kind>-<8 hex of the path>. On muonc-tld it is the labelled side cell (
 recipe path). Unset: nothing changes."""
 
 
-def air_table(kind: str, steps: int) -> dict:
+def air_table(kind: str, steps: int, alpha_div: float = 8.0, cumulative_mult: float = 1.0) -> dict:
     """Node air: the elt-style table dict for AIR cell ``kind`` at ``steps`` updates, written into this checkout at a
     repository-relative path that depends only on the content (the optimizer resolves it against the repository root,
     so the config is the same on any host, and a preempted rerun writes the same file again)."""
@@ -2393,7 +2429,7 @@ def air_table(kind: str, steps: int) -> dict:
     if kind not in AIR_KINDS:
         raise ValueError(f"{AIR_ENV} must be one of {AIR_KINDS}, got {kind!r}")
     ctrl = elr_knob_paths({}, steps)
-    entry = air_entry(kind, ctrl["angle"], ctrl["warmup_steps"], ctrl["start"])
+    entry = air_entry(kind, ctrl["angle"], ctrl["warmup_steps"], ctrl["start"], alpha_div, cumulative_mult)
     digest = table_digest(entry)
     rel = f"experiments/belay_loop/elt_tables/air-gen/{kind}-n{steps}-{digest}.json"
     path = Path(__file__).resolve().parents[2] / rel
@@ -2407,7 +2443,11 @@ def air_table(kind: str, steps: int) -> dict:
 def air_table_from_env(steps: int, env=None) -> dict | None:
     env = os.environ if env is None else env
     kind = env.get(AIR_ENV) or None
-    return None if kind is None else air_table(kind, steps)
+    alpha_div = float(env.get("AIR_ALPHA_DIV", "8"))
+    cumulative_mult = float(env.get("AIR_CUM_MULT", "1"))
+    if kind is None and (alpha_div != 8.0 or cumulative_mult != 1.0):
+        raise ValueError("AIR shape and cumulative-angle settings require ELR_AIR")
+    return None if kind is None else air_table(kind, steps, alpha_div, cumulative_mult)
 
 
 def elt_table_extras(extra: tuple[str, ...], table: dict, steps: int) -> tuple[tuple[str, ...], str]:

@@ -560,6 +560,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     first moment, warmed up linearly over the run (0: off; the paper uses 5-8)."""
     adam_ademamix_beta3: float = 0.999
     """Decay of the AdEMAMix slow EMA, warmed up over ``adam_ademamix_warmup`` as in the paper."""
+    adam_lr_mult: float = 1.0
+    """belay-wn node alr (the person's 2026-11-26 Adam LR fairness ruling): the peak of the Adam-group schedule as a
+    multiple of ``adam_lr``, the same for the MuonH and the MuonW/MuonC builds. It scales every group that reads the
+    ``adam_lr`` hyperparameter (``adam``, ``embed``, ``router``, ``attn_res_query``, ``kda_beta_adam``, ``kda_decay``,
+    ``null_gain``, ``embed2``); the MuonH/Muon matrices and the head (``adamh``, on the MuonH/head schedule) do not read
+    it. At 1.0 nothing is multiplied (bitwise the recipe)."""
     router_lr_mult: float = 1.0
     """LR multiplier of the router weights alone (of ``adam_lr`` or, with ``router_group=muonh``, the MuonH LR)."""
     embed_optimizer: EmbedOptimizer = EmbedOptimizer.ADAM_GROUP
@@ -890,7 +896,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.muonh_schedule(num_train_steps)
-        adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=self.adam_lr)
+        adam_peak = self.adam_lr if self.adam_lr_mult == 1.0 else self.adam_lr * self.adam_lr_mult  # node alr
+        adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=adam_peak)
 
         treplay_path = None
         if self.logit_treplay is not None:

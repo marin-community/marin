@@ -45,20 +45,27 @@ def air_f(n_post: int, alpha_div: float = AIR_ALPHA_DIV) -> tuple[np.ndarray, fl
     return f, alpha, big_k
 
 
-def air_path(ctrl_angle, warm: int) -> tuple[list[float], dict]:
+def air_path(
+    ctrl_angle, warm: int, alpha_div: float = AIR_ALPHA_DIV, cumulative_mult: float = 1.0
+) -> tuple[list[float], dict]:
     """The ``air`` cell: (per-update path as fractions of peak, info). ``ctrl_angle``: the WN recipe control's
     per-update angle fractions (speedrun_arm.elr_knob_paths({}, N)["angle"]), ``warm`` its warmup updates."""
     ctrl = np.asarray(ctrl_angle, np.float64)
     post = ctrl[warm:]
     n = len(post)
-    f, alpha, big_k = air_f(n)
+    if not np.isfinite(alpha_div) or alpha_div <= 0 or not np.isfinite(cumulative_mult) or cumulative_mult <= 0:
+        raise ValueError("AIR shape and cumulative multiplier must be finite and positive")
+    f, alpha, big_k = air_f(n, alpha_div)
     eta_min = float(post[-1])
-    target = float(post.sum())
+    target = float(post.sum()) if cumulative_mult == 1.0 else float(ctrl.sum()) * cumulative_mult - float(ctrl[:warm].sum())
     p = eta_min + (target - n * eta_min) / float(f.sum())
+    if p <= eta_min:
+        raise ValueError("AIR cumulative target is too small for fixed warmup and terminal")
     eta = eta_min + (p - eta_min) * f
     eta[-1] = eta_min
     path = np.concatenate([ctrl[:warm], eta])
     info = _info("air", ctrl, path, warm, p, eta_min, alpha, big_k)
+    info.update(air_alpha_div=alpha_div, air_cumulative_mult=cumulative_mult)
     return [float(x) for x in path], info
 
 
@@ -125,11 +132,15 @@ def _info(kind, ctrl, path, warm, p, eta_min, alpha, big_k) -> dict:
     }
 
 
-def air_entry(kind: str, ctrl_angle, warm: int, start: int) -> dict:
+def air_entry(
+    kind: str, ctrl_angle, warm: int, start: int, alpha_div: float = AIR_ALPHA_DIV, cumulative_mult: float = 1.0
+) -> dict:
     """An ``elr_table`` sequence entry (node elt's format): the matrix path, the recipe's own last value, the info."""
     if kind == "air":
-        path, info = air_path(ctrl_angle, warm)
+        path, info = air_path(ctrl_angle, warm, alpha_div, cumulative_mult)
     elif kind == "air-tld":
+        if alpha_div != AIR_ALPHA_DIV or cumulative_mult != 1.0:
+            raise ValueError("Tuned parameters currently apply to the whole AIR path only")
         path, info = air_tld_path(ctrl_angle, warm, start)
     else:
         raise ValueError(f"AIR kind must be one of {AIR_KINDS}, got {kind!r}")
