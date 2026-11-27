@@ -90,6 +90,36 @@ def test_tpu_layout_changes_only_the_layout(tpu_env, variant):
     assert tpu.data == gb.data
 
 
+def test_a_tpu_slice_is_named_as_cloud_tpu_names_it():
+    assert [sa.tpu_slice_variant(gen, chips) for gen, chips in (("v4", 64), ("v4", 16), ("v5p", 32), ("v6e", 16), ("v5e", 16))] == [
+        "v4-128", "v4-32", "v5p-64", "v6e-16", "v5litepod-16"]
+
+
+@pytest.mark.parametrize("variant", sorted(CELLS))
+def test_a_whole_slice_is_data_parallel_over_its_hosts(tpu_env, monkeypatch, variant):
+    """The loop's whole_slice pool (v4-128: 16 hosts of 4 chips, one JAX process each): hosts are replicas, experts stay on
+    each host's chips, and only the layout changes from one host's (the GB200 gang's layout, node l16)."""
+    tpu_env("v4-128-whole", 4)
+    kind, _ = sa.detect_hardware()
+    monkeypatch.setenv("LOOP_NUM_TASKS", "1")
+    host = sa.fit_hardware(built(variant, 8), kind)
+    monkeypatch.setenv("LOOP_NUM_TASKS", "16")
+    whole = sa.fit_hardware(built(variant), kind, 16)
+    assert (whole.trainer.replica_axis_size, whole.trainer.expert_axis_size, whole.trainer.grad_accum_microbatches) == (16, 4, 1)
+    assert (host.trainer.replica_axis_size, host.trainer.expert_axis_size, host.trainer.grad_accum_microbatches) == (1, 4, 8)
+    assert whole.resources.device.variant == "v4-128" and host.resources.device.variant == "v4-8"
+    assert whole.trainer.trainer.train_batch_size == host.trainer.trainer.train_batch_size == 128
+    assert whole.eval.eval_batch_size == sa.TPU_EVAL_PER_DEVICE * 64
+    assert whole.model == host.model and whole.optimizer == host.optimizer and whole.data == host.data
+    assert whole.trainer.trainer.num_train_steps == host.trainer.trainer.num_train_steps
+    assert whole.trainer.trainer.seed == host.trainer.trainer.seed
+    with pytest.raises(RuntimeError, match="does not split"):
+        sa.fit_hardware(built(variant, 4), kind, 16)  # 128 sequences can't be 4 microbatches over 64 chips
+    with pytest.raises(RuntimeError, match="16 TPU hosts in a job of 1"):
+        monkeypatch.setenv("LOOP_NUM_TASKS", "1")
+        sa.fit_hardware(built(variant), kind, 16)
+
+
 def test_a_batch_that_does_not_split_is_refused(tpu_env):
     tpu_env("v5e-8", 8)
     kind, _ = sa.detect_hardware()

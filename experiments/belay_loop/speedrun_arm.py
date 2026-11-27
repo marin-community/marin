@@ -735,6 +735,8 @@ def hidden_state(summary: dict) -> dict:
 TPU_GENERATIONS = (("v5litepod", "v5e"), ("v5e", "v5e"), ("v5p", "v5p"), ("v6e", "v6e"), ("v4", "v4"))
 TPU_VARIANTS = {("v4", 4): "v4-8", ("v5p", 4): "v5p-8", ("v6e", 4): "v6e-4", ("v5e", 4): "v5litepod-4",
                 ("v5e", 8): "v5litepod-8"}  # fmt: skip
+# A whole multi-host slice's name prefix and its count per chip (v4 and v5p name TensorCores, two per chip).
+TPU_SLICE_NAMES = {"v4": ("v4", 2), "v5p": ("v5p", 2), "v5e": ("v5litepod", 1), "v6e": ("v6e", 1)}
 # The eval batch per TPU chip: off-GPU, attention with the Inkling bias is the dense reference (B x H x 4096^2 f32
 # logits), so the GPU's 64 sequences per device would not fit; the eval covers the whole eval set at any batch size.
 TPU_EVAL_PER_DEVICE = int(os.environ.get("LOOP_TPU_EVAL_PER_DEVICE", "4"))
@@ -819,7 +821,7 @@ def fit_hardware(config, kind: str, tasks: int = 1):
             raise RuntimeError("multi-node H100 runs are not built by this harness")
         return config
     if is_tpu(kind):
-        return fit_tpu(config, kind)
+        return fit_tpu(config, kind, tasks)
     from fray.types import GpuConfig
 
     count = HARDWARE[kind]
@@ -839,30 +841,49 @@ def fit_hardware(config, kind: str, tasks: int = 1):
     return out
 
 
-def fit_tpu(config, kind: str):
+def tpu_slice_variant(gen: str, chips: int) -> str:
+    """The Cloud TPU name of a slice of ``chips`` chips of ``gen``: v4 and v5p count TensorCores (two per chip), v5e and
+    v6e count chips (v4-128 is 64 chips on 16 hosts)."""
+    prefix, per_chip = TPU_SLICE_NAMES[gen]
+    return f"{prefix}-{per_chip * chips}"
+
+
+def fit_tpu(config, kind: str, tasks: int = 1):
     """Planner q0160: one TPU host. Experts sharded over its chips; the model's GPU-only kernels replaced by the same
     math off-GPU: SConv's reference (the recipe pins ``triton_gpu``, which refuses a TPU), while attention and KDA
     already select their XLA paths off-GPU; the dropless eval's local MoE is ``scatter`` (``sonic`` is Hopper
     Triton), and the eval batch is ``TPU_EVAL_PER_DEVICE`` per chip. Model, global batch, schedule, data and
-    optimizer are unchanged; ``--grad-accum`` splits the batch into microbatches (the QB bias update is then their mean)."""
+    optimizer are unchanged; ``--grad-accum`` splits the batch into microbatches (the QB bias update is then their mean).
+
+    A whole multi-host slice (the loop's ``whole_slice`` pools: ``tasks`` hosts, one JAX process per host, every chip on
+    the slice's ICI) has the GB200 gang's layout (node l16): the hosts are data-parallel replicas (replica axis =
+    hosts) and the experts stay sharded within each host's chips, so each host holds what one host holds alone. The
+    global batch splits into ``--grad-accum`` microbatches over every chip of the slice (``--grad-accum 1`` is the
+    recipe's own single-batch update, which one host approximates with microbatches); the eval batch is
+    ``TPU_EVAL_PER_DEVICE`` per chip of the slice (the eval covers the whole eval set at any batch size). ``tasks`` = 1
+    is the one-host layout exactly."""
     from fray.types import TpuConfig
 
     gen, count = kind.removeprefix("TPU-"), HARDWARE[kind]
-    if num_tasks() != 1:
-        raise RuntimeError("multi-host TPU runs are not built by this harness")
-    variant = TPU_VARIANTS.get((gen, count))
+    if tasks != num_tasks():
+        raise RuntimeError(f"a layout for {tasks} TPU hosts in a job of {num_tasks()} tasks")
+    if tasks == 1:
+        variant = TPU_VARIANTS.get((gen, count))
+    else:
+        variant = tpu_slice_variant(gen, count * tasks) if gen in TPU_SLICE_NAMES else None
     if variant is None:
-        raise RuntimeError(f"no TPU variant for {count} chips of {gen}")
+        raise RuntimeError(f"no TPU variant for {tasks} hosts of {count} chips of {gen}")
+    devices = count * tasks
     batch, accum = config.trainer.trainer.train_batch_size, config.trainer.grad_accum_microbatches
-    if batch % (accum * count) != 0:
-        raise RuntimeError(f"batch {batch} does not split into {accum} microbatches over {count} chips")
-    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=1)
+    if batch % (accum * devices) != 0:
+        raise RuntimeError(f"batch {batch} does not split into {accum} microbatches over {devices} chips")
+    trainer_cfg = dataclasses.replace(config.trainer, expert_axis_size=count, replica_axis_size=tasks)
     resources = dataclasses.replace(config.resources, device=TpuConfig(variant=variant))
     model = dataclasses.replace(config.model, sconv_impl="reference")
     out = dataclasses.replace(config, trainer=trainer_cfg, resources=resources, model=model)
     if config.eval is not None:
         out = dataclasses.replace(out, eval=dataclasses.replace(
-            config.eval, eval_batch_size=TPU_EVAL_PER_DEVICE * count, dropless_eval_moe_implementation="scatter"))
+            config.eval, eval_batch_size=TPU_EVAL_PER_DEVICE * devices, dropless_eval_moe_implementation="scatter"))
     return out
 
 
