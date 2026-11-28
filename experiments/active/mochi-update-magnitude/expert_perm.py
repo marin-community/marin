@@ -39,3 +39,15 @@ def router_expert_permutation(side_a, side_b, layer: int = 0, min_similarity: fl
     if mean_similarity < min_similarity:
         raise ValueError(f"router column matching failed (mean similarity {mean_similarity:.4f})")
     return {"perm": perm, "mean_similarity": mean_similarity, "identity": identity}
+
+
+def router_expert_permutations(side_a, side_b, layers, min_similarity: float = 0.95) -> dict:
+    """Per-layer expert permutations: {layer: {"perm", "mean_similarity", "identity"}}.
+
+    Expert placements are per-layer, so every measured layer needs its own
+    router-column matching.
+    """
+    out = {}
+    for layer in layers:
+        out[layer] = router_expert_permutation(side_a, side_b, layer=layer, min_similarity=min_similarity)
+    return out

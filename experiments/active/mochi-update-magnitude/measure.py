@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import fsspec
 import numpy as np
 import registry
-from expert_perm import ROUTER_TENSOR, router_expert_permutation
+from expert_perm import ROUTER_TENSOR, router_expert_permutations
 from megatron_map import LEVANTER_SHAPES, build_mapping, qkv_row_index
 from readers import (
     LevanterReader,
@@ -308,18 +308,26 @@ class LevSide:
         self.sample = sample
         self.expert_remap = expert_remap
 
+    def _layer_remap(self, layer: int):
+        if self.expert_remap is None:
+            return None
+        return self.expert_remap.get(layer)
+
     def read(self, req: SliceRequest) -> np.ndarray:
         arr = self.reader.read(req.tensor, req.slices)
-        if req.tensor == ROUTER_TENSOR and self.expert_remap is not None:
-            arr = arr[..., self.expert_remap]
+        if req.tensor == ROUTER_TENSOR and req.layer is not None:
+            remap = self._layer_remap(req.layer)
+            if remap is not None:
+                arr = arr[..., remap]
         return arr
 
     def read_experts(self, req: ExpertRequest) -> dict[tuple[int, int], np.ndarray]:
         d2, w2, d3, w3 = self.sample.expert_area
         out = {}
         for layer in range(req.layer_start, req.layer_start + req.layer_count):
+            remap = self._layer_remap(layer)
             for expert in range(req.expert_start, req.expert_start + req.expert_count):
-                stored = int(self.expert_remap[expert]) if self.expert_remap is not None else expert
+                stored = int(remap[expert]) if remap is not None else expert
                 out[(layer, expert)] = self.reader.read(
                     f"stacked_blocks/stacked/mlp/expert_mlp/{req.part}",
                     (layer, stored, slice(d2, d2 + w2), slice(d3, d3 + w3)),
@@ -429,8 +437,9 @@ class HFSide:
         d2, w2, d3, w3 = self.sample.expert_area
         out = {}
         for layer in range(req.layer_start, req.layer_start + req.layer_count):
+            remap = self.expert_remap.get(layer) if self.expert_remap is not None else None
             for expert in range(req.expert_start, req.expert_start + req.expert_count):
-                stored = int(self.expert_remap[expert]) if self.expert_remap is not None else expert
+                stored = int(remap[expert]) if remap is not None else expert
                 matrix = self._read_one(
                     f"stacked_blocks/stacked/mlp/expert_mlp/{req.part}",
                     layer,
@@ -503,8 +512,10 @@ class MegatronSide:
         meg_slices, lev_slices = self._plan(entry, req.slices)
         block = load_megatron_block(self.checkpoint, entry["key"], meg_slices)
         lev_block = np.transpose(block, _axis_perm(block.ndim, entry["transpose"]))
-        if req.tensor == ROUTER_TENSOR and self.expert_remap is not None:
-            lev_block = lev_block[..., self.expert_remap]
+        if req.tensor == ROUTER_TENSOR and req.layer is not None and self.expert_remap is not None:
+            remap = self.expert_remap.get(req.layer)
+            if remap is not None:
+                lev_block = lev_block[..., remap]
         fused = entry.get("fused")
         if fused and fused.get("layout") == "qkv":
             # Megatron interleaves the fused qkv rows per query group; gather the
@@ -685,19 +696,38 @@ def measure_pair(
     # so match router columns and reindex side B (identity for aligned checkpoints).
     expert_remap = None
     try:
-        alignment = router_expert_permutation(side_a_probe, side_b_probe)
-        expert_remap = None if alignment["identity"] else alignment["perm"]
-        logger.info(
-            "expert alignment for %s: identity=%s mean_similarity=%.4f",
-            pair.id,
-            alignment["identity"],
-            alignment["mean_similarity"],
+        router_layers = sorted(
+            {
+                layer
+                for req in simple_requests(sample)
+                if req.tensor == ROUTER_TENSOR and req.layer is not None
+                for layer in [req.layer]
+            }
         )
+        expert_layers = sorted(
+            {
+                layer
+                for req in expert_requests(sample)
+                for layer in range(req.layer_start, req.layer_start + req.layer_count)
+            }
+        )
+        alignments = router_expert_permutations(
+            side_a_probe, side_b_probe, sorted(set(router_layers) | set(expert_layers))
+        )
+        if all(alignment["identity"] for alignment in alignments.values()):
+            expert_remap = None
+            alignment_note = "identity"
+        else:
+            expert_remap = {
+                layer: alignment["perm"] for layer, alignment in alignments.items() if not alignment["identity"]
+            }
+            alignment_note = f"remapped ({len(expert_remap)}/{len(alignments)} layers differ)"
+        logger.info("expert alignment for %s: %s", pair.id, alignment_note)
     except Exception as error:
         logger.warning("expert alignment failed for %s: %s", pair.id, error)
+        alignment_note = "failed"
     side_a = side_a_probe
     side_b = side_b_probe if expert_remap is None else make_side(b_ckpt, sample, mapping_b, expert_remap)
-    alignment_note = "identity" if expert_remap is None else "remapped"
     lands_options = ("as-stored", "bf16")
 
     group_acc: dict[tuple[str, str], dict] = {}
