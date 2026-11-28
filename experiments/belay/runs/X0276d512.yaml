@@ -1,0 +1,26 @@
+experiment: X0276d512
+track: competitive-d512
+runs:
+  seed0:
+    seed: 0
+    variant: X0276 + X0250 per-rung matrix decay rule
+    flags:
+    - --opt-set
+    - muonc_anneal_decay=0.2
+    - --opt-set
+    - muonc_anneal_adamc=12.5
+    - --opt-set
+    - adamc_adam_decay=0.3
+    - --opt-set
+    - muonc_anneal_embed_row_adamh=True
+    - --opt-set
+    - muonc_anneal_decay_floor_frac=0.05
+    - --opt-set
+    - muonc_anneal_embed_row_adamh_exp_tau=0.133
+    - --opt-set
+    - muonc_anneal_decay_lr_steps=145.16257629560624
+  control:
+    seed: 0
+    variant: competitive-d512 control
+    control: true
+    shared: s7n-d512
