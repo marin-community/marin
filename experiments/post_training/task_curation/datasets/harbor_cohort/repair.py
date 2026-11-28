@@ -9,12 +9,12 @@ conversion receipt at the admitted pin (ruling 2026-11-24). This is the
 declared pin's ``tasks.parquet`` carries a serialized native-import TaskSpec
 whose grader is the Harbor trial boundary (``NoGrader``) and whose package
 bytes (``task.toml``, ``tests/``, ``environment/``) ride in the verifier
-resources. The row converter re-expresses that package as the executable
-script grader the rollout serves, through the maintained harbor→cohort
-converter, and digest-pins every external Dockerfile ``FROM`` base first so
-the declared build context resolves to immutable images (ruling 2026-11-26:
-a base tag that no longer exists upstream is a typed per-row exclusion, never
-a substitute image).
+resources. ``repair_native_package_row`` re-expresses that package as the
+executable script grader the rollout serves, through the maintained
+harbor→cohort converter, and digest-pins every external Dockerfile ``FROM``
+base first so the declared build context resolves to immutable images
+(ruling 2026-11-26: a base tag that no longer exists upstream is a typed
+per-row exclusion, never a substitute image).
 
 A row the cohort converter cannot express faithfully (Windows environment, a
 separate verifier with its own image, a non-native package) is a typed
@@ -53,42 +53,67 @@ from experiments.post_training.task_curation.native_source_conversion import (
     pin_package_dockerfile,
 )
 
+BASE_IMAGE_MISSING = "base_image_missing"
+BASE_IMAGE_UNRESOLVED = "base_image_unresolved"
+STATIC_BLOCKERS_REMAIN = "static_blockers_remain"
+HARBOR_COHORT_REJECTED = "harbor_cohort_rejected"
+UNEXPECTED_ANSWER_TYPE = "unexpected_answer_type"
 
-def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Convert one native-cohort row into an executable TaskSpec, or reject it typed."""
-    original = TaskSpec.model_validate_json(row.data["task_spec"])
+
+def pin_native_package(package: TaskSpec) -> TaskSpec | ImportRejection:
+    """Digest-pin the package's external Dockerfile bases, or reject the row typed."""
     try:
-        pinned, _pins = pin_package_dockerfile(original)
+        pinned, _pins = pin_package_dockerfile(package)
     except BasePinMissing as error:
-        return source_defect("base_image_missing", str(error))
+        return source_defect(BASE_IMAGE_MISSING, str(error))
     except BasePinRejected as error:
-        return source_defect("base_image_unresolved", str(error))
+        return source_defect(BASE_IMAGE_UNRESOLVED, str(error))
     native_blockers = task_blockers(pinned)
     if native_blockers:
         return source_defect(
-            "static_blockers_remain",
+            STATIC_BLOCKERS_REMAIN,
             f"{pinned.id}: static blockers remain after base pinning: {sorted(native_blockers)}",
         )
+    return pinned
+
+
+def repair_native_package_row(
+    row: RawRow,
+    package: TaskSpec,
+    *,
+    change_reason: str,
+) -> NormalizedTask | ImportRejection:
+    """One native package row through the maintained executable-TaskSpec repair chain.
+
+    Digest-pin the package's Dockerfile bases, re-express its verifier as the
+    executable script grader through the maintained harbor→cohort converter,
+    refuse any static blocker the conversion leaves behind, and retarget the
+    task identity to the pipeline row. ``change_reason`` records the lane's
+    provenance on the id/source normalization changes.
+    """
+    pinned = pin_native_package(package)
+    if isinstance(pinned, ImportRejection):
+        return pinned
     try:
         outcome = convert_cohort_task(pinned, input_task_sha256=task_spec_sha256(pinned))
     except CohortConversionRejected as error:
-        return source_defect("harbor_cohort_rejected", str(error))
+        return source_defect(HARBOR_COHORT_REJECTED, str(error))
     if outcome.task.answer_type not in (AnswerType.WORKSPACE_STATE, AnswerType.TEXT):
         return source_defect(
-            "unexpected_answer_type",
+            UNEXPECTED_ANSWER_TYPE,
             f"{pinned.id}: the cohort conversion produced answer type {outcome.task.answer_type}",
         )
     converted_blockers = task_blockers(outcome.task, docker_build=DockerBuildExecution.DECLARATIVE)
     if converted_blockers:
         return source_defect(
-            "static_blockers_remain",
+            STATIC_BLOCKERS_REMAIN,
             f"{pinned.id}: static blockers remain on the converted task: {sorted(converted_blockers)}",
         )
     repaired = outcome.task.model_copy(update={"id": row.id, "source": row.source})
     changes = tuple(
         NormalizationChange(
             field=name,
-            reason="Executable TaskSpec repair at the pinned Atlas input through the maintained repair workflow",
+            reason=change_reason,
             original=before,
             replacement=after,
         )
@@ -99,6 +124,16 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | Import
         if before != after
     )
     return NormalizedTask(repaired, changes)
+
+
+def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
+    """Convert one native-cohort row into an executable TaskSpec, or reject it typed."""
+    original = TaskSpec.model_validate_json(row.data["task_spec"])
+    return repair_native_package_row(
+        row,
+        original,
+        change_reason="Executable TaskSpec repair at the pinned Atlas input through the maintained repair workflow",
+    )
 
 
 INGEST_CONVERTER = RowConverterBinding(
