@@ -105,8 +105,9 @@ zone quota for five minutes. The critical notification reaches Slack and opens
 the Loom ops agent on that alert thread. The rule reads the quota metric, so it
 also follows a later quota change.
 
-`CoreWeaveStorageHeadroomLow` warns when a zone and storage class use more
-than 80% of their current quota or are projected to do so within 24 hours.
+`CoreWeaveStorageHeadroomLow` warns when recent growth projects a zone and
+storage class will exhaust its current quota within 72 hours. The daily warning
+applies while measured usage is below quota.
 Its alert links the [CoreWeave size-over-time viewer](https://cw-s3.oa.dev/?v=time)
 and opens a Loom storage investigation. Compare the viewer's scan timestamp,
 bucket and prefix growth with the live quota samples in the Storage dashboard.
@@ -128,24 +129,22 @@ It uses the faster positive linear regression over the last 24 or 72 hours,
 measured at the source `observed_at` timestamps. The 24-hour estimate needs at
 least three distinct observations spanning eight hours; the 72-hour estimate
 needs at least six spanning twenty-four hours. These windows tolerate the
-observed collection cadence. The projection includes the age of the latest
-observation, so its horizon remains 24 hours from the evaluation time.
-Repeated collections of the same source timestamp count once. Both warnings
-use this projection, with
-current usage as a floor when history is insufficient or has no positive
-trend. The exhaustion warning repeats every four hours while it fires.
+observed collection cadence. Both warnings use these trends. Their horizons are
+24 hours and 72 hours from evaluation and include the age of the latest source
+observation. Repeated collections of the same source timestamp count once.
+Insufficient history or no positive trend leaves the forecast at current usage.
+The 24-hour exhaustion warning repeats every four hours while it fires.
 
 The critical page and both warnings share one query that groups bucket bytes
 by zone and storage class, deduplicates retried collection rows, and uses the
-newest snapshot for each group. The critical page reads measured quota use;
-the warnings read the projection. They require a collection and source
+newest snapshot for each group. The critical page reads measured quota use.
+The warnings read the projection. They require a collection and source
 observation from the last twelve hours. Their five-minute pending period
 suppresses brief changes between evaluations.
-Forecasts assume recent growth continues; collection gaps, unexpected new
-writes, and cleanup limit their accuracy. The daily headroom warning provides
-a working-hours reminder even when growth has stopped. Check the Storage
-dashboard's bucket curves to identify the active writers and arrange cleanup
-or redirect new writes before leaving for the day.
+Forecasts assume recent growth continues. Collection gaps, unexpected new
+writes, and cleanup limit their accuracy. Check the Storage dashboard's bucket
+curves to identify the active writers and arrange cleanup or redirect new
+writes before leaving for the day.
 
 The `CoreWeaveStorageTelemetryMissing` rule sends one Slack warning when the
 newest collector timestamp is more than twelve hours old. It reads `collected_at`,

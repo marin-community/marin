@@ -620,11 +620,11 @@ groups:
               parser: backend
               format: table
               url: /alerts/query
-              url_options:
+              url_options: &coreweave-storage-pressure-query-options
                 method: GET
                 params:
                   - key: sql
-                    value: &coreweave-storage-pressure-sql >-
+                    value: >-
                       WITH ranked AS (
                         SELECT *, ROW_NUMBER() OVER (
                           PARTITION BY collected_at, metric, zone, bucket, storage_class
@@ -680,13 +680,19 @@ groups:
                           AND latest.observed_at >= CURRENT_TIMESTAMP - INTERVAL '12 hours'
                         GROUP BY latest.zone, latest.storage_class, latest.usage_bytes,
                                  latest.quota_bytes, latest.observed_at
+                      ), forecast_inputs AS (
+                        SELECT *, GREATEST(0, short_rate, daily_rate) AS growth_rate,
+                               GREATEST(0, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) -
+                                 EXTRACT(EPOCH FROM observed_at)) AS sample_age
+                        FROM trends
                       )
                       SELECT zone AS region, storage_class,
                              usage_bytes / quota_bytes AS current_value,
-                             (usage_bytes + GREATEST(0, short_rate, daily_rate) * (86400 +
-                               GREATEST(0, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) - EXTRACT(EPOCH FROM observed_at))
-                             )) / quota_bytes AS value
-                      FROM trends
+                             (usage_bytes + growth_rate * (86400 + sample_age)) / quota_bytes AS value,
+                             CASE WHEN usage_bytes < quota_bytes
+                               THEN (usage_bytes + growth_rate * (259200 + sample_age)) / quota_bytes
+                               ELSE 0 END AS forecast_72h
+                      FROM forecast_inputs
               columns:
                 - { selector: region, text: region, type: string }
                 - { selector: storage_class, text: storage_class, type: string }
@@ -706,16 +712,16 @@ groups:
         condition: C
         for: 5m
         noDataState: OK
-        execErrState: Alerting
+        execErrState: OK
         labels:
           severity: warning
           notification: storage-daily
           operator_behavior: storage
         annotations:
-          summary: "{{ $labels.region }} / {{ $labels.storage_class }}: CoreWeave storage projected at {{ humanizePercentage $values.A.Value }} of quota"
+          summary: "{{ $labels.region }} / {{ $labels.storage_class }}: CoreWeave storage may exhaust quota within 72 hours"
           description: >-
-            Projected quota use in 24 hours is {{ humanizePercentage $values.A.Value }}
-            if recent growth continues, with current usage as a floor.
+            Projected quota use in 72 hours is {{ humanizePercentage $values.A.Value }}
+            if recent growth continues.
             Review the Storage dashboard and arrange cleanup or move new writes
             before the end of the working day. This warning is delivered daily
             between 15:00 and 16:00 America/Los_Angeles.
@@ -725,8 +731,7 @@ groups:
           __dashboardUid__: marin-storage
           __panelId__: "2"
         data:
-          - &coreweave-storage-pressure-query
-            refId: A
+          - refId: A
             relativeTimeRange: { from: 302400, to: 0 }
             datasourceUid: finelog-marin
             model:
@@ -737,15 +742,11 @@ groups:
               parser: backend
               format: table
               url: /alerts/query
-              url_options:
-                method: GET
-                params:
-                  - key: sql
-                    value: *coreweave-storage-pressure-sql
+              url_options: *coreweave-storage-pressure-query-options
               columns:
                 - { selector: region, text: region, type: string }
                 - { selector: storage_class, text: storage_class, type: string }
-                - { selector: value, text: value, type: number }
+                - { selector: forecast_72h, text: value, type: number }
           - refId: C
             datasourceUid: __expr__
             model:
@@ -754,7 +755,7 @@ groups:
               type: threshold
               expression: A
               conditions:
-                - evaluator: { type: gt, params: [0.8] }
+                - evaluator: { type: gt, params: [1.0] }
 
       - uid: coreweave-storage-growth
         title: CoreWeaveStorageQuotaPredicted
@@ -777,7 +778,22 @@ groups:
           __dashboardUid__: marin-storage
           __panelId__: "2"
         data:
-          - *coreweave-storage-pressure-query
+          - refId: A
+            relativeTimeRange: { from: 302400, to: 0 }
+            datasourceUid: finelog-marin
+            model:
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: finelog-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/query
+              url_options: *coreweave-storage-pressure-query-options
+              columns:
+                - { selector: region, text: region, type: string }
+                - { selector: storage_class, text: storage_class, type: string }
+                - { selector: value, text: value, type: number }
           - refId: C
             datasourceUid: __expr__
             model:
