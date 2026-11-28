@@ -58,6 +58,7 @@ from experiments.post_training.task_curation.ingest_stages.requester import (
 from experiments.post_training.task_curation.ingest_stages.upstream import stage_upstream
 from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
+from experiments.post_training.task_curation.remediation_publish import retention_repo
 
 MODULE = "experiments.post_training.task_curation.ingest_stages.worker"
 REQUEST_FILENAME = "atlas-ingest-request.json"
@@ -105,6 +106,7 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
         raise ValueError("worker argv or workflow differs from the reviewed source policy")
     if len(execution.policy.intended_use) != 1:
         raise ValueError("The canonical Atlas declaration supports one intended use per source")
+    publication_repo = retention_repo(execution.policy.source_id, execution.source_revision)
     verify_source_witness(repo_root, execution.policy, request.witness)
     if execution.source_revision != request.witness.source_revision:
         raise ValueError("worker execution differs from its source witness")
@@ -132,6 +134,7 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
                 "qc_cluster": qc_cluster,
                 "reviewer_version": SAMPLE_REVIEWER_VERSION.value,
                 "worker_container_profile": WORKER_CONTAINER_PROFILE,
+                "publication_repo": publication_repo,
                 "stages": plan,
             }
         assert_bundle_allowed(repo_root, execution.policy, request.witness, repo_root / LANDING_FILENAME)

@@ -18,6 +18,7 @@ from finestore.rl.curation import ActorCensusInput, DatasetRelease, LexicalUse
 from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub.utils import validate_repo_id
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -39,6 +40,8 @@ from experiments.post_training.task_curation.retention_plan import RetentionPlan
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 LOGGER = logging.getLogger(__name__)
+HUB_REPO_NAME_LIMIT = 96
+RETENTION_SLUG_LIMIT = 55
 TASK_SCHEMA = pa.schema(
     [
         ("id", pa.string()),
@@ -127,10 +130,17 @@ def verify_raw_archive(plan: ReleasePlan, archive: RawSourceArchive) -> DatasetR
     return DatasetRelease(repo=archive.repo, revision=archive.revision, url=archive.url)
 
 
-def retention_repo(plan: ReleasePlan, version: str) -> str:
-    slug = source_slug(plan.source_id)[:55].rstrip("-")
-    key = hashlib.sha256(plan.source_id.encode()).hexdigest()[:8]
-    return f"open-athena/{slug}-{key}-retained-{version}"
+def retention_repo(source_id: str, version: str) -> str:
+    """Reserve the immutable version and source hash within the Hub name limit."""
+    key = hashlib.sha256(source_id.encode()).hexdigest()[:8]
+    suffix = f"-{key}-retained-{version}"
+    available = HUB_REPO_NAME_LIMIT - len(suffix)
+    if available < 1:
+        raise ValueError("Retention version leaves no room for a source name")
+    slug = source_slug(source_id)[: min(RETENTION_SLUG_LIMIT, available)].rstrip("-")
+    repo = f"open-athena/{slug}{suffix}"
+    validate_repo_id(repo)
+    return repo
 
 
 def read_drop_ids(plan: ReleasePlan) -> set[str]:
@@ -257,6 +267,7 @@ def publish_plan(
     """
     if plan.data_restriction is None:
         raise ValueError(f"Staged release plan declares no restriction tier: {plan.source_id}")
+    repo = retention_repo(plan.source_id, version)
     require_public_data(plan.data_restriction, plan.source_id, plan.lexical_use.value + " release")
     require_publication_license(license_receipt, plan.source_id, plan.source_dataset_id, plan.lexical_use.value)
     snapshot_required = (
@@ -345,7 +356,6 @@ def publish_plan(
             + "\n"
         )
         card = root / "README.md"
-        repo = retention_repo(plan, version)
         original_pin = {
             "repo": raw_pin.repo if raw_pin is not None else plan.source_dataset_id,
             "revision": raw_pin.revision if raw_pin is not None else plan.source_revision,

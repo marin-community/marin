@@ -31,6 +31,7 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from huggingface_hub import DatasetCard
 from huggingface_hub.hf_api import RepoFile
+from huggingface_hub.utils import validate_repo_id
 from marin.execution.lazy import StepContext
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
@@ -118,6 +119,23 @@ def frozen_population(tmp_path):
         data_restriction=DataRestriction.OPEN,
     )
     return plan, specs, rows
+
+
+@pytest.mark.parametrize("version", ["a" * 40, "b" * 64])
+@pytest.mark.parametrize(
+    "source_id",
+    [
+        "Nvidia:Nemotron-RL-litmus-bench-v0.2/train",
+        "TaskTrove:" + "long-source-name-" * 10,
+    ],
+)
+def test_retention_repo_preserves_full_version_with_a_hub_valid_name(source_id, version):
+    repo = remediation_publish.retention_repo(source_id, version)
+    validate_repo_id(repo)
+    key = hashlib.sha256(source_id.encode()).hexdigest()[:8]
+    assert repo.endswith(f"-{key}-retained-{version}")
+    assert len(repo.split("/")[1]) <= 96
+    assert remediation_publish.retention_repo(source_id + "-other", version) != repo
 
 
 def test_combined_selection_preserves_task_and_runtime_bytes_and_archives_original(tmp_path, frozen_population):
