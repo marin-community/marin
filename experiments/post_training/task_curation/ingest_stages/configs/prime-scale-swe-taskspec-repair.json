@@ -1,0 +1,12 @@
+{
+  "source_id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+  "upstream": {
+    "repository": "open-athena/atlas-oracle-9aff2d3c617cfc6eeb3d-20261120swev3of3",
+    "revision": "eae149f26e655a5ca40139f80d1b95ac4bda2044",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
