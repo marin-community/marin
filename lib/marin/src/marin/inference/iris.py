@@ -1078,12 +1078,19 @@ def _start_brokered_inference(
     worker_jobs: list[JobHandle] = []
     started = False
     try:
+        # The broker actor's callable runner imports cloudpickle at task start, and the
+        # task image carries no venv of its own: without an explicit environment the
+        # actor job runs with no setup at all and dies on the first import (the rno2a
+        # V6 review launch, 2026-11-29). Declare the same environment the outer service
+        # job runs under - the workspace default sync with no extras; iris's runtime
+        # script then appends cloudpickle and the profiler deps on top.
         broker_group = client.create_actor_group(
             InferenceBroker,
             name=f"inference-broker-{run_id}",
             count=1,
             request_lease_timeout_seconds=broker.request_lease_timeout_seconds,
             resources=broker.broker_resources,
+            environment=create_environment(extras=()),
             actor_config=ActorConfig(
                 max_concurrency=_BROKER_ACTOR_MAX_CONCURRENCY,
                 max_restarts=0,
