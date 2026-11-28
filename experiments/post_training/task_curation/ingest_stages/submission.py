@@ -56,7 +56,6 @@ judge-graded controls (the served substitute judge); the others serve acquisitio
 publication and issue writes."""
 
 
-
 def submitted_job(job_id: str) -> bool:
     """Query the maintained controller before attempting a duplicate submission."""
     with connect_controller(cluster_name="marin") as endpoint:
@@ -178,9 +177,7 @@ def submit_worker(
             # this symlink; its normal setup builds the worker's own environment.
             (bundle / ".venv").symlink_to(repo_root / ".venv", target_is_directory=True)
             converter = converter_directory(repo_root, execution.policy).relative_to(repo_root).as_posix()
-            secrets = tuple(
-                name for name in WORKER_SECRETS if os.environ.get(name)
-            )
+            secrets = tuple(name for name in WORKER_SECRETS if os.environ.get(name))
             subprocess.run(worker_command(execution, phase, converter, secrets), cwd=bundle, check=True)
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=repo_root, check=True)
