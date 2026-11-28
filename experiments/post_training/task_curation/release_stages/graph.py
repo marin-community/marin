@@ -2252,6 +2252,11 @@ def _strict_audit_step(
     )
 
 
+def package_work_root(plan: ReleasePlan) -> str:
+    """The package schema's local namespace, shared by preflight and publication."""
+    return str(Path(plan.package_output_root) / PACKAGE_SCHEMA)
+
+
 def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["package_preview"]
     base_identity = _publication_identity(
@@ -2265,7 +2270,7 @@ def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: Artifa
         return {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
-            "output_root": str(Path(plan.package_output_root) / PACKAGE_SCHEMA),
+            "output_root": package_work_root(plan),
             "census": _resolved_receipt(ctx, census),
             # Only the ruling citations carry forward from the prior counts.
             "prior_source_counts": _ref_dict(plan.pins.source_counts),
@@ -2309,7 +2314,7 @@ def _release_check_step(
             "phase": phase,
             "output_root": stage_output_root(plan, f"release-check-{phase}/{PACKAGE_SCHEMA}"),
             # The checker runs on the workstation that holds the package.
-            "work_root": str(Path(plan.package_output_root) / PACKAGE_SCHEMA),
+            "work_root": package_work_root(plan),
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
             "expected_source_count": plan.expected_source_count,

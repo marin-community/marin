@@ -459,6 +459,34 @@ def test_slice_inputs_are_digest_stable(plan_document):
     assert first["only"] == "Marin:fixture"
 
 
+def test_package_slice_follows_the_graph_namespace_with_an_existing_legacy_package(tmp_path, monkeypatch):
+    plan = fixture_plan(package_output_root=str(tmp_path / "packages"))
+    legacy = Path(plan.package_output_root) / "preview-package"
+    legacy.mkdir(parents=True)
+    census = {"uri": "s3://fixture/census.json", "sha256": "a" * 64}
+    monkeypatch.setattr(preflight_slices, "_graph_receipt_receipt", lambda *args: census)
+    captured = []
+
+    def preview(inputs, **kwargs):
+        captured.append(inputs)
+        assert not (Path(inputs.output_root) / "preview-package").exists()
+        return {"packaged": None, "census_sources": 1, "counted_sources": 1}
+
+    monkeypatch.setattr(preflight_slices.package_preview_stage, "run_package_preview", preview)
+    selection = preflight_slices.SliceSelection()
+    configured = preflight_slices.slice_inputs("package_preview", plan, selection)
+    preflight_slices.slice_runner("package_preview", plan, selection)()
+    prefix = str(tmp_path / "artifacts")
+    built = release_graph_module.release_graph(plan)
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census)
+    handle = built.stages["package_preview"]
+    context = lazy.StepContext.for_run(output_path=handle.path(prefix), prefix=prefix, deps=handle.deps)
+    actual = handle.build_config(context)["output_root"]
+    assert captured[0].output_root == configured["package_output_root"] == actual
+    assert actual != plan.package_output_root
+    assert legacy.is_dir()
+
+
 def test_module_path_resolves_the_stage_module():
     assert preflight_slices.module_path("census").endswith("release_stages/census.py")
     assert preflight_slices.module_path("release_check_postpublish").endswith("release_stages/release_check.py")

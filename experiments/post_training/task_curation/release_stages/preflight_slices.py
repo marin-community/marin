@@ -78,6 +78,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     ReleasePlan,
     StageReceipt,
     _seal_census_inputs,
+    package_work_root,
     release_graph,
     stage_output_root,
 )
@@ -308,7 +309,7 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["exclusions"] = list(plan.panel_copy_exclusions)
         inputs["catalog_target_load_id"] = plan.catalog_target_load_id
     if node == "package_preview":
-        inputs["package_output_root"] = plan.package_output_root
+        inputs["package_output_root"] = package_work_root(plan)
         inputs["census"] = _graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")
         inputs["prior_source_counts"] = _ref_dict(plan.pins.source_counts)
         inputs["expected_source_count"] = plan.expected_source_count
@@ -588,7 +589,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                 package_preview_stage.PackagePreviewInputs(
                     release_id=plan.release_id,
                     source_revision=plan.source_revision,
-                    output_root=plan.package_output_root,
+                    output_root=package_work_root(plan),
                     census=ArtifactRef(**_graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")),
                     prior_source_counts=plan.pins.source_counts,
                     expected_source_count=plan.expected_source_count,
