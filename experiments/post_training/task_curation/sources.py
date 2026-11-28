@@ -218,15 +218,10 @@ R41_PENDING_SOURCE_IDS = (
         # The five Nemotron lean/rdkit renames: ADMITTED 2026-11-26 (SAMPLE reviews
         # sealed GOOD, admission packets landed 0ee7a9b052 / 84af24317c / 57abfb47f2)
         # and released by the 2026-11-29 unfreeze ruling — see UNFROZEN_ADMITTED_IDS.
-        # The instruction-hierarchy admission (c42f355d09) also landed after the freeze.
-        "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1",
-        "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if",
-        "Nvidia:Nemotron-RL-InverseIFEval-v1",
-        "Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
-        "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
-        "Nvidia:Nemotron-RL-QA-Abstention-v1",
-        "ScienceOne:S1-DeepResearch-15k",
-        "Yatin:Edge-Agent-Reasoning-WebSearch-260K",
+        # The eight ingest-B R41-routed admissions (instruction-hierarchy c42f355d09,
+        # Dolci precise-if, InverseIFEval, the IF Free-Form + Citation pair,
+        # QA-Abstention, Edge-Agent-WebSearch, S1-DeepResearch) also released by the
+        # 2026-11-30 unfreeze ruling — see UNFROZEN_ADMITTED_IDS.
         # Preserve deferred cohort provenance and receipts in pending intake.
         "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
     }
@@ -251,6 +246,16 @@ UNFROZEN_ADMITTED_IDS = frozenset(
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
         "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_lean",
         "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_rdkit",
+        # The 2026-11-30 unfreeze ruling: the eight ingest-B R41-routed
+        # admissions (retained receipts verified, all serve Available).
+        "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if",
+        "Nvidia:Nemotron-RL-InverseIFEval-v1",
+        "Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
+        "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
+        "Nvidia:Nemotron-RL-QA-Abstention-v1",
+        "ScienceOne:S1-DeepResearch-15k",
+        "Yatin:Edge-Agent-Reasoning-WebSearch-260K",
+        "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1",
     }
 )
 
@@ -297,14 +302,14 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
         # qualification receipts above, not as pending intake.
         *(source for source in workplace.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
         *(source for source in nemo_mcqa.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
-        *hierarchy_intake.sources(),
-        *dolci_precise_if_admitted.sources(),
-        *inverse_ifeval_admitted.sources(),
-        *qa_abstention_admitted.sources(),
-        *edge_websearch_admitted.sources(),
-        *s1_deepresearch_admitted.sources(),
-        *freeform_formatting_admitted.sources(),
-        *citation_formatting_admitted.sources(),
+        *(source for source in hierarchy_intake.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in dolci_precise_if_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in inverse_ifeval_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in qa_abstention_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in edge_websearch_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in s1_deepresearch_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in freeform_formatting_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
+        *(source for source in citation_formatting_admitted.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
         # The four ADMITTED_LISTED_IDS rows serve from their retained receipts
         # above; they are not pending intake.
         *(source for source in big_math_admitted.sources() if source.info.id not in ADMITTED_LISTED_IDS),
