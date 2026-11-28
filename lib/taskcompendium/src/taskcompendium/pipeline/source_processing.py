@@ -37,6 +37,7 @@ from taskcompendium.pipeline.audit_schema import (
 from taskcompendium.pipeline.controls import GradingMachines, control_suite
 from taskcompendium.pipeline.conversion import (
     ConvertedRow,
+    NormalizedTask,
     convert_source_row,
     converted_columns,
     row_source,
@@ -57,6 +58,7 @@ from taskcompendium.pipeline.models import (
     SourceRecipe,
     SourceStatus,
 )
+from taskcompendium.pipeline.sample_panel import SamplePanelRecord, freeze_panel
 from taskcompendium.pipeline.sampling import merge_sample_rows, seeded_order, seeded_sample
 from taskcompendium.pipeline.shard_outputs import ShardOutput, write_shard_outputs
 from taskcompendium.pipeline.source_quality import (
@@ -637,6 +639,55 @@ def _verify(run: _SourceRun) -> tuple[dict[str, Any], StoragePath]:
     return verification, verified
 
 
+SAMPLE_PANEL_VIEW = "sample-panel"
+
+
+def _freeze_sample_panel(run: _SourceRun, panel: _Panel) -> SamplePanelRecord | None:
+    """Freeze the seed-zero quality panel as the source's durable SAMPLE-QC input.
+
+    The frozen rows are the checked panel conversions (task id, serialized task,
+    runtime packet), sorted by task id so the same rows freeze to the same bytes.
+    The record binds the source pin; the QC review reads it back.
+    """
+    rows = [
+        {
+            "task_id": converted.raw.id,
+            "task_json": (
+                converted.result.task.model_dump_json() if isinstance(converted.result, NormalizedTask) else None
+            ),
+            "runtime": "{}",
+        }
+        for converted in panel.converted
+        if isinstance(converted.result, NormalizedTask)
+    ]
+    if not rows:
+        return None
+    record = freeze_panel(iter(rows), output=run.output)
+    return freeze_panel_record(
+        record,
+        source_id=run.recipe.name,
+        dataset_id=run.recipe.source.dataset,
+        dataset_revision=run.recipe.source.revision or "",
+        converter_version=run.recipe.version,
+    )
+
+
+def freeze_panel_record(
+    record: SamplePanelRecord, *, source_id: str, dataset_id: str, dataset_revision: str, converter_version: str
+) -> SamplePanelRecord:
+    """Bind the frozen panel to its source pin before it can be reviewed."""
+    return SamplePanelRecord(
+        **{
+            **record.payload(),
+            "source_id": source_id,
+            "dataset_id": dataset_id,
+            "dataset_revision": dataset_revision,
+            "converter_version": converter_version,
+            "generated_at": record.generated_at,
+        }
+    )
+
+
 def _write_download_manifest(run: _SourceRun, population_count: int) -> None:
     recipe, source_input, output = run.recipe, run.source_input, run.output
     inputs = {
@@ -806,6 +857,7 @@ def _write_manifest(
     expanded: bool,
     unavailable_reviews: int,
     status: SourceStatus,
+    panel_record: SamplePanelRecord | None = None,
 ) -> None:
     """Write the review and verify reports and manifests, then the source manifest that joins every view."""
     output, recipe, config = run.output, run.recipe, run.config
@@ -836,6 +888,7 @@ def _write_manifest(
         "full_expansion": expanded,
         "unavailable_reviews": unavailable_reviews,
         "quality": decision.model_dump(mode="json"),
+        "sample_panel": panel_record.payload() if panel_record is not None else None,
         "verification": report,
         "admission": source_admission(admissions),
         "admission_counts": admissions,
@@ -911,6 +964,7 @@ def _run_source_pipeline(run: _SourceRun) -> SourcePipelineResult:
     verification_status = SourceVerificationStatus(verification["verification"]["status"])
     _write_download_manifest(run, panel.sample.population_count)
     admissions = _export_sidecars(run, panel, decision, checked, verification_status, expanded=expanded)
+    panel_record = _freeze_sample_panel(run, panel)
     verification["verification"]["source_path"] = str(run.output / "normalize")
     verification["verification"]["review_path"] = str(run.output / "review")
     status = _source_status(
@@ -928,6 +982,7 @@ def _run_source_pipeline(run: _SourceRun) -> SourcePipelineResult:
         expanded=expanded,
         unavailable_reviews=unavailable_reviews,
         status=status,
+        panel_record=panel_record,
     )
     _finish_scratch(run, status)
     return SourcePipelineResult(

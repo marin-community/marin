@@ -29,6 +29,7 @@ from taskcompendium.pipeline.models import (
     is_conclusive,
 )
 from taskcompendium.pipeline.review import Reviewer, review_tasks
+from taskcompendium.pipeline.sample_panel import population_documents
 
 from experiments.post_training.task_curation.full_qc_artifacts import (
     BatchReviewReceipt,
@@ -38,7 +39,6 @@ from experiments.post_training.task_curation.full_qc_artifacts import (
     GrandfatheredReview,
 )
 from experiments.post_training.task_curation.full_qc_inputs import task_contract
-from experiments.post_training.task_curation.sample_panel import population_documents
 from experiments.post_training.task_curation.review_quality import quality_result
 
 logger = logging.getLogger(__name__)

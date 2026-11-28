@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Copyright The Authors
 # SPDX-License-Identifier: Apache-2.0
 
@@ -12,14 +15,15 @@ by the pipeline's own frozen view on main.
 """
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
@@ -61,7 +65,6 @@ class SamplePanelRecord:
             "dataset_id": self.dataset_id,
             "dataset_revision": self.dataset_revision,
             "converter_version": self.converter_version,
-            "input_artifact": "",
             "task_specs_sha256": self.task_specs_sha256,
             "scanned_task_specs_sha256": self.scanned_task_specs_sha256,
             "retained_tasks": self.retained_tasks,
@@ -82,7 +85,7 @@ def freeze_panel(rows: Iterator[dict[str, Any]], *, output: StoragePath) -> Samp
     """
     ordered = sorted(rows, key=lambda row: row["task_id"])
     panel_dir = output / "sample-panel"
-    panel_dir.mkdir(parents=True, exist_ok=True)
+    (output / "sample-panel").mkdirs()
     panel_path = panel_dir / "panel.parquet"
     table = pa.Table.from_pylist(
         [

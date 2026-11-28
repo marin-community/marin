@@ -5,12 +5,11 @@
 
 from typing import Any, Literal
 
+from finestore.rl.source_identity import SourceId, canonical_source_id, canonical_source_map
 from marin.datakit.decon import AllSourceDropSets, DeconAttributes, EvalBloom
 from marin.execution.artifact import RECORD_FILENAME, Artifact, read_record, result_type_name
 from pydantic import Field, field_validator
 from rigging.filesystem.storage_path import StoragePath
-
-from finestore.rl.source_identity import SourceId, canonical_source_id, canonical_source_map
 
 
 class SourceTextPopulation(Artifact):
