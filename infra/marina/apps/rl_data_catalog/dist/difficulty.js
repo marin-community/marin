@@ -19,7 +19,7 @@ window.AtlasDifficulty = (() => {
     const chart = document.createElement(sourceId ? 'a' : 'div'); chart.className = 'difficulty-comparison';
     if (sourceId) {
       chart.href = `attempts.html?${new URLSearchParams({source: sourceId})}`;
-      chart.setAttribute('aria-label', `Browse difficulty attempts and rollouts for ${sourceId}`);
+      chart.setAttribute('aria-label', `Browse difficulty measurement evidence for ${sourceId}`);
     }
     for (const solver of solvers) {
       const model = selected(summary, solver), measured = model?.status === 'measured';

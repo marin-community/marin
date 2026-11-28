@@ -399,7 +399,7 @@ def plan_ref(release_root: str, relative: str, sha256: str | None = None) -> dic
 # The derived package inputs (oracle inventory, source counts) seal under this stage dir.
 PACKAGE_INPUTS_STAGE_DIR = "package-inputs"
 COMPOSE_MANIFEST_VERSION_SUFFIX = "served-prior-v2"
-PACKAGE_SCHEMA = "canonical-license-v3"
+PACKAGE_SCHEMA = "aggregate-evidence-v4"
 
 
 def stage_output_root(plan: ReleasePlan, stage: str) -> str:

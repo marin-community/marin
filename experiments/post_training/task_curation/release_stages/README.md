@@ -573,7 +573,7 @@ Both phases retain the same frozen declarations, counts, surveys and identity ch
 The preview asset builder writes status evidence and shared web assets directly
 into the package directory. The package checker regenerates those assets in a
 temporary directory and compares exact bytes; neither step changes the source
-checkout. The `canonical-license-v3` package/checker namespace preserves earlier
+checkout. The `aggregate-evidence-v4` package/checker namespace preserves earlier
 package attempts while retaining cached data stages.
 
 Count projection reads license receipts from the exact selected catalog load.
