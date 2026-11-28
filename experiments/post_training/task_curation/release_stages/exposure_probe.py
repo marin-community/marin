@@ -414,6 +414,13 @@ def run_exposure_probe(
         failures.extend(display_failures)
         if failures:
             raise ValueError(f"Anonymous exposure probe failed {len(failures)} check(s): {'; '.join(failures)}")
+        receipt_uri = f"{inputs.output_root}/exposure-probe.json"
+        prior = StoragePath(receipt_uri)
+        sealed_at = (
+            json.loads(prior.read_bytes())["sealed_at"]
+            if prior.exists()
+            else datetime.now(tz=UTC).isoformat(timespec="seconds")
+        )
         receipt = {
             "kind": f"atlas-{inputs.release_id}-{EXPOSURE_SUFFIX}",
             "status": "PASS",
@@ -424,11 +431,12 @@ def run_exposure_probe(
             "public_display_approvals": approvals,
             "inapplicable_publication_grants": historical_checks,
             "anonymous": True,
-            "sealed_at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
+            "sealed_at": sealed_at,
         }
-        sealed = seal(f"{inputs.output_root}/exposure-probe.json", receipt)
+        sealed = seal(receipt_uri, receipt)
         proof = {
             "kind": receipt["kind"],
+            "release_id": inputs.release_id,
             "status": "PASS",
             "revision": inputs.revision,
             "root": base,

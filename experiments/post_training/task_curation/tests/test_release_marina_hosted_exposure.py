@@ -14,6 +14,7 @@ import json
 import subprocess
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -724,6 +725,23 @@ def test_exposure_probe_checks_historical_approval_does_not_transfer(tmp_path, i
         receipt = json.loads((tmp_path / "release" / "exposure" / "exposure-probe.json").read_text())
         assert receipt["inapplicable_publication_grants"] == [{**historical, "status": "verified-not-applicable"}]
         assert proof["content_route_checks"] == 12
+
+
+def test_exposure_retry_rechecks_routes_and_returns_the_same_bound_seal(tmp_path, monkeypatch):
+    http = _FakeHttp(_withheld_routes())
+    inputs = _exposure_inputs(tmp_path)
+    first = exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+    assert first["release_id"] == RELEASE_ID
+    calls = len(http.calls)
+    monkeypatch.setattr(
+        exposure_probe, "datetime", SimpleNamespace(now=lambda **kwargs: datetime(2099, 1, 1, tzinfo=UTC))
+    )
+    retry = exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+    assert retry == first
+    assert len(http.calls) == 2 * calls
+    http.routes[f"/v/{NEW_VERSION}/api/difficulty-rollout"] = (200, {"content": "leaked after the first seal"})
+    with pytest.raises(ValueError, match="leaks content"):
+        exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
 
 
 def test_exposure_probe_never_sends_credentials(tmp_path):
