@@ -70,10 +70,11 @@ exiting. The pipeline variant uses its canonical checkpoint root.
 
 The hero EP trainer writes a recovery checkpoint only to a rolling TTL root
 that the retry searches. It needs time for twice the longest committed save in
-the current attempt. If there is no timing data or too little time, the retry
-loads the latest committed checkpoint. On a permanent checkpoint milestone, the
-retry recomputes that step so it can commit it to the permanent root. Normal
-completion writes the final checkpoint to the permanent root.
+the current attempt. If there is no timing data or too little time, the trainer
+skips the save. A retry with checkpoint loading enabled searches for the latest
+committed checkpoint. On a permanent checkpoint milestone, the retry recomputes
+that step so it can commit it to the permanent root. Normal completion writes
+the final checkpoint to the permanent root.
 
 Retries must use the same run ID and checkpoint roots. Discovery ignores steps
 without a completed `metadata.json` and steps marked for deletion. The trainer
