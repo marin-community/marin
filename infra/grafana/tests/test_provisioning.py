@@ -146,7 +146,8 @@ def test_alert_rules_define_nodata_and_error_behavior():
         }
         expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        assert rule["execErrState"] == "Alerting", rule["uid"]
+        expected_error = "KeepLast" if rule["uid"] == "coreweave-storage-headroom" else "Alerting"
+        assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
 
@@ -200,6 +201,7 @@ class _FakeFinelog:
                     "storage_class": ["STANDARD"],
                     "current_value": [0.81],
                     "value": [0.81],
+                    "forecast_72h": [0.81],
                 }
             )
         return pa.table({})
@@ -485,15 +487,16 @@ def test_coreweave_storage_headroom_warns_when_quota_may_run_out_within_72_hours
         [
             ("coreweave", metric, zone, bucket, storage_class, value, timestamp, timestamp, 1)
             for zone, storage_class, age_hours, samples in [
-                ("US-EAST-02A", "STANDARD", 0, [70, 72, 74, 76]),  # Exhausts in 60 hours.
+                ("US-EAST-02A", "STANDARD", 0, [58, 62, 66, 70]),  # Exhausts in 60 hours.
                 ("US-EAST-02A", "INFREQUENT", 0, [95, 95, 95, 95]),
-                ("US-EAST-06A", "STANDARD", 0, [64, 66, 68, 70]),  # Exhausts in 75 hours.
-                ("US-EAST-08A", "STANDARD", 0, [83, 86, 89, 92]),  # Exhausts in about 13 hours.
+                ("US-EAST-04A", "STANDARD", 0, [76, 78, 80, 82]),  # Exhausts in 72 hours.
+                ("US-EAST-06A", "STANDARD", 0, [75, 77, 79, 81]),  # Exhausts in 76 hours.
+                ("US-EAST-08A", "STANDARD", 0, [74, 80, 86, 92]),  # Exhausts in about 11 hours.
                 ("US-WEST-01A", "STANDARD", 0, [99, 98, 97, 96]),
                 ("US-WEST-02A", "STANDARD", 0, [98, 99, 100, 101]),  # Already over quota.
-                ("US-WEST-04A", "STANDARD", 13, [83, 86, 89, 92]),
+                ("US-WEST-04A", "STANDARD", 13, [74, 80, 86, 92]),
             ]
-            for hours_ago, usage in zip((15, 10, 5, 0), samples, strict=True)
+            for hours_ago, usage in zip((24, 16, 8, 0), samples, strict=True)
             for timestamp in [now - timedelta(hours=hours_ago + age_hours)]
             for metric, bucket, value in [("used_bytes", "bucket", usage), ("quota_bytes", None, 100)]
         ],
@@ -502,12 +505,12 @@ def test_coreweave_storage_headroom_warns_when_quota_may_run_out_within_72_hours
     result = database.execute(sql).fetch_arrow_table().to_pylist()
     (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
     evaluator = threshold["model"]["conditions"][0]["evaluator"]
-    assert evaluator["type"] == "gt"
+    assert evaluator["type"] == "gte"
     assert sorted(
         (row["region"], row["storage_class"])
         for row in result
-        if row[numeric_column["selector"]] > evaluator["params"][0]
-    ) == [("US-EAST-02A", "STANDARD"), ("US-EAST-08A", "STANDARD")]
+        if (value := row[numeric_column["selector"]]) is not None and value >= evaluator["params"][0]
+    ) == [("US-EAST-02A", "STANDARD"), ("US-EAST-04A", "STANDARD"), ("US-EAST-08A", "STANDARD")]
 
 
 def test_coreweave_storage_warning_routes():

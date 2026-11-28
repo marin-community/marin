@@ -167,8 +167,9 @@ For a quota warning, check the zone values in the Storage dashboard and in the
 
 These rules read the `storage.usage` namespace, which exists only after the
 collector writes its first rows. Until then Finelog reports the namespace as
-missing, and the rules alert on that non-retryable query error. Run the
-collector once when you add a rule that reads a new namespace. A retryable
+missing. The daily headroom warning keeps its last state on query errors.
+Other storage rules alert on non-retryable query errors. Run the collector
+once when you add a rule that reads a new namespace. A retryable
 Finelog service failure returns no data and stays normal; `FinelogFleetUnhealthy`
 reports the outage instead.
 
