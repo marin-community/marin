@@ -43,8 +43,10 @@ five-update checkpoint cadence, which includes 50, 100 and 150. It selects the
 best coverage-qualified validation result and evaluates distinct best and final
 policies through frozen Micro210. Step-count Arm S also requests HF exports
 and protects native checkpoints at 50 and 100 until their evaluations are
-recorded. Register a canonical standalone Micro210 of its step-50 export with
-the coordinator when that export commits; it measures control seed noise.
+recorded. At terminal selection, the best-policy evaluation supplies the
+step-50 replicate when step 50 is best. Otherwise register one canonical
+standalone Micro210 of step 50. This measures control seed noise without
+evaluating the same checkpoint twice.
 Keep final native checkpoints for the regional read-only update-magnitude
 measurement. No campaign retention stage deletes these native inputs.
 

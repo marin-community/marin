@@ -17,12 +17,13 @@ from marin.execution.build_context import resolve_version
 from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config
 from marin.execution.remote import remote
 from marin.rl.cli import rl_build_options
-from marin.rl.skyrl import SkyRLCheckpointStorage
+from marin.rl.skyrl import SkyRLCheckpointStorage, SkyRLPolicyModel
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import require_secret
 from rigging.timing import Duration
 from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL
 
+from experiments.evaluation.micro210 import ServingProfileName, micro210_artifact_step, registered_serving_profile
 from experiments.post_training.long_loop.campaign import CAMPAIGN_SECRET_NAMES
 from experiments.post_training.long_loop.campaign_daytona import (
     PURGE_RUNTIME_ARG,
@@ -31,9 +32,9 @@ from experiments.post_training.long_loop.campaign_daytona import (
 )
 from experiments.post_training.long_loop.launch_validation import validate_before_allocation, validate_launch
 from experiments.post_training.long_loop.mochi_lr_data import prepare_validation_pool
+from experiments.post_training.long_loop.rl_terminal_evaluation import best_and_final_evaluations
 from experiments.post_training.long_loop.round_runner import (
     AdoptedRlRound,
-    adopted_rl_evaluation,
     adopted_round_rl,
     load_round,
 )
@@ -129,11 +130,26 @@ def arm_graph(spec: AdoptedRlRound) -> tuple[ArtifactStep, ArtifactStep]:
         return original_run(config)
 
     training = dataclasses.replace(training, run=run)
-    return training, adopted_rl_evaluation(spec, training)
+    return training, arm_evaluation(spec, training)
+
+
+def arm_evaluation(spec: AdoptedRlRound, training: ArtifactStep) -> ArtifactStep:
+    """Bind best/final evaluations to the training root's single named coordinator."""
+    profile = registered_serving_profile(ServingProfileName(spec.evaluation_profile))
+    profile = dataclasses.replace(
+        profile, execution=dataclasses.replace(profile.execution, coordinator_name=spec.rl.execution["coordinator_name"])
+    )
+    best = micro210_artifact_step(
+        SkyRLPolicyModel(training),
+        name=f"{spec.name}/micro210",
+        version=spec.version,
+        serving_profile=profile,
+    )
+    return best_and_final_evaluations(training, best, serving_profile=profile)
 
 
 @click.command()
-@click.option("--arm", type=click.Choice(list(Arm)), required=True)
+@click.option("--arm", type=click.Choice([arm.value for arm in Arm]), required=True)
 @click.option("--validation-pool", "pool_uri", required=True)
 @click.option("--validation-output", type=click.Path(path_type=Path), required=True)
 @click.option("--snapshot-reference-registry", multiple=True)
