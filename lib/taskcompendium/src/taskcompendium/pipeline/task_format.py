@@ -70,6 +70,17 @@ class FormatRow:
     task: TaskSpec | None = None
 
 
+def cohort_row_task(record: dict[str, Any]) -> TaskSpec | None:
+    """Read one cohort-carrier row's TaskSpec, unwrapping the lowered envelope.
+
+    The public reader for cohort-carrier rows: a ``task_spec`` row parses
+    directly; a ``lowered_task_spec`` row carries the ``{"task": ..., "runtime":
+    ...}`` envelope and yields its inner task. None when the record parses to no
+    TaskSpec.
+    """
+    return _parsed_task(FormatRow(raw=record))
+
+
 def _parsed_task(row: FormatRow) -> TaskSpec | None:
     if row.task is not None:
         return row.task

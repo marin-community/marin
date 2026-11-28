@@ -36,6 +36,7 @@ from shellbox.image import DockerfileSource
 from shellbox.machine import NetworkPolicy
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ArtifactKind, TaskSpec, VerifierArtifact
+from taskcompendium.pipeline.task_format import cohort_row_task
 from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
@@ -308,10 +309,14 @@ def main() -> None:
 
     converted = hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.release_revision)
     rows = pq.read_table(converted).to_pylist()
-    # Cohort releases carry the payload under either column name: the campaign
-    # conversions write ``task_spec``, the lowered rebuilds write ``lowered_task_spec``.
-    encoded = [row["task_spec"] if "task_spec" in row else row["lowered_task_spec"] for row in rows]
-    tasks = [TaskSpec.model_validate_json(row) for row in encoded]
+    # The cohort-carrier reader is the maintained task-format path: it unwraps the
+    # lowered envelope ({"task": ..., "runtime": ...}) these rebuild releases carry.
+    tasks = []
+    for row in rows:
+        task = cohort_row_task(row)
+        if task is None:
+            raise ValueError(f"Row {row.get('path', '?')} parses to no TaskSpec through the cohort-carrier reader")
+        tasks.append(task)
     result = {"source_id": args.source_id, "release_repo": args.release_repo, "release_revision": args.release_revision}
     result.update(run_acceptance(tasks, rewards, sample=args.sample, offset=args.offset))
     payload = json.dumps(result, indent=2, sort_keys=True) + "\n"
