@@ -47,6 +47,10 @@ SOURCE_CPU = 16
 SOURCE_MEMORY = "64GB"
 SOURCE_DISK = "128GB"
 JOB_TIMEOUT = 259200
+WORKER_SECRETS = ("HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET", "GITHUB_TOKEN", "TOGETHER_API_KEY")
+"""The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
+judge-graded controls (the served substitute judge); the others serve acquisition,
+publication and issue writes."""
 
 
 def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:
@@ -129,7 +133,7 @@ def submit_worker(
                 command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
             converter = converter_directory(repo_root, execution.policy).relative_to(repo_root).as_posix()
             command.extend(["--include", f"{converter}/**"])
-            for name in ("HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET", "GITHUB_TOKEN"):
+            for name in WORKER_SECRETS:
                 if os.environ.get(name):
                     command.extend(["--secret", name, f"env:{name}"])
             subprocess.run([*command, "--", *execution.worker_argv], cwd=bundle, check=True)

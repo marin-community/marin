@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -18,7 +19,7 @@ from shellbox.machine import NetworkPolicy
 from shellbox.survey import production_checkers
 from taskcompendium.backend_requirements import RuntimeProfile
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ScriptGrader, TaskSpec
+from taskcompendium.models import ScriptGrader, TaskSpec, grades_with_judge
 from taskcompendium.pipeline.controls import (
     ORACLE_TIMEOUT,
     OracleFailed,
@@ -32,6 +33,7 @@ from taskcompendium.runtime.environment import setup_user
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.resources import has_oracle_solution
 from taskcompendium.runtime.shell import upload_resources
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.task_curation.acceptance_controls import daytona_task_machine, grader_deadline
 from experiments.post_training.task_curation.backend_capabilities import build_survey
@@ -40,6 +42,7 @@ from experiments.post_training.task_curation.backend_census_manifest import (
     compose_manifest,
     seal_manifest,
 )
+from experiments.post_training.task_curation.difficulty_config import SUBSTITUTE_JUDGE_MODEL, TOGETHER_API_KEY_ENV
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -53,6 +56,10 @@ CONTROL_SAMPLE = 12
 CONTROL_SEED = 0
 IMAGE_BACKEND_JOB_TTL = 1800
 """The driver's sandbox-job TTL for Iris image controls."""
+
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+"""The Together serverless endpoint the served substitute judge runs on (the difficulty
+lane serves the same route; the credential is the existing Together secret resolution)."""
 
 
 def campaign_machines() -> CampaignMachines:
@@ -106,8 +113,28 @@ def sealed_backend_manifest(job: StageJob) -> dict:
     )
 
 
+def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
+    """The run's judge connection when any sampled task grades with a judge, else None.
+
+    The declared third-party judges (together_ai/Qwen, gpt-4o-mini) cannot be served, so
+    judge-graded controls reach the sanctioned substitute: Together serverless GLM-5.3-Flash
+    (the source-judge-substitution ruling), through the existing Together credential resolution.
+    The credential rides from the host through the worker's forwarded secrets; a missing key is
+    a tooling bug, never a reason to grade without a judge — graders fail closed.
+    """
+    if not any(grades_with_judge(task.grader) for task in tasks):
+        return None
+    key = os.environ.get(TOGETHER_API_KEY_ENV)
+    if not key:
+        raise ValueError(f"missing {TOGETHER_API_KEY_ENV}: source secrets.env before a judge-graded repair")
+    return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
+
+
 def sampled_task_controls(
-    task: TaskSpec, controls: Controls, machines: CampaignMachines
+    task: TaskSpec,
+    controls: Controls,
+    machines: CampaignMachines,
+    judge: JudgeConnection | None = None,
 ) -> tuple[bool, list[CheckResult]]:
     """Sampled controls for one task: whether it bears an oracle, and its control checks.
 
@@ -115,15 +142,20 @@ def sampled_task_controls(
     task is retained under the current static-retention ruling and proves its grader fails closed
     through the noop (empty-submission) control. A collect/artifact grader runs both through a
     Daytona task machine (the maintained acceptance-controls construction), because its collect
-    commands grade the task machine's workspace.
+    commands grade the task machine's workspace. A judge-graded task's controls are decided by
+    the served judge connection — a local gate is never a judge verdict.
     """
     oracle_bearing = has_oracle_solution(task)
     if oracle_bearing and (controls.golden is None or controls.golden(task) is None):
         raise ValueError("reference control is missing for a sampled task")
     if grader_collects_from_task(task):
         return oracle_bearing, asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing))
-    positive = run_controls(task, controls=controls, machines=machines) if oracle_bearing else None
-    negative = run_controls(task, controls=Controls(memory_mb=controls.memory_mb), machines=machines)
+    positive = (
+        run_controls(task, controls=controls, machines=machines, judge_connection=judge) if oracle_bearing else None
+    )
+    negative = run_controls(
+        task, controls=Controls(memory_mb=controls.memory_mb), machines=machines, judge_connection=judge
+    )
     return oracle_bearing, [*(positive.checks if positive is not None else []), *negative.checks]
 
 
@@ -227,10 +259,11 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     ):
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
     machines = campaign_machines()
+    sampled = [TaskSpec.model_validate_json(row["task_spec"]) for row in selected]
+    judge = served_judge(sampled)
     outcomes = []
-    for row in selected:
-        task = TaskSpec.model_validate_json(row["task_spec"])
-        oracle_bearing, checks = sampled_task_controls(task, controls, machines)
+    for task in sampled:
+        oracle_bearing, checks = sampled_task_controls(task, controls, machines, judge)
         outcomes.append(
             {
                 "task_id": task.id,
