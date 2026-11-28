@@ -1,0 +1,12 @@
+id: X0276
+slug: row-adamh-embed-exp-lr-decay
+name: Row-AdamH embed exp LR decay (tau 0.133)
+category: Optimizers
+summary: 🤖 Posted on behalf of @armorfaye.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7245443309
+  author: armorfaye
+  approved_by: armorfaye (trusted)
