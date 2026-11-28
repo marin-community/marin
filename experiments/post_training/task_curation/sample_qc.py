@@ -169,6 +169,11 @@ def main() -> None:
     LOGGER.info("Queue: %d sources, %d sampled tasks", len(panels), sum(p.sample_size for p in panels))
     if not args.run:
         return
+    # Validate every panel's frozen bytes before any serving starts: the panel checks
+    # otherwise run only after the reviewer serving is up, so a stale or re-serialized
+    # panel burns a full serving cycle before failing (the rst/lego v4 queue, 2026-11-28).
+    for panel in panels:
+        panel_tasks(panel)
     campaign = StoragePath(args.output_root) / "campaigns" / uuid4().hex
     with endpoint.serve() as session:
         reviewer = ReadyChatReviewer(

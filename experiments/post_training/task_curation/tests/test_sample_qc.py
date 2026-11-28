@@ -4,6 +4,7 @@
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import asdict, replace
 
 import pyarrow as pa
@@ -26,6 +27,7 @@ from taskcompendium.pipeline.oracle_filter import OracleTaskReceipt
 from taskcompendium.pipeline.review import ChatReviewer
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 
+import experiments.post_training.task_curation.sample_qc as sample_qc_module
 from experiments.post_training.task_curation.admission_inventory import PANEL_SCHEMA
 from experiments.post_training.task_curation.difficulty_samples import (
     OracleFilterBinding,
@@ -35,6 +37,7 @@ from experiments.post_training.task_curation.difficulty_samples import (
 from experiments.post_training.task_curation.full_content_binding import RetainedLineageProof
 from experiments.post_training.task_curation.full_qc import REVIEW_RUBRIC, ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.full_qc_review import ContractBatch, write_observations
+from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.lexical_contamination import write_text_population
 from experiments.post_training.task_curation.published_census import population_rows
@@ -439,3 +442,41 @@ def test_sample_missing_tolerance_preserves_frozen_panel_and_missing_evidence(sa
         and row.batch_receipt.sha256 == file_sha256(StoragePath(str(batch)))
         for row in receipt.missing_observations
     )
+
+
+def test_sample_qc_rejects_a_stale_panel_before_any_serving_starts(sample_panel, tmp_path, monkeypatch):
+    """A stale frozen panel must fail before the reviewer serving starts.
+
+    The panel checks used to run only after the reviewer serving was up, so a stale or
+    re-serialized panel burned a full serving cycle per attempt before failing (the
+    rst/lego v4 queue, 2026-11-28).
+    """
+    panel_path = sample_panel.panel_path
+    rows = pq.read_table(panel_path).to_pylist()
+    rows[0]["task_spec"] = rows[0]["task_spec"] + " "
+    pq.write_table(pa.Table.from_pylist(rows, schema=PANEL_SCHEMA), panel_path)
+
+    def refuse_serving(*_args, **_kwargs):
+        raise AssertionError("serving must not start before the frozen panels validate")
+
+    monkeypatch.setattr(PinnedLocalJudgeEndpoint, "serve", refuse_serving)
+    queue_path = tmp_path / "queue.json"
+    queue_path.write_text(json.dumps([json.loads(StoragePath(sample_panel.evidence_url).read_text())]) + "\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sample_qc",
+            "--queue",
+            str(queue_path),
+            "--queue-sha256",
+            file_sha256(StoragePath(str(queue_path))),
+            "--output-root",
+            str(tmp_path / "reviews"),
+            "--review-cache",
+            str(tmp_path / "cache"),
+            "--run",
+        ],
+    )
+    with pytest.raises(ValueError, match="Frozen sample panel changed"):
+        sample_qc_module.main()
