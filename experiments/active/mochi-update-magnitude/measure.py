@@ -386,6 +386,10 @@ class HFSide:
         if key not in self._hf_cache:
             self._cache_put(key, self.reader.read_f32(name, hf_slices))
         arr = self._hf_cache[key]
+        if tensor == ROUTER_TENSOR and layer is not None and self.expert_remap is not None:
+            remap = self.expert_remap.get(layer)
+            if remap is not None:
+                arr = arr[..., remap]
         if expected is None and layer is not None:
             stacked = self._expected_stacked_shape(tensor)
             if stacked is not None and len(stacked) > 1:
