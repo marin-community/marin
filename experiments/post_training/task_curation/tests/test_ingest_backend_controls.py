@@ -50,6 +50,7 @@ from experiments.post_training.task_curation.ingest_stages.backend import (
     sampled_task_controls,
     task_machine_control_checks,
 )
+from experiments.post_training.task_curation.ingest_stages.publication import shared_source_gap_note
 
 
 def exact_match_task(solution_files: tuple[str, ...] = ()) -> TaskSpec:
@@ -210,10 +211,18 @@ def test_collect_graders_route_to_the_task_machine_pathway():
     assert not grader_collects_from_task(exact_match_task())
 
 
+def test_shared_source_populations_carry_the_residual_risk_note():
+    """The shared-source note states the detection-enforced gap and cites the tamper receipts."""
+    noted = shared_source_gap_note("Original notes.", ("shared-source", "other"))
+    assert noted.startswith("Original notes. Shared-source contract: test-path writes are detected at grading")
+    assert "scale-lego-protected-qa-report-v15" in noted
+    # A population without the contract keeps its notes verbatim.
+    assert shared_source_gap_note("Original notes.", (None,)) == "Original notes."
+
+
 def test_contract_tasks_run_the_protection_probe_before_their_controls(monkeypatch):
     """A shared-source contract task's task-machine controls carry the in-sandbox
     protection probe check (the ruling's evidence) ahead of the graded controls."""
-
     contract = SharedIntegrityContract(
         dependency_state=SharedDependencyState.AGENT_MUTABLE,
         reference_sha256="c" * 64,

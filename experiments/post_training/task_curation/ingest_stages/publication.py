@@ -4,6 +4,7 @@
 """Publish through the maintained retention path and remeasure the private pin."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfileobj
@@ -74,6 +75,7 @@ from experiments.post_training.task_curation.remediation_publish import RawSourc
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
+from experiments.post_training.task_curation.shared_source_notes import TEST_PATH_DETECTION_GAP
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
@@ -82,6 +84,21 @@ from experiments.post_training.task_curation.static_retention import (
     collect_static_retention,
 )
 from experiments.post_training.task_curation.within_source_census import census_source
+
+SOURCE_CONTRACT_ID = "shared-source"
+"""The integrity-contract group id the residual-risk note attaches to."""
+
+
+def shared_source_gap_note(notes: str, group_ids: Iterable[str | None]) -> str:
+    """Append the shared-source residual-risk note to a shared-source population's notes.
+
+    Coordinator ruling 2026-11-28: test-path tampering is detection-enforced at
+    grading rather than filesystem-blocked; the note states that explicitly and
+    cites the tamper-agent QA receipts.
+    """
+    if SOURCE_CONTRACT_ID in set(group_ids):
+        return f"{notes} {TEST_PATH_DETECTION_GAP}".strip()
+    return notes
 
 
 class DeclarationOutputs(BaseModel):
@@ -128,6 +145,10 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
     dedup = population.within_source_dedup
     assert dedup is not None
     starting = read_ref(job.inputs.artifacts["starting-declarations"]).get(policy.source_id)
+    notes = shared_source_gap_note(
+        "" if starting is None else starting["notes"],
+        (group.get("id") for group in census.integrity_contracts.get("groups") or ()),
+    )
     info = SourceInfo(
         id=policy.source_id,
         origin=SourceOrigin(policy.source_id.split(":", 1)[0]),
@@ -137,7 +158,7 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
         data_restriction=source_restriction(job),
         family=policy.upstream.repository.split("/", 1)[1] if starting is None else starting["family"],
         tags=() if starting is None else tuple(starting["tags"]),
-        notes="" if starting is None else starting["notes"],
+        notes=notes,
         task_format=binding.task_format,
         count=converted["input_rows"],
         license_receipt=assessment.receipt,
