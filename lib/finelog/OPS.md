@@ -348,6 +348,31 @@ Levanter automated telemetry each have 32 GiB, node-agent telemetry has 15 GiB,
 Iris RPC has 1 GiB, vLLM has 2 GiB, and other telemetry services have 2 GiB.
 All `levanter.metrics` objects share its retention budget.
 
+### SkyRL rejected-group diagnostics
+
+With `trainer.rollout_spans` enabled, new SkyRL runs emit
+`rollout_group_disposition` and `rollout_rejected_trajectory` events in
+`telemetry_v1.marinskyrl`. A disposition records `primary_rejection` and
+`masked_reasons`, a JSON-encoded map of exception-type counts for rows without
+loss tokens (`no_loss_tokens` when no exception is recorded). The event body
+stays flat for the telemetry wire schema. These counts describe observed
+exceptions; they do not infer a cause for otherwise masked rows.
+
+Rejected groups keep one small summary per projected trajectory row even when
+no token payload is stored: UID, task ID, source, exception type, verifier reason
+and status, grade outcome, stop reason, loss-mask and baseline eligibility.
+Verifier reasons are capped at 4,096 UTF-8 bytes and carry an explicit truncation
+flag. Prompts, response tokens and logprob arrays are omitted. `row_index` and
+`is_last_step` distinguish rows in step projections; row counts need not equal
+physical rollout counts.
+
+Use the body's `batch_id` for the assigned batch and `rollout_policy_step` for
+the generating policy. The `step` attribute is the driver step that drained the
+event, which can differ during lookahead. Bound queries by `timestamp_ms` and
+select both event names plus `attributes_json` and `body_json`; join summaries
+by job/execution, UID, batch ID and generating policy. Older runs lack these
+fields and cannot be backfilled from discarded payloads.
+
 ### Migrate the root telemetry hot set
 
 `finelog-migrate` rewrites the `telemetry_v1` hot set inside the existing hub
