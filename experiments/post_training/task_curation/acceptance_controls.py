@@ -23,7 +23,7 @@ import asyncio
 import json
 import logging
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,13 +32,15 @@ from huggingface_hub import hf_hub_download
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _machine_spec, _prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
-from shellbox.image import DockerfileSource
+from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import NetworkPolicy
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ArtifactKind, TaskSpec, VerifierArtifact
 from taskcompendium.pipeline.task_format import cohort_row_task
 from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
+
+from experiments.post_training.task_curation.toolchain_binding import resolved_toolchain_image
 
 LOGGER = logging.getLogger(__name__)
 
@@ -208,6 +210,27 @@ async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
                 # no image of their own, and a spec built from them carries no
                 # registry source for the Daytona admission to accept.
                 grading_spec = _machine_spec(task.environment_requirements, runtime, build_source)
+                grader_lock = (
+                    task.grader.environment.packages_lock
+                    if task.grader.environment is not None and task.grader.environment.packages_lock is not None
+                    else None
+                )
+                if grader_lock is not None:
+                    # The grader's frozen lock binds its grading machine to its
+                    # composed digest-pinned toolchain image (the toolchain-binding
+                    # ruling 2026-11-30): the machine runs that image with the lock
+                    # satisfied by it, never a lock runtime mounted over a host
+                    # image. Fail closed when no composed build exists.
+                    composed = resolved_toolchain_image(grader_lock)
+                    if composed is None:
+                        return ControlOutcome(
+                            task.id,
+                            expected,
+                            None,
+                            "infra_error",
+                            f"the grader's frozen lock has no composed toolchain image: {grader_lock}",
+                        )
+                    grading_spec = replace(grading_spec, source=RegistryImage(composed), lock_satisfied_by_image=True)
                 grade = await grade_empty_in_sandbox(
                     task, factory, grading_spec, timeout=_grader_deadline(task), task_machine=task_machine
                 )
