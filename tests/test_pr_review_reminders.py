@@ -8,10 +8,8 @@ import pytest
 from scripts.ops import pr_review_reminders as reminders
 
 
-def timeline_event(kind, timestamp, **values):
-    fields = dict(event=kind, timestamp=timestamp, requested=None, user=None, user_type="User", body=None)
-    fields.update(values)
-    return fields
+def timeline_event(kind, timestamp, *, requested=None, user=None, user_type="User", body=None):
+    return dict(event=kind, timestamp=timestamp, requested=requested, user=user, user_type=user_type, body=body)
 
 
 def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypatch):
@@ -46,16 +44,13 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
         timeline_event("commented", pull["updated_at"], user="member"),
     ]
 
-    def read(endpoint, fields):
-        if endpoint.startswith("pulls?"):
-            return pulls
-        return {
-            "issues/10/timeline": timeline,
-            "pulls/10/comments": [{"user": "inline", "user_type": "User", "body": "Feedback", "timestamp": friday}],
-            "pulls/10/commits": [timeline_event("committed", friday, user="committer")],
-        }[endpoint]
-
-    monkeypatch.setattr(reminders, "records", read)
+    responses = {
+        "pulls?state=open&sort=updated&direction=desc": pulls,
+        "issues/10/timeline": timeline,
+        "pulls/10/comments": [{"user": "inline", "user_type": "User", "body": "Feedback", "timestamp": friday}],
+        "pulls/10/commits": [timeline_event("committed", friday, user="committer")],
+    }
+    monkeypatch.setattr(reminders, "records", lambda endpoint, _fields: responses[endpoint])
     monkeypatch.setattr(reminders, "has_write_access", lambda login: login == "member")
     (line,) = reminders.reminder_lines(monday)
     assert "<https://github.com/marin-community/marin/pull/10|#10>" in line
@@ -71,8 +66,7 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
     [(None, False), (("author", "User"), True), ((None, None), True), (("automation[bot]", "Bot"), False)],
     ids=["no-commit", "author-commit", "unlinked-commit", "bot-commit"],
 )
-def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatch, commit_actor, review_due):
-    """A repeat request after a review leaves the PR with the author until they respond."""
+def test_digest_waits_for_author_response_after_rerequest(monkeypatch, commit_actor, review_due):
     pull = dict(
         number=12228,
         title="Run evaluations against an API",
@@ -100,7 +94,7 @@ def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatc
         responses["pulls/12228/commits"] = [
             timeline_event("committed", "2026-11-26T02:00:00Z", user=login, user_type=actor_type)
         ]
-    monkeypatch.setattr(reminders, "records", lambda endpoint, fields: responses[endpoint])
+    monkeypatch.setattr(reminders, "records", lambda endpoint, _fields: responses[endpoint])
     monkeypatch.setattr(reminders, "has_write_access", lambda login: True)
 
     lines = list(reminders.reminder_lines(datetime.fromisoformat("2026-11-27T18:00:00Z")))

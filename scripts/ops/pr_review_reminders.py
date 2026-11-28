@@ -84,7 +84,10 @@ def review_events(number: int) -> Iterable[dict]:
 def overdue_since(
     events: Iterable[dict], author: str, reviewers: list[str], cutoff: datetime
 ) -> dict[str, datetime | None]:
-    """Return each overdue reviewer's latest request or activity time, or None for an undated request."""
+    """Return reminder times for overdue reviewers while the PR awaits review.
+
+    A value of None means the request time is unknown.
+    """
     latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
     requested = set()
     reviewer_logins = set(reviewers)
