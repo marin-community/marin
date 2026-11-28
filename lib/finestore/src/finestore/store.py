@@ -389,11 +389,13 @@ class DataStore:
         if len(data) <= INLINE_BLOB_BYTES:
             descriptor[BlobColumns.DATA] = data
             return descriptor, []
+        # Parts are bytes slices, not memoryviews: PyArrow 23 keeps a reference to every memoryview it
+        # converts, which would hold each object's whole payload for the life of the process.
         parts = [
             {
                 BlobColumns.NAME: name,
                 BlobColumns.PART: index,
-                BlobColumns.DATA: memoryview(data)[offset : offset + OBJECT_PART_BYTES],
+                BlobColumns.DATA: data[offset : offset + OBJECT_PART_BYTES],
             }
             for index, offset in enumerate(range(0, len(data), OBJECT_PART_BYTES))
         ]
