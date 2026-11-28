@@ -146,7 +146,7 @@ def test_alert_rules_define_nodata_and_error_behavior():
         }
         expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        expected_error = "KeepLast" if rule["uid"] == "coreweave-storage-headroom" else "Alerting"
+        expected_error = "KeepLast" if rule["labels"].get("notification") == "storage-daily" else "Alerting"
         assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
