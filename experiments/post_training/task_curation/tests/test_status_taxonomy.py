@@ -728,6 +728,23 @@ def test_superseded_sources_are_deprecated_with_resolvable_replacements():
 
 
 @pytest.mark.data_integration
+def test_identity_following_base_stays_excluded_until_its_repaired_variant_is_declared():
+    """Ruling 2026-11-28 (repair-taskspec-b): the base is closed as superseded, in two steps.
+
+    The repaired deterministic variant (@repaired-20261123) stages for the next
+    release's adoption; the declaration audit requires replacement links to resolve
+    against declared sources, so the base's superseded pointer lands with the
+    variant's declaration. Until then the base stays Excluded with its recorded
+    claims and the repair lanes do not convert it.
+    """
+    source = all_sources()["TaskTrove:laion__nemotron-gym-identity-following-v4"]
+    assert source.status is SourceStatus.EXCLUDED
+    assert source.declaration.replacement_source_id is None
+    staged = {staged_source.info.id for staged_source in pending_measurement_sources()}
+    assert "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123" in staged
+
+
+@pytest.mark.data_integration
 def test_harbor_calibforge_population_is_superseded_by_its_rebuilt_taskspec_variant():
     """Ruling 2026-11-24: the shared-v2 Harbor cohort is superseded, not re-converted.
 
