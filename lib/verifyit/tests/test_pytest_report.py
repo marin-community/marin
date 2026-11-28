@@ -705,3 +705,55 @@ def test_pytest_editable_installed_candidate_can_add_missing_submodule(
     (package / "newmod.py").write_text(FIXED)
     repaired = grade_pytest.grade(spec, tmp_path, workspace)
     assert (repaired.status, repaired.reward) == (Status.SCORED, 1.0)
+
+
+def _write_from_scratch_project(tmp_path: Path, tests: str) -> Path:
+    """A write-from-scratch workspace: the tests exist, the deliverable does not."""
+    workspace = tmp_path / "app"
+    (workspace / "tests").mkdir(parents=True)
+    (workspace / "tests" / "test_solution.py").write_text(tests)
+    return workspace
+
+
+SOLUTION_TESTS = """
+from calculator import Calculator
+
+
+def test_add():
+    assert Calculator().add(2, 3) == 5
+"""
+
+
+def test_empty_submission_on_a_declared_deliverable_scores_zero(tmp_path):
+    """A pytest import failure naming a module under the task's declared output
+    path is a failed submission scored 0 - the agent did not deliver what the
+    task declares - never an InvalidTask environment complaint."""
+    workspace = _write_from_scratch_project(tmp_path, SOLUTION_TESTS)
+    spec = _spec(paths=("tests/test_solution.py",), deliverable_roots=(".",))
+    reward = grade_pytest.grade(spec, tmp_path, workspace)
+    assert reward.status is Status.SCORED
+    assert reward.reward == 0.0
+
+
+def test_missing_third_party_dependency_is_still_invalid_task(tmp_path):
+    """A pytest import failure naming a module outside the task's declared
+    deliverable is a broken task or environment: InvalidTask, fail closed. The
+    declared deliverable here is the ``src`` tree; the failing import is not
+    the agent's deliverable and the environment does not provide it."""
+    workspace = tmp_path / "app"
+    (workspace / "tests").mkdir(parents=True)
+    (workspace / "src").mkdir(parents=True)
+    (workspace / "src" / "__init__.py").write_text("")
+    (workspace / "tests" / "test_solution.py").write_text("import fictional_third_party\n")
+    spec = _spec(paths=("tests/test_solution.py",), deliverable_roots=("src",))
+    with pytest.raises(InvalidTask):
+        grade_pytest.grade(spec, tmp_path, workspace)
+
+
+def test_correct_submission_passes(tmp_path):
+    workspace = _write_from_scratch_project(tmp_path, SOLUTION_TESTS)
+    (workspace / "calculator.py").write_text("class Calculator:\n    def add(self, a, b):\n        return a + b\n")
+    spec = _spec(paths=("tests/test_solution.py",), deliverable_roots=(".",))
+    reward = grade_pytest.grade(spec, tmp_path, workspace)
+    assert reward.status is Status.SCORED
+    assert reward.reward == 1.0

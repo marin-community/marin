@@ -254,6 +254,11 @@ class PytestSpec:
     args: tuple[str, ...] = ()
     candidate_modules: tuple[str, ...] = ()
     """Python modules the task explicitly asks the candidate to implement."""
+    deliverable_roots: tuple[str, ...] = ()
+    """Workspace-relative roots the task declares as the agent's deliverable (its
+    output paths). A pytest import failure whose missing module resolves under a
+    declared root is a failed submission scored 0 - the agent did not deliver
+    what the task declares - never an InvalidTask environment complaint."""
     must_pass: tuple[str, ...] = ()
     must_not_break: tuple[str, ...] = ()
     setup: str = ""

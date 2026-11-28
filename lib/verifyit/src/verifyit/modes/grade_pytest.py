@@ -194,7 +194,9 @@ def grade(spec: PytestSpec, tests_dir: Path, workspace: Path) -> Reward:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return scored(0.0, reason="timeout", passed=0, total=0)
-                files = _candidate_error_files(failures, directory, protected, spec.candidate_modules)
+                files = _candidate_error_files(
+                    failures, directory, protected, spec.candidate_modules, spec.deliverable_roots
+                )
                 if not files:
                     _validate_test_dependencies(failures)
                 if files and _pytest_available(spec.python, Path(scratch), max(0.0, deadline - time.monotonic())):
@@ -222,7 +224,9 @@ def grade(spec: PytestSpec, tests_dir: Path, workspace: Path) -> Reward:
                     collector["nodeid"] for collector in failed_collectors
                 }:
                     raise RuntimeError("pytest collection failure has no exception provenance")
-                files = _candidate_error_files(collection_failures, directory, protected, spec.candidate_modules)
+                files = _candidate_error_files(
+                    collection_failures, directory, protected, spec.candidate_modules, spec.deliverable_roots
+                )
                 if not files:
                     _validate_test_dependencies(collection_failures)
                 if not files:
@@ -319,7 +323,11 @@ def _protected_paths(spec: PytestSpec, tests_dir: Path, workspace: Path) -> set[
 
 
 def _candidate_error_files(
-    failures: list[_PytestFailure], workspace: Path, protected: set[Path], candidate_modules: tuple[str, ...]
+    failures: list[_PytestFailure],
+    workspace: Path,
+    protected: set[Path],
+    candidate_modules: tuple[str, ...],
+    deliverable_roots: tuple[str, ...] = (),
 ) -> list[str]:
     """Return files only when every failure comes from editable source; otherwise return []."""
     root = workspace.resolve()
@@ -328,6 +336,17 @@ def _candidate_error_files(
         if failure.kind == _FailureKind.INTERRUPT:
             return []
         if failure.kind in (_FailureKind.DEPENDENCY, _FailureKind.IMPORT):
+            # The task's declared deliverable: a missing module whose expected file
+            # resolves under a declared output path is the agent's undelivered work
+            # (the failed submission below), not a broken grader environment.
+            if deliverable_roots:
+                expected = (root / failure.missing_module.replace(".", "/")).with_suffix(".py")
+                if any(
+                    expected.resolve().is_relative_to((root / deliverable_root).resolve())
+                    for deliverable_root in deliverable_roots
+                ):
+                    files.add(str(expected.relative_to(root)))
+                    continue
             matching_modules = tuple(
                 module
                 for module in candidate_modules
