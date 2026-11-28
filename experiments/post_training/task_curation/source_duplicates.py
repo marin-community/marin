@@ -36,7 +36,11 @@ from experiments.post_training.task_curation.source_population_cache import (
     read_hash_population,
     read_locator_manifest,
 )
-from experiments.post_training.task_curation.task_neighbors import SAMPLE_SIZE, SHINGLE_CACHE_BYTES
+from experiments.post_training.task_curation.task_neighbors import (
+    SAMPLE_SIZE,
+    SHINGLE_CACHE_BYTES,
+    acknowledgement_key,
+)
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
 logger = logging.getLogger(__name__)
@@ -126,6 +130,12 @@ def scan(
     fingerprints = {key: value for key, value in survey.fingerprints.items() if value is not None}
     ordered = scan_pairs(survey, changed, top_k, labels)
     expected = {(row["left"], row["right"]): DuplicateLabel(row["expected"]) for row in labels}
+    keys = {
+        (pair.left, pair.right): acknowledgement_key(
+            pair.left, fingerprints[pair.left], pair.right, fingerprints[pair.right]
+        )
+        for pair in ordered
+    }
     reviews = []
     responses = response_receipts or StoragePath(str(receipts.with_suffix(".neighbors")))
     populations = {}
@@ -141,7 +151,9 @@ def scan(
                         fingerprints[source_id].inputs,
                         shingle_cache_bytes=shingle_cache_bytes,
                     )
-            for review in review_pairs([pair], populations, acknowledgements, responses, sample_size):
+            for review in review_pairs(
+                [pair], populations, acknowledgements, responses, sample_size, acknowledgement_keys=keys
+            ):
                 reviews.append(review)
                 output.write(review.model_dump_json() + "\n")
                 output.flush()
