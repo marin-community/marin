@@ -98,6 +98,25 @@ trials:
   commit: 890e58280d
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t005
+  variant: X0276 + X0250 per-rung matrix decay rule
+  rung: competitive-d1280
+  protocol: equal_steps
+  batch: X0276
+  date: '2026-11-28'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0276
+  wandb: []
+  settings:
+    muonc_anneal_decay: '0.2'
+    muonc_anneal_adamc: '12.5'
+    adamc_adam_decay: '0.3'
+    muonc_anneal_embed_row_adamh: 'True'
+    muonc_anneal_decay_floor_frac: '0.05'
+    muonc_anneal_embed_row_adamh_exp_tau: '0.133'
+    muonc_anneal_decay_lr_steps: '145.16257629560624'
+  commit: a914757435
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 7
   rationale: −0.0222 at equal time (step time within 1%); ladder and MFU not run → 7
