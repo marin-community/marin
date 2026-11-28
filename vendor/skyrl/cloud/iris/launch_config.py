@@ -473,7 +473,8 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
         raise ValueError(f"unsupported run.submission: {raw['run']['submission']!r}")
     finalization = FinalizationMode(raw["run"]["finalization"])
     if finalization == FinalizationMode.ANY_TERMINAL and (
-        raw["run"]["submission"] != SubmissionMode.WAIT or not raw["run"]["export_hf"]
+        raw["run"]["submission"] != SubmissionMode.WAIT
+        or not raw["run"]["export_hf"]
         or raw["skyrl"]["trainer"]["hf_export_checkpoint"] != "best"
     ):
         raise ValueError("Any-terminal finalization requires wait mode and export of the best checkpoint")
@@ -514,8 +515,8 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
                 "Generation cannot restore inputs.starting_checkpoint; inputs.model requires a Hugging Face model."
             )
         trainer = skyrl["trainer"]
-        if trainer["resume_mode"] != "latest":
-            raise ValueError("inputs.starting_checkpoint requires trainer.resume_mode=latest for automatic recovery")
+        if trainer["resume_mode"] not in {"latest", "from_path"}:
+            raise ValueError("inputs.starting_checkpoint requires trainer.resume_mode=latest or from_path")
         if trainer["resume_path"] != checkpoint["uri"]:
             raise ValueError("trainer.resume_path must match inputs.starting_checkpoint.uri")
     if (

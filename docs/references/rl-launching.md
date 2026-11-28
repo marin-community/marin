@@ -309,7 +309,10 @@ renders the trainer's sampling settings and is named in the run record. See
 The `records` tracker requires a fresh attempt ID and `iris.max_retries=0`.
 Its Iris jobs also use zero preemption retries. After a preemption, start a fresh
 attempt with `trainer.resume_mode=from_path` and `trainer.resume_path` pointing
-to its saved `global_step_N` checkpoint. Known checkpoint ancestors contribute
+to its saved `global_step_N` checkpoint. The typed `inputs.starting_checkpoint` accepts `latest` for a new-stage initializer
+or `from_path` for complete recovery. With `from_path`, keep
+`restore_dataloader_state=true` and `reset_global_step_on_resume=false` to restore
+the rollout cursor and continue the absolute step count. Known checkpoint ancestors contribute
 metrics through the resumed boundary; a checkpoint without recorded ancestry
 contributes only the new attempt's metrics. Other tracker backends retain Iris's
 ordinary preemption retry budget.
@@ -647,3 +650,9 @@ does not establish correctness for every message size or topology. Check resolve
 role settings and the effective `NCCL_BUFFSIZE` in worker INIT logs before scaling
 a new configuration. Reference workers now retain larger buffers, so include that
 memory in colocated-role capacity estimates.
+
+Policy workers honor `trainer.policy.host_memory_monitor.enabled` and its
+`interval_seconds`. One worker per host emits `HOST_RAM_BREAKDOWN` with cgroup
+usage, process RSS buckets, shared-memory use and that worker's pinned allocator
+bytes. Summed process RSS can count shared pages more than once; the cgroup total
+is the usage measure. The monitor stops with worker telemetry shutdown.
