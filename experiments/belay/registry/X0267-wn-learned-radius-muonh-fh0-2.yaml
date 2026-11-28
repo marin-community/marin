@@ -50,6 +50,13 @@ trials:
   commit: cba09645af
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5916
+  delta:
+  - -0.0205
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: 0%
 - id: t003
   variant: nonsi + sqrt8 start + fh0.2 + closed-form head logit mult
   rung: competitive-d1024
