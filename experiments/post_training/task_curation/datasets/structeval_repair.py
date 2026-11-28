@@ -11,21 +11,42 @@ lexical stage measure the frozen evaluation corpus at this pin.
 The retained grader also carries the shipped-script defect the sampled controls caught: the
 evaluator script imports the official path-grammar module from the repository tree, which no
 fresh grading machine carries. The repair ships that module beside the script under ``/tests``
-at its package path, leaving the official protocol bytes untouched.
+at its package path, leaving the official protocol bytes untouched. The binding also declares
+the official reward an invalid submission earns: the evaluator's parse credit for formats
+whose empty document parses truthily (CSV).
 """
 
+import json
 from pathlib import Path
 
 from finestore.rl.curation import TaskFormat
-from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.models import NoGrader, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, NormalizationChange, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.pipeline.models import Controls, NormalizationChange, NormalizedTask, RawRow, Reply
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from experiments.post_training.task_curation.datasets.structeval import GRADER_PATH_GRAMMAR_RESOURCE
 from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding
 
 HERE = Path(__file__).parent
+
+CSV_PARSE_CREDIT = 0.2
+"""The official evaluator awards an empty CSV reply its parse credit — a DictReader over an
+empty document is truthy — with no matched paths; every other format parses falsy or fails."""
+
+
+def negative(task: TaskSpec) -> Reply:
+    """A known-invalid submission: no structured output at all."""
+    return Reply(TextMessage(role="assistant", content=""))
+
+
+def negative_reward(task: TaskSpec) -> float:
+    """The official reward an invalid submission earns: parse credit alone, when the reply's
+    output format parses an empty document truthily."""
+    config = json.loads(
+        resource_bytes(next(resource for resource in task.resources.verifier if resource.path == "config.json"))
+    )
+    return CSV_PARSE_CREDIT if str(config["output_type"]).lower() == "csv" else 0.0
 
 
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
@@ -80,5 +101,5 @@ INGEST_CONVERTER = RowConverterBinding(
     source_format=SourceFormat.PARQUET,
     task_format=TaskFormat.TASKSPEC,
     grader=None,
-    controls=Controls(),
+    controls=Controls(negative=negative, negative_reward=negative_reward),
 )

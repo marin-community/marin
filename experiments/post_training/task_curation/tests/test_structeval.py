@@ -8,11 +8,11 @@ from pathlib import Path
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "datasets"))
 
-from experiments.post_training.task_curation.datasets import structeval
+from experiments.post_training.task_curation.datasets import structeval, structeval_repair
 from experiments.post_training.task_curation.datasets.structeval_grade import extract_code, load_structure
 from experiments.post_training.task_curation.datasets.structeval_paths import path_exists, tokenize_path
 
@@ -142,3 +142,29 @@ def test_the_source_module_binds_the_ruled_population():
     assert source.config.grader.requirements == structeval.GRADER_REQUIREMENTS
     assert source.info.origin.value == "Tiger-lab"
     assert "grader-missing exclusion" in source.info.notes and "official" in source.info.notes
+
+
+def test_the_official_walk_treats_a_missing_csv_header_as_absent():
+    assert path_exists({"csv_headers": None, "csv_rows": []}, "csv::name") is False
+
+
+def test_the_repair_binding_declares_the_official_invalid_submission_reward():
+    task = converted(NATIVE).task
+    config = next(resource for resource in task.resources.verifier if resource.path == "config.json")
+    payload = json.loads(resource_bytes(config))
+    payload["output_type"] = "csv"
+    csv_task = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(
+                update={
+                    "verifier": (
+                        *task.resources.verifier[:1],
+                        inline_resource("config.json", json.dumps(payload).encode()),
+                    )
+                }
+            )
+        }
+    )
+    assert structeval_repair.negative_reward(csv_task) == 0.2
+    assert structeval_repair.negative_reward(task) == 0.0
+    assert structeval_repair.negative(task).event.content == ""

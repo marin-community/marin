@@ -156,7 +156,14 @@ def sampled_task_controls(
         run_controls(task, controls=controls, machines=machines, judge_connection=judge) if oracle_bearing else None
     )
     negative = run_controls(
-        task, controls=Controls(memory_mb=controls.memory_mb), machines=machines, judge_connection=judge
+        task,
+        controls=Controls(
+            memory_mb=controls.memory_mb,
+            negative=controls.negative,
+            negative_reward=controls.negative_reward,
+        ),
+        machines=machines,
+        judge_connection=judge,
     )
     return oracle_bearing, [*(positive.checks if positive is not None else []), *negative.checks]
 

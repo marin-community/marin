@@ -54,7 +54,8 @@ def path_exists(data, path: str) -> bool:
         token, rest = tokens[0], tokens[1:]
         if isinstance(node, dict) and "csv_headers" in node and token.startswith("csv::"):
             header = token[5:]
-            return header in node["csv_headers"] and not rest
+            headers = node["csv_headers"]
+            return headers is not None and header in headers and not rest
         if token == "*":
             if isinstance(node, list):
                 return any(walk(item, rest) for item in node)
