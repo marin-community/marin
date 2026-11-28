@@ -44,8 +44,10 @@ from marin.inference.iris import (
 from marin.inference.proxy import InferenceProxy, serve_inference_proxy
 from marin.inference.types import (
     STREAM_BUFFER_BYTES,
+    WORKER_HEARTBEAT_SECONDS,
     WORKER_LEASE_SECONDS,
     InferenceRequest,
+    InferenceRequestProvider,
     InferenceResponse,
     InferenceWorkerMetadata,
     LeasedInferenceRequest,
@@ -69,6 +71,7 @@ from tests.evals.openai_stub import (
 )
 
 BROKER_LEASE_TIMEOUT_SECONDS = 300.0
+_WORKER_METADATA = InferenceWorkerMetadata(1, "vllm", "http://unused")
 
 
 @pytest.mark.parametrize(
@@ -641,10 +644,11 @@ def mock_cluster() -> Iterator[MockInferenceCluster]:
     broker = InferenceBroker(request_lease_timeout_seconds=BROKER_LEASE_TIMEOUT_SECONDS)
     with serve_deterministic_openai_stub() as upstream_stub:
         upstream = RunningModel(endpoint=OpenAIEndpoint(base_url=upstream_stub.base_url, model=upstream_stub.model))
-        worker = InferenceWorker(worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=5)
-        broker.register_worker(
-            "test-worker", InferenceWorkerMetadata(1, "vllm", upstream_stub.base_url.removesuffix("/v1"))
+        metadata = InferenceWorkerMetadata(1, "vllm", upstream_stub.base_url.removesuffix("/v1"))
+        worker = InferenceWorker(
+            worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=5, metadata=metadata
         )
+        broker.register_worker("test-worker", metadata)
         with (
             _serve_inference_proxy(
                 broker=broker,
@@ -725,6 +729,7 @@ def test_worker_preserves_compression_only_for_raw_streams(streaming) -> None:
     )
     worker = InferenceWorker(
         worker_id="test-worker",
+        metadata=_WORKER_METADATA,
         broker=broker,
         upstream=RunningModel(OpenAIEndpoint("http://upstream/v1", "test")),
         request_timeout_seconds=5,
@@ -750,7 +755,13 @@ async def test_stream_response_cleans_up_when_http_delivery_stops(failure) -> No
     blocked = asyncio.Event()
     broker = InferenceBroker(request_lease_timeout_seconds=10)
     with _streaming_upstream(release) as upstream:
-        worker = InferenceWorker(worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=5)
+        worker = InferenceWorker(
+            worker_id="test-worker",
+            broker=broker,
+            upstream=upstream,
+            request_timeout_seconds=5,
+            metadata=_WORKER_METADATA,
+        )
         with (
             run_inference_worker(worker, max_in_flight=1),
             InferenceProxy(
@@ -808,12 +819,12 @@ def test_broker_readiness_expires_without_evaluator_iris_polling() -> None:
         broker=broker,
     )
     assert session.backend_state() is InferenceBackendState.RECOVERING
-    broker.register_worker("worker", InferenceWorkerMetadata(1, "vllm", "http://unused"))
+    broker.register_worker("worker", _WORKER_METADATA)
     assert session.backend_state() is InferenceBackendState.READY
     now[0] += WORKER_LEASE_SECONDS + 1
     assert session.backend_state() is InferenceBackendState.RECOVERING
     assert session.preemption_count() == 1
-    broker.heartbeat("worker")
+    broker.heartbeat("worker", _WORKER_METADATA)
     assert session.backend_state() is InferenceBackendState.READY
     broker.finish()
     assert session.backend_state() is InferenceBackendState.FINISHED
@@ -889,7 +900,13 @@ def test_broker_forwards_incremental_stream_and_exposes_worker_loss(interrupt) -
     now = [0.0]
     broker = InferenceBroker(request_lease_timeout_seconds=10, clock=lambda: now[0])
     with _streaming_upstream(release) as upstream:
-        worker = InferenceWorker(worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=5)
+        worker = InferenceWorker(
+            worker_id="test-worker",
+            broker=broker,
+            upstream=upstream,
+            request_timeout_seconds=5,
+            metadata=_WORKER_METADATA,
+        )
         with (
             run_inference_worker(worker, max_in_flight=1),
             serve_inference_proxy(
@@ -998,6 +1015,7 @@ def test_inference_worker_preserves_raw_transport_fields() -> None:
 
     worker = InferenceWorker(
         worker_id="test-worker",
+        metadata=_WORKER_METADATA,
         broker=InferenceBroker(request_lease_timeout_seconds=5),
         upstream=RunningModel(endpoint=OpenAIEndpoint(base_url="http://upstream/v1", model="gpt2")),
         request_timeout_seconds=5,
@@ -1240,6 +1258,7 @@ async def test_inference_worker_refills_slots_while_slow_request_is_in_flight() 
         upstream = RunningModel(endpoint=OpenAIEndpoint(base_url=upstream_stub.base_url, model=upstream_stub.model))
         worker = InferenceWorker(
             worker_id="test-worker",
+            metadata=_WORKER_METADATA,
             broker=broker,
             upstream=upstream,
             request_timeout_seconds=5,
@@ -1281,8 +1300,11 @@ async def test_auxiliary_requests_bypass_full_generation_queue(method, path) -> 
         _serve_auxiliary(upstream_stub) as auxiliary_url,
     ):
         upstream = RunningModel(OpenAIEndpoint(upstream_stub.base_url, upstream_stub.model))
-        broker.register_worker("test-worker", InferenceWorkerMetadata(1, "vllm", auxiliary_url))
-        worker = InferenceWorker(worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=10)
+        metadata = InferenceWorkerMetadata(1, "vllm", auxiliary_url)
+        broker.register_worker("test-worker", metadata)
+        worker = InferenceWorker(
+            worker_id="test-worker", broker=broker, upstream=upstream, request_timeout_seconds=10, metadata=metadata
+        )
         with (
             _serve_inference_proxy(
                 broker=broker, model=upstream_stub.model, request_timeout_seconds=10, max_pending_requests=1
@@ -1349,6 +1371,44 @@ async def test_tokenization_can_exceed_four_concurrent_requests() -> None:
 
 
 @pytest.mark.asyncio
+async def test_auxiliary_endpoint_recovers_when_broker_restarts() -> None:
+    class RestartableBroker:
+        def __init__(self, broker: InferenceBroker) -> None:
+            self.broker = broker
+
+        def __getattr__(self, name: str):
+            return getattr(self.broker, name)
+
+    original = InferenceBroker(request_lease_timeout_seconds=BROKER_LEASE_TIMEOUT_SECONDS)
+    replacement = InferenceBroker(request_lease_timeout_seconds=BROKER_LEASE_TIMEOUT_SECONDS)
+    connection = RestartableBroker(original)
+    with serve_deterministic_openai_stub() as upstream, _serve_auxiliary(upstream) as auxiliary_url:
+        metadata = InferenceWorkerMetadata(1, "vllm", auxiliary_url)
+        original.register_worker("worker", metadata)
+        worker = InferenceWorker(
+            worker_id="worker",
+            metadata=metadata,
+            broker=cast(InferenceRequestProvider, connection),
+            upstream=RunningModel(OpenAIEndpoint(upstream.base_url, upstream.model)),
+            request_timeout_seconds=5,
+        )
+        with run_inference_worker(worker, max_in_flight=1):
+            original.submit_request(_completion_inference_request(request_id="before-restart", prompt="hello"))
+            [completion] = await _fetch_until_responses(original, count=1)
+            assert completion.status_code == 200
+
+            connection.broker = replacement
+            with _serve_inference_proxy(broker=replacement, model=upstream.model, request_timeout_seconds=5) as proxy:
+                async with httpx.AsyncClient() as client:
+                    async with asyncio.timeout(2 * WORKER_HEARTBEAT_SECONDS):
+                        while (await client.get(proxy.endpoint.server_url("/ready"))).status_code == 503:
+                            await asyncio.sleep(0.01)
+                    response = await client.get(proxy.endpoint.url("models"))
+                    assert response.status_code == 200
+                    assert response.json()["data"][0]["id"] == upstream.model
+
+
+@pytest.mark.asyncio
 async def test_auxiliary_endpoint_replacement_after_worker_lease_expires() -> None:
     now = [0.0]
     broker = InferenceBroker(request_lease_timeout_seconds=100, clock=lambda: now[0])
@@ -1389,6 +1449,7 @@ async def test_inference_worker_returns_504_for_upstream_timeout() -> None:
         upstream = RunningModel(endpoint=OpenAIEndpoint(base_url=upstream_stub.base_url, model=upstream_stub.model))
         worker = InferenceWorker(
             worker_id="test-worker",
+            metadata=_WORKER_METADATA,
             broker=broker,
             upstream=upstream,
             request_timeout_seconds=0.05,
@@ -1415,6 +1476,7 @@ async def test_inference_worker_returns_502_for_upstream_connection_failure() ->
     upstream = RunningModel(endpoint=OpenAIEndpoint(base_url=f"http://127.0.0.1:{_closed_port()}/v1", model="gpt2"))
     worker = InferenceWorker(
         worker_id="test-worker",
+        metadata=_WORKER_METADATA,
         broker=broker,
         upstream=upstream,
         request_timeout_seconds=1,
@@ -1438,6 +1500,7 @@ async def test_inference_worker_preserves_status_for_non_json_upstream_response(
     with _serve_text_upstream(status_code=503, body="temporarily unavailable") as upstream:
         worker = InferenceWorker(
             worker_id="test-worker",
+            metadata=_WORKER_METADATA,
             broker=broker,
             upstream=upstream,
             request_timeout_seconds=1,

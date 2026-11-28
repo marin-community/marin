@@ -916,14 +916,14 @@ def _run_broker_worker(
         ),
     ):
         tensor_parallel_size = cast(int, local_session.tensor_parallel_size)
-        broker.register_worker(
-            worker_id, InferenceWorkerMetadata(tensor_parallel_size, local_session.backend_name, auxiliary_url)
-        )
+        metadata = InferenceWorkerMetadata(tensor_parallel_size, local_session.backend_name, auxiliary_url)
+        broker.register_worker(worker_id, metadata)
         worker = InferenceWorker(
             broker=broker,
             upstream=local_session.model,
             request_timeout_seconds=broker_config.worker.request_timeout_seconds,
             worker_id=worker_id,
+            metadata=metadata,
         )
         with run_inference_worker(worker, max_in_flight=broker_config.worker.max_in_flight):
             while True:

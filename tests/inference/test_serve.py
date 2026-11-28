@@ -1277,9 +1277,11 @@ def test_dashboard_tokenization_preserves_backend_payload_and_errors(topology):
         upstream_base_url = f"http://127.0.0.1:{upstream_port}"
         if topology == "brokered":
             broker = InferenceBroker(request_lease_timeout_seconds=30)
-            broker.register_worker("test-worker", InferenceWorkerMetadata(1, "vllm", upstream_base_url))
+            metadata = InferenceWorkerMetadata(1, "vllm", upstream_base_url)
+            broker.register_worker("test-worker", metadata)
             worker = InferenceWorker(
                 worker_id="test-worker",
+                metadata=metadata,
                 broker=broker,
                 upstream=RunningModel(endpoint=OpenAIEndpoint(base_url=f"{upstream_base_url}/v1", model="fake-model")),
                 request_timeout_seconds=5,
