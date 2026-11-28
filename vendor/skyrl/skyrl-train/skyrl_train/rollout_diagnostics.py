@@ -45,6 +45,11 @@ class GroupDisposition:
     trajectories: tuple[TrajectorySummary, ...]
 
 
+def prompt_data_source(prompt: dict) -> str | None:
+    task_input = prompt.get("input")
+    return task_input.metadata.data_source if task_input is not None else None
+
+
 def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | None) -> tuple[TrajectorySummary, ...]:
     """Keep verdict metadata without retaining prompts, responses, or logprob arrays."""
     task_ids = batch.get("task_ids")
@@ -58,6 +63,7 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
     for index, (response, mask) in enumerate(zip(batch["response_ids"], batch["loss_masks"], strict=True)):
         verification = verifications[index] if verifications is not None else None
         reason = verification.reason if verification is not None else None
+        # Bound summaries before the buffer RPC; they outlive the token payload.
         reason_bytes = reason.encode() if reason else b""
         summaries.append(
             TrajectorySummary(
