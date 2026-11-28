@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 
 from daytona import (
@@ -117,6 +118,8 @@ async def _create_sandbox(
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
+        ConnectionError: A request failed in transit, or Daytona answered other than by refusing it in its JSON
+            error format, such as with a gateway's error page.
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
@@ -142,6 +145,16 @@ async def _create_sandbox(
             delay = max(retry_after, backoff.next_interval())
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
             await sleep(delay)
+        except (DaytonaConnectionError, DaytonaTimeoutError) as error:
+            raise ConnectionError(f"Lost the connection to Daytona creating sandbox {params.name}: {error}") from error
+        except DaytonaError as error:
+            # An error without a response, such as a sandbox that entered its error state, or the API's own refusal,
+            # such as of an invalid sandbox spec, is the provider's verdict.
+            if error.status_code is None or (
+                error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error)
+            ):
+                raise
+            raise ConnectionError(f"Daytona failed to create sandbox {params.name}: {error}") from error
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
@@ -243,6 +256,14 @@ class DaytonaNetworkPolicy:
         return {"network_block_all": mode == DaytonaNetworkMode.BLOCK_ALL}
 
 
+def _json_error_response(error: DaytonaError) -> bool:
+    """Whether the response that raised ``error`` is in Daytona's JSON error format."""
+    content_type = next(
+        (str(value) for name, value in (error.headers or {}).items() if name.lower() == "content-type"), ""
+    )
+    return content_type.partition(";")[0].strip().lower() == "application/json"
+
+
 def _toolbox_rejection(error: DaytonaError) -> bool:
     """Whether a started sandbox's toolbox refused the request itself, for example for a path that does not exist,
     in its JSON error format."""
@@ -252,10 +273,7 @@ def _toolbox_rejection(error: DaytonaError) -> bool:
     # Daytona's proxy answers 400 when it cannot resolve a started sandbox's container IP.
     if MISSING_CONTAINER_IP_MESSAGE in str(error):
         return False
-    content_type = next(
-        (str(value) for name, value in (error.headers or {}).items() if name.lower() == "content-type"), ""
-    )
-    return content_type.partition(";")[0].strip().lower() == "application/json"
+    return _json_error_response(error)
 
 
 class DaytonaOutputUnavailable(ConnectionError):

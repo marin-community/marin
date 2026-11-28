@@ -112,7 +112,8 @@ class DaytonaProcessSession(StreamProcessSession):
             self._stdout_frames.finish()
             self._stderr_lines.finish()
             if self._code is None:
-                raise RuntimeError("Daytona process stream ended without a complete exit frame")
+                # The bridge's last frame is its exit frame, so a stream that ends before it lost its connection.
+                raise ConnectionError("Daytona process stream ended without a complete exit frame")
         except asyncio.CancelledError:
             if self._closing is None:
                 self._error = MachineTerminated("Daytona process stream was interrupted")
