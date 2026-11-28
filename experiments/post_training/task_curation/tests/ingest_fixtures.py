@@ -15,8 +15,12 @@ from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages import conversion, normalized_population
+from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, execute_stage
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
+from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
+from experiments.post_training.task_curation.ingest_stages.overlap import measured_declaration
 from experiments.post_training.task_curation.ingest_stages.receipts import (
     IngestStage,
     StageInputs,
@@ -30,7 +34,10 @@ from experiments.post_training.task_curation.ingest_stages.upstream import (
     UpstreamFile,
     UpstreamInventory,
 )
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.lexical_artifacts import ActorCensus
+from experiments.post_training.task_curation.license_check import CHECKER_VERSION
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"
 
@@ -116,3 +123,38 @@ def staged_job(tmp_path, monkeypatch):
         **common,
     )
     return StageJob(execution, inputs, str(tmp_path / "convert"))
+
+
+@pytest.fixture
+def measured_job(staged_job, tmp_path):
+    policy = staged_job.execution.policy
+    assessment = LicenseAssessment(
+        input_sha256="a" * 64,
+        checker_version=CHECKER_VERSION,
+        source_id=policy.source_id,
+        dataset_id=policy.upstream.repository,
+        revision=policy.upstream.revision,
+        inherited=False,
+        disposition="permit",
+        receipt=fixture_license(policy.source_id, policy.upstream.repository, policy.upstream.revision),
+        checks={},
+        refusals=(),
+    )
+    artifacts = {
+        **staged_job.inputs.artifacts,
+        "license/assessment": seal_manifest(assessment.model_dump(mode="json"), str(tmp_path / "license.json")),
+        "catalog-declarations": seal_manifest({}, str(tmp_path / "catalog.json")),
+        "starting-declarations": seal_manifest({}, str(tmp_path / "starting.json")),
+    }
+    job = replace(staged_job, inputs=staged_job.inputs.model_copy(update={"artifacts": artifacts}))
+    job, _ = next_job(job, convert_stage, IngestStage.DEDUP)
+    job, _ = next_job(job, dedup_stage, IngestStage.CENSUS)
+    job, _ = next_job(job, census_stage, IngestStage.FINGERPRINT_OVERLAP)
+    census = ActorCensus.model_validate(read_ref(job.inputs.artifacts["census/actor-integrity"]))
+    declaration = seal_manifest(measured_declaration(job, census), str(tmp_path / "declaration-input.json"))
+    return replace(
+        job,
+        inputs=job.inputs.model_copy(
+            update={"artifacts": {**job.inputs.artifacts, "fingerprint-overlap/declaration-input": declaration}}
+        ),
+    )

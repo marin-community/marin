@@ -43,10 +43,7 @@ from experiments.post_training.task_curation.datasets import calibforge_repair, 
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
-from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
-from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
-from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
-from experiments.post_training.task_curation.ingest_stages.overlap import measured_declaration, review_population
+from experiments.post_training.task_curation.ingest_stages.overlap import review_population
 from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
 from experiments.post_training.task_curation.ingest_stages.publication import retention_plan, source_conversion
 from experiments.post_training.task_curation.ingest_stages.qc import (
@@ -57,54 +54,15 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt, seal_receipt
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import (
-    ActorCensus,
     LexicalMeasurements,
     SourceTextPopulation,
 )
 from experiments.post_training.task_curation.lexical_scan import NGRAM, WORKER_RESOURCES
-from experiments.post_training.task_curation.license_check import CHECKER_VERSION
 from experiments.post_training.task_curation.local import local_client
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.source_fingerprints import fingerprint_source
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
-from experiments.post_training.task_curation.tests.ingest_fixtures import next_job
-from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
-
-
-@pytest.fixture
-def measured_job(staged_job, tmp_path):
-    policy = staged_job.execution.policy
-    assessment = LicenseAssessment(
-        input_sha256="a" * 64,
-        checker_version=CHECKER_VERSION,
-        source_id=policy.source_id,
-        dataset_id=policy.upstream.repository,
-        revision=policy.upstream.revision,
-        inherited=False,
-        disposition="permit",
-        receipt=fixture_license(policy.source_id, policy.upstream.repository, policy.upstream.revision),
-        checks={},
-        refusals=(),
-    )
-    artifacts = {
-        **staged_job.inputs.artifacts,
-        "license/assessment": seal_manifest(assessment.model_dump(mode="json"), str(tmp_path / "license.json")),
-        "catalog-declarations": seal_manifest({}, str(tmp_path / "catalog.json")),
-        "starting-declarations": seal_manifest({}, str(tmp_path / "starting.json")),
-    }
-    job = replace(staged_job, inputs=staged_job.inputs.model_copy(update={"artifacts": artifacts}))
-    job, _ = next_job(job, convert_stage, IngestStage.DEDUP)
-    job, _ = next_job(job, dedup_stage, IngestStage.CENSUS)
-    job, _ = next_job(job, census_stage, IngestStage.FINGERPRINT_OVERLAP)
-    census = ActorCensus.model_validate(read_ref(job.inputs.artifacts["census/actor-integrity"]))
-    declaration = seal_manifest(measured_declaration(job, census), str(tmp_path / "declaration-input.json"))
-    return replace(
-        job,
-        inputs=job.inputs.model_copy(
-            update={"artifacts": {**job.inputs.artifacts, "fingerprint-overlap/declaration-input": declaration}}
-        ),
-    )
 
 
 @pytest.mark.parametrize("publisher_revision", ["a" * 40, "b" * 40])

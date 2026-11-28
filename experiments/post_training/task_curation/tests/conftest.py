@@ -32,6 +32,7 @@ from experiments.post_training.task_curation.tests.admission_fixtures import (
     isolated_admission_census as isolated_admission_census,
 )
 from experiments.post_training.task_curation.tests.ingest_campaign import completed_campaign as completed_campaign
+from experiments.post_training.task_curation.tests.ingest_fixtures import measured_job as measured_job
 from experiments.post_training.task_curation.tests.ingest_fixtures import staged_job as staged_job
 from experiments.post_training.task_curation.tests.ingest_storage import remote as remote
 from experiments.post_training.task_curation.tests.license_fixtures import isolated_license_bans as isolated_license_bans

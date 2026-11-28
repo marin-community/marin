@@ -37,6 +37,7 @@ from taskcompendium.pipeline.static_retention import NoOracleSourceContext
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
 from experiments.post_training.task_curation.census_binding import (
+    ActorCensusReceipt,
     bind_actor_census,
     integrity_summary_for_actor,
     receipt_from_census,
@@ -342,10 +343,11 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
         grading = grading_receipt(census, prefix_join(root, f"grading-attempts/{uuid4().hex}"))
         seal_manifest(grading.model_dump(mode="json"), str(grading_path))
     retained_population = SourceTextPopulation.model_validate(census["population"])
+    actor = ActorCensusReceipt.model_validate(census["actor"])
     retained = RetainedReleaseReceipt(
         source_id=job.execution.policy.source_id,
         publication=publication,
-        actor=census["actor"],
+        actor=actor,
         grading=grading,
         original_pipeline=original.pipeline_reference,
         original_info=original.info,
@@ -354,7 +356,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
             job.execution.policy,
             publication.release,
             retained_population,
-            census["actor"].input,
+            actor.input,
             root,
         ),
     )
