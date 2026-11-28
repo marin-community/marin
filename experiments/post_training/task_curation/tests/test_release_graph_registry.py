@@ -81,8 +81,12 @@ EXPECTED_NODES = (
     "exposure_probe",
 )
 
-# The two configuration-document nodes take dash-separated artifact names.
-DOC_NODE_DASH_NAMES = {"census_inputs": "census-inputs", "compose_manifest": "compose-manifest-served-prior-v2"}
+# Document and package schemas retain separate artifact names for earlier seals.
+DOC_NODE_DASH_NAMES = {
+    "census_inputs": "census-inputs",
+    "compose_manifest": "compose-manifest-served-prior-v2",
+    "package_preview": "package_preview-isolated-assets-v1",
+}
 
 
 def _receipt_ref(tmp_path: Path, name: str, document: dict) -> dict:
