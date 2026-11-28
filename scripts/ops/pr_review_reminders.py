@@ -64,56 +64,55 @@ def elapsed(start: datetime, now: datetime) -> str:
     return f"{hours}h" if hours else "under 1h"
 
 
-def overdue_since(number: int, author: str, reviewers: list[str], cutoff: datetime) -> dict[str, datetime | None]:
-    """Return overdue review waits while the latest human activity leaves review pending."""
-    latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
-    requested = set()
-    review_authors = set(reviewers)
-    activity: dict[str, datetime] = {}
-
-    def record_wait(login: str, timestamp: datetime) -> None:
-        if login in latest:
-            previous = latest[login]
-            if previous is None or timestamp > previous:
-                latest[login] = timestamp
-
-    def record_activity(event: dict) -> None:
-        login = event["user"]
-        timestamp = event["timestamp"]
-        if not login or not timestamp or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
-            return
-        when = datetime.fromisoformat(timestamp)
-        activity[login] = max(activity.get(login, when), when)
-        record_wait(login, when)
-        if event.get("event") == "reviewed":
-            review_authors.add(login)
-
-    timeline = records(
+def review_events(number: int) -> Iterable[dict]:
+    yield from records(
         f"issues/{number}/timeline",
+        'select(.event == "review_requested" or .event == "commented" or .event == "reviewed") | '
         "{event, user: .user.login, user_type: .user.type, body, requested: .requested_reviewer.login,"
         ' timestamp: (if .event == "reviewed" then .submitted_at else (.updated_at // .created_at) end)}',
     )
-    for event in timeline:
-        if event["event"] == "review_requested" and event["requested"] and event["timestamp"]:
-            requested.add(event["requested"])
-            record_wait(event["requested"], datetime.fromisoformat(event["timestamp"]))
-        elif event["event"] in {"commented", "reviewed"}:
-            record_activity(event)
-    if all(when and when >= cutoff for when in latest.values()):
-        return {}
-    for comment in records(
+    yield from records(
         f"pulls/{number}/comments", "{user: .user.login, user_type: .user.type, body, timestamp: .updated_at}"
-    ):
-        record_activity(comment)
-    for commit in records(
+    )
+    yield from records(
         f"pulls/{number}/commits",
         "{user: .author.login, user_type: .author.type, body: null, timestamp: .commit.committer.date}",
-    ):
-        record_activity(commit)
+    )
 
-    review_authors.discard(author)
+
+def overdue_since(
+    events: Iterable[dict], author: str, reviewers: list[str], cutoff: datetime
+) -> dict[str, datetime | None]:
+    """Return each overdue reviewer's latest request or activity time, or None for an undated request."""
+    latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
+    requested = set()
+    reviewer_logins = set(reviewers)
+    activity: dict[str, datetime] = {}
+    for event in events:
+        if not event["timestamp"]:
+            continue
+        when = datetime.fromisoformat(event["timestamp"])
+        kind = event.get("event")
+        if kind == "review_requested":
+            login = event["requested"]
+            if not login:
+                continue
+            requested.add(login)
+        else:
+            login = event["user"]
+            if not login or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
+                continue
+            activity[login] = max(activity.get(login, when), when)
+            if kind == "reviewed":
+                reviewer_logins.add(login)
+        if login in latest:
+            previous = latest[login]
+            if previous is None or when > previous:
+                latest[login] = when
+
+    reviewer_logins.discard(author)
     # A review request sets the wait clock. Only substantive activity changes whose turn it is.
-    if activity and max(activity, key=lambda login: (activity[login], login in review_authors)) in review_authors:
+    if activity and max(activity, key=lambda login: (activity[login], login in reviewer_logins)) in reviewer_logins:
         return {}
 
     return {
@@ -137,7 +136,7 @@ def reminder_lines(now: datetime) -> Iterable[str]:
             continue
         if pull["author_type"] != "User" or not has_write_access(pull["author"]):
             continue
-        waits = overdue_since(pull["number"], pull["author"], pull["reviewers"], cutoff)
+        waits = overdue_since(review_events(pull["number"]), pull["author"], pull["reviewers"], cutoff)
         if waits:
             reviewers = []
             for login in sorted(waits, key=str.casefold):
