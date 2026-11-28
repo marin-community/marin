@@ -13,7 +13,7 @@ from typing import Literal
 from uuid import uuid4
 
 from skyrl_train.telemetry import TRAINER_ROLE, record_event, telemetry
-from skyrl_train.rollout_diagnostics import GroupDisposition
+from skyrl_train.rollout_diagnostics import CONSUMED_DISPOSITION, GroupDisposition
 from skyrl_train.timing_observability import PhaseBreakdown
 
 RolloutPhase = Literal["collect", "assemble", "finalize", "tokenize", "retain"]
@@ -249,7 +249,7 @@ def record_group_disposition(outcome: GroupDisposition, *, step: int) -> None:
         "masked_reasons": json.dumps(dict(outcome.masked_reasons), sort_keys=True, separators=(",", ":")),
     }
     record_event("rollout_group_disposition", fields, attributes=attributes)
-    if outcome.disposition == "consumed":
+    if outcome.disposition == CONSUMED_DISPOSITION:
         return
     for summary in outcome.trajectories:
         record_event(
