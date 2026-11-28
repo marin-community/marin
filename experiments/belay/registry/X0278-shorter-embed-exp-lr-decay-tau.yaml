@@ -4,7 +4,7 @@ name: Shorter embed exp LR decay tau 0.067
 category: Optimizers
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7245910296
@@ -29,3 +29,10 @@ trials:
     muonc_anneal_embed_row_adamh_exp_tau: '0.067'
   commit: bd3b47551e
   priority: interactive
+  loss:
+  - 3.0316
+  delta:
+  - -0.0119
+  steps: 3030
+  baseline: belay-X0278-control 3.0435 (same commit, seed 0)
+  step_time_change: -1%
