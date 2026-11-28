@@ -26,8 +26,13 @@ def router_expert_permutation(side_a, side_b, layer: int = 0, min_similarity: fl
     from measure import SliceRequest  # noqa: PLC0415 - measure <-> expert_perm cycle
 
     req = SliceRequest(ROUTER_TENSOR, "router", "router", layer, (layer,), ())
-    col_a = np.asarray(side_a.read(req))[0]
-    col_b = np.asarray(side_b.read(req))[0]
+    # Side readers differ in shape: Levanter slices keep the size-1 layer dim
+    # ([1, hidden, experts]) while HF and Megatron reads return [hidden, experts].
+    # Fold leading dims so both yield the [hidden, experts] matrix.
+    arr_a = np.asarray(side_a.read(req))
+    arr_b = np.asarray(side_b.read(req))
+    col_a = arr_a.reshape(int(np.prod(arr_a.shape[:-1])), arr_a.shape[-1])
+    col_b = arr_b.reshape(int(np.prod(arr_b.shape[:-1])), arr_b.shape[-1])
     if col_a.shape != col_b.shape:
         raise ValueError(f"router shapes differ: {col_a.shape} vs {col_b.shape}")
     na = col_a / (np.linalg.norm(col_a, axis=0, keepdims=True) + 1e-12)
