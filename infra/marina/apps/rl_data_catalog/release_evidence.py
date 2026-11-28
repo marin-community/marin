@@ -23,6 +23,7 @@ from .server.filtration import filtration
 from .server.identity_measurements import IDENTITY_REVIEWS_SQL
 from .server.licensing import license_projection
 from .server.source_counts import SourceCounts
+from .server.source_identity import canonical_source_id
 
 SqlQuery = Callable[[str, dict[str, Any]], dict[str, Any]]
 HISTORY_PIPELINE_BATCH = 8
@@ -74,13 +75,39 @@ def admission_text(totals: TaskTotals) -> str:
     return text
 
 
-def projected_sources(data: dict[str, Any], counts: SourceCounts) -> dict[str, Any]:
+def selected_license_receipts(query: SqlQuery, load_id: str) -> dict[str, Any]:
+    """Read canonical license inputs from one selected load, without public redaction."""
+    rows = query(
+        "SELECT id,declaration->'license_receipt' AS receipt FROM atlas_sources WHERE load_id=:load_id",
+        {"load_id": load_id},
+    )["rows"]
+    receipts = {canonical_source_id(row["id"]): row["receipt"] for row in rows}
+    if len(receipts) != len(rows):
+        raise ValueError("Selected license inputs repeat a canonical source ID")
+    return receipts
+
+
+def projected_sources(
+    data: dict[str, Any], counts: SourceCounts, *, license_receipts: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Bind count expectations to catalog inputs, never to a previous release's totals."""
     observations = {row.source_id: row for row in counts.sources}
-    rows = [
-        {**license_projection(row), "filtration": filtration(row, observations.get(row["id"]))}
-        for row in data["sources"]
-    ]
+    if license_receipts is not None and set(license_receipts) != {row["id"] for row in data["sources"]}:
+        raise ValueError("Canonical license inputs differ from the served source inventory")
+    rows = []
+    for row in data["sources"]:
+        canonical = dict(row)
+        if license_receipts is not None:
+            canonical["license_receipt"] = license_receipts[row["id"]]
+        projected = dict(license_projection(canonical))
+        projected["filtration"] = filtration(canonical, observations.get(row["id"]))
+        # Withheld API rows omit license quotations. Canonical receipts are for
+        # verification only and must never escape into the public baseline.
+        if "license_receipt" in row:
+            projected["license_receipt"] = row["license_receipt"]
+        else:
+            projected.pop("license_receipt", None)
+        rows.append(projected)
     if len({row["id"] for row in rows}) != len(rows):
         raise ValueError("The catalog contains duplicate source IDs")
     task_totals(rows)

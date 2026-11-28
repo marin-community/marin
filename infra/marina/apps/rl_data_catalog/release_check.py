@@ -65,6 +65,7 @@ from .release_evidence import (
     projected_contract_inventory,
     projected_duplicate_inventory,
     projected_sources,
+    selected_license_receipts,
     stored_duplicate_groups,
     verify_preservation,
 )
@@ -887,7 +888,14 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
             expected = projected_duplicate_inventory(
-                projected_contract_inventory(projected_sources(actual, counts), query),
+                projected_contract_inventory(
+                    projected_sources(
+                        actual,
+                        counts,
+                        license_receipts=selected_license_receipts(query, before["selected"]["load_id"]),
+                    ),
+                    query,
+                ),
                 query,
                 before["selected"]["load_id"],
             )

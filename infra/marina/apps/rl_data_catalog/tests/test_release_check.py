@@ -25,6 +25,7 @@ from infra.marina.apps.rl_data_catalog import release_browser, release_check
 from infra.marina.apps.rl_data_catalog.release_browser import verify_rendered_partition
 from infra.marina.apps.rl_data_catalog.release_check import main
 from infra.marina.apps.rl_data_catalog.release_evidence import catalog_state, projected_sources, task_totals
+from infra.marina.apps.rl_data_catalog.server.content_access import withheld_declaration_projection
 from infra.marina.apps.rl_data_catalog.server.json_digest import json_sha256
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 from infra.marina.apps.rl_data_catalog.tests.contamination_fixtures import contamination_declarations
@@ -95,6 +96,29 @@ def test_release_counts_do_not_rebind_old_observations_to_new_task_bytes() -> No
     totals = task_totals(projected["sources"])
     assert totals.admitted == 0 and totals.unmeasured == totals.population == 3
     assert projected["sources"][0]["filtration"]["example_count"] is None
+
+
+@pytest.mark.parametrize("valid_receipt", [True, False])
+def test_withheld_count_projection_validates_canonical_license_without_exposing_quotes(valid_receipt: bool) -> None:
+    source = with_declaration_admission_census(contamination_declarations()[1][1])
+    raw: dict[str, Any] = {**source.model_dump(mode="json"), "data_restriction": "private_always"}
+    public = withheld_declaration_projection(raw)
+    counts = SourceCounts(sources=(count_evidence(source, oracle_tasks=0, blocked=1),))
+    expected = projected_sources({"sources": [raw]}, counts)["sources"][0]["filtration"]
+    receipt = json.loads(json.dumps(raw["license_receipt"]))
+    if not valid_receipt:
+        receipt["evidence"][0]["quoted_lines"] = []
+        with pytest.raises(ValueError, match="quoted_lines"):
+            projected_sources({"sources": [public]}, counts, license_receipts={source.id: receipt})
+        return
+    projected = projected_sources({"sources": [public]}, counts, license_receipts={source.id: receipt})
+    row = projected["sources"][0]
+    assert row["filtration"] == expected
+    assert row["license_receipt"] == public["license_receipt"]
+    assert all(not evidence["quoted_lines"] for evidence in row["license_receipt"]["evidence"])
+    assert raw["license_receipt"]["evidence"][0]["quoted_lines"]
+    with pytest.raises(ValueError, match="source inventory"):
+        projected_sources({"sources": [public]}, counts, license_receipts={})
 
 
 @pytest.mark.parametrize("shown,admitted,omitted", [(59, 30, [20, 10, 30, 20]), (60, 29, [20, 10, 30, 20])])
