@@ -48,7 +48,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_request_for_spec,
     validate_source,
 )
-from shellbox.backends.daytona.transient import retry_transient
+from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
@@ -112,13 +112,14 @@ def _control_command(script: str) -> str:
 async def _create_sandbox(
     client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams, timeout: float
 ) -> AsyncSandbox:
-    """Retry throttling using a caller-owned name to recover an accepted creation.
+    """Retry throttling and failures in transit using a caller-owned name to recover an accepted creation.
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
+    transient_retries = 0
     while True:
         try:
             try:
@@ -140,6 +141,16 @@ async def _create_sandbox(
             )
             delay = max(retry_after, backoff.next_interval())
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
+            await sleep(delay)
+        except DaytonaError as error:
+            if (
+                daytona_error_identity(error, operation="create").retry_disposition is not RetryDisposition.TRANSIENT
+                or transient_retries == TRANSIENT_RETRIES
+            ):
+                raise
+            transient_retries += 1
+            delay = backoff.next_interval()
+            logger.warning("Retrying Daytona creation after %s: delay=%.3f", type(error).__name__, delay)
             await sleep(delay)
 
 

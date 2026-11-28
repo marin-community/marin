@@ -69,7 +69,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_request_for_spec,
     snapshot_resources,
 )
-from shellbox.backends.daytona.transient import retry_transient
+from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
@@ -195,6 +195,45 @@ def test_daytona_creation_recovers_named_sandbox_after_throttling(monkeypatch, f
                     assert sandbox.id == "created-once"
                     assert requests == ["POST", "GET", "POST", "GET"]
                     assert len(delays) == 1 and delays[0] >= 17
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("gateway_failures", [1, TRANSIENT_RETRIES + 1])
+def test_daytona_creation_retries_gateway_errors(monkeypatch, gateway_failures):
+    async def scenario():
+        async def wait(delay):
+            pass
+
+        monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
+        posts = 0
+
+        async def endpoint(request):
+            nonlocal posts
+            if request.method == "POST":
+                posts += 1
+                if posts <= gateway_failures:
+                    return web.Response(
+                        text="<html><head><title>502 Bad Gateway</title></head></html>",
+                        status=502,
+                        content_type="text/html",
+                    )
+            return web.json_response(sandbox_json("created", "started", "https://fixture.invalid/toolbox"))
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                if gateway_failures > TRANSIENT_RETRIES:
+                    with pytest.raises(DaytonaError):
+                        await _create_sandbox(client, params, 60)
+                    assert posts == TRANSIENT_RETRIES + 1
+                else:
+                    sandbox = await _create_sandbox(client, params, 60)
+                    assert sandbox.id == "created"
 
     asyncio.run(scenario())
 
