@@ -677,14 +677,18 @@ def freeze_panel_record(
 ) -> SamplePanelRecord:
     """Bind the frozen panel to its source pin before it can be reviewed."""
     return SamplePanelRecord(
-        **{
-            **record.payload(),
-            "source_id": source_id,
-            "dataset_id": dataset_id,
-            "dataset_revision": dataset_revision,
-            "converter_version": converter_version,
-            "generated_at": record.generated_at,
-        }
+        source_id=source_id,
+        dataset_id=dataset_id,
+        dataset_revision=dataset_revision,
+        converter_version=converter_version,
+        task_specs_sha256=record.task_specs_sha256,
+        scanned_task_specs_sha256=record.scanned_task_specs_sha256,
+        retained_tasks=record.retained_tasks,
+        sample_seed=record.sample_seed,
+        sample_size=record.sample_size,
+        panel_path=record.panel_path,
+        panel_sha256=record.panel_sha256,
+        generated_at=record.generated_at,
     )
 
 
