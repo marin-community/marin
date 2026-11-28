@@ -167,4 +167,5 @@ def test_the_repair_binding_declares_the_official_invalid_submission_reward():
     )
     assert structeval_repair.negative_reward(csv_task) == 0.2
     assert structeval_repair.negative_reward(task) == 0.0
-    assert structeval_repair.negative(task).event.content == ""
+    reply = structeval_repair.negative(task)
+    assert reply.event.content and "structured" in reply.event.content

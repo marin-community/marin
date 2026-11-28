@@ -36,13 +36,13 @@ empty document is truthy — with no matched paths; every other format parses fa
 
 
 def negative(task: TaskSpec) -> Reply:
-    """A known-invalid submission: no structured output at all."""
-    return Reply(TextMessage(role="assistant", content=""))
+    """A known-invalid submission: nonempty text that is not a structured document."""
+    return Reply(TextMessage(role="assistant", content="This reply is not a structured document."))
 
 
 def negative_reward(task: TaskSpec) -> float:
     """The official reward an invalid submission earns: parse credit alone, when the reply's
-    output format parses an empty document truthily."""
+    output format parses the invalid text truthily (CSV reads any line as a record)."""
     config = json.loads(
         resource_bytes(next(resource for resource in task.resources.verifier if resource.path == "config.json"))
     )
