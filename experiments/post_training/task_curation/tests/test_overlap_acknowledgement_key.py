@@ -31,11 +31,13 @@ def fingerprint(
     instruction_hashes: tuple[str, ...] = ("b" * 64,),
     inputs: dict = INPUTS,
     instruction_minhash: tuple = (11, 22, 33),
+    task_count: int = 1,
+    within_source_duplicates: int = 0,
 ) -> SourceFingerprint:
     return SourceFingerprint(
         seed=0,
-        task_count=1,
-        within_source_duplicates=0,
+        task_count=task_count,
+        within_source_duplicates=within_source_duplicates,
         sample_sha256="0" * 64,
         sample=[],
         instruction_minhash=list(instruction_minhash),
@@ -50,21 +52,37 @@ def fingerprint(
 
 
 def test_the_key_survives_a_pointer_landing() -> None:
-    """A landing re-keys the run's task IDs and relocates its staged-input URIs; the
-    pair's disposition must survive both."""
+    """A landing re-keys the run's task IDs and rewrites its staged-input shards (whose
+    bytes differ per run even for identical content); the pair's disposition survives
+    both."""
     before = fingerprint(task_id_hashes=("1" * 64,))
     after_landing = fingerprint(task_id_hashes=("2" * 64,)).model_copy(
-        update={"inputs": {"s3://fixture/other-root/ce1b612d0eb0d87f926bb015cde15210276bddde/tasks.parquet": "a" * 64}}
+        update={"inputs": {"s3://fixture/other-root/ce1b612d0eb0d87f926bb015cde15210276bddde/tasks.parquet": "d" * 64}}
     )
     assert acknowledgement_key(SOURCE_LEFT, before, SOURCE_RIGHT, fingerprint()) == (
         acknowledgement_key(SOURCE_LEFT, after_landing, SOURCE_RIGHT, fingerprint())
     )
 
 
-def test_the_key_moves_when_the_pinned_upstream_changes() -> None:
-    repinned = fingerprint(inputs={"s3://fixture/upstream/tasks.parquet": "d" * 64})
+def test_the_key_is_independent_of_the_staged_input_digests() -> None:
+    """The staged shards' bytes churn per run; the population content is the identity."""
+    rerun = fingerprint().model_copy(
+        update={"inputs": {"s3://fixture/other-root/9dd6fdfe804f80c16782d9bf37b49a4df5e47d13/tasks.parquet": "e" * 64}}
+    )
+    assert acknowledgement_key(SOURCE_LEFT, fingerprint(), SOURCE_RIGHT, fingerprint()) == (
+        acknowledgement_key(SOURCE_LEFT, rerun, SOURCE_RIGHT, fingerprint())
+    )
+
+
+def test_the_key_moves_when_the_population_changes() -> None:
+    repopulated = fingerprint(
+        instruction_hashes=("f" * 64,),
+        instruction_minhash=(44, 55, 66),
+        task_count=2,
+        within_source_duplicates=1,
+    )
     assert acknowledgement_key(SOURCE_LEFT, fingerprint(), SOURCE_RIGHT, fingerprint()) != (
-        acknowledgement_key(SOURCE_LEFT, repinned, SOURCE_RIGHT, fingerprint())
+        acknowledgement_key(SOURCE_LEFT, repopulated, SOURCE_RIGHT, fingerprint())
     )
 
 
