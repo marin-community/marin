@@ -81,6 +81,7 @@ from skyrl_train.batch_assembly import BatchPlan, assemble_rank_slice, forward_i
 from skyrl_train.batch_metrics import advantage_metrics, forward_metrics, install_correction, token_staleness_metrics
 from skyrl_train.rollouts.payloads import RolloutReader
 from skyrl_train.utils.advantage_estimators import apply_loop_advantages, drop_advantage_inputs
+from skyrl_train.utils.fd_monitor import start_fd_monitor
 from skyrl_train.metric_reduction import WorldReduction
 
 
@@ -831,6 +832,11 @@ class PPORayActorGroup:
 class PolicyWorkerBase(Worker):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        monitor = self.cfg.trainer.policy.host_memory_monitor
+        if monitor.enabled and self._local_rank == 0:
+            self._telemetry.callback(
+                start_fd_monitor(interval_seconds=monitor.interval_seconds, breakdown=True).set
+            )
         self.model: nn.Module = None
         self.scheduler: LRScheduler = None
         self.optimizer: Optimizer = None

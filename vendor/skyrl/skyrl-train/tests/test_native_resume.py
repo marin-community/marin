@@ -163,3 +163,18 @@ def test_bad_own_checkpoint_never_falls_back_to_seed(tmp_path, trainer_factory, 
 def test_missing_starting_checkpoint_is_an_error(tmp_path, trainer_factory):
     with pytest.raises(FileNotFoundError):
         trainer_factory(tmp_path / "continuation", tmp_path / "seed/global_step_2").load_checkpoints()
+
+
+def test_explicit_resume_restores_data_cursor_and_next_optimizer_update(tmp_path, trainer_factory):
+    original = trainer_factory(tmp_path / "original")
+    for _ in range(2):
+        original.policy_model.update()
+    checkpoint = original.policy_model.save(tmp_path / "original", 45, data_position=1)
+
+    resumed = trainer_factory(tmp_path / "recovered", checkpoint, mode="from_path")
+    assert resumed.load_checkpoints() == (45, str(checkpoint))
+    assert next_prompt_index(resumed) == 1
+    original.policy_model.update()
+    resumed.policy_model.update()
+    torch.testing.assert_close(resumed.policy_model.model.weight, original.policy_model.model.weight)
+    assert resumed.policy_model.scheduler.state_dict() == original.policy_model.scheduler.state_dict()

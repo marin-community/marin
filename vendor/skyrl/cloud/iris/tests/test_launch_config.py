@@ -54,9 +54,7 @@ from skyrl_train.inference_engines.ray_wrapped_inference_engine import (
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 
 
-@pytest.mark.parametrize(
-    "overrides", [{}, {"resume_mode": "from_path"}, {"resume_mode": "none"}, {"resume_path": "other"}]
-)
+@pytest.mark.parametrize("overrides", [{}, {"resume_mode": "none"}, {"resume_path": "other"}])
 def test_starting_checkpoint_requires_automatic_recovery(tmp_path: Path, overrides: dict) -> None:
     raw = raw_launch_config()
     checkpoint = {"uri": "s3://seed/checkpoints/global_step_2", "identity": "seed@2026.11.13:abc"}
@@ -72,6 +70,19 @@ def test_starting_checkpoint_requires_automatic_recovery(tmp_path: Path, overrid
         resolved = load_launch_config(path)
         assert resolved.skyrl.trainer.resume_mode == "latest"
         assert resolved.skyrl.trainer.resume_path == checkpoint["uri"]
+
+
+def test_explicit_starting_checkpoint_keeps_full_resume_mode(tmp_path: Path) -> None:
+    raw = raw_launch_config()
+    raw["inputs"]["starting_checkpoint"] = {"uri": "s3://seed/checkpoints/global_step_45", "identity": "seed@45:abc"}
+    raw["skyrl"]["trainer"].update(resume_mode="from_path", restore_dataloader_state=True)
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    resolved = load_launch_config(path)
+    assert resolved.skyrl.trainer.resume_mode == "from_path"
+    assert resolved.skyrl.trainer.resume_path == "s3://seed/checkpoints/global_step_45"
+    assert resolved.skyrl.trainer.restore_dataloader_state is True
 
 
 @pytest.mark.parametrize("entrypoint", ["generate", "terminal_bench_generate"])
@@ -629,7 +640,12 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
                         tracker.log(invalid, step=9)
             tracker.log({"startup/ready": 1}, step=0)
             if resume:
-                batch = {"task_ids": ["task"], "response_ids": [[1]], "rewards": [1.0], "task_outcomes": [Outcome.GRADED]}
+                batch = {
+                    "task_ids": ["task"],
+                    "response_ids": [[1]],
+                    "rewards": [1.0],
+                    "task_outcomes": [Outcome.GRADED],
+                }
                 rollouts = _EvaluationRollouts(
                     batch, ["answer"], [TrajectoryMetadata("task", "fixture")], [0], [], batch
                 )
@@ -1061,8 +1077,13 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     raw = raw_launch_config()
     raw["inputs"]["data_kind"] = "parquet"
     raw["inputs"]["train_data"] = [
-        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
-         "relative_path": "tasks.parquet"}
+        {
+            "kind": "directory",
+            "uri": str(tmp_path),
+            "identity": "fixture",
+            "local_path": str(tmp_path),
+            "relative_path": "tasks.parquet",
+        }
     ]
     raw["skyrl"]["data"] = {"kind": "parquet"}
     trainer = raw["skyrl"]["trainer"]
