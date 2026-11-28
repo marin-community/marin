@@ -414,6 +414,43 @@ def _air_matrix_lr(learning_rate_schedule, num_train_steps: int, warmup_steps: i
     return schedule, peak
 
 
+def _control_matched_air_matrix_lr(
+    learning_rate_schedule, num_train_steps: int, warmup_steps: int, late_anneal_start: int
+):
+    """``muonh_air_control_matched``'s matrix LR: the AIR path matched to the late-annealed control
+    ``c(t) = lr_t`` before ``t0 = late_anneal_start`` and ``lr_t^2 / lr_t0`` from it.
+
+    The warmup keeps ``c(t)``. Over the post-warmup steps ``k = 0..K``, ``K = N - 1 - warmup_steps``, it is
+    ``eta(k) = c(N - 1) + (peak - c(N - 1)) f(k)`` with ``f(k) = (q(k) - q(K)) / (1 - q(K))``,
+    ``q(k) = (1 + k / alpha)^(-1/2)`` and ``alpha = AIR_ALPHA_FRAC K``, so the last step lands on ``c(N - 1)``.
+    ``peak`` is solved so the LR summed over every step (warmup included) is ``AIR_CUMULATIVE_MULT`` x that of
+    ``c(t)``. Returns the schedule and ``peak``."""
+    steps = np.arange(num_train_steps, dtype=np.float64)
+    base = np.asarray(jax.vmap(learning_rate_schedule)(jnp.arange(num_train_steps)), np.float64)
+    control = np.where(steps >= late_anneal_start, base * base / base[late_anneal_start], base)
+    last = max(num_train_steps - 1 - warmup_steps, 1)
+    alpha = AIR_ALPHA_FRAC * last
+    q_end = (1.0 + last / alpha) ** -0.5
+
+    def shape(k):
+        return ((1.0 + k / alpha) ** -0.5 - q_end) / (1.0 - q_end)
+
+    post_warmup = steps >= warmup_steps
+    f = shape(steps[post_warmup] - warmup_steps)
+    floor = float(control[-1])
+    target = AIR_CUMULATIVE_MULT * float(np.sum(control))
+    warmup_sum = float(np.sum(control[~post_warmup]))
+    peak = floor + (target - warmup_sum - floor * f.size) / float(np.sum(f))
+
+    def schedule(step):
+        lr = learning_rate_schedule(step)
+        step = jnp.asarray(step, jnp.float32)
+        air = floor + (peak - floor) * shape(jnp.maximum(step - warmup_steps, 0.0))
+        return jnp.where(step < warmup_steps, lr, air)
+
+    return schedule, peak
+
+
 def scale_with_grug_muonh(
     momentum: float,
     nesterov: bool,
@@ -1020,6 +1057,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     those groups take ``_air_matrix_lr`` (``kda_beta`` at ``KDA_BETA_LR_MULT`` x), and each softcapped log-radius steps
     at its slice's sphere LR. (3) The ``adamh`` LR becomes ``lr_max s(t)^2``, ``s(t) = lr_t / lr_max`` of the MuonH
     schedule. (4) The model's ``head_logit_mult`` is set to ``head_logit_mult(...)``, as under ``muonh_wn_star``."""
+    muonh_air_control_matched: bool = False
+    """With ``muonh_air``: the sphere steps take ``_control_matched_air_matrix_lr`` in place of ``_air_matrix_lr``
+    (the AIR path ends at the late-annealed control's last LR and sums to ``AIR_CUMULATIVE_MULT`` x that control),
+    and each softcapped log-radius steps at the MuonH schedule ``lr_t`` (``kda_beta`` at ``KDA_BETA_LR_MULT`` x).
+    Everything else keeps ``muonh_air``'s rules."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -1077,7 +1119,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     self.learning_rate,
                     self.min_lr_ratio,
                 )
-        if self.muonh_air:
+        if self.muonh_air and self.muonh_air_control_matched:
+            hyperparams["matrix_lr"], _ = _control_matched_air_matrix_lr(
+                learning_rate_schedule,
+                num_train_steps,
+                _convert_frac_or_steps(self.warmup, num_train_steps),
+                round(LATE_ANNEAL_FRAC * num_train_steps),
+            )
+        elif self.muonh_air:
             hyperparams["matrix_lr"], _ = _air_matrix_lr(
                 learning_rate_schedule,
                 num_train_steps,
@@ -1267,9 +1316,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 cap, beta_matrix_lr = self.muonh_radial_softcap, matrix_lr * KDA_BETA_LR_MULT
                 transforms["muonh"] = muonh_at(matrix_lr)
                 transforms["kda_beta"] = muonh_at(beta_matrix_lr)
-                transforms["muonh_radial"] = muonh_radial_at(matrix_lr, matrix_lr, cap, self.beta1, self.beta2)
+                radius_lr, beta_radius_lr = matrix_lr, beta_matrix_lr
+                if self.muonh_air_control_matched:
+                    radius_lr, beta_radius_lr = learning_rate, learning_rate * KDA_BETA_LR_MULT
+                transforms["muonh_radial"] = muonh_radial_at(matrix_lr, radius_lr, cap, self.beta1, self.beta2)
                 transforms["kda_beta_radial"] = muonh_radial_at(
-                    beta_matrix_lr, beta_matrix_lr, cap, self.beta1, self.beta2
+                    beta_matrix_lr, beta_radius_lr, cap, self.beta1, self.beta2
                 )
                 transforms["adamh"] = adamh_at(learning_rate * learning_rate / self.learning_rate)
             if self.muonh_nonsi_anneal:
@@ -1455,6 +1507,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonh_wn_star needs muonh_nonsi_anneal")
         if self.muonh_air and not self.muonh_radial_softcap:
             raise ValueError("muonh_air needs muonh_radial_softcap")
+        if self.muonh_air_control_matched and not self.muonh_air:
+            raise ValueError("muonh_air_control_matched needs muonh_air")
         if self.muonh_law_cap_ball and (
             self.muonh_radial_softcap or self.muonc_decay_mult or self.muonh_nonsi_anneal or self.muonc_anneal_decay
         ):
