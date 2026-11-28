@@ -15,6 +15,7 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
+from experiments.post_training.task_curation.ingest_stages.environment import WORKER_EXTRAS, WORKER_PACKAGES
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.guard import (
     SOURCE_SUFFIXES,
@@ -104,16 +105,8 @@ def submit_worker(
                 "--disk",
                 SOURCE_DISK,
                 "--enable-extra-resources",
-                "--extra",
-                "cpu",
-                "--extra",
-                "dedup",
-                "--extra",
-                "daytona",
-                "--sync-package",
-                "marin-root",
-                "--sync-package",
-                "marin-shellbox",
+                *[flag for extra in WORKER_EXTRAS for flag in ("--extra", extra)],
+                *[flag for package in WORKER_PACKAGES for flag in ("--sync-package", package)],
                 "--priority",
                 "interactive",
                 "--timeout",

@@ -65,7 +65,8 @@ uv run --no-sync atlas-repair dry-run \
 ```
 
 Both local modes capture small catalog, license, queue and registry metadata.
-They type-check the stages and invoke the regional worker's exact argv with
+They validate the worker's package and extra selection with `uv sync --dry-run`
+without changing the environment, type-check the stages and invoke the worker's exact argv with
 local metadata references. This exercises parsing, imports, source attestation,
 eligibility, converter loading, GPU placement and graph construction. It does
 not run graders, scan dataset payloads, call models, mutate the queue or submit

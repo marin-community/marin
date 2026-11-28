@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from experiments.post_training.task_curation.ingest_stages.environment import WORKER_EXTRAS, WORKER_PACKAGES
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.guard import SourceWitness
 from experiments.post_training.task_curation.ingest_stages.worker import (
@@ -21,11 +22,28 @@ from experiments.post_training.task_curation.release_stages.preflight import typ
 
 
 def worker_preflight(execution: IngestExecution, witness: SourceWitness, repo_root: Path) -> dict:
-    """Exercise parsing, imports, source attestation, eligibility and graph lowering.
+    """Validate setup, parsing, imports, attestation, eligibility and graph lowering.
 
     The worker refuses remote metadata references in this phase. No provider or
     data-plane client is created; production stage behavior has separate tests.
     """
+    setup = subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--dry-run",
+            "--frozen",
+            "--no-dev",
+            *[flag for package in WORKER_PACKAGES for flag in ("--package", package)],
+            *[flag for extra in WORKER_EXTRAS for flag in ("--extra", extra)],
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if setup.returncode:
+        raise ValueError(f"worker environment preflight failed:\n{setup.stderr[-4000:]}")
     type_check_module("experiments/post_training/task_curation/ingest_stages", repo_root)
     with TemporaryDirectory(prefix="atlas-ingest-preflight-") as temporary:
         scratch = Path(temporary)
