@@ -850,11 +850,12 @@ def fit_hardware(config, kind: str, tasks: int = 1):
 
     Node l16: ``tasks`` > 1 trays of one gang job are data-parallel replicas (replica axis = trays), experts still
     sharded within each tray, and the eval batch is rounded up to a multiple of all devices (the eval covers the
-    whole eval set at any batch size; only padding changes). ``tasks`` = 1 is the single-tray layout exactly."""
-    if kind == "H100":
-        if tasks != 1:
-            raise RuntimeError("multi-node H100 runs are not built by this harness")
-        return config
+    whole eval set at any batch size; only padding changes). ``tasks`` = 1 is the single-tray layout exactly.
+
+    Operator (2026-11-27): ``tasks`` > 1 8xH100 nodes take the same gang layout (experts over each node's 8 GPUs, nodes
+    as data-parallel replicas), as Belay's own d1280 runs on 4 x 8 H100; one H100 node keeps the recipe's layout."""
+    if kind == "H100" and tasks == 1:
+        return config  # the recipe's own layout: experts over every device of one 8xH100 node
     if is_tpu(kind):
         return fit_tpu(config, kind, tasks)
     from fray.types import GpuConfig
