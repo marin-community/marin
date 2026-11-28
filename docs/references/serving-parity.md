@@ -1,6 +1,6 @@
 # Serving Numerical Parity
 
-Levanter, SkyRL/Megatron, and vLLM expose opt-in knobs that reduce numerical disagreement between training and served vLLM inference, and remove vLLM repeat drift. Every knob below is off by default.
+Levanter and SkyRL/Megatron have settings for closer agreement with vLLM. Batch invariance makes vLLM scoring repeatable.
 
 All measurements in this page compare training against served vLLM (or vLLM against itself across repeats). They do not measure fidelity to Snowball's original TPU pretraining forward, downstream eval accuracy, or RL reward.
 
@@ -10,7 +10,13 @@ All measurements in this page compare training against served vLLM (or vLLM agai
 
 Select `--preset vllm-parity-32k-4node` with the [Snowball SFT launcher](../tutorials/run-snowball-sft-on-h100.md), or import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`. It sets expert capacity to 8 and enables FP32 router scoring, router bias, activations, and expert combine (`router_combine_fp32=True`). When adapting it to another mesh, set the capacity to that mesh's expert-axis size.
 
-For recipes that convert checkpoints through `hf_to_levanter` (such as [curriculum SFT](https://github.com/marin-community/marin/blob/main/experiments/post_training/curriculum_sft/trial.py)), pass `compute_dtype=None` so conversion does not round `router_bias` to BF16 before training starts. For direct `TrainLmConfig` launches, set the same fields on `config.model` and `config.trainer.field_dtype_overrides`.
+For recipes that use `ConvertedCheckpointModel`, such as [curriculum SFT](https://github.com/marin-community/marin/blob/main/experiments/post_training/curriculum_sft/trial.py), configure parity at each step.
+
+1. Pass `compute_dtype=None` to `hf_to_levanter` to preserve the stored `router_bias` precision.
+2. Use `dataclasses.replace` on `conversion.model` to set `moe_capacity_factor` to the recipe's expert-axis size and enable `router_dot_fp32`, `fp32_activations`, and `router_combine_fp32`. Set that config on the conversion with `replace(conversion, model=...)`, then pass the updated conversion to `ConvertedCheckpointModel`. The model config resolved from the HF checkpoint uses defaults for these settings.
+3. Set `SFTSpec.field_dtype_overrides={"router_bias": "float32"}` to keep the bias in FP32 during training.
+
+For direct `TrainLmConfig` launches, set the model fields on `config.model` and the bias override on `config.trainer.field_dtype_overrides`.
 
 ### SkyRL / Megatron RL and on-policy distillation
 
