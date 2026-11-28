@@ -106,6 +106,12 @@ if grep -qE '^(experiments/post_training/task_curation/|lib/taskcompendium/src/t
       --index experiments/post_training/task_curation/source_fingerprint_index.json \
       --output "$fp_tmp/fingerprints.json" --changed-output "$fp_tmp/changed.json" ) \
     || { echo "ABORTED: missing or stale source fingerprints (CI 'Atlas source overlap'); add or refresh them in this landing" >&2; exit 8; }
+  echo "== registry pointer gate (ruling 2026-11-28: a pointer's pinned bytes must match its revision)" >&2
+  # Re-hash every registry pointer's referenced documents; a mismatch (a rebase-conflict
+  # resolution or a concurrent publish that left the pin stale) cannot land.
+  uv run --no-sync python -m experiments.post_training.task_curation.pointer_gate \
+    experiments/post_training/task_curation/source_duplicate_acknowledgements.json \
+    || { echo "ABORTED: a registry pointer's pinned bytes do not match its revision; refresh the pointer against the dataset head" >&2; exit 10; }
   echo "== declaration audit (ruling 2026-11-18: the canonical RlDataSource layer stays current)" >&2
   # Runs only once the audit module is on the branch being landed; before that it would block every lane.
   if [[ -f experiments/post_training/task_curation/declaration_audit.py ]]; then

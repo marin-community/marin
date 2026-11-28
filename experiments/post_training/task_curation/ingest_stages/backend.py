@@ -50,6 +50,10 @@ from experiments.post_training.task_curation.difficulty_config import (
     TOGETHER_BASE_URL,
 )
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
+from experiments.post_training.task_curation.ingest_stages.environment_build import (
+    bake_environment,
+    rewrite_baked,
+)
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
@@ -130,6 +134,33 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     if not key:
         raise ValueError(f"missing {TOGETHER_API_KEY_ENV}: source secrets.env before a judge-graded repair")
     return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
+
+
+def baked_sample(sampled: list[TaskSpec]) -> tuple[list[TaskSpec], list[dict]]:
+    """Build each sampled task's declared environments into digest-pinned images.
+
+    The declared setup is baked in-region (the census image machinery's route); the
+    controls then run offline on the built images. Identical declared environments
+    build once and share their image. The receipt records every environment's
+    identity digest and pushed reference.
+    """
+    built: dict[str, str] = {}
+    receipt: list[dict] = []
+    tasks: dict[str, TaskSpec] = {}
+    for task in sampled:
+        for grader in (False, True):
+            environment = task.grader.environment if grader else task.environment_requirements
+            if environment is None or not environment.setup_commands:
+                continue
+            identity = canonical_sha256(environment.model_dump(mode="json"))
+            if identity in built:
+                task = rewrite_baked(task, grader=grader, reference=built[identity])
+            else:
+                task, entry = bake_environment(task, grader=grader)
+                built[identity] = entry["image"]
+                receipt.append({"task_id": task.id, **entry})
+        tasks[task.id] = task
+    return [tasks[task.id] for task in sampled], receipt
 
 
 def sampled_task_controls(
@@ -311,6 +342,7 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
     machines = campaign_machines()
     sampled = [TaskSpec.model_validate_json(row["task_spec"]) for row in selected]
+    sampled, environment_builds = baked_sample(sampled)
     judge = served_judge(sampled)
     outcomes = []
     for task in sampled:
@@ -328,6 +360,9 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     return {
         "manifest": seal_manifest(manifest, prefix_join(root, "manifest.json")),
         "survey": seal_manifest(survey.model_dump(mode="json"), prefix_join(root, "survey.json")),
+        "environment-builds": seal_manifest(
+            {"builds": environment_builds}, prefix_join(root, "environment-builds.json")
+        ),
         "oracle": seal_manifest(
             {"population_count": count, "sample_count": len(selected), "seed": CONTROL_SEED, "outcomes": outcomes},
             prefix_join(root, "oracle.json"),

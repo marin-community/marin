@@ -150,3 +150,17 @@ def test_review_pairs_attaches_the_stable_key_acknowledgement(tmp_path) -> None:
         )
     )
     assert legacy_only[0].acknowledgement == "legacy disposition"
+
+
+def test_identical_tasks_with_different_shard_bytes_share_the_key() -> None:
+    """Two runs whose parquet shard bytes differ but whose tasks are identical produce
+    the same key: the identity binds task content, never file bytes or URIs."""
+    first_run = fingerprint(task_id_hashes=("1" * 64,)).model_copy(
+        update={"inputs": {"s3://fixture/run-a/dedup/shard-0.parquet": "7" * 64}}
+    )
+    second_run = fingerprint(task_id_hashes=("1" * 64,)).model_copy(
+        update={"inputs": {"s3://fixture/run-b/dedup/shard-0.parquet": "8" * 64}}
+    )
+    assert acknowledgement_key(SOURCE_LEFT, first_run, SOURCE_RIGHT, fingerprint()) == (
+        acknowledgement_key(SOURCE_LEFT, second_run, SOURCE_RIGHT, fingerprint())
+    )
