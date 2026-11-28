@@ -4,7 +4,7 @@ name: MuonC control-matched AIR matrix LR
 category: Training dynamics and schedules
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7247677624
@@ -12,3 +12,20 @@ intake:
   approved_by: armorfaye (trusted)
 code_commits:
 - b59d281cf54396e63103e547eb6c4d0c6c66a59d
+trials:
+- id: t001
+  variant: X0259 + control-matched AIR matrix LR
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0281
+  date: '2026-11-28'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0281
+  wandb: []
+  settings:
+    muonc_anneal_decay: '0.2'
+    muonc_anneal_adamc: '12.5'
+    adamc_adam_decay: '0.3'
+    muonc_anneal_decay_floor_frac: '0.05'
+    muonc_anneal_air: 'true'
+  commit: d4fc626ece
+  priority: interactive
