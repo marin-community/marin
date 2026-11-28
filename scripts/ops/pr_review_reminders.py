@@ -14,6 +14,7 @@ from textwrap import shorten
 from zoneinfo import ZoneInfo
 
 REPO = "marin-community/marin"
+REVIEW_APPLET = "https://applets.marina.oa.dev/a/e7b980b8-4e26-4729-a2ca-0e21ed3b8544/"
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SLACK_LIMIT = 4000
 
@@ -63,41 +64,57 @@ def elapsed(start: datetime, now: datetime) -> str:
     return f"{hours}h" if hours else "under 1h"
 
 
-def overdue_since(number: int, reviewers: list[str], cutoff: datetime) -> dict[str, datetime | None]:
-    """Return the latest activity for overdue reviewers, or None if the request time is unknown."""
+def overdue_since(number: int, author: str, reviewers: list[str], cutoff: datetime) -> dict[str, datetime | None]:
+    """Return overdue review waits while the latest human activity leaves review pending."""
     latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
     requested = set()
+    review_authors = set(reviewers)
+    activity: dict[str, datetime] = {}
 
-    def record(login: str | None, timestamp: datetime) -> None:
-        if login is not None and login in latest:
+    def record_wait(login: str, timestamp: datetime) -> None:
+        if login in latest:
             previous = latest[login]
             if previous is None or timestamp > previous:
                 latest[login] = timestamp
 
+    def record_activity(event: dict) -> None:
+        login = event["user"]
+        timestamp = event["timestamp"]
+        if not login or not timestamp or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
+            return
+        when = datetime.fromisoformat(timestamp)
+        activity[login] = max(activity.get(login, when), when)
+        record_wait(login, when)
+        if event.get("event") == "reviewed":
+            review_authors.add(login)
+
     timeline = records(
         f"issues/{number}/timeline",
-        "{event, actor: .actor.login, user: .user.login, requested: .requested_reviewer.login,"
-        " created_at, submitted_at, updated_at}",
+        "{event, user: .user.login, user_type: .user.type, body, requested: .requested_reviewer.login,"
+        ' timestamp: (if .event == "reviewed" then .submitted_at else (.updated_at // .created_at) end)}',
     )
     for event in timeline:
-        timestamp = event["updated_at"] or event["submitted_at"] or event["created_at"]
-        if not timestamp:
-            continue
-        when = datetime.fromisoformat(timestamp)
-        if event["event"] == "review_requested":
+        if event["event"] == "review_requested" and event["requested"] and event["timestamp"]:
             requested.add(event["requested"])
-            record(event["requested"], when)
-            record(event["actor"], when)
-        if event["event"] in {"commented", "reviewed"}:
-            record(event["user"], when)
-        if event["event"] in {"labeled", "unlabeled", "closed", "reopened", "merged"}:
-            record(event["actor"], when)
+            record_wait(event["requested"], datetime.fromisoformat(event["timestamp"]))
+        elif event["event"] in {"commented", "reviewed"}:
+            record_activity(event)
     if all(when and when >= cutoff for when in latest.values()):
         return {}
-    for comment in records(f"pulls/{number}/comments", "{user: .user.login, updated_at}"):
-        record(comment["user"], datetime.fromisoformat(comment["updated_at"]))
-    for commit in records(f"pulls/{number}/commits", "{user: .author.login, date: .commit.committer.date}"):
-        record(commit["user"], datetime.fromisoformat(commit["date"]))
+    for comment in records(
+        f"pulls/{number}/comments", "{user: .user.login, user_type: .user.type, body, timestamp: .updated_at}"
+    ):
+        record_activity(comment)
+    for commit in records(
+        f"pulls/{number}/commits",
+        "{user: .author.login, user_type: .author.type, body: null, timestamp: .commit.committer.date}",
+    ):
+        record_activity(commit)
+
+    review_authors.discard(author)
+    # A review request sets the wait clock. Only substantive activity changes whose turn it is.
+    if activity and max(activity, key=lambda login: (activity[login], login in review_authors)) in review_authors:
+        return {}
 
     return {
         login: when if login in requested else None for login, when in latest.items() if when is None or when < cutoff
@@ -120,7 +137,7 @@ def reminder_lines(now: datetime) -> Iterable[str]:
             continue
         if pull["author_type"] != "User" or not has_write_access(pull["author"]):
             continue
-        waits = overdue_since(pull["number"], pull["reviewers"], cutoff)
+        waits = overdue_since(pull["number"], pull["author"], pull["reviewers"], cutoff)
         if waits:
             reviewers = []
             for login in sorted(waits, key=str.casefold):
@@ -130,14 +147,14 @@ def reminder_lines(now: datetime) -> Iterable[str]:
             number = pull["number"]
             title = escape(shorten(pull["title"], width=110, placeholder="…"), quote=False)
             yield (
-                f"• <https://github.com/{REPO}/pull/{number}|#{number}>  {title}\n"
-                f"    Updated {elapsed(updated, now)} ago · Waiting on {', '.join(reviewers)}"
+                f"• <https://github.com/{REPO}/pull/{number}|#{number}> {title}"
+                f" · Updated {elapsed(updated, now)} ago · Waiting on {', '.join(reviewers)}"
             )
 
 
 def messages(lines: Iterable[str]) -> list[str]:
     parts = []
-    header = "*Marin PRs waiting for review*"
+    header = f"*Marin PRs waiting for review* · <{REVIEW_APPLET}|Review applet>"
     message = header
     for line in lines:
         if len(f"{message}\n{line}".encode()) > SLACK_LIMIT:

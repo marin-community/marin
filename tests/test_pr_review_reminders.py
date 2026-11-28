@@ -3,7 +3,15 @@
 
 from datetime import datetime
 
+import pytest
+
 from scripts.ops import pr_review_reminders as reminders
+
+
+def timeline_event(kind, timestamp, **values):
+    fields = dict(event=kind, timestamp=timestamp, requested=None, user=None, user_type="User", body=None)
+    fields.update(values)
+    return fields
 
 
 def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypatch):
@@ -15,7 +23,7 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
         title="Fix <queue> & wakeups",
         draft=False,
         created_at=thursday,
-        updated_at=friday,
+        updated_at="2026-11-20T18:01:00Z",
         author="member",
         author_type="User",
         reviewers=["early", "requested-again", "commenter", "reviewer", "inline", "committer"],
@@ -29,16 +37,13 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
         dict(pull, number=15, updated_at="2026-11-16T17:59:59Z"),
     ]
 
-    def event(kind, timestamp, **values):
-        fields = dict(event=kind, created_at=timestamp, submitted_at=None, updated_at=None, requested=None, user=None)
-        return dict(fields, actor=None, **values)
-
     timeline = [
-        event("review_requested", thursday, requested="early"),
-        event("commented", "2026-11-20T16:00:00Z", user="early"),
-        event("review_requested", friday, requested="requested-again"),
-        event("commented", friday, user="commenter"),
-        event("reviewed", None, submitted_at=friday, user="reviewer"),
+        timeline_event("review_requested", thursday, requested="early"),
+        timeline_event("commented", "2026-11-20T16:00:00Z", user="early"),
+        timeline_event("review_requested", friday, requested="requested-again"),
+        timeline_event("commented", friday, user="commenter"),
+        timeline_event("reviewed", friday, user="reviewer"),
+        timeline_event("commented", pull["updated_at"], user="member"),
     ]
 
     def read(endpoint, fields):
@@ -46,8 +51,8 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
             return pulls
         return {
             "issues/10/timeline": timeline,
-            "pulls/10/comments": [{"user": "inline", "updated_at": friday}],
-            "pulls/10/commits": [{"user": "committer", "date": friday}],
+            "pulls/10/comments": [{"user": "inline", "user_type": "User", "body": "Feedback", "timestamp": friday}],
+            "pulls/10/commits": [{"user": "committer", "user_type": "User", "body": None, "timestamp": friday}],
         }[endpoint]
 
     monkeypatch.setattr(reminders, "records", read)
@@ -55,9 +60,51 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
     (line,) = reminders.reminder_lines(monday)
     assert "<https://github.com/marin-community/marin/pull/10|#10>" in line
     assert "Fix &lt;queue&gt; &amp; wakeups" in line
-    assert "Updated 3d ago" in line
-    assert "early (3d 2h)" in line
+    assert "Updated 2d 23h ago · Waiting on early (3d 2h)" in line
+    assert len(line.splitlines()) == 1
     assert all(name not in line for name in pull["reviewers"] if name != "early")
+
+
+@pytest.mark.parametrize("author_pushed", [False, True])
+def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatch, author_pushed):
+    """A repeat request after a review leaves the PR with the author until they respond."""
+    pull = dict(
+        number=12228,
+        title="Run evaluations against an API",
+        draft=False,
+        created_at="2026-11-24T21:05:39Z",
+        updated_at="2026-11-26T04:00:00Z",
+        author="author",
+        author_type="User",
+        reviewers=["reviewer"],
+    )
+    responses = {
+        "pulls?state=open&sort=updated&direction=desc": [pull],
+        "issues/12228/timeline": [
+            timeline_event("review_requested", "2026-11-24T21:05:41Z", requested="reviewer"),
+            timeline_event("reviewed", "2026-11-25T21:43:04Z", user="reviewer"),
+            timeline_event("review_requested", "2026-11-26T01:14:31Z", requested="reviewer"),
+            timeline_event("commented", "2026-11-26T03:00:00Z", user="automation[bot]", user_type="Bot"),
+            timeline_event("commented", "2026-11-26T04:00:00Z", user="author", body="🤖 Checks passed"),
+        ],
+        "pulls/12228/comments": [],
+        "pulls/12228/commits": (
+            [
+                {"user": "author", "user_type": "User", "body": None, "timestamp": "2026-11-26T02:00:00Z"},
+            ]
+            if author_pushed
+            else []
+        ),
+    }
+    monkeypatch.setattr(reminders, "records", lambda endpoint, fields: responses[endpoint])
+    monkeypatch.setattr(reminders, "has_write_access", lambda login: True)
+
+    lines = list(reminders.reminder_lines(datetime.fromisoformat("2026-11-27T18:00:00Z")))
+    if author_pushed:
+        (line,) = lines
+        assert "Waiting on reviewer (1d 16h)" in line
+    else:
+        assert lines == []
 
 
 def test_digest_splits_at_pr_boundaries_only_when_needed():
@@ -65,5 +112,9 @@ def test_digest_splits_at_pr_boundaries_only_when_needed():
     parts = reminders.messages(lines)
     assert len(parts) == 2
     assert all(len(part.encode()) <= 4000 for part in parts)
+    assert all(
+        "<https://applets.marina.oa.dev/a/e7b980b8-4e26-4729-a2ca-0e21ed3b8544/|" in part.splitlines()[0]
+        for part in parts
+    )
     assert [line for part in parts for line in part.splitlines()[1:]] == lines
     assert reminders.messages([]) == []
