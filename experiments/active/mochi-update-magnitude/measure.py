@@ -354,10 +354,7 @@ class HFSide:
         self._hf_cache_bytes += arr.nbytes
 
     def _hf_name(self, tensor: str, layer: int | None) -> str:
-        template_key = tensor
-        for n in ("0", "1"):
-            template_key = template_key.replace(f"shared/{n}/", "shared/{N}/")
-        template, _ = HF_MAP[template_key]
+        template, _ = HF_MAP[_hf_template_key(tensor)]
         name = template.replace("{L}", str(layer if layer is not None else -1))
         index = "0"
         if "/shared/1/" in tensor:
@@ -374,29 +371,36 @@ class HFSide:
     def _read_one(
         self, tensor: str, layer: int | None, lev_slices, expected=None, expert: int | None = None
     ) -> np.ndarray:
-        _, transpose = HF_MAP[tensor]
+        template_key = _hf_template_key(tensor)
+        _, transpose = HF_MAP[template_key]
         name = self._hf_name(tensor, layer)
         if expert is not None:
             name = name.replace("{E}", str(expert))
         # ``lev_slices`` are Levanter-orientation per-layer slices; the HF tensor
         # keeps the transposed orientation, so index it with the reversed tuple
-        # and transpose the result back.
-        hf_slices = tuple(reversed(lev_slices)) if transpose else tuple(lev_slices)
+        # and transpose the result back. Pad the tuple to the per-layer rank so
+        # every band lands on its own axis after the reversal.
+        stacked = self._expected_stacked_shape(tensor)
+        rank = len(stacked) - 1 if stacked is not None and len(stacked) > 1 else len(lev_slices)
+        lev_padded = tuple(lev_slices) + (slice(None),) * max(0, rank - len(lev_slices))
+        hf_slices = tuple(reversed(lev_padded)) if transpose else lev_padded
         key = (name, hf_slices)
         if key not in self._hf_cache:
             self._cache_put(key, self.reader.read_f32(name, hf_slices))
         arr = self._hf_cache[key]
+        if transpose:
+            arr = np.ascontiguousarray(arr.T)
+        # arr is now Levanter-oriented; the routed-expert axis is the last one.
         if tensor == ROUTER_TENSOR and layer is not None and self.expert_remap is not None:
             remap = self.expert_remap.get(layer)
             if remap is not None:
-                arr = arr[..., remap]
+                arr = np.ascontiguousarray(arr[..., remap])
         if expected is None and layer is not None:
-            stacked = self._expected_stacked_shape(tensor)
             if stacked is not None and len(stacked) > 1:
                 # Narrow the full per-layer expectation to the requested slice.
                 narrowed = []
                 for dim, size in enumerate(stacked[1:]):
-                    spec = lev_slices[dim] if dim < len(lev_slices) else slice(None)
+                    spec = lev_padded[dim] if dim < len(lev_padded) else slice(None)
                     if isinstance(spec, int):
                         narrowed.append(1)
                     else:
@@ -404,21 +408,8 @@ class HFSide:
                         narrowed.append(stop - start)
                 expected = tuple(narrowed)
         if expected is not None and arr.shape != tuple(expected):
-            if tuple(arr.shape) == tuple(expected)[::-1] and len(expected) == 2:
-                logger.info(
-                    "orientation: %s layer %s HF shape %s is the transpose of expected %s",
-                    tensor,
-                    layer,
-                    list(arr.shape),
-                    list(expected),
-                )
-                transpose = not transpose
-                arr = np.ascontiguousarray(arr.T)
-            else:
-                raise ValueError(f"{tensor} layer {layer}: HF shape {arr.shape} vs expected {expected}")
-        if transpose:
-            arr = np.ascontiguousarray(arr.T)
-        return arr
+            raise ValueError(f"{tensor} layer {layer}: shape {arr.shape} vs expected {expected}")
+        return np.ascontiguousarray(arr)
 
     def read(self, req: SliceRequest) -> np.ndarray:
         tensor = req.tensor
@@ -566,6 +557,14 @@ def _axis_perm(n_dims: int, transpose: bool) -> tuple[int, ...]:
     if n_dims == 4:
         return (0, 1, 3, 2)
     raise ValueError(f"unsupported ndim {n_dims}")
+
+
+def _hf_template_key(tensor: str) -> str:
+    """Normalize resolved shared-expert indices back to the ``{N}`` template."""
+    key = tensor
+    for n in ("0", "1"):
+        key = key.replace(f"shared/{n}/", "shared/{N}/")
+    return key
 
 
 def _requested_shape(lev_slices: tuple, lev_shape: tuple[int, ...]) -> tuple[int, ...]:
