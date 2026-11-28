@@ -45,6 +45,11 @@ serve:
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
+  # Distributed Run:ai streaming defaults to an unbounded CPU buffer with no reuse, so each host would hold its
+  # ranks' whole share of the 1.07 TB export and exceed the memory request partway through loading. The 16 GiB cap
+  # and concurrency 4 are the loader settings of the #11430 measurements.
+  - --model-loader-extra-config
+  - '{"distributed": true, "concurrency": 4, "memory_limit": 17179869184}'
   - --compilation-config
   - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
   - --default-chat-template-kwargs
