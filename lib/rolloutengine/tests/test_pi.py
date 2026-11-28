@@ -4,8 +4,10 @@
 import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -116,6 +118,32 @@ async def test_pi_runs_harbors_commands_and_classifies_its_failures(scenario):
 
     assert outcome == recorded["outcome"]
     assert machine.commands == recorded_commands(exchanges)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Pi's settings command runs under Node")
+def test_pi_settings_disable_its_http_idle_timeout_and_keep_other_settings(tmp_path):
+    # Pi's default 5-minute idle timeout abandoned model turns that the relay was still generating.
+    settings_path = tmp_path / ".pi" / "agent" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(json.dumps({"theme": "dark", "compaction": {"enabled": False, "custom": 1}}))
+    options = PiOptions(
+        model=MODEL, thinking_format=PiThinkingFormat.CHAT_TEMPLATE, max_input_tokens=32768, max_output_tokens=4096
+    )
+    agent = PiAgent(options, MachineEnvironment(ReplayMachine([], HARBOR_SHELL_PREFIX), "fixture"), {})
+
+    command = agent.register_settings_command()
+    subprocess.run(["bash", "-c", command], env={**os.environ, "HOME": str(tmp_path)}, check=True)
+
+    assert json.loads(settings_path.read_text()) == {
+        "theme": "dark",
+        "compaction": {
+            "enabled": True,
+            "custom": 1,
+            "reserveTokens": options.reserve_tokens,
+            "keepRecentTokens": options.keep_recent_tokens,
+        },
+        "httpIdleTimeoutMs": 0,
+    }
 
 
 def answer_view(status: int, content_type: str, body: str) -> dict[str, Any]:
