@@ -428,8 +428,17 @@ def _sandbox_grading(task: TaskSpec, task_machine: Machine | None, timeout: floa
     grader = task.grader
     if isinstance(grader, VerifyitGrader) and grader.environment is not None:
         limit = GRADING_TIMEOUT if timeout is None else timeout
+        workspace = (
+            task.environment_requirements.working_directory if task.environment_requirements is not None else None
+        )
         grading = _SandboxGrading(
-            grader, verifyit_spec(grader), grader.environment, grader_workspace(grader), limit, (), ()
+            grader,
+            verifyit_spec(grader, output_paths=task.output_paths, workspace=workspace),
+            grader.environment,
+            grader_workspace(grader),
+            limit,
+            (),
+            (),
         )
     elif isinstance(grader, ScriptGrader):
         # A grader whose source declares no verifier deadline carries None and
