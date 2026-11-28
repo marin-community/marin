@@ -1,10 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""GSM8K source data and standard/chain-of-thought evaluation configurations."""
+"""GSM8K source data and standard/chain-of-thought evaluation configurations.
+
+``cot`` is lm-eval's ``gsm8k_cot`` as a raw completion; ``cot-chat`` sends its demonstrations as chat turns,
+as lm-eval's ``--apply_chat_template --fewshot_as_multiturn`` does, and grades the final answer.
+"""
 
 from taskcompendium.evaluation.spec import Sampling
-from taskcompendium.importers.evalchemy.math import gsm8k_cot_template
+from taskcompendium.importers.evalchemy.math import gsm8k_cot_multiturn_template, gsm8k_cot_template
 from taskcompendium.importers.evalchemy.scorers.harness_generation import GSM8K_REQUEST_STOPS
 from taskcompendium.pipeline.inputs import SourceFormat
 
@@ -13,10 +17,12 @@ from experiments.evaluation.benchmarks.environments import MATH_GRADER
 from experiments.evaluation.prompt_compilation import (
     QuestionAnsweringDataset,
     lm_eval_text_generation,
+    multiturn_generation_evaluation,
     text_generation_evaluation,
 )
 from experiments.post_training.task_curation.pipeline import HfSource
 
+GSM8K_COT_METRICS = ("exact_match,flexible-extract", "exact_match,strict-match")
 GSM8K_SOURCE = HfSource(
     "openai/gsm8k",
     "740312add88f781978c0658806c59bc2815b9866",
@@ -46,7 +52,7 @@ def benchmarks() -> list[EvaluationBenchmark]:
                     source=GSM8K_SOURCE,
                     population=1319,
                     template=gsm8k_cot_template(),
-                    metrics=("exact_match,flexible-extract", "exact_match,strict-match"),
+                    metrics=GSM8K_COT_METRICS,
                     sampling=Sampling(
                         temperature=None,
                         top_p=None,
@@ -61,5 +67,29 @@ def benchmarks() -> list[EvaluationBenchmark]:
             ],
             "cot",
             {"gsm8k_cot": "gsm8k"},
+        ),
+        *fixed_benchmarks(
+            [
+                multiturn_generation_evaluation(
+                    name="gsm8k_cot_chat",
+                    benchmark="gsm8k_cot_chat",
+                    source=GSM8K_SOURCE,
+                    population=1319,
+                    template=gsm8k_cot_multiturn_template(),
+                    metrics=GSM8K_COT_METRICS,
+                    sampling=Sampling(
+                        temperature=None,
+                        top_p=None,
+                        top_k=None,
+                        max_tokens=None,
+                        stop=(),
+                        chat_template_kwargs={},
+                    ),
+                    scorer="gsm8k_cot",
+                    grader=MATH_GRADER,
+                ),
+            ],
+            "cot-chat",
+            {"gsm8k_cot_chat": "gsm8k"},
         ),
     ]

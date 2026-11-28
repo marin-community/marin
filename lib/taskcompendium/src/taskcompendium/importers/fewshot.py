@@ -95,6 +95,16 @@ class GenerationTemplate:
     subject: str = ""
 
 
+@dataclass(frozen=True)
+class MultiturnTemplate:
+    """Each demonstration is a user turn of its ``prompt`` and an assistant turn of its ``target``."""
+
+    name: str
+    prompt: Callable[[Document], str]
+    target: Callable[[Document], str]
+    fewshot: FewshotPolicy
+
+
 @cache
 def pinned_prompts() -> dict[str, Any]:
     """Read demonstrations retained from lm-eval v0.4.12 (see assets/NOTICE.txt)."""
@@ -180,20 +190,28 @@ def compile_choice_documents(
         }
 
 
-def read_generation_file(
-    path: StoragePath, context: ConversionContext, *, template: GenerationTemplate
-) -> Iterator[dict[str, Any]]:
+def fewshot_examples(
+    path: StoragePath, context: ConversionContext, policy: FewshotPolicy
+) -> Iterator[tuple[Document, list[Document]]]:
+    """Pair each source document with its demonstrations, advancing one sampler in source order."""
     documents = source_documents(path)
-    policy = template.fewshot
     pool = fewshot_pool(policy, documents, context)
     sampler = Random(FEWSHOT_SEED)
     for document in documents:
-        indices = fewshot_indices(policy, pool, document, sampler)
+        yield document, [pool[index] for index in fewshot_indices(policy, pool, document, sampler)]
+
+
+def read_generation_file(
+    path: StoragePath, context: ConversionContext, *, template: GenerationTemplate
+) -> Iterator[dict[str, Any]]:
+    """Compile demonstrations and the question into one completion prompt."""
+    policy = template.fewshot
+    for document, examples in fewshot_examples(path, context, policy):
         yield {
             "document": document,
             "prompt": (
                 policy.description
-                + "".join(template.demonstration(pool[index]) for index in indices)
+                + "".join(template.demonstration(example) for example in examples)
                 + template.prompt(document)
             ),
             "profile": template.name,
@@ -202,10 +220,46 @@ def read_generation_file(
         }
 
 
+def read_multiturn_generation_file(
+    path: StoragePath, context: ConversionContext, *, template: MultiturnTemplate
+) -> Iterator[dict[str, Any]]:
+    """Compile demonstrations as user and assistant turns before the question, as lm-eval's fewshot_as_multiturn."""
+    policy = template.fewshot
+    assert not policy.description, "a multi-turn few-shot prompt has no description turn"
+    for document, examples in fewshot_examples(path, context, policy):
+        yield {
+            "document": document,
+            "messages": [
+                *(
+                    turn
+                    for example in examples
+                    for turn in (
+                        {"role": "user", "content": template.prompt(example)},
+                        {"role": "assistant", "content": template.target(example)},
+                    )
+                ),
+                {"role": "user", "content": template.prompt(document)},
+            ],
+            "profile": template.name,
+            "num_fewshot": policy.shots,
+        }
+
+
 def convert_generation(row: RawRow, context: ConversionContext, *, scorer: str) -> TaskSpec:
+    return _scored_generation(row, context, (TextMessage(role="user", content=row.data["prompt"]),), scorer)
+
+
+def convert_multiturn_generation(row: RawRow, context: ConversionContext, *, scorer: str) -> TaskSpec:
+    events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in row.data["messages"])
+    return _scored_generation(row, context, events, scorer)
+
+
+def _scored_generation(
+    row: RawRow, context: ConversionContext, events: tuple[TextMessage, ...], scorer: str
+) -> TaskSpec:
     return conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=events,
         package=source_package(
             scorer,
             {"document": row.data["document"]},

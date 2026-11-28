@@ -79,11 +79,12 @@ evaluations:
     benchmark: math500
     run:
       max_tokens: 65536
-  # The canonical chain-of-thought variant: a bare 0-shot "Answer:" prompt left the answer format to the model, and
-  # last-number extraction then misread prose replies.
+  # lm-eval's gsm8k_cot as instruct models are reported (chat template, few-shot as turns), at each model's
+  # thinking-on setting: a bare 0-shot "Answer:" prompt left the answer format to the model, and the text-completion
+  # form confused chat models.
   gsm8k-cot-8shot:
     benchmark: gsm8k
-    protocol: cot
+    protocol: cot-chat
     num_fewshot: 8
     run:
       max_tokens: 65536

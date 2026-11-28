@@ -13,7 +13,14 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.judge_prompts import EQUIVALENCE_JUDGE_TEMPLATE
 from taskcompendium.importers.evalchemy.scorers.olympiad import reference_answers
-from taskcompendium.importers.fewshot import Document, FewshotPolicy, FewshotSampling, GenerationTemplate, pinned_prompts
+from taskcompendium.importers.fewshot import (
+    Document,
+    FewshotPolicy,
+    FewshotSampling,
+    GenerationTemplate,
+    MultiturnTemplate,
+    pinned_prompts,
+)
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -25,17 +32,25 @@ def gsm8k_cot_prompt(doc: Document) -> str:
     return "Q: " + doc["question"] + "\nA:"
 
 
+def gsm8k_cot_target(doc: Document) -> str:
+    return doc["target"]
+
+
 def gsm8k_cot_demonstration(doc: Document) -> str:
-    return gsm8k_cot_prompt(doc) + " " + doc["target"] + "\n\n"
+    return gsm8k_cot_prompt(doc) + " " + gsm8k_cot_target(doc) + "\n\n"
+
+
+def gsm8k_cot_fewshot() -> FewshotPolicy:
+    return FewshotPolicy(8, FewshotSampling.FIRST, examples=tuple(pinned_prompts()["gsm8k_cot"]))
 
 
 def gsm8k_cot_template() -> GenerationTemplate:
-    return GenerationTemplate(
-        "gsm8k_cot",
-        gsm8k_cot_prompt,
-        gsm8k_cot_demonstration,
-        FewshotPolicy(8, FewshotSampling.FIRST, examples=tuple(pinned_prompts()["gsm8k_cot"])),
-    )
+    return GenerationTemplate("gsm8k_cot", gsm8k_cot_prompt, gsm8k_cot_demonstration, gsm8k_cot_fewshot())
+
+
+def gsm8k_cot_multiturn_template() -> MultiturnTemplate:
+    """lm-eval's ``gsm8k_cot`` under ``--apply_chat_template --fewshot_as_multiturn``."""
+    return MultiturnTemplate("gsm8k_cot", gsm8k_cot_prompt, gsm8k_cot_target, gsm8k_cot_fewshot())
 
 
 def minerva_prompt(doc: Document) -> str:

@@ -23,6 +23,7 @@ to end before writing code; paths are relative to `experiments/evaluation/`.
 | Pick one of N continuations by log-likelihood | `CHOICE_LIKELIHOOD` | `ChoiceTemplate` and `multiple_choice_evaluation` | PubMedQA in `benchmarks/biomedical.py` |
 | Chat question with a programmatic answer check | `CHAT_GENERATION` | Converter, packaged scorer and `evaluation_source` | MMLU-Redux in `benchmarks/mmlu_redux.py` |
 | Few-shot raw completion graded by a source scorer | `TEXT_GENERATION` | `GenerationTemplate` and `text_generation_evaluation` | `gsm8k_cot` in `benchmarks/gsm8k.py` |
+| Few-shot chat with demonstrations as user and assistant turns, graded by a source scorer | `CHAT_GENERATION` | `MultiturnTemplate` and `multiturn_generation_evaluation` | `gsm8k_cot_chat` in `benchmarks/gsm8k.py` |
 | Chat question graded by an LLM judge | `CHAT_GENERATION` | Converter with a judge rubric, `requires_judge=True` | `benchmarks/simpleqa.py` |
 
 Likelihood benchmarks score prompt log-probabilities and need no grader
