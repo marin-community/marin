@@ -75,7 +75,7 @@ report with.
 | --- | --- |
 | Knowledge and reasoning | GPQA Diamond, MMLU-Pro, SuperGPQA (fixed 2,500-question sample), ARC-AGI-2, WinoGrande, BoolQ, PIQA, TruthfulQA (v1 MC2 and v2 binary) |
 | Factuality | SimpleQA Verified (thinking off), FACTS Parametric, FACTS Grounding v2 |
-| Math | AIME24, MATH-500, GSM8K (8-shot chain of thought), NUPA, OlympiadBench, IMO-AnswerBench, IMO-ProofBench |
+| Math | AIME24, MATH-500, GSM8K (8-shot chain of thought), NUPA (thinking off), OlympiadBench, IMO-AnswerBench, IMO-ProofBench |
 | Science | ChemBench, GenomeQA, PDBThink, PHYSICS-Verified, FrontierScience (Olympiad and Research) |
 | Code | HumanEval+, MBPP+, CRUXEval, LiveCodeBench (release v6, and the subset absent from hero training data), LiveCodeBench Pro |
 | Instruction following and professional | IFBench, MultiChallenge, EconEvals (synthetic occupations, sampled, against o3) |
@@ -104,6 +104,7 @@ Run, with a known difference:
 | BixBench | MiniMax-M3 judge served beside the candidate | Together `openai/gpt-oss-120b` |
 | GPQA Diamond, MRCR, IFBench, OlympiadBench and the other chat benchmarks of [#12221](https://github.com/marin-community/marin/pull/12221) | reasoning and answer graded together | final answer graded |
 | GSM8K | 0-shot "Answer:" prompt, thinking off | 8-shot chain of thought, the model's own reasoning setting |
+| NUPA | thinking left to the model, replies up to the window | thinking off, as the benchmark specifies; replies up to 16,384 tokens for models that still reason |
 | SimpleQA Verified | replies up to 2,048 tokens | up to 16,384, for models that reason with thinking off |
 | GraphWalks | 4,096-token reasoning reserve | 24,576 |
 | MRCR | reply must start with the nonce | leading whitespace ignored |
