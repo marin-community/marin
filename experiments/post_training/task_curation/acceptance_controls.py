@@ -146,6 +146,24 @@ async def _keepalive(machine) -> None:
             return
 
 
+def _grader_deadline(task: TaskSpec) -> float | None:
+    """The grader's declared sandbox deadline, whatever model carries it.
+
+    Script graders carry ``timeout`` as a field; verifyit graders carry it in
+    their parameters table (``parameters["timeout"]``). The sandbox machinery
+    applies its own default when the deadline is absent.
+    """
+    from taskcompendium.models import ScriptGrader, VerifyitGrader  # noqa: PLC0415
+
+    grader = task.grader
+    if isinstance(grader, ScriptGrader):
+        return grader.timeout
+    if isinstance(grader, VerifyitGrader):
+        value = grader.parameters.get("timeout")
+        return float(value) if value is not None else None
+    return None
+
+
 async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
     """The negative control: the recorded bug state, graded by the converted grader."""
     import os  # noqa: PLC0415
@@ -186,7 +204,7 @@ async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
             try:
                 grading_spec = _machine_spec(task.grader.environment, runtime, build_source)
                 grade = await grade_empty_in_sandbox(
-                    task, factory, grading_spec, timeout=task.grader.timeout, task_machine=task_machine
+                    task, factory, grading_spec, timeout=_grader_deadline(task), task_machine=task_machine
                 )
             finally:
                 keepalive.cancel()
