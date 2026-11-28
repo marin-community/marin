@@ -331,6 +331,22 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
                 "pending a pinned rebuild."
             ),
         ),
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=_note(
+                "Ruling 2026-11-28 (nested TaskTrove mix families keep one qualified source): mix_h11 is ≥95% "
+                "covered by laion__mix_h8_original_tests-v2 (the family's provisional keeper) — content-nn-v4 "
+                "measured laion__mix_h11_single_skill_only-v2 -> laion__mix_h8_original_tests-v2 at 0.9960 "
+                "(2,766 exact instruction matches of 2,859) and the reverse at 0.9712, instruction similarity "
+                "0.921875, task_id_overlap 0.0 (different id schemes), tests_match false on sampled neighbors. "
+                "The repair's own conversion (2,777 executable TaskSpecs at the retained pin) measured these "
+                "flags at the fingerprint-overlap stage; sealed evidence: "
+                "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/2315de2a001884e8e9cb11369de78a9ee24256b6aa01db1797f1eab6f77d8b95/"
+                "9dd6fdfe804f80c16782d9bf37b49a4df5e47d13/atlas-ingest/7e8641cf7c4d33d210fe2ef4897c4ef26cd0588320c56bbe2f341b26805e6e39/"
+                "fingerprint-overlap/2026.11.28.1653/attempts/854884d00f0f4ba09bfef4f63d324e1d/unresolved.json. "
+                "mix_h8 vs mix_h10 is measured before the keeper is final."
+            ),
+        ),
     ),
     "TaskTrove:laion__mix_h8_original_tests-v2": (
         ExclusionClaim(
