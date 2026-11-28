@@ -205,9 +205,9 @@ is missing, and removing the last reference leaves the secret in place. The VM
 account's project-level `roles/secretmanager.secretAccessor` grant in
 `infra/pulumi/src/iac/gcp/loom.py` covers every reference. Profile
 environment is applied after `envClear`, so strict automation profiles receive
-it too. All profiles set `IRIS_USER=loom`, which makes Iris jobs submitted from
-a session land under `/loom/<job>` instead of inheriting the session container's
-`app` OS account.
+it too. Profiles that submit Iris jobs set `IRIS_USER=loom` so those jobs land
+under `/loom/<job>` instead of inheriting the session container's `app` OS
+account.
 
 The `belay` profile runs approved Marin Belay ideas through
 `experiments/belay/RUNBOOK.md` on the `marin_belay_v1_recipe` branch, one
