@@ -54,6 +54,7 @@ installed.
 import gzip
 import hashlib
 import io
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -315,6 +316,40 @@ class CohortConversion:
     changed_fields: tuple[str, ...]
 
 
+def _reject_compose_grader_bridge(task: TaskSpec, package: dict[str, Any]) -> None:
+    """Refuse a package whose grading runs in a separate compose-built grader service.
+
+    A package may declare no ``[verifier.environment]`` (shared mode) yet still
+    carry a compose stack whose ``grader`` service builds its own image and
+    serves the grading protocol (the XiaomiMiMo client/serve bridge): the private
+    scorer assets live in that second container, so collapsing the stack onto one
+    machine would silently lose the serving loop. Per the separate-verifier rule
+    (coordinator ruling 2026-11-28, FineEnvs), a grader with its own build stays
+    behind the Harbor runtime — a typed rejection, never a silent rewrite.
+    """
+    compose = package.get("environment/docker-compose.yaml")
+    if compose is None:
+        return
+    text = resource_bytes(compose).decode(errors="replace")
+    # The compose stack declares a grader service built from its own context: the
+    # `grader:` service block (up to the next service or root key) carries a
+    # `build:` entry, and the client in the main service blocks on that
+    # service's results.
+    service = re.search(r"^\s{2}grader:\s*$", text, re.M)
+    if service is None:
+        return
+    remainder = text[service.end() :]
+    next_service = re.search(r"^\s{2}\w[\w-]*:\s*$", remainder, re.M)
+    grader_block = remainder[: next_service.start()] if next_service else remainder
+    if not re.search(r"^\s{4}build:\s*$", grader_block, re.M):
+        return
+    raise CohortConversionRejected(
+        f"{task.id}: the package's compose stack builds a separate grader service "
+        "(a client/serve grading bridge); a grader with its own build stays behind the "
+        "Harbor runtime"
+    )
+
+
 def convert_cohort_task(task: TaskSpec, *, input_task_sha256: str) -> CohortConversion:
     """Rewrite one native Harbor cohort row as an executable TaskSpec, or reject it typed."""
     try:
@@ -337,6 +372,7 @@ def convert_cohort_task(task: TaskSpec, *, input_task_sha256: str) -> CohortConv
         raise CohortConversionRejected(
             f"{task.id}: a separate verifier container with its own image stays behind the Harbor runtime"
         )
+    _reject_compose_grader_bridge(task, package)
     _require_root_user(verifier["user"], f"{task.id}: verifier")
     for block in verifier["collect"]:
         _require_root_user(block.get("user"), f"{task.id}: verifier.collect")
