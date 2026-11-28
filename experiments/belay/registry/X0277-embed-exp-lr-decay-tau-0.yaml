@@ -4,7 +4,7 @@ name: Embed exp LR decay tau 0.2 on row-AdamH
 category: Optimizers
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7245443815
@@ -29,3 +29,10 @@ trials:
     muonc_anneal_embed_row_adamh_exp_tau: '0.2'
   commit: d5a90b396a
   priority: interactive
+  loss:
+  - 3.0241
+  delta:
+  - -0.022
+  steps: 3030
+  baseline: belay-X0276-control 3.0461 (same commit, seed 0)
+  step_time_change: -1%
