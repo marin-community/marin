@@ -7,6 +7,9 @@ from skyrl_train.group_admission import AdmissionRejection
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
 
 
+CONSUMED_DISPOSITION = "consumed"
+
+
 @dataclass(frozen=True)
 class TrajectorySummary:
     uid: str
