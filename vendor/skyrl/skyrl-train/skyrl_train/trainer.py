@@ -1669,7 +1669,7 @@ class RayPPOTrainer:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
                 if self._rollout_spans_enabled and self.cfg.trainer.rollout_buffer.max_staleness_steps > 0:
-                    await self.context.record_evaluation_work(self.global_step)
+                    await self.context.record_pending_training_work(self.global_step)
             async with evaluation_session(
                 self.eval_trajectory_runner, self.cfg, self.global_step, self.eval_trajectory_sink
             ) as pool:

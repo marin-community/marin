@@ -501,11 +501,11 @@ class TrainingContext:
         if self._running:
             await self.wait(asyncio.gather(*self._running))
 
-    async def record_evaluation_work(self, step: int) -> None:
+    async def record_pending_training_work(self, step: int) -> None:
         """Record pending training costs after generation drains and before evaluation starts."""
         work = [item for _, item in await self.wait(self._buffer.unreported_generation_work.remote())]
         record_event(
-            "rollout_evaluation_work",
+            "rollout_pending_training_work_at_evaluation",
             {
                 "step": step,
                 "groups": len(work),
