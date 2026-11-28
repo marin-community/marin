@@ -302,7 +302,7 @@ def submit_job(
     image: str,
     env: dict[str, str],
     secrets: dict[str, str],
-    target_cluster: str,
+    target_cluster: str | None,
     policy: ImageJobPolicy,
     memory_bytes: int | None = None,
 ) -> Job:
@@ -329,7 +329,11 @@ def submit_job(
         resources=ResourceSpec(cpu=2, memory=memory_bytes or 4 * 1024**3, disk=20 * 1024**3),
         task_image=image,
         container_profile=job_pb2.CONTAINER_PROFILE_DEFAULT,
-        constraints=[Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=target_cluster)],
+        constraints=(
+            []
+            if target_cluster is None
+            else [Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=target_cluster)]
+        ),
         scheduling_timeout=policy.scheduling_timeout,
         timeout=policy.timeout,
         priority_band=policy.priority_band,
@@ -342,8 +346,10 @@ class IrisImageBuilder:
     """Publish DockerBuilds through a build job and a separate push job (see the module docstring).
 
     The jobs are submitted through the controller of the named Iris ``cluster`` or at
-    ``controller_url`` (exactly one), run on ``target_cluster``, and push to ``credential.registry``
-    with ``credential``. Constructing a builder contacts nothing.
+    ``controller_url`` (exactly one), run on ``target_cluster`` — or inherit the submitting
+    job's placement when ``target_cluster`` is ``None``, which is how a task already running
+    on the target cluster builds without pinning itself as a federation peer — and push to
+    ``credential.registry`` with ``credential``. Constructing a builder contacts nothing.
     """
 
     def __init__(
@@ -351,7 +357,7 @@ class IrisImageBuilder:
         *,
         cluster: str | None = None,
         controller_url: str | None = None,
-        target_cluster: str,
+        target_cluster: str | None = None,
         credential: RegistryCredential,
         policy: ImageJobPolicy,
     ):

@@ -64,6 +64,7 @@ class RecordingCluster:
         self.secrets: dict[str, dict[str, str]] = {}
         self.policies: dict[str, dict[str, object]] = {}
         self.resources: dict[str, job_pb2.ResourceSpecProto] = {}
+        self.kwargs: dict[str, dict[str, object]] = {}
 
     def submit_job(
         self,
@@ -79,6 +80,7 @@ class RecordingCluster:
         self.secrets[job_id.name] = task_secret_values(environment)
         self.policies[job_id.name] = {key: kwargs[key] for key in ("priority_band", "timeout", "scheduling_timeout")}
         self.resources[job_id.name] = resources
+        self.kwargs[job_id.name] = dict(kwargs)
         return job_id
 
     def shutdown(self, *args: object, **kwargs: object) -> None:
@@ -370,3 +372,46 @@ def test_archive_request_uses_the_coreweave_credentials_of_the_jobs_secret_files
     assert authorization is not None
     assert "Credential=storage-id/" in authorization
     assert "/auto/s3/aws4_request" in authorization
+
+
+def test_a_builder_without_a_target_cluster_pins_no_cluster(tmp_path, monkeypatch):
+    """A task already running on the target cluster builds without pinning itself as a
+    federation peer: the build and push child jobs inherit the parent's placement."""
+    (tmp_path / REGISTRY_CREDENTIAL_ENV).write_text(CREDENTIAL_JSON)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
+    cluster = RecordingCluster()
+    builder = IrisImageBuilder(
+        cluster="marin",
+        target_cluster=None,
+        credential=RegistryCredential.from_json(CREDENTIAL_JSON),
+        policy=POLICY,
+    )
+    context = Path(tmp_path) / "ctx"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM docker.io/library/bash:5\n")
+    build = docker_build_from_directory(context, BUILD_LIMITS)
+    entered: list[SimpleNamespace] = []
+
+    @contextlib.contextmanager
+    def fake_connect(**kwargs):
+        entered.append(SimpleNamespace(**kwargs))
+        yield SimpleNamespace(url="http://controller.example", credentials=None)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("taskforge.sandbox.image_builder.connect_controller", fake_connect)
+        patcher.setattr(
+            "taskforge.sandbox.image_builder.IrisClient",
+            SimpleNamespace(remote=lambda *a, **k: IrisClient(cast(ClusterClient, cluster))),
+        )
+        submitted = builder.submit_build_with_timings(build, "example/repo")
+
+    assert submitted.job_id
+    build_name = sorted(cluster.env_vars)[0]
+    proto_constraints = [constraint for constraint in submitted_build_constraints(cluster, build_name)]
+    assert not proto_constraints
+
+
+def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:
+    """The cluster constraints the build job for ``name`` was submitted with."""
+    recorded: dict[str, dict[str, object]] = getattr(cluster, "kwargs", {})
+    return list(recorded.get(name, {}).get("constraints", []))

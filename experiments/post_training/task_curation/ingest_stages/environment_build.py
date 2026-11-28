@@ -105,7 +105,12 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
 
 
 def _publish_with_builder(context: Path, repository: str, *, controller_url: str, credential: RegistryCredential) -> str:
-    """Publish a build context through the maintained Iris image builder."""
+    """Publish a build context through the maintained Iris image builder.
+
+    The build and push child jobs inherit the enclosing task's cluster placement
+    (``target_cluster=None``): a pin of the enclosing cluster is refused by its own
+    peer controller as a non-peer federation target.
+    """
     policy = ImageJobPolicy(
         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
         timeout=Duration.from_seconds(BUILD_TIMEOUT_SECONDS),
@@ -113,7 +118,7 @@ def _publish_with_builder(context: Path, repository: str, *, controller_url: str
     )
     builder = IrisImageBuilder(
         controller_url=controller_url,
-        target_cluster=TARGET_CLUSTER,
+        target_cluster=None,
         credential=credential,
         policy=policy,
     )
