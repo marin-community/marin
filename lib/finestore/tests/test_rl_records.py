@@ -30,10 +30,59 @@ from finestore.rl.licenses import (
     check_license,
     require_license,
 )
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionReason,
+    RemediationOwner,
+    remediation_owner,
+    taxonomy_tables,
+)
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 
 ISSUE_URL = "https://github.com/marin-community/marin/issues/11497"
+
+
+@pytest.mark.parametrize(
+    "reasons,expected",
+    [
+        (
+            (
+                ExclusionReason.GRADER_DEFECT,
+                ExclusionReason.ACTOR_CENSUS_MISSING,
+                ExclusionReason.NOT_TASKSPEC_CONVERTED,
+            ),
+            RemediationOwner.TASKSPEC,
+        ),
+        (
+            (ExclusionReason.ACTOR_CENSUS_MISSING, ExclusionReason.STATIC_RETENTION_ZERO),
+            RemediationOwner.ENV_GRADER_LEXICAL,
+        ),
+        ((ExclusionReason.LEXICAL_RECEIPT_MISSING, ExclusionReason.GRADING_CENSUS_INCOMPLETE), RemediationOwner.CENSUS),
+        ((ExclusionReason.LICENSE_BAN, ExclusionReason.NOT_RL_TASK_DATA), RemediationOwner.NONE),
+    ],
+)
+def test_remediation_routes_follow_unresolved_pipeline_order(reasons, expected):
+    assert remediation_owner(reasons) is expected
+    assert remediation_owner(tuple(reversed(reasons))) is expected
+
+
+def test_static_zero_claim_roundtrips_into_the_served_reason_contract():
+    claim = ExclusionClaim.model_validate(
+        {
+            "reason": "static-retention-zero",
+            "evidence": {
+                "kind": "receipt",
+                "uri": "s3://fixture/static-audit.json",
+                "sha256": "a" * 64,
+                "message": "Every retained task has a verified typed static blocker",
+            },
+        }
+    )
+    served = taxonomy_tables(requirement_values=[])["reason"][claim.reason.value]
+    assert served["label"] == "Static retention zero"
+    assert served["owner"] == "repair-env-grader-lexical"
+    assert ExclusionClaim.model_validate_json(claim.model_dump_json()).evidence.uri == "s3://fixture/static-audit.json"
 
 
 def evidence(license_ids: tuple[str, ...], **overrides) -> LicenseEvidence:

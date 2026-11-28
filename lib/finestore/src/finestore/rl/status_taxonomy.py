@@ -12,7 +12,7 @@ status, stage, reason or column-value labels.
 """
 
 from collections.abc import Sequence
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -165,6 +165,119 @@ class ReasonExplanation(BaseModel):
 
     clears: str
     """One line: which pipeline step and receipt clear the reason."""
+
+
+class RemediationOwner(StrEnum):
+    """Workstreams that can clear typed exclusion Reasons."""
+
+    TASKSPEC = "repair-taskspec"
+    CENSUS = "repair-census"
+    ENV_GRADER_LEXICAL = "repair-env-grader-lexical"
+    NONE = "none"
+
+
+class RemediationStage(IntEnum):
+    """Dependency order for clearing a source's unresolved Reasons."""
+
+    CONVERSION = 0
+    ENVIRONMENT = 1
+    CENSUS = 2
+    GRADER = 3
+    LEXICAL = 4
+    TERMINAL = 5
+
+
+class ReasonRoute(BaseModel):
+    """Owner and pipeline position of one unresolved exclusion."""
+
+    model_config = ConfigDict(frozen=True)
+
+    owner: RemediationOwner
+    pipeline_order: RemediationStage
+
+
+REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
+    ExclusionReason.STATIC_RETENTION_ZERO: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.NOT_TASKSPEC_CONVERTED: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.AGENTIC_TASK_FORMAT_MISSING: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.NO_SUPPORTED_BACKEND: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.SNAPSHOT_IDENTITY_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.EXECUTION_REQUIREMENT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ENVIRONMENT_ARTIFACT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ACTOR_CENSUS_MISSING: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.ACTOR_CENSUS_STALE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADING_CENSUS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADING_CENSUS_COUNTS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.RETAINED_POPULATION_EMPTY: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.ORACLE_FILTRATION_RETAINED_ZERO: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.OVERSIGHT_MISSING: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADER_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.GRADER_DEFECT: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.GRADER_JUDGE_UNAVAILABLE: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.INVALID_REFERENCE: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.LEXICAL_REMEDIATION_REQUIRED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.LEXICAL
+    ),
+    ExclusionReason.LEXICAL_RECEIPT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.LEXICAL
+    ),
+    ExclusionReason.LICENSE_BAN: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.LICENSE_MISSING: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.NOT_RL_TASK_DATA: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.CONTAMINATION_RISK: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.DUPLICATE_OF_SOURCE: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.THIRD_PARTY_CREDENTIALS_REQUIRED: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.UNSPECIFIED_LEGACY: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+}
+
+
+def remediation_owner(reasons: Sequence[ExclusionReason]) -> RemediationOwner:
+    """Return the owner of the first unresolved Reason in pipeline order."""
+    return min((REASON_ROUTES[reason] for reason in reasons), key=lambda route: route.pipeline_order).owner
 
 
 REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
@@ -513,7 +626,10 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
     return {
         "status": {status.value: item.model_dump(mode="json") for status, item in STATUS_EXPLANATIONS.items()},
         "stage": {stage.value: item.model_dump(mode="json") for stage, item in STAGE_EXPLANATIONS.items()},
-        "reason": {reason.value: item.model_dump(mode="json") for reason, item in REASON_EXPLANATIONS.items()},
+        "reason": {
+            reason.value: {**item.model_dump(mode="json"), **REASON_ROUTES[reason].model_dump(mode="json")}
+            for reason, item in REASON_EXPLANATIONS.items()
+        },
         "use": {value: item.model_dump(mode="json") for value, item in USE_EXPLANATIONS.items()},
         "method": {method.value: item.model_dump(mode="json") for method, item in METHOD_EXPLANATIONS.items()},
         "backend": {backend.value: item.model_dump(mode="json") for backend, item in BACKEND_EXPLANATIONS.items()},
