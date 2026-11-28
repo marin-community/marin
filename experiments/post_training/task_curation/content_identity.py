@@ -12,8 +12,6 @@ one through such a receipt; any differing task refuses the receipt, so the
 equality is exact or absent.
 """
 
-import argparse
-import json
 import logging
 from pathlib import Path
 
@@ -21,7 +19,6 @@ import pyarrow as pa
 from finestore.rl.registry_reference import read_registry_json
 from finestore.rl.source_identity import SourceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 LOGGER = logging.getLogger(__name__)
 
@@ -88,31 +85,3 @@ def read_content_identity_receipts(
 ) -> dict[str, ContentIdentityReceipt]:
     """Load the pinned content-identity receipts through their registry reference."""
     return {source_id: ContentIdentityReceipt.model_validate(record) for source_id, record in load_json(path).items()}
-
-
-def main() -> None:
-    logging.basicConfig(level=logging.INFO)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-id", required=True)
-    parser.add_argument("--dataset-id", required=True)
-    parser.add_argument("--dataset-revision", required=True)
-    parser.add_argument("--original-artifact", required=True)
-    parser.add_argument("--reissued-artifact", required=True)
-    parser.add_argument("--evidence-url", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    configure_coreweave_s3()
-    receipt = build_identity_receipt(
-        args.source_id,
-        args.dataset_id,
-        args.dataset_revision,
-        args.original_artifact,
-        args.reissued_artifact,
-        args.evidence_url,
-    )
-    args.output.write_text(json.dumps(receipt.model_dump(mode="json"), indent=2) + "\n")
-    print(json.dumps({"source_id": receipt.source_id, "identity_sha256": receipt.identity_sha256}))
-
-
-if __name__ == "__main__":
-    main()
