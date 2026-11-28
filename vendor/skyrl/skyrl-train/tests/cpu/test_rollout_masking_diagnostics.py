@@ -28,7 +28,7 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
 @pytest.mark.parametrize("object_store", [False, True])
 @pytest.mark.parametrize("batch_policy, assigned_batch", [(BatchPolicy.FULL_BATCH, 2), (BatchPolicy.ROLLING, 1)])
 @pytest.mark.parametrize("rejection", ["fully_masked", "below_minimum_group_size"])
-async def test_rejected_payload_keeps_trajectory_causes_and_assigned_batch(
+async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     tmp_path, delivered_telemetry, object_store, rejection, batch_policy, assigned_batch
 ):
     config = RolloutBufferConfig(1, 2, 1, batch_policy, None, None)
@@ -39,7 +39,7 @@ async def test_rejected_payload_keeps_trajectory_causes_and_assigned_batch(
         committed_payloads.append(payload.value)
         await buffer.commit(lease_id, prompt, verdict, payload)
 
-    # Exercise the real writer and context across an in-process Ray RPC boundary.
+    # Exercise the real writer and context with local callables standing in for actor RPCs.
     actor = SimpleNamespace(
         commit=SimpleNamespace(remote=commit),
         publish=SimpleNamespace(remote=buffer.publish),
