@@ -26,6 +26,7 @@ from experiments.post_training.task_curation.release_stages import (
     live_applet,
     package_inputs,
     package_preview,
+    publication_census,
     release_check,
     strict_audit,
 )
@@ -397,6 +398,82 @@ FIXTURE_CENSUS = [
     _census_row("Marin:second"),
     _census_row("Marin:dropped", measured=False, status="Excluded"),
 ]
+
+
+def _publication_row(source_id: str, count: int, revision: str = "prior") -> dict:
+    row = _census_row(source_id)
+    binding = actor_census_input(f"fixture/{source_id}", revision, "1", count)
+    row["declaration"].update(
+        id=source_id,
+        dataset_id=binding.dataset_id,
+        dataset_revision=revision,
+        pipeline=None,
+        task_count=count,
+        actor_census_input=binding.model_dump(mode="json"),
+    )
+    row["inventory"].update(
+        dataset_id=binding.dataset_id,
+        dataset_revision=revision,
+        converter_version=binding.converter_version,
+        task_specs_sha256=binding.task_specs_sha256,
+        # Historical inventories distinguish the raw scan digest from the declared fingerprint.
+        scanned_task_specs_sha256="e" * 64,
+        retained_tasks=count,
+    )
+    return row
+
+
+def test_publication_census_replaces_targets_and_packages_the_full_inventory(tmp_path):
+    retained = _publication_row("Marin:retained", 3)
+    old_target = _publication_row("Marin:target", 3)
+    target = _publication_row("Marin:target", 5, "new")
+    added = _publication_row("Marin:added", 3)
+    declarations = {row["source_id"]: row["declaration"] for row in (retained, target, added)}
+    prior = _census_proof([retained, old_target])
+    fresh = _census_proof([target, added])
+    source = tmp_path / "prior.json"
+    source.write_text(json.dumps(prior))
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    staged = publication_census.stage_prior_census(source, digest, str(tmp_path / "staged"), "prior-load")
+    assert publication_census.stage_prior_census(source, digest, staged.path, "prior-load") == staged
+    inputs = publication_census.PublicationCensusInputs(
+        release_id=RELEASE_ID,
+        source_revision=REVISION,
+        declarations=_seal_json(tmp_path, "declarations.json", declarations),
+        fresh_census=_seal_json(tmp_path, "fresh.json", fresh),
+        prior_census=staged.census,
+        expected_source_count=3,
+        output_root=str(tmp_path / "full"),
+    )
+    proof = publication_census.run_publication_census(inputs, dry_run=False, feeds=_feeds(tmp_path))
+    assert proof["tasks"] == 11 and proof["sources"] == 3
+    assert proof["retained_sources"] == ["Marin:retained"]
+    derived = package_inputs.derive_package_inputs(proof, 3, CITATIONS)
+    counts = SourceCounts.model_validate_json(derived.source_counts)
+    assert {row.source_id: row.input.measured_tasks for row in counts.sources} == {
+        "Marin:retained": 3,
+        "Marin:target": 5,
+        "Marin:added": 3,
+    }
+    # The input artifact is write-once even when a different file has a valid digest.
+    source.write_text(json.dumps(fresh))
+    with pytest.raises(ValueError, match="already binds different"):
+        publication_census.stage_prior_census(
+            source, hashlib.sha256(source.read_bytes()).hexdigest(), staged.path, "prior-load"
+        )
+
+
+@pytest.mark.parametrize("damage", ["stale", "missing"])
+def test_publication_census_refuses_unproven_retained_population(damage):
+    retained = _publication_row("Marin:retained", 3)
+    target = _publication_row("Marin:target", 5)
+    declaration = dict(retained["declaration"])
+    if damage == "stale":
+        declaration["actor_census_input"] = actor_census_input("changed", "new", "1", 3).model_dump(mode="json")
+    declarations = {"Marin:retained": declaration, "Marin:target": target["declaration"]}
+    prior = _census_proof([retained] if damage == "stale" else [])
+    with pytest.raises(ValueError, match=r"stale population|lacks retained evidence"):
+        publication_census.compose_census(declarations, _census_proof([target]), prior, 2)
 
 
 def _package_inputs(tmp_path: Path, revision: str, **overrides) -> package_preview.PackagePreviewInputs:

@@ -76,6 +76,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     PACKAGE_INPUTS_STAGE_DIR,
     REPO_ROOT,
     ReleasePlan,
+    StageReceipt,
     _seal_census_inputs,
     release_graph,
     stage_output_root,
@@ -102,6 +103,7 @@ RUNNABLE_NODES = frozenset(
 )
 
 BLOCK_REASONS: dict[str, str] = {
+    "publication_census": "needs the fresh census, frozen declarations and staged prior census metadata",
     "contract_census": "needs the frozen population census receipt",
     "main_source_sync": "needs the build's sealed declarations document",
     "compose_manifest": "needs the real embed release/coverage receipts",
@@ -223,6 +225,12 @@ def _graph_receipt_document(plan: ReleasePlan, node: str, dotted_key: str) -> di
 
 def _graph_receipt_receipt(plan: ReleasePlan, node: str) -> dict:
     """The sealed receipt reference from an upstream stage's graph receipt."""
+    if node == "publication_census":
+        handle = release_graph(plan).stages[node]
+        record = read_record(handle.path(marin_prefix()))
+        if record is None or record.result is None:
+            raise ValueError("blocked: publication_census has not run")
+        return StageReceipt.model_validate(record.result).receipt.model_dump(mode="json")
     return _graph_receipt_document(plan, node, "receipt")
 
 
@@ -301,7 +309,7 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["catalog_target_load_id"] = plan.catalog_target_load_id
     if node == "package_preview":
         inputs["package_output_root"] = plan.package_output_root
-        inputs["census"] = _graph_receipt_receipt(plan, "census")
+        inputs["census"] = _graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")
         inputs["prior_source_counts"] = _ref_dict(plan.pins.source_counts)
         inputs["expected_source_count"] = plan.expected_source_count
     return inputs
@@ -581,7 +589,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     release_id=plan.release_id,
                     source_revision=plan.source_revision,
                     output_root=plan.package_output_root,
-                    census=ArtifactRef(**_graph_receipt_receipt(plan, "census")),
+                    census=ArtifactRef(**_graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")),
                     prior_source_counts=plan.pins.source_counts,
                     expected_source_count=plan.expected_source_count,
                     derived_root=stage_output_root(plan, PACKAGE_INPUTS_STAGE_DIR),

@@ -616,8 +616,9 @@ def test_curriculum_load_expected_counts_come_from_the_compose_handoff(tmp_path)
     assert inputs["expected_rebound_source"] == ""
 
 
-def test_release_check_phases_bind_their_receipts(tmp_path):
-    plan = fixture_plan()
+@pytest.mark.parametrize("recut", [False, True])
+def test_release_check_phases_bind_their_receipts(tmp_path, recut):
+    plan = fixture_plan(recut=recut)
     built = release_graph(plan)
     prefix = str(tmp_path / "prefix")
     declarations_receipt = {"uri": "s3://bucket/declarations.json", "sha256": "9" * 64}
@@ -701,7 +702,16 @@ def test_release_check_phases_bind_their_receipts(tmp_path):
     assert postpublish_inputs["published_revision"] == 31
     assert postpublish_inputs["hosted_receipt"] == hosted_check_receipt
     census_receipt = {"uri": "s3://bucket/census.json", "sha256": "c" * 64}
-    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census_receipt, tasks=17)
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census_receipt, tasks=2 if recut else 17)
+    full_receipt = census_receipt
+    if recut:
+        full_receipt = {"uri": "s3://bucket/full-census.json", "sha256": "4" * 64}
+        _write_dep(
+            built.stages["publication_census"], prefix, "publication_census", plan.release_id, full_receipt, tasks=17
+        )
+    # A re-cut's small fresh census cannot replace its full publication count view.
+    assert _materialized_inputs(built.stages["strict_audit_before"], prefix)["retained_tasks"] == 17
+    assert _materialized_inputs(built.stages["package_preview"], prefix)["census"] == full_receipt
     hosted_check_inputs = _materialized_inputs(built.stages["hosted_check"], prefix)
     assert hosted_check_inputs["revision"] == 31
     assert hosted_check_inputs["root"] == "https://applets.example.test"

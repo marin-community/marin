@@ -69,7 +69,7 @@ from experiments.post_training.task_curation.atlas_deployment import ATLAS_SERVI
 from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
-from experiments.post_training.task_curation.release_stages import guard, preflight_slices
+from experiments.post_training.task_curation.release_stages import guard, preflight_slices, publication_census
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
@@ -346,6 +346,19 @@ def mode_run(args) -> int:
             " continue with the same plan and artifact prefix from a clean landed"
             " workstation checkout using `atlas-release --version <release-id> --plan <plan> run`"
         )
+    return 0
+
+
+def mode_stage_prior_census(args) -> int:
+    """Adopt an immutable prior census as the re-cut's typed metadata dependency."""
+    configure_coreweave_s3()
+    plan = _plan_document(args)
+    _attest_revision(args, plan)
+    assert_submission_allowed(REPO_ROOT)
+    artifact = publication_census.stage_prior_census(
+        args.census_file, args.sha256, f"{plan.release_root}/prior-census", plan.prior_curriculum_load_id
+    )
+    print(f"STAGED_PRIOR_CENSUS {artifact.model_dump_json()}")
     return 0
 
 
@@ -637,7 +650,7 @@ def _submit_root(args) -> int:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-MODES = ("plan", "release", "preflight", "run", "status", "submit")
+MODES = ("plan", "release", "preflight", "run", "status", "submit", "stage-prior-census")
 # Flags that consume the following token (so the selection scan does not read a
 # flag's value as the stage selection).
 _VALUE_FLAGS = ("--version", "--plan", "--source-revision", "--watchdog-feed", "--landing-log")
@@ -719,6 +732,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("plan", help="Print the lowered graph; I/O-free")
+    prior_parser = modes.add_parser("stage-prior-census", help="Stage SHA-pinned prior census metadata for a re-cut")
+    prior_parser.add_argument("--census-file", type=Path, required=True)
+    prior_parser.add_argument(
+        "--sha256", required=True, help="The immutable census digest from the prior package receipt"
+    )
 
     release_parser = modes.add_parser("release", help="Derive the release plan from the reviewed config and dry-run it")
     release_parser.add_argument("--release", required=True, help="The release id the config must bind")
@@ -776,6 +794,7 @@ def main(argv: list[str] | None = None) -> int:
         "release": mode_release,
         "status": mode_status,
         "submit": mode_submit,
+        "stage-prior-census": mode_stage_prior_census,
     }
     try:
         materialize_job_credentials()

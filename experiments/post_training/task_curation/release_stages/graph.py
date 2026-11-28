@@ -135,6 +135,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
+from experiments.post_training.task_curation.release_stages import publication_census as publication_census_stage
 from experiments.post_training.task_curation.release_stages import (
     qc_browse as qc_browse_stage,
 )
@@ -586,6 +587,11 @@ def _execute_census(config: dict) -> dict:
     return census_stage.run_census(typed_inputs(census_stage.CensusInputs, config), dry_run=False)
 
 
+def _execute_publication_census(config: dict) -> dict:
+    inputs = typed_inputs(publication_census_stage.PublicationCensusInputs, config)
+    return publication_census_stage.run_publication_census(inputs, dry_run=False)
+
+
 def _execute_corpus_assembly(config: dict) -> dict:
     inputs = typed_inputs(corpus_assembly_stage.CorpusAssemblyInputs, config)
     return corpus_assembly_stage.run_corpus_assembly(inputs, dry_run=False)
@@ -724,6 +730,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "declarations": _execute_declarations,
     "admission_check": _execute_admission_check,
     "census": _execute_census,
+    "publication_census": _execute_publication_census,
     "corpus_assembly": _execute_corpus_assembly,
     "embed": _execute_embed,
     "curriculum_compose": _execute_curriculum_compose,
@@ -1040,6 +1047,9 @@ class StageSpec:
 
 
 _STAGE_SPECS: dict[str, StageSpec] = {
+    "publication_census": StageSpec(
+        "publication_census", "publication_census", publication_census_stage.__name__, ("declarations", "census"), False
+    ),
     "contract_census": StageSpec(
         "contract_census", "contract_census", contract_census_stage.__name__, ("census",), True
     ),
@@ -1305,6 +1315,15 @@ def _identity_fields(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
             else:
                 fields[name] = value
         return fields
+
+    return identity
+
+
+def _publication_identity(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
+    base = _identity_fields(plan, *names)
+
+    def identity() -> dict:
+        return {**base(), **({"census_scope": "full-publication"} if plan.recut else {})}
 
     return identity
 
@@ -2182,7 +2201,7 @@ def _strict_audit_step(
             raise ValueError("the after-phase audit needs the marina release for its published origin")
         deps = (declarations, identity_backend, census, origin_handle)
     spec = _STAGE_SPECS[f"strict_audit_{phase}"]
-    identity = _identity_fields(plan, "release_id", "source_revision", "expected_source_count")
+    identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count")
 
     def build_inputs(ctx: StepContext) -> dict:
         if phase == "before":
@@ -2218,7 +2237,7 @@ def _strict_audit_step(
 
 def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["package_preview"]
-    identity = _identity_fields(
+    identity = _publication_identity(
         plan, "release_id", "source_revision", "pins", "package_output_root", "expected_source_count"
     )
 
@@ -2341,7 +2360,7 @@ def _hosted_check_step(
     marina: ArtifactStep,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["hosted_check"]
-    identity = _identity_fields(plan, "release_id", "source_revision", "expected_source_count", "service")
+    identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count", "service")
 
     def build_inputs(ctx: StepContext) -> dict:
         publish = _resolved_proof(ctx, marina)["publish"]
@@ -2471,6 +2490,44 @@ def _contract_census_step(plan: ReleasePlan, census: ArtifactStep) -> ArtifactSt
     )
 
 
+def _publication_census_step(
+    plan: ReleasePlan, declarations: ArtifactStep, census: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
+    prior = ArtifactStep.adopt(
+        f"atlas-release-{plan.release_id}-prior-census",
+        plan.artifact_version,
+        stage_output_root(plan, "prior-census"),
+        kind=publication_census_stage.PriorCensus,
+        config={"curriculum_load_id": plan.prior_curriculum_load_id},
+    )
+
+    def build_inputs(ctx: StepContext) -> dict:
+        retained = ctx.resolved(prior)
+        if retained.curriculum_load_id != plan.prior_curriculum_load_id:
+            raise ValueError("staged prior census does not bind the frozen prior curriculum load")
+        return {
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "declarations": _resolved_receipt(ctx, declarations),
+            "fresh_census": _resolved_receipt(ctx, census),
+            "prior_census": retained.census.model_dump(mode="json"),
+            "expected_source_count": plan.expected_source_count,
+            "output_root": stage_output_root(plan, "publication-census"),
+        }
+
+    return _stage_step(
+        plan,
+        "publication_census",
+        _STAGE_SPECS["publication_census"],
+        (declarations, census, prior),
+        build_inputs=build_inputs,
+        identity=_identity_fields(
+            plan, "release_id", "source_revision", "expected_source_count", "prior_curriculum_load_id"
+        ),
+        inputs_type=publication_census_stage.PublicationCensusInputs,
+    )
+
+
 def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None) -> ReleaseGraph:
     """Build the full release graph for one sealed plan; constructs handles only.
 
@@ -2495,6 +2552,9 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     identity_backend = stage("identity_backend_compose", _identity_backend_compose_step(plan, backend_validation))
     admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
     census = stage("census", _census_step(plan, census_inputs))
+    publication_census = (
+        stage("publication_census", _publication_census_step(plan, declarations, census)) if plan.recut else census
+    )
     contracts = stage("contract_census", _contract_census_step(plan, census))
     corpus = stage("corpus_assembly", _corpus_assembly_step(plan, census_inputs, census))
     embed = stage("embed", _embed_step(plan, corpus, census))
@@ -2519,9 +2579,11 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     curriculum_load = stage("curriculum_load", _curriculum_load_step(plan, compose, text_scans))
     audit_before = stage(
         "strict_audit_before",
-        _strict_audit_step(plan, declarations, identity_backend, "before", census, catalog_load, curriculum_load),
+        _strict_audit_step(
+            plan, declarations, identity_backend, "before", publication_census, catalog_load, curriculum_load
+        ),
     )
-    package = stage("package_preview", _package_preview_step(plan, audit_before, census))
+    package = stage("package_preview", _package_preview_step(plan, audit_before, publication_census))
     check_preflight = stage("release_check_preflight", _release_check_step(plan, "preflight", package, None, None, None))
     marina = stage("marina_release", _marina_release_step(plan, package, check_preflight))
     check_hosted = stage(
@@ -2529,9 +2591,9 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     )
     audit_after = stage(
         "strict_audit_after",
-        _strict_audit_step(plan, declarations, identity_backend, "after", census, origin_handle=marina),
+        _strict_audit_step(plan, declarations, identity_backend, "after", publication_census, origin_handle=marina),
     )
-    hosted = stage("hosted_check", _hosted_check_step(plan, declarations, identity_backend, census, marina))
+    hosted = stage("hosted_check", _hosted_check_step(plan, declarations, identity_backend, publication_census, marina))
     check_postpublish = stage(
         "release_check_postpublish",
         _release_check_step(plan, "postpublish", None, check_preflight, check_hosted, marina),

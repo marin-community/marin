@@ -547,3 +547,19 @@ still carry their original config's curriculum pins recover through that same
 frozen load ID. Composition seals in a new manifest namespace and refuses an
 inventory that would omit or add undeclared sources before starting heavy work.
 Completed fresh embeddings and catalog loads keep their artifact identities.
+
+A re-cut keeps its fresh census incremental. Before publication, stage the prior
+package's full census metadata using its recorded digest:
+
+```bash
+atlas-release --version <release-id> --plan <plan-uri> stage-prior-census \
+  --census-file <prior-census.json> --sha256 <prior-package-census-sha256>
+```
+
+This command requires a landed checkout and writes an immutable typed input under
+the release's `prior-census` directory. It accepts metadata only; populations stay
+in regional storage. `publication_census` adopts that input as a declared dependency,
+verifies the frozen prior load ID and every retained actor/population binding,
+replaces fresh rows, and requires the exact declaration inventory and task counts.
+Audits, hosted verification and preview packaging consume the conserved full view.
+The original census, embeddings, composition and serving loads keep their identities.
