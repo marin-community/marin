@@ -86,6 +86,7 @@ DOC_NODE_DASH_NAMES = {
     "census_inputs": "census-inputs",
     "compose_manifest": "compose-manifest-served-prior-v2",
     "package_preview": "package_preview-aggregate-evidence-v4",
+    "exposure_probe": "exposure_probe-public-display-v2",
 }
 
 
@@ -817,11 +818,11 @@ def test_exposure_lists_do_not_transfer_a_historical_grant_to_another_release():
     declarations = _exposure_declarations()
     granted = PUBLICATION_DECISIONS[0].source_id
     declarations[granted] = {**declarations[granted], "dataset_revision": "0" * 40}
-    withheld, grants, historical = exposure_lists(declarations)
-    assert withheld == ("Marin:secret",)
-    assert granted not in {grant["source_id"] for grant in grants}
-    assert historical[0]["declaration"] == declarations[granted]
-    assert historical[0]["historical_decision"]["dataset_revision"] != "0" * 40
+    lists = exposure_lists(declarations)
+    assert lists.withheld_sources == ("Marin:secret",)
+    assert granted not in {grant["source_id"] for grant in lists.publication_grants}
+    assert lists.inapplicable_publication_grants[0]["declaration"] == declarations[granted]
+    assert lists.inapplicable_publication_grants[0]["historical_decision"]["dataset_revision"] != "0" * 40
 
 
 def test_exposure_lists_refuse_a_withheld_grant():

@@ -129,7 +129,14 @@ class ExposureProbeInputs:
                 raise ValueError(f"publication grant {position} lacks {missing}")
 
 
-def exposure_lists(declarations: dict[str, dict]) -> tuple[tuple[str, ...], tuple[dict, ...], tuple[dict, ...]]:
+@dataclass(frozen=True)
+class ExposureLists:
+    withheld_sources: tuple[str, ...]
+    publication_grants: tuple[dict, ...]
+    inapplicable_publication_grants: tuple[dict, ...]
+
+
+def exposure_lists(declarations: dict[str, dict]) -> ExposureLists:
     """The license-withheld sources and public-display grants of the release's declaration cut.
 
     The withheld list is every declaration whose content the served app withholds; the
@@ -161,7 +168,9 @@ def exposure_lists(declarations: dict[str, dict]) -> tuple[tuple[str, ...], tupl
         if content_is_withheld(declaration):
             raise ValueError(f"publication grant {decision.source_id!r} names a withheld source")
         grants.append(decision.model_dump(mode="json"))
-    return withheld, tuple(grants), tuple(inapplicable)
+    return ExposureLists(
+        withheld_sources=withheld, publication_grants=tuple(grants), inapplicable_publication_grants=tuple(inapplicable)
+    )
 
 
 def verify_inapplicable_grants(http: HttpGet, base: str, historical: tuple[dict, ...]) -> tuple[list[dict], list[str]]:
