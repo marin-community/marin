@@ -569,3 +569,9 @@ the existing read-only candidate gateway. The predecessor app may still implemen
 older consumer/status policy. The audit after publication reads the newly hosted API and cannot
 use the candidate gateway; a wrong published status remains a strict failure.
 Both phases retain the same frozen declarations, counts, surveys and identity checks.
+
+The preview asset builder writes status evidence and shared web assets directly
+into the package directory. The package checker regenerates those assets in a
+temporary directory and compares exact bytes; neither step changes the source
+checkout. The `isolated-assets-v1` package/checker namespace preserves earlier
+package attempts while retaining cached data stages.

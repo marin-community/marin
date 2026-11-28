@@ -399,6 +399,7 @@ def plan_ref(release_root: str, relative: str, sha256: str | None = None) -> dic
 # The derived package inputs (oracle inventory, source counts) seal under this stage dir.
 PACKAGE_INPUTS_STAGE_DIR = "package-inputs"
 COMPOSE_MANIFEST_VERSION_SUFFIX = "served-prior-v2"
+PACKAGE_SCHEMA = "isolated-assets-v1"
 
 
 def stage_output_root(plan: ReleasePlan, stage: str) -> str:
@@ -1291,7 +1292,7 @@ def _stage_step(
         return _stage_receipt(node, _execute_stage(spec.stage, config), receipt_key)
 
     step = ArtifactStep(
-        name=f"atlas-release-{plan.release_id}-{node}",
+        name=f"atlas-release-{plan.release_id}-{node}{name_suffix}",
         version=plan.artifact_version,
         artifact_type=StageReceipt,
         run=run,
@@ -2253,15 +2254,18 @@ def _strict_audit_step(
 
 def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["package_preview"]
-    identity = _publication_identity(
+    base_identity = _publication_identity(
         plan, "release_id", "source_revision", "pins", "package_output_root", "expected_source_count"
     )
+
+    def identity() -> dict:
+        return {**base_identity(), "package_schema": PACKAGE_SCHEMA}
 
     def build_inputs(ctx: StepContext) -> dict:
         return {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
-            "output_root": plan.package_output_root,
+            "output_root": str(Path(plan.package_output_root) / PACKAGE_SCHEMA),
             "census": _resolved_receipt(ctx, census),
             # Only the ruling citations carry forward from the prior counts.
             "prior_source_counts": _ref_dict(plan.pins.source_counts),
@@ -2277,6 +2281,7 @@ def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: Artifa
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=package_preview_stage.PackagePreviewInputs,
+        name_suffix=f"-{PACKAGE_SCHEMA}",
     )
 
 
@@ -2290,18 +2295,21 @@ def _release_check_step(
 ) -> ArtifactStep[StageReceipt]:
     deps = tuple(handle for handle in (package, preflight, hosted, marina) if handle is not None)
     spec = _STAGE_SPECS[f"release_check_{phase}"]
-    identity = _identity_fields(
+    base_identity = _identity_fields(
         plan, "release_id", "source_revision", "expected_source_count", "service", "package_output_root"
     )
+
+    def identity() -> dict:
+        return {**base_identity(), "package_schema": PACKAGE_SCHEMA}
 
     def build_inputs(ctx: StepContext) -> dict:
         inputs: dict[str, Any] = {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
             "phase": phase,
-            "output_root": stage_output_root(plan, f"release-check-{phase}"),
+            "output_root": stage_output_root(plan, f"release-check-{phase}/{PACKAGE_SCHEMA}"),
             # The checker runs on the workstation that holds the package.
-            "work_root": plan.package_output_root,
+            "work_root": str(Path(plan.package_output_root) / PACKAGE_SCHEMA),
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
             "expected_source_count": plan.expected_source_count,

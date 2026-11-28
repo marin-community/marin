@@ -711,7 +711,14 @@ def test_release_check_phases_bind_their_receipts(tmp_path, recut):
         )
     # A re-cut's small fresh census cannot replace its full publication count view.
     assert _materialized_inputs(built.stages["strict_audit_before"], prefix)["retained_tasks"] == 17
-    assert _materialized_inputs(built.stages["package_preview"], prefix)["census"] == full_receipt
+    package_inputs = _materialized_inputs(built.stages["package_preview"], prefix)
+    assert package_inputs["census"] == full_receipt
+    # A repaired package has a fresh local namespace; every checker follows it.
+    assert package_inputs["output_root"] != plan.package_output_root
+    assert Path(package_inputs["output_root"]).is_relative_to(plan.package_output_root)
+    assert preflight_inputs["work_root"] == package_inputs["output_root"]
+    assert hosted_inputs["work_root"] == package_inputs["output_root"]
+    assert postpublish_inputs["work_root"] == package_inputs["output_root"]
     hosted_check_inputs = _materialized_inputs(built.stages["hosted_check"], prefix)
     assert hosted_check_inputs["revision"] == 31
     assert hosted_check_inputs["root"] == "https://applets.example.test"

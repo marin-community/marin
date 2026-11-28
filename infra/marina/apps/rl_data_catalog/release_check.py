@@ -12,6 +12,7 @@ import json
 import logging
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -34,6 +35,7 @@ from marina.testing import test_database_environment
 from playwright.sync_api import Page, Route, sync_playwright
 from shellbox.requirements import Requirement
 
+from .build_assets import GENERATED_ASSETS, build_assets
 from .prepare_preview import (
     APP_SOURCE,
     IMPORT_RELOCATIONS,
@@ -170,6 +172,10 @@ def check_package(package: Path, head: str, count_raw: bytes, inventory_raw: byt
     packaged_counts = ast.literal_eval(assignment.value)
     if SourceCounts.model_validate_json(packaged_counts) != SourceCounts.model_validate_json(count_raw):
         raise ValueError("Packaged count observations differ from their explicit inputs")
+    with tempfile.TemporaryDirectory(prefix="atlas-check-assets-") as temporary:
+        generated_root = Path(temporary)
+        build_assets(ROOT, generated_root)
+        generated = {relative: (generated_root / relative).read_bytes() for relative in GENERATED_ASSETS}
     for tracked in git("ls-files", str(APP_SOURCE)).splitlines():
         relative = str(Path(tracked).relative_to(APP_SOURCE))
         if "tests" in Path(relative).parts or relative in {
@@ -178,7 +184,7 @@ def check_package(package: Path, head: str, count_raw: bytes, inventory_raw: byt
             "dist/measurements/oracle-inventory.json",
         }:
             continue
-        expected = (ROOT / tracked).read_bytes()
+        expected = generated[relative] if relative in generated else (ROOT / tracked).read_bytes()
         if relative in RELOCATED_SERVER_FILES:
             for before, after in IMPORT_RELOCATIONS.items():
                 expected = expected.replace(before.encode(), after.encode())
