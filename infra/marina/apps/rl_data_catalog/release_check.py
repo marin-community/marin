@@ -484,7 +484,7 @@ POSTPUBLISH_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
 
 
 def changed_api_keys(reader: CatalogReader, recorded: dict[str, str]) -> list[str]:
-    """Every response the hosted sweep read whose served content has changed since, re-read uncached."""
+    """Return recorded route keys whose uncached response content or status has changed."""
 
     def current(key: str) -> str:
         for attempt in range(POSTPUBLISH_READ_ATTEMPTS):
