@@ -178,12 +178,6 @@ ordinary sessions use the deployment-managed `default` profile, while workload
 and future GitHub Actions callers select the automation profile authorized by
 their federation mapping.
 
-The PR review workflow launches on open, ready-for-review, and reopen events.
-Reopen a PR to retry its latest head if a push invalidates an in-progress review.
-The `pr-holistic-review` mapping authorizes the whole-change review profile,
-which also launches on pushes. Each PR has a stable channel, and each
-new head has a distinct run key.
-
 The `remoteMcps` declaration registers Marina's authenticated Streamable HTTP
 endpoints as the full `/marina/api` capability and the read-only
 `/marina-read/api` capability. Loom passes them directly to compatible ACP
@@ -307,27 +301,19 @@ Human authors need write access. The two review rules reuse the identities
 of the retired workflows so earlier runs and the holistic review conversation
 remain addressable.
 
-For the initial cutover, roll out and verify webhook delivery before the merge
-that removes the three Actions workflows.
+The GitHub App must subscribe to **Pull request** events. After a
+[rollout](#deploy), check the App's recent deliveries for an eligible event
+with HTTP 202 and verify that Loom links the run to the PR at its current
+head. Each holistic review follows the PR's stable channel. Removing the
+lint label can request lint at a head that has no existing lint run.
 
-1. Disable the standalone correctness workflow:
+Review profiles expose the Loom channel MCP group for reporting results.
+`github.pull_request_token_profiles` limits their GitHub App tokens to
+repository contents read and pull request write permissions in Marin.
 
-   ```sh
-   gh workflow disable ops-loom-review.yaml --repo marin-community/marin
-   ```
-
-   Let in-flight launches and active `pr-review` sessions finish. Loom can
-   then remove the retired profile during rollout.
-2. In the `loom-oa-dev` GitHub App settings, subscribe to **Pull request** events.
-3. From the reviewed Marin checkout, [roll out the Loom stack](#deploy) using a
-   Loom build with pull request rule support.
-4. Confirm that an eligible delivery receives HTTP 202 and Loom records the
-   expected runs at the PR head with a link to the PR. While Actions and the
-   webhook overlap, verify that both transports resolve to the same run.
-   Check a holistic re-review after a push and a lint launch after removing
-   the lint label from a head without a prior lint run.
-5. Merge the Marin change to retire the Actions workflows. Apply the GitHub
-   Pulumi stack afterward to remove the retired workflow profile variables.
+When retiring an automation profile, stop its launchers and let active
+sessions finish before rolling out the removal. Update any consuming stack
+before its referenced federation disappears from Loom's outputs.
 
 ## VM permissions
 

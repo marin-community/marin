@@ -54,8 +54,8 @@ Agentic lint runs when a non-draft PR from this repository
 opens, reopens, or becomes ready for review without the `agentic-lint` label.
 The author needs write access or must be `marin-ops-agent[bot]`. Removing the
 label triggers review at the current head. The PR number and head SHA identify
-each run. The `manage-pr` skill applies the label after a local lint review,
-and the Loom session adds it after reporting its findings.
+each run. The Loom session reviews the published PR and adds the label after
+reporting its findings.
 
 Other GitHub agent entry points use the `github-automation` Loom profile.
 
@@ -65,9 +65,9 @@ rather than the event payload's `author_association`. The payload hides
 private organization membership, so a regular member with private visibility
 appears as `CONTRIBUTOR` and would be skipped. The action asks GitHub for the
 author's effective repository permission with the workflow token and allows
-`write`, `maintain`, or `admin`; a lookup failure logs the API error and denies
-the launch. Scheduled and label-driven launchers such as prose cleanup
-use their own eligibility rules.
+`write`, `maintain`, or `admin`. A lookup failure logs the API error and
+denies the launch. Prose cleanup and `ops-loom-github` also pass an
+`allowed-bots` list so the named bots can launch sessions.
 
 Canary failure workflows launch an independent triage session and continue to
 send the immediate Slack fallback notification. The Iris smoke test still

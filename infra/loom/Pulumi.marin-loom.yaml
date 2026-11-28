@@ -22,6 +22,7 @@ config:
     browser.allowed_origins: https://marina.oa.dev,https://applets.marina.oa.dev
     connector.enabled: "true"
     github.profile: github
+    github.pull_request_token_profiles: pr-holistic-review,agentic-lint
     github.trigger_allowed_user_ids: "306337490"
     slack.effort: agent-default
     slack.profile: slack
@@ -206,12 +207,15 @@ config:
       turnBudget: 200
       prelude: weaver
       instructionsFile: profiles/pr-holistic-review/AGENTS.md
-      env: *claudeSessionEnv
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: *claudeOauthToken
       restricted: false
       githubRepositories:
         - marin-community/marin
       allowedTools: []
-      mcpAccess: *builtinMcpAccess
+      mcpAccess: &reviewMcpAccess
+        mode: groups
+        groups: [channel]
     agentic-lint:
       agent: codex
       description: Review pull-request lint catalog findings at an immutable head
@@ -228,12 +232,11 @@ config:
       turnBudget: 200
       prelude: weaver
       instructionsFile: profiles/agentic-lint/AGENTS.md
-      env: *loomIrisUser
       restricted: false
       githubRepositories:
         - marin-community/marin
       allowedTools: []
-      mcpAccess: *builtinMcpAccess
+      mcpAccess: *reviewMcpAccess
     github-automation:
       agent: codex
       description: Run trusted GitHub and scheduled Marin agent tasks
@@ -552,17 +555,9 @@ config:
         channel: "pr-holistic:{number}"
         title: "Holistic review for #{number}"
         goal: >-
-          Review pull request #{number} at head {head} as a whole change. If
-          the session worktree is at a different commit, fetch this exact SHA
-          from origin and check it out detached before reviewing. Remain
-          read-only except for creating or replacing the original holistic
-          overview comment and optionally creating one new top-level comment
-          with new or materially changed actionable findings. Fetch
-          refs/heads/main from origin and use FETCH_HEAD as the policy revision.
-          Read the review-pr skill and its references from that revision with
-          git show. Use the PR revisions for the code and its scoped project
-          instructions. Run review-pr in holistic mode with --comment and
-          publish a typed result.
+          Review pull request #{number} at head {head} as a whole change.
+          Follow the holistic review profile instructions and publish a typed
+          result.
     - name: agentic-lint
       repository_id: *marinRepositoryId
       target: {federation: agentic-lint}
@@ -576,10 +571,9 @@ config:
         idempotency_key: "agentic-lint:{number}:{head}"
         title: "Agentic lint for #{number}"
         goal: >-
-          Review pull request #{number} at head {head}. Follow the agentic-lint
-          profile instructions. Run the lint catalog review, report every
-          finding on the PR, and add the agentic-lint label once the review
-          completes. Append a typed result to the Loom channel.
+          Review pull request #{number} at head {head}, including its published
+          title and description. Follow the agentic-lint profile instructions
+          and append a typed result to the Loom channel.
   marin-loom:watches:
     goals:
       enabled: true
