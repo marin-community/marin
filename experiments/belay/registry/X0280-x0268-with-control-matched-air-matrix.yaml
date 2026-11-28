@@ -1,0 +1,12 @@
+id: X0280
+slug: x0268-with-control-matched-air-matrix
+name: X0268 with control-matched AIR matrix LR
+category: Optimizers
+summary: 🤖 Posted on behalf of @WhenWen.
+source: intake
+status: approved
+track: competitive-d512
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7246675401
+  author: WhenWen
+  approved_by: WhenWen (trusted)
