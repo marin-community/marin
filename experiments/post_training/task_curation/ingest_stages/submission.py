@@ -56,6 +56,7 @@ judge-graded controls (the served substitute judge); the others serve acquisitio
 publication and issue writes."""
 
 
+
 def submitted_job(job_id: str) -> bool:
     """Query the maintained controller before attempting a duplicate submission."""
     with connect_controller(cluster_name="marin") as endpoint:
@@ -80,11 +81,8 @@ def upload_metadata(execution: IngestExecution) -> IngestExecution:
     return execution.model_copy(update={"initial_artifacts": references})
 
 
-def submit_worker(
-    execution: IngestExecution, witness: SourceWitness, phase: WorkerPhase, repo_root: Path, landing_log: Path
-) -> ArtifactRef:
-    """Bundle a clean landed revision; runtime documents never enter the checkout."""
-    assert_checkout_allowed(repo_root, execution.policy, witness, landing_log)
+def worker_report(execution: IngestExecution, phase: WorkerPhase, repo_root: Path) -> ArtifactRef | None:
+    """Reattach a submitted worker and verify its sealed execution report."""
     path = StoragePath(prefix_join(execution.artifact_root, f"{phase.value}-report.json"))
     if not path.exists() and submitted_job(f"/{JOB_OWNER}/{job_name(execution, phase)}"):
         subprocess.run(
@@ -107,6 +105,66 @@ def submit_worker(
         if json.loads(path.read_bytes())["execution_sha256"] != canonical_sha256(execution.identity()):
             raise ValueError("Worker report belongs to another frozen execution")
         return ArtifactRef(uri=str(path), sha256=file_sha256(path))
+    return None
+
+
+def worker_command(
+    execution: IngestExecution, phase: WorkerPhase, converter: str, secret_names: tuple[str, ...]
+) -> list[str]:
+    """Construct the fixed regional worker command without submitting it."""
+    command = [
+        "uv",
+        "run",
+        "--no-sync",
+        "iris",
+        "--cluster=marin",
+        "job",
+        "run",
+        "--target-cluster",
+        execution.policy.cluster,
+        "--job-name",
+        job_name(execution, phase),
+        "--user",
+        JOB_OWNER,
+        "--cpu",
+        str(SOURCE_CPU),
+        "--memory",
+        SOURCE_MEMORY,
+        "--disk",
+        SOURCE_DISK,
+        "--enable-extra-resources",
+        "--container-profile",
+        WORKER_CONTAINER_PROFILE,
+        *[flag for extra in WORKER_EXTRAS for flag in ("--extra", extra)],
+        *[flag for package in WORKER_PACKAGES for flag in ("--sync-package", package)],
+        "--priority",
+        "interactive",
+        "--timeout",
+        str(JOB_TIMEOUT),
+        "--max-retries",
+        "0",
+        "--no-cancel-on-exit",
+        "--include",
+        REQUEST_FILENAME,
+        "--include",
+        LANDING_FILENAME,
+    ]
+    for suffix in sorted(SOURCE_SUFFIXES):
+        command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
+    command.extend(["--include", f"{converter}/**"])
+    for name in secret_names:
+        command.extend(["--secret", name, f"env:{name}"])
+    return [*command, "--", *execution.worker_argv]
+
+
+def submit_worker(
+    execution: IngestExecution, witness: SourceWitness, phase: WorkerPhase, repo_root: Path, landing_log: Path
+) -> ArtifactRef:
+    """Bundle a clean landed revision; runtime documents never enter the checkout."""
+    assert_checkout_allowed(repo_root, execution.policy, witness, landing_log)
+    existing = worker_report(execution, phase, repo_root)
+    if existing is not None:
+        return existing
     request = WorkerRequest(phase=phase, execution=execution, witness=witness)
     with TemporaryDirectory(prefix=".atlas-ingest-bundle-", dir=repo_root.parent) as temporary:
         bundle = Path(temporary) / "checkout"
@@ -119,56 +177,17 @@ def submit_worker(
             # Reuse the host's environment for the submission client. Iris excludes
             # this symlink; its normal setup builds the worker's own environment.
             (bundle / ".venv").symlink_to(repo_root / ".venv", target_is_directory=True)
-            command = [
-                "uv",
-                "run",
-                "--no-sync",
-                "iris",
-                "--cluster=marin",
-                "job",
-                "run",
-                "--target-cluster",
-                execution.policy.cluster,
-                "--job-name",
-                job_name(execution, phase),
-                "--user",
-                JOB_OWNER,
-                "--cpu",
-                str(SOURCE_CPU),
-                "--memory",
-                SOURCE_MEMORY,
-                "--disk",
-                SOURCE_DISK,
-                "--enable-extra-resources",
-                "--container-profile",
-                WORKER_CONTAINER_PROFILE,
-                *[flag for extra in WORKER_EXTRAS for flag in ("--extra", extra)],
-                *[flag for package in WORKER_PACKAGES for flag in ("--sync-package", package)],
-                "--priority",
-                "interactive",
-                "--timeout",
-                str(JOB_TIMEOUT),
-                "--max-retries",
-                "0",
-                "--no-cancel-on-exit",
-                "--include",
-                REQUEST_FILENAME,
-                "--include",
-                LANDING_FILENAME,
-            ]
-            for suffix in sorted(SOURCE_SUFFIXES):
-                command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
             converter = converter_directory(repo_root, execution.policy).relative_to(repo_root).as_posix()
-            command.extend(["--include", f"{converter}/**"])
-            for name in WORKER_SECRETS:
-                if os.environ.get(name):
-                    command.extend(["--secret", name, f"env:{name}"])
-            subprocess.run([*command, "--", *execution.worker_argv], cwd=bundle, check=True)
+            secrets = tuple(
+                name for name in WORKER_SECRETS if os.environ.get(name)
+            )
+            subprocess.run(worker_command(execution, phase, converter, secrets), cwd=bundle, check=True)
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=repo_root, check=True)
-    if json.loads(path.read_bytes())["execution_sha256"] != canonical_sha256(execution.identity()):
-        raise ValueError("Worker report belongs to another frozen execution")
-    return ArtifactRef(uri=str(path), sha256=file_sha256(path))
+    completed = worker_report(execution, phase, repo_root)
+    if completed is None:
+        raise ValueError("Completed source worker has no sealed report")
+    return completed
 
 
 def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo_root: Path) -> ArtifactRef:

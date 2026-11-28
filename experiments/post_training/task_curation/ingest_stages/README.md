@@ -76,7 +76,10 @@ Production stage behavior is covered separately by behavior tests and a regional
 
 To resume an existing sealed execution after a host integration fix, add
 `--execution-revision <full-worker-revision>` to `run` or `dry-run`. The command
-resolves the execution manifest from its policy and revision; output paths are
+uses the reviewed `--config` as its source policy. The revision is the earlier
+dry-run's `source_revision`, or `revision` in its durable `atlas-ingest-start`
+event in `--watchdog-feed`; it is also stored in the sealed `execution.json`.
+The command resolves that configuration's execution manifest at the chosen worker revision; output paths are
 not operator inputs. It refuses a missing manifest or mismatched policy, argv,
 artifact version or location. Fresh live eligibility and queue checks still run.
 For submission, both the current host and the original worker must be clean and
@@ -86,8 +89,9 @@ original revision; receipts are not transplanted into the host's new graph.
 Completed SAMPLE observations are resolved through the producer campaign
 manifest's actual review-artifact pointer. The host verifies the frozen panel,
 reviewer identity, observations and counts before binding them. Missing,
-ambiguous or corrupt successful results fail closed. An existing controller job
-is reattached instead of submitted again. A completed review remains evidence
+ambiguous or corrupt successful results fail closed. During resume, each existing
+prepare, SAMPLE or complete Iris root job is reattached instead of submitted
+again. A completed review remains evidence
 even if the driver later failed during cleanup; returned judgments are preserved.
 
 The equivalent module entrypoint is:
