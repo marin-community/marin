@@ -4,6 +4,7 @@
 """Evalchemy math prompts and source conversion."""
 
 import json
+from typing import Any
 
 from verifyit.spec import JudgeSpec
 
@@ -89,12 +90,50 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
 
 
+OLYMPIADBENCH_OE_TO_MATH_EN = "OE_TO_maths_en_COMP"
+
+
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
-    answers = reference_answers(row.data["answer"])
+    benchmark = "OlympiadBench" if judged else "OlympiadBenchDeterministic"
+    return olympiad_task(
+        row,
+        context,
+        problem=row.data["problem"],
+        answers=reference_answers(row.data["answer"]),
+        judged=judged,
+        benchmark=benchmark,
+    )
+
+
+def is_olympiadbench_oe_to_math_en(row: dict[str, Any], _context: ConversionContext) -> bool:
+    return row["source"] == OLYMPIADBENCH_OE_TO_MATH_EN
+
+
+def convert_olympiadbench(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
+    """Render an OlympiadBench row with one joint reference per final answer, graded then judged.
+
+    A multi-part answer lists every part in one string, such as ``$69$,$84$``; dropping the dollar
+    delimiters keeps the parts together, so a reply must give all of them.
+    """
+    problem = "\n\n".join(part for part in (row.data["context"], row.data["question"]) if part)
+    answers = tuple(answer.replace("$", "").strip() for answer in row.data["final_answer"])
+    return olympiad_task(row, context, problem=problem, answers=answers, judged=True, benchmark=benchmark)
+
+
+def olympiad_task(
+    row: RawRow,
+    context: ConversionContext,
+    *,
+    problem: str,
+    answers: tuple[str, ...],
+    judged: bool,
+    benchmark: str,
+) -> TaskSpec:
+    """Ask for a boxed answer, graded against any of ``answers`` and, when ``judged``, then by the equivalence judge."""
     judge = (
         JudgeSpec(
             references=(json.dumps(list(answers), ensure_ascii=False),),
-            question=row.data["problem"],
+            question=problem,
             rubric="labels",
             transport_attempts=1,
             parse_attempts=1,
@@ -124,7 +163,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
         environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=MATH_PROMPT.format(problem=row.data["problem"])),),
+        events=(TextMessage(role="user", content=MATH_PROMPT.format(problem=problem)),),
         package=source_package(
             "olympiad",
             {"expected": answers, "judged": judged},
@@ -134,5 +173,4 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
         ),
         evidence=dict(row.data),
     )
-    benchmark = "OlympiadBench" if judged else "OlympiadBenchDeterministic"
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{benchmark}")})

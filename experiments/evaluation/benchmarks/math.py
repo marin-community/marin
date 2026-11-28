@@ -1,7 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pinned Evalchemy math populations and source sampling policies."""
+"""Pinned Evalchemy math populations and source sampling policies.
+
+OlympiadBench (He et al., 2024, arXiv:2402.14008; OpenBMB/OlympiadBench, MIT) is also published as its standard
+text-only English open-ended math subset, OE_TO_maths_en_COMP, from lmms-lab's Parquet export of the full release.
+"""
 
 from dataclasses import replace
 from functools import partial
@@ -14,6 +18,8 @@ from taskcompendium.importers.evalchemy.math import (
     boxed_math_task,
     convert_amc,
     convert_olympiad,
+    convert_olympiadbench,
+    is_olympiadbench_oe_to_math_en,
     minerva_template,
 )
 from taskcompendium.importers.evalchemy.scorers.math import CHAT_REQUEST_STOPS
@@ -23,7 +29,7 @@ from taskcompendium.pipeline.models import IntendedUse
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import MATH_GRADER, MATH_JUDGE_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
-from experiments.evaluation.prompt_compilation import text_generation_evaluation
+from experiments.evaluation.prompt_compilation import evaluation_source, text_generation_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -34,6 +40,10 @@ OLYMPIAD_SHA256 = "bcafaabc0128adfeef69c830d1682254428887d4e1b96b5b1b03fb5d3818f
 AIME25_SHA256 = "9affac318c4dd399482a67226936e229f954628567c7d7b7ee8f1360c15d6f7c"
 AMC23_SHA256 = "02ae54425741562778916b5fa8f6ff07749689cfcd7a53e65e1d88a89e5065f9"
 MATH_REVISION = "21a5633873b6a120296cce3e2df9d5550074f4a3"
+OLYMPIADBENCH_REVISION = "c24a1391397fcfe50afaea9210d2c29066494b69"
+OLYMPIADBENCH_TEST_EN = "data/test_en-00000-of-00001.parquet"
+OLYMPIADBENCH_OE_TO_MATH_POPULATION = 675
+OLYMPIADBENCH_OE_TO_MATH_VERSION = "2026.11.28"
 
 
 def fewshot_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
@@ -189,6 +199,48 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
     )
 
 
+def olympiadbench_oe_to_math_source() -> RlDataSource[EvaluationCorpusRecipe]:
+    """The 675 text-only English open-ended math problems, the subset Qwen2.5-Math and OpenCompass report.
+
+    Each reply's last box is checked by math-verify and Minerva equivalence, and the run's judge grades the
+    boxes they reject.
+    """
+    benchmark = "olympiadbench-oe-to-math"
+    return evaluation_source(
+        name=benchmark,
+        source=HfSource(
+            "lmms-lab/OlympiadBench",
+            OLYMPIADBENCH_REVISION,
+            (OLYMPIADBENCH_TEST_EN,),
+            SourceFormat.PARQUET,
+            select=is_olympiadbench_oe_to_math_en,
+        ),
+        convert=partial(convert_olympiadbench, benchmark=benchmark),
+        version=OLYMPIADBENCH_OE_TO_MATH_VERSION + "-" + scorer_revision("olympiad"),
+        protocol=EvaluationProtocol(
+            benchmark=benchmark,
+            requires_judge=True,
+            version=OLYMPIADBENCH_OE_TO_MATH_VERSION,
+            operation=OperationKind.CHAT_GENERATION,
+            sampling=Sampling(
+                temperature=None,
+                top_p=None,
+                top_k=None,
+                max_tokens=65536,
+                stop=(),
+                chat_template_kwargs={"enable_thinking": True},
+            ),
+            trials=TrialPolicy(count=1, seed=None),
+            metrics=(Metrics.ACCURACY,),
+            primary_metric="accuracy",
+            summary=SummaryKind.MEAN,
+            expected_population=OLYMPIADBENCH_OE_TO_MATH_POPULATION,
+        ),
+        item_builder=partial(chat_item, response_selection="final_only"),
+        grader=MATH_JUDGE_GRADER,
+    )
+
+
 def base_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
         math_dataset(
@@ -276,5 +328,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
         *fixed_benchmarks(
             [olympiad_source(judged=False)], "deterministic", {"OlympiadBenchDeterministic": "olympiadbench"}
         ),
+        *fixed_benchmarks([olympiadbench_oe_to_math_source()]),
         *fixed_benchmarks(fewshot_sources(), "cot", {"minerva_math": "hendrycks-math"}),
     ]
