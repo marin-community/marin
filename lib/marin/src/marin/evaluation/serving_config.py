@@ -154,7 +154,8 @@ def resolved_serve_config(model: ModelConfig) -> ServeConfig:
     serve = model.serve
     if serve.backend is not ServeBackend.VLLM or not serve.auto_overrides:
         return serve
-    rendered_args = serve_config_vllm_args(serve)
+    # Only the flags auto overrides add are kept, so the rendering's geometry does not matter.
+    rendered_args = serve_config_vllm_args(serve, geometry=None)
     resolved_args, max_model_len = auto_serve_overrides(
         model.location, serve.max_model_len, rendered_args, revision=model.revision
     )
@@ -267,6 +268,7 @@ def _vllm_engine_config(
         extra_args=(*extra_args, *_QUIET_VLLM_ARGS),
         extra_metric_families=_SPECULATIVE_METRIC_FAMILIES if serve.speculative is not None else frozenset(),
         speculative=serve.speculative,
+        eos_token_ids=serve.eos_token_ids,
     )
 
 
@@ -352,7 +354,7 @@ def inference_config_for_model(
     worker_env = dict(env_vars)
     if serve.hf_hub_disable_xet:
         worker_env["HF_HUB_DISABLE_XET"] = "1"
-    extra_args = serve_config_vllm_args(serve)
+    extra_args = serve_config_vllm_args(serve, geometry=geometry)
     max_model_len = serve.max_model_len
 
     hint = model.resource_hint

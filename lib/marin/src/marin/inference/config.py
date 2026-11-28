@@ -394,7 +394,8 @@ class VllmEngineConfig:
 
     Iris geometry owns topology in multi-task and routed deployments.
     Single-task serving without a router allows native overrides.
-    vLLM YAML ``--config`` is unsupported.
+    vLLM YAML ``--config`` is unsupported. Non-empty ``eos_token_ids`` replace the
+    checkpoint's generation config with one that names those stop tokens.
     """
 
     launcher: VllmLauncherType = VllmLauncherType.PREINSTALLED
@@ -411,6 +412,7 @@ class VllmEngineConfig:
     extra_metric_families: frozenset[str] = frozenset()
     speculative: SpeculativeServingConfig | None = None
     router: VllmRouterConfig | None = None
+    eos_token_ids: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
 
     def __post_init__(self) -> None:
         if self.startup_timeout_seconds <= 0:

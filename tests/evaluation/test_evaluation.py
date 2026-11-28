@@ -654,6 +654,7 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
     del expected_config["serve"]["vllm_nightly"]
     del expected_config["serve"]["pipeline_layer_partition"]
+    del expected_config["serve"]["eos_token_ids"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config
     assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
     assert {(row.run_id, row.status) for row in catalog_rows} == {
