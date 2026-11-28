@@ -26,7 +26,7 @@ from experiments.post_training.task_curation.ingest_stages.planning import deriv
 from experiments.post_training.task_curation.ingest_stages.preflight import worker_preflight
 from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
-from experiments.post_training.task_curation.ingest_stages.requester import Requester
+from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
 from experiments.post_training.task_curation.ingest_stages.submission import (
     job_name,
     review_sample,
@@ -119,8 +119,7 @@ def execute(args: argparse.Namespace) -> dict:
             declaration = read_ref(declaration_ref)
             claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
             with requests.Session() as session:
-                session.headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
-                terminal = Requester(session).terminal(claim, declaration["status"], declaration_ref)
+                terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
             result = {
                 "source_id": policy.source_id,
                 "status": declaration["status"],

@@ -5,7 +5,6 @@
 
 import argparse
 import json
-import os
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -49,7 +48,11 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_root_cluster,
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
-from experiments.post_training.task_curation.ingest_stages.requester import Requester, claim_stage
+from experiments.post_training.task_curation.ingest_stages.requester import (
+    Requester,
+    authenticated_requester,
+    claim_stage,
+)
 from experiments.post_training.task_curation.ingest_stages.upstream import stage_upstream
 from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
@@ -114,10 +117,8 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     load_converter(execution.policy.converter_module)
     qc_cluster = sample_root_cluster(repo_root, local_reviewer(SAMPLE_REVIEWER_VERSION))
     with requests.Session() as session:
-        token = os.environ.get("GITHUB_TOKEN")
-        if token:
-            session.headers["Authorization"] = f"Bearer {token}"
-        graph = ingest_graph(execution, production_handlers(Requester(session)))
+        requester = Requester(session) if request.phase is WorkerPhase.PREFLIGHT else authenticated_requester(session)
+        graph = ingest_graph(execution, production_handlers(requester))
         plan = [
             {"stage": stage.value, "fingerprint": node.fingerprint()}
             for stage, node in zip(IngestStage, graph.nodes, strict=True)

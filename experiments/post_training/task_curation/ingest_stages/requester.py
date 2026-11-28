@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import prefix_join
+from rigging.secrets import require_secret
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob
@@ -150,6 +151,12 @@ class Requester:
         if response.status_code != 201 or marker not in response.json()["body"]:
             raise ValueError("GitHub terminal comment response did not preserve its outcome marker")
         return Pickup(action=PickupAction.COMMENT, issue=issue, comment=response.json()["html_url"])
+
+
+def authenticated_requester(session: requests.Session) -> Requester:
+    """Authenticate with Iris-mounted or local credentials before issue writes."""
+    session.headers["Authorization"] = f"Bearer {require_secret('GITHUB_TOKEN')}"
+    return Requester(session)
 
 
 def claim_stage(job: StageJob, requester: Requester) -> dict[str, ArtifactRef]:

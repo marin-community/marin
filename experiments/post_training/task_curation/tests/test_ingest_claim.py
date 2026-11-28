@@ -19,7 +19,13 @@ from experiments.post_training.task_curation.ingest_stages.graph import IngestEx
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.queue import claim_queue, select_queue
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageInputs, load_receipt
-from experiments.post_training.task_curation.ingest_stages.requester import Pickup, PickupAction, Requester, claim_stage
+from experiments.post_training.task_curation.ingest_stages.requester import (
+    Pickup,
+    PickupAction,
+    Requester,
+    authenticated_requester,
+    claim_stage,
+)
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"
@@ -29,11 +35,12 @@ ISSUE = "https://github.com/example/project/issues/17"
 class IssueTransport(BaseAdapter):
     """A persisted HTTP boundary that can lose the response after creating a comment."""
 
-    def __init__(self):
+    def __init__(self, token=None):
         super().__init__()
         self.comments: list[dict] = []
         self.state = "open"
         self.lose_creation_response = False
+        self.token = token
 
     def send(self, request, **kwargs):
         url = urlsplit(request.url)
@@ -42,6 +49,10 @@ class IssueTransport(BaseAdapter):
         response = requests.Response()
         response.request = request
         response.status_code = 200
+        if self.token is not None and request.headers.get("Authorization") != f"Bearer {self.token}":
+            response.status_code = 401
+            response._content = b'{"message": "Bad credentials"}'
+            return response
         if request.method == "POST":
             body = json.loads(request.body)["body"]
             comment = {"body": body, "html_url": f"{ISSUE}#issuecomment-{len(self.comments) + 1}"}
@@ -103,6 +114,23 @@ def claimed_job(tmp_path, issue=ISSUE):
         artifacts=execution.initial_artifacts,
     )
     return StageJob(execution=execution, inputs=inputs, output_root=str(tmp_path / "claim"))
+
+
+def test_pickup_authenticates_from_an_iris_mounted_secret_without_an_environment_token(tmp_path, monkeypatch):
+    token = "synthetic-issue-write-credential"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "GITHUB_TOKEN").write_text(token)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets))
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    transport = IssueTransport(token=token)
+    job = claimed_job(tmp_path)
+    with requests.Session() as session:
+        session.mount("https://api.github.com/", transport)
+        outputs = claim_stage(job, authenticated_requester(session))
+    assert len(transport.comments) == 1
+    pickup = Pickup.model_validate(read_ref(outputs["pickup"]))
+    assert pickup.action is PickupAction.COMMENT and pickup.comment == transport.comments[0]["html_url"]
 
 
 def test_legacy_repackager_claim_selects_one_folder_and_preserves_concurrent_append(tmp_path):
