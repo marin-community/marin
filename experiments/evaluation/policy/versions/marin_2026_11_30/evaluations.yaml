@@ -89,8 +89,10 @@ evaluations:
       max_tokens: 65536
   nupa:
     benchmark: nupa5k-loose
-  olympiadbench:
-    benchmark: olympiadbench
+  # The standard text-only English open-ended math subset (675 problems), as Qwen2.5-Math and OpenCompass run it;
+  # the 30-item Evalchemy export mixed in multimodal physics problems whose figures are not sent.
+  olympiadbench-oe-to-math:
+    benchmark: olympiadbench-oe-to-math
     run:
       seed: 42
       judge: *together_judge
