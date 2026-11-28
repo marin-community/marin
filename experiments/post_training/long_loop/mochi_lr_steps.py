@@ -24,7 +24,7 @@ from rigging.timing import Duration
 from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL
 
 from experiments.evaluation.micro210 import ServingProfileName, micro210_artifact_step, registered_serving_profile
-from experiments.post_training.long_loop.campaign import CAMPAIGN_SECRET_NAMES
+from experiments.post_training.long_loop.campaign import CAMPAIGN_SECRET_NAMES, apply_coordinator_memory
 from experiments.post_training.long_loop.campaign_daytona import (
     PURGE_RUNTIME_ARG,
     CampaignSnapshotPurge,
@@ -152,6 +152,9 @@ def arm_evaluation(spec: AdoptedRlRound, training: ArtifactStep) -> ArtifactStep
 @click.option("--arm", type=click.Choice([arm.value for arm in Arm]), required=True)
 @click.option("--validation-pool", "pool_uri", required=True)
 @click.option("--validation-output", type=click.Path(path_type=Path), required=True)
+@click.option(
+    "--coordinator-memory", default=None, help="Training allocation memory after a measured host-memory failure."
+)
 @click.option("--snapshot-reference-registry", multiple=True)
 @click.option("--daytona-target", envvar="DAYTONA_TARGET", default="us")
 @partial(rl_build_options, before_submit=purge_before_campaign_submission)
@@ -159,13 +162,14 @@ def main(
     arm: str,
     pool_uri: str,
     validation_output: Path,
+    coordinator_memory: str | None,
     snapshot_reference_registry: tuple[str, ...],
     daytona_target: str,
 ) -> ArtifactStep:
     """Validate and run an arm with canonical native training and frozen best/final evaluation."""
     configure_coreweave_s3()
     version = resolve_version(f"mochi-lr-steps/{arm}", None)
-    spec = arm_round(Arm(arm), version, pool_uri)
+    spec = apply_coordinator_memory(arm_round(Arm(arm), version, pool_uri), coordinator_memory)
     os.environ.update(MARIN_PREFIX=spec.storage.output_prefix, MARIN_TEMP_PREFIX=spec.storage.temporary_prefix)
     training, terminal = arm_graph(spec)
     rendered = materialized_config(training, spec.storage.output_prefix)
