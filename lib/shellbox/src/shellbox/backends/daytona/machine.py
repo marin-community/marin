@@ -758,6 +758,31 @@ class DaytonaMachine:
                 raise result
 
 
+async def _startup_check(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
+    """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
+    deadline: a sandbox's first commands can take longer than one request to answer."""
+    return await retry_transient(
+        lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT), retries=math.inf
+    )
+
+
+async def _effective_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
+    """Check that a started sandbox can run machine commands and return ``spec`` with its resolved workdir."""
+    prepared = await _startup_check(sandbox, "command -v setsid")
+    if prepared.exit_code:
+        raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
+    if not spec.workdir:
+        default_cwd = await _startup_check(sandbox, "pwd -L", cwd=None)
+        image_workdir = default_cwd.result.removesuffix("\n")
+        if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
+            raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
+        return replace(spec, workdir=image_workdir)
+    workdir_result = await _startup_check(sandbox, shlex.join(("mkdir", "-p", "--", spec.workdir)))
+    if workdir_result.exit_code:
+        raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+    return spec
+
+
 class DaytonaMachineFactory:
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
@@ -844,7 +869,7 @@ class DaytonaMachineFactory:
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(self._clients()())
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as startup:
                 self._check_spec(spec)
                 request = snapshot_request_for_spec(spec)
                 name = f"shellbox-{uuid.uuid4().hex}"
@@ -871,26 +896,13 @@ class DaytonaMachineFactory:
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
-            prepared = await sandbox.process.exec(
-                _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
-            )
-            if prepared.exit_code:
-                raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
-            effective_spec = spec
-            if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
-                image_workdir = default_cwd.result.removesuffix("\n")
-                if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
-                    raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
-                effective_spec = replace(spec, workdir=image_workdir)
-            else:
-                workdir_result = await sandbox.process.exec(
-                    _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
-                    cwd=CONTROL_CWD,
-                    timeout=INTERRUPT_TIMEOUT,
-                )
-                if workdir_result.exit_code:
-                    raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+            try:
+                async with asyncio.timeout_at(startup.when()):
+                    effective_spec = await _effective_spec(sandbox, spec)
+            except TimeoutError as error:
+                raise ConnectionError(
+                    f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
+                ) from error
             machine = DaytonaMachine(
                 sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
             )
