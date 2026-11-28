@@ -163,8 +163,12 @@ def test_main_sync_sources_stage_for_r41_intake_outside_the_served_catalog(sourc
     Atlas r39 cut does not carry under any ID. They enter through the standing
     pending mechanism only — staged for intake at their main pins until ingest
     qualifies them — and none is wired into the served declarations (the release
-    lane freezes any wired source mid-cut).
+    lane freezes any wired source mid-cut). The 2026-11-30 exclusion-declaration
+    ruling dispositioned the grader-missing rows instead: they serve Excluded with
+    their Reasons (EXCLUDED_VISIBLE_IDS) and their own test pins that contract.
     """
+    if source_id in source_catalog.EXCLUDED_VISIBLE_IDS:
+        pytest.skip("dispositioned by the 2026-11-30 exclusion-declaration ruling")
     pending = {source.info.id: source for source in source_catalog.pending_measurement_sources()}
     source = pending[source_id]
     assert source.info.id in source_catalog.R41_PENDING_SOURCE_IDS
@@ -172,6 +176,31 @@ def test_main_sync_sources_stage_for_r41_intake_outside_the_served_catalog(sourc
     assert source.info.actor_census_input is None
     assert source.info.within_source_dedup is None
     assert source.info.lexical_contamination is None
+
+
+@pytest.mark.data_integration
+@pytest.mark.parametrize("source_id", sorted(source_catalog.EXCLUDED_VISIBLE_IDS))
+def test_excluded_visible_sources_serve_with_their_reasons(source_id):
+    """The dispositioned grader-missing rows serve Excluded with their typed Reasons.
+
+    The user's workflow contract (2026-11-30 ruling): an Excluded source stays in
+    the Atlas pinned and visible with its Reasons, because atlas-repair starts
+    from one. Each row carries its claims-registry exclusion (grader-missing),
+    binds its measured population, and leaves the pending-intake listing.
+
+    Assembles the real catalog (the private registry archive), so it runs in the
+    data-integration lane like its sibling served-set tests.
+    """
+    served = source_catalog.all_sources()
+    source = served[source_id]
+    declaration = source.declaration
+    assert declaration.status.value == "Excluded"
+    claims = declaration.exclusion_claims
+    assert claims, "an Excluded-visible row carries its claims-registry exclusion"
+    assert claims[0].reason.value == "grader-missing"
+    assert source.info.id not in {s.info.id for s in source_catalog.pending_measurement_sources()}
+    # The measured population binds: the claim is the status, not a missing census.
+    assert declaration.task_count is not None and declaration.task_count > 0
 
 
 @pytest.mark.parametrize("source_id", sorted(source_catalog.MAIN_SYNC_BANNED_IDS))

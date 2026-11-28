@@ -555,7 +555,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="preference",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # The derived contract is mixed (543 single-turn of 962): the
+            # population-wide single-turn tag contradicted it and is removed
+            # (the 2026-11-30 exclusion-declaration wiring).
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=962,
         ),
         "hs3_multiturn": SourceInfo(
@@ -579,7 +582,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="agentic-safety",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # Every task is single-turn (2,000/2,000): the multi-turn tag
+            # contradicted the derived contract and is replaced with single-turn
+            # (the 2026-11-30 exclusion-declaration wiring).
+            tags=("agentic", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2000,
         ),
         "safety_en": SourceInfo(
@@ -631,7 +637,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # Mixed derived contract (33 single-turn of 860): the multi-turn tag
+            # contradicted it and is removed (the 2026-11-30 exclusion-declaration
+            # wiring).
+            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=860,
         ),
         "swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
@@ -643,7 +652,9 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # Mixed derived contract (153 single-turn of 3,903): the multi-turn tag
+            # contradicted it and is removed.
+            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=3903,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
@@ -895,7 +906,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # Mixed derived contract (14 single-turn of 246): the multi-turn tag
+            # contradicted it and is removed (the 2026-11-30 exclusion-declaration
+            # wiring).
+            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=246,
         ),
         "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": SourceInfo(
@@ -907,7 +921,9 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # Mixed derived contract (40 single-turn of 932): the multi-turn tag
+            # contradicted it and is removed.
+            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=932,
         ),
     },

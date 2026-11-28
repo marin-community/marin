@@ -404,9 +404,15 @@ class RlDataSource[ConfigT: CatalogConfig]:
 
     @property
     def catalog_declaration(self) -> SourceDeclaration | None:
-        """Hold metadata pending while QUICK produces the actor census."""
+        """Hold metadata pending while QUICK produces the actor census.
+
+        A claim-carrying row (the 2026-11-30 exclusion-declaration ruling)
+        projects without an actor census: its claims-registry exclusion is the
+        status, and the served catalog shows it Excluded with its Reasons so
+        atlas-repair can start from it.
+        """
         filtered_to_zero = self.info.oracle_filtration is not None and self.info.oracle_filtration.admitted_count == 0
-        if not self.has_actor_census and not filtered_to_zero:
+        if not self.has_actor_census and not filtered_to_zero and not manual_exclusion_claims(self.info.id):
             return None
         if self.info.task_format is None:
             raise ValueError(

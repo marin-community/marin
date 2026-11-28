@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pyarrow.parquet as pq
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import unsupported
@@ -170,6 +171,7 @@ HH_SUBSETS = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ANTHROPIC,
             family="preference",
+            task_format=TaskFormat.MARINSKYRL,
             tags=("alignment", "multi-turn", "license:mit", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
@@ -190,7 +192,11 @@ HH_SUBSETS = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ANTHROPIC,
             family="preference",
-            tags=("alignment", "multi-turn", "license:mit", "gym/preference"),
+            task_format=TaskFormat.MARINSKYRL,
+            # The derived contract is mixed (12,797 single-turn of 43,699, reply-only
+            # throughout): the population-wide multi-turn tag contradicted it and is
+            # removed (the 2026-11-30 exclusion-declaration wiring).
+            tags=("alignment", "license:mit", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -210,7 +216,10 @@ HH_SUBSETS = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ANTHROPIC,
             family="preference",
-            tags=("alignment", "multi-turn", "license:mit", "gym/preference"),
+            task_format=TaskFormat.MARINSKYRL,
+            # Mixed derived contract (7,578 single-turn of 21,989): the multi-turn
+            # tag contradicted it and is removed.
+            tags=("alignment", "license:mit", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -230,7 +239,10 @@ HH_SUBSETS = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ANTHROPIC,
             family="preference",
-            tags=("alignment", "multi-turn", "license:mit", "gym/preference"),
+            task_format=TaskFormat.MARINSKYRL,
+            # Mixed derived contract (16,745 single-turn of 52,382): the multi-turn
+            # tag contradicted it and is removed.
+            tags=("alignment", "license:mit", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."

@@ -273,6 +273,29 @@ ADMITTED_LISTED_IDS = frozenset(
 )
 
 
+# The 2026-11-30 exclusion-declaration ruling: the thirteen grader-missing intake
+# rows the user's 2026-11-25 ruling excluded stay in the Atlas pinned and visible
+# with their Reasons — atlas-repair starts from an Excluded row. Their claims-registry
+# exclusions drive the served Excluded status; they leave the pending-intake listing.
+EXCLUDED_VISIBLE_IDS = frozenset(
+    {
+        "Anthropic:hh_rlhf/harmless-base",
+        "Anthropic:hh_rlhf/helpful-base",
+        "Anthropic:hh_rlhf/helpful-online",
+        "Anthropic:hh_rlhf/helpful-rejection-sampled",
+        "Nemotron:nemotron_ultra_mopd/hs3_en",
+        "Nemotron:nemotron_ultra_mopd/hs3_multi",
+        "Nemotron:nemotron_ultra_mopd/hs3_multiturn",
+        "Nemotron:nemotron_ultra_mopd/makeshn_ultra_v3_ipi_train",
+        "Nemotron:nemotron_ultra_mopd/safety_en",
+        "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/SWE-Gym/SWE-Gym",
+        "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/nebius/SWE-rebench-V2",
+        "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
+        "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
+    }
+)
+
+
 @lru_cache(maxsize=1)
 def pending_measurement_sources() -> tuple[RlDataSource, ...]:
     """The pending-intake declarations the Atlas measures before admission.
@@ -289,7 +312,11 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
         *(source for source in cascade.sources() if source.info.subset not in CASCADE_RETAINED_SUBSETS),
         *lean_proofs.sources(),
         *lean_numina.sources(),
-        *swe_rebench_v2.sources(),
+        *(
+            source
+            for source in swe_rebench_v2.sources()
+            if source.info.id != "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"
+        ),
         # The repaired identity-following variant is measured and admission-gated at its
         # sealed intake pin; it stages here until its release adopts it (R41), so its
         # registry receipts bind without entering the served declarations.
@@ -352,8 +379,18 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
         # The main-sync staged sources (2026-11-25): declared on origin/main, absent
         # from the Atlas r39 cut, staged for R41 intake at their main pins. The
         # license-banned KTO components never enter this listing.
-        *(source for source in skyrl_preference.sources() if source.info.id in MAIN_SYNC_STAGED_IDS),
-        *(source for source in nemotron_ultra.sources() if source.info.id in MAIN_SYNC_STAGED_IDS),
+        # The EXCLUDED_VISIBLE_IDS rows serve Excluded with their Reasons; they
+        # are dispositioned, not intake.
+        *(
+            source
+            for source in skyrl_preference.sources()
+            if source.info.id in MAIN_SYNC_STAGED_IDS and source.info.id not in EXCLUDED_VISIBLE_IDS
+        ),
+        *(
+            source
+            for source in nemotron_ultra.sources()
+            if source.info.id in MAIN_SYNC_STAGED_IDS and source.info.id not in EXCLUDED_VISIBLE_IDS
+        ),
         *goedel_lean.sources(),
         *(source for source in tasktrove_structured_native.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
         *(source for source in tasktrove_judged.candidate_sources() if source.info.id in MAIN_SYNC_STAGED_IDS),
@@ -459,7 +496,11 @@ def configured_sources() -> list[RlDataSource]:
         *prime_multiswe.sources(),
         *prime_swe.sources(),
     ]
-    return [source for source in sources if source.info.id not in R41_PENDING_SOURCE_IDS]
+    return [
+        source
+        for source in sources
+        if source.info.id not in R41_PENDING_SOURCE_IDS or source.info.id in EXCLUDED_VISIBLE_IDS
+    ]
 
 
 def retained_binding(source: RlDataSource, receipt: RetainedReleaseReceipt) -> RlDataSource:
@@ -527,7 +568,14 @@ def sources_before_oracle_filtration() -> dict[str, RlDataSource]:
     identifiers = [source.info.id for source in sources]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Duplicate RL source identifiers")
-    return {source.info.id: source for source in sources if source.info.id not in retired_admission_source_ids()}
+    # The exclusion-declaration ruling: a claim-carrying row stays served even when
+    # its admission check was retired - the claim makes it Excluded with Reasons, and
+    # atlas-repair starts from a visible Excluded row.
+    return {
+        source.info.id: source
+        for source in sources
+        if source.info.id not in retired_admission_source_ids() or source.info.id in EXCLUDED_VISIBLE_IDS
+    }
 
 
 def all_sources() -> dict[str, RlDataSource]:
