@@ -79,10 +79,12 @@ evaluations:
     benchmark: math500
     run:
       max_tokens: 65536
-  gsm8k-0shot:
+  # The canonical chain-of-thought variant: a bare 0-shot "Answer:" prompt left the answer format to the model, and
+  # last-number extraction then misread prose replies.
+  gsm8k-cot-8shot:
     benchmark: gsm8k
-    num_fewshot: 0
-    prompt_format: chat
+    protocol: cot
+    num_fewshot: 8
     run:
       max_tokens: 65536
   nupa:
