@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__mix_h11_single_skill_only-v2",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-mix-h11-single-skill-only-v2-f5dfdde8-retained-20261116-v1",
+    "revision": "66ac649e392f632b8664fbb3d63c2d662364ebf8",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.mix_pytest_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
