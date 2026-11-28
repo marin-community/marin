@@ -4,6 +4,7 @@
 """Measured original bindings and frozen QC retain the sealed population's identity."""
 
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 from zephyr.context import ZephyrContext
 
@@ -328,7 +330,23 @@ def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor()
 
 
 def test_structeval_repair_preserves_contracts_and_requires_the_official_grader():
-    original = TaskSpec(
+    original = _retained_structeval_task()
+    context = ConversionContext(inputs={}, grader_environment=None)
+    raw = RawRow(id="repaired", source=original.source, data={"task_spec": original.model_dump_json()})
+    converted = structeval_repair.convert(raw, context)
+    assert converted.task.grader == original.grader
+    assert {resource.path for resource in converted.task.resources.verifier} == {
+        resource.path for resource in original.resources.verifier
+    } | {"experiments/post_training/task_curation/datasets/structeval_paths.py"}
+    assert {change.field for change in converted.changes} == {"id", "resources.verifier"}
+    nograder = original.model_copy(update={"grader": NoGrader(reason="the evaluator grader is absent")})
+    raw = replace(raw, data={"task_spec": nograder.model_dump_json()})
+    with pytest.raises(ValueError, match="official non-renderable evaluator"):
+        structeval_repair.convert(raw, context)
+
+
+def _retained_structeval_task():
+    return TaskSpec(
         id="structeval-path-validation-0001",
         source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
         context=ConversationInput(events=(TextMessage(role="user", content="Convert the JSON to CSV."),)),
@@ -345,13 +363,31 @@ def test_structeval_repair_preserves_contracts_and_requires_the_official_grader(
                 command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="structeval.lock"
             ),
         ),
+        resources=ResourceGroups(
+            verifier=(
+                inline_resource(
+                    "grade.py",
+                    b"from experiments.post_training.task_curation.datasets" b".structeval_paths import path_exists\n",
+                ),
+                inline_resource("config.json", b"{}"),
+            )
+        ),
     )
-    context = ConversionContext(inputs={}, grader_environment=None)
+
+
+def test_the_shipped_structeval_grader_imports_in_a_fresh_machine(tmp_path):
+    original = _retained_structeval_task()
     raw = RawRow(id="repaired", source=original.source, data={"task_spec": original.model_dump_json()})
-    converted = structeval_repair.convert(raw, context)
-    assert converted.task.grader == original.grader and converted.task.resources == original.resources
-    assert {change.field for change in converted.changes} == {"id"}
-    nograder = original.model_copy(update={"grader": NoGrader(reason="the evaluator grader is absent")})
-    raw = replace(raw, data={"task_spec": nograder.model_dump_json()})
-    with pytest.raises(ValueError, match="official non-renderable evaluator"):
-        structeval_repair.convert(raw, context)
+    repaired = structeval_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
+    tests = tmp_path / "tests"
+    for resource in repaired.task.resources.verifier:
+        target = tests / resource.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(resource_bytes(resource))
+    # The grading machine's import resolution: the script directory on sys.path, no repository.
+    program = (
+        "import sys; sys.path.insert(0, {root!r});"
+        "from experiments.post_training.task_curation.datasets.structeval_paths import path_exists;"
+        "assert callable(path_exists)"
+    )
+    subprocess.run([sys.executable, "-c", program.format(root=str(tests))], check=True)

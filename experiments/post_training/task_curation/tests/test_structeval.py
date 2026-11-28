@@ -74,6 +74,12 @@ def test_the_non_renderable_row_converts_with_the_official_grader():
     grade = next(resource for resource in task.resources.verifier if resource.path == "grade.py")
     script = resource_bytes(grade).decode()
     assert "BEGIN_CODE" in script and "path_exists" in script and "0.2 * parse_ok" in script
+    grammar = next(
+        resource
+        for resource in task.resources.verifier
+        if resource.path == "experiments/post_training/task_curation/datasets/structeval_paths.py"
+    )
+    assert b"def tokenize_path" in resource_bytes(grammar)
     assert not task.resources.oracle and not task.resources.worker
 
 

@@ -19,6 +19,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.structeval_paths import tokenize_path
@@ -41,7 +42,14 @@ COMPLETION_INSTRUCTION = (
 )
 SUPPORTED_FORMATS = frozenset({"json", "yaml", "csv", "toml", "xml"})
 GRADER_REQUIREMENTS = ("pyyaml==6.0.2", "xmltodict==0.14.2", "toml==0.10.2")
-STRUCTEVAL_GRADE = grade_script(HERE / "structeval_grade.py")
+GRADER_PATH_GRAMMAR_RESOURCE = "experiments/post_training/task_curation/datasets/structeval_paths.py"
+# The evaluator script imports the path grammar from its repository package; fresh grading
+# machines carry only the shipped /tests files, so the module ships at its package path below
+# /tests and the script's import resolves through the namespace packages of the script directory.
+STRUCTEVAL_GRADE = grade_script(
+    HERE / "structeval_grade.py",
+    inline_resource(GRADER_PATH_GRAMMAR_RESOURCE, (HERE / "structeval_paths.py").read_bytes()),
+)
 REQUIRED_FIELDS = frozenset(
     {
         "task_id",

@@ -7,22 +7,47 @@ The exclusion claim is the missing EVAL lexical measurement at the current relea
 release's own receipt binds the upstream dataset identity, not the release the catalog declares.
 The repair retains every task contract, rebinds the ingestion identity, and lets the pipeline's
 lexical stage measure the frozen evaluation corpus at this pin.
+
+The retained grader also carries the shipped-script defect the sampled controls caught: the
+evaluator script imports the official path-grammar module from the repository tree, which no
+fresh grading machine carries. The repair ships that module beside the script under ``/tests``
+at its package path, leaving the official protocol bytes untouched.
 """
+
+from pathlib import Path
 
 from finestore.rl.curation import TaskFormat
 from taskcompendium.models import NoGrader, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, NormalizationChange, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.structeval import GRADER_PATH_GRAMMAR_RESOURCE
 from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding
+
+HERE = Path(__file__).parent
 
 
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
     original = TaskSpec.model_validate_json(row.data["task_spec"])
     if isinstance(original.grader, NoGrader):
         raise ValueError("StructEval repair requires the official non-renderable evaluator grader")
-    repaired = original.model_copy(update={"id": row.id, "source": row.source})
-    changes = tuple(
+    shipped = [resource for resource in original.resources.verifier if resource.path != GRADER_PATH_GRAMMAR_RESOURCE]
+    repaired = original.model_copy(
+        update={
+            "id": row.id,
+            "source": row.source,
+            "resources": original.resources.model_copy(
+                update={
+                    "verifier": (
+                        *shipped,
+                        inline_resource(GRADER_PATH_GRAMMAR_RESOURCE, (HERE / "structeval_paths.py").read_bytes()),
+                    )
+                }
+            ),
+        }
+    )
+    changes = list(
         NormalizationChange(
             field=name,
             reason="Requalification at the pinned Atlas input through the maintained repair workflow",
@@ -35,7 +60,19 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
         )
         if before != after
     )
-    return NormalizedTask(repaired, changes)
+    if all(resource.path != GRADER_PATH_GRAMMAR_RESOURCE for resource in original.resources.verifier):
+        changes.append(
+            NormalizationChange(
+                field="resources.verifier",
+                reason=(
+                    "Ship the official path-grammar module beside the evaluator script: the retained "
+                    "grader imports it from the repository tree, which no fresh grading machine carries."
+                ),
+                original="The evaluator script imports the grammar from the repository package alone.",
+                replacement="The grammar module ships at its package path below /tests beside grade.py.",
+            )
+        )
+    return NormalizedTask(repaired, tuple(changes))
 
 
 INGEST_CONVERTER = RowConverterBinding(
