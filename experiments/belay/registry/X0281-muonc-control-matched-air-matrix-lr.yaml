@@ -1,0 +1,12 @@
+id: X0281
+slug: muonc-control-matched-air-matrix-lr
+name: MuonC control-matched AIR matrix LR
+category: Training dynamics and schedules
+summary: 🤖 Posted on behalf of @armorfaye.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7247677624
+  author: armorfaye
+  approved_by: armorfaye (trusted)
