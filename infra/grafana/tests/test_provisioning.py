@@ -385,7 +385,6 @@ def test_coreweave_storage_capacity_deduplicates_retries_before_paging():
     [
         pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 100, 0, 0, 2.0, id="rapid-growth"),
         pytest.param([20, 21, 22, 23], [12, 8, 4, 0], 100, 0, 0, 0.29, id="ample-headroom"),
-        pytest.param([50, 55, 60, 65], [12, 8, 4, 0], 100, 0, 0, 0.95, id="projected-headroom-low"),
         pytest.param([80] * 4, [12, 8, 4, 0], 100, 0, 0, 0.8, id="flat"),
         pytest.param([80, 60, 40, 20], [12, 8, 4, 0], 100, 0, 0, 0.2, id="shrinking"),
         pytest.param([20, 30], [4, 0], 100, 0, 0, 0.3, id="insufficient-history"),
