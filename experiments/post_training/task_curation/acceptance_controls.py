@@ -22,7 +22,8 @@ import argparse
 import asyncio
 import json
 import logging
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,7 +34,7 @@ from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _machine_spec, _prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.machine import NetworkPolicy
+from shellbox.machine import Machine, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ArtifactKind, TaskSpec, VerifierArtifact
 from taskcompendium.pipeline.task_format import cohort_row_task
@@ -105,7 +106,7 @@ def original_pin(cohort_repo: str, cohort_revision: str) -> tuple[str, str]:
     return source_id, source_revision
 
 
-def _runtime(task: TaskSpec, *, allow_network: bool) -> MachineRuntimeSpec:
+def control_runtime(task: TaskSpec, *, allow_network: bool) -> MachineRuntimeSpec:
     execution = task.execution_requirements
     # The provider's per-sandbox row maxima bound every request (a larger
     # request fails at creation); the control's semantics do not depend on the
@@ -119,11 +120,11 @@ def _runtime(task: TaskSpec, *, allow_network: bool) -> MachineRuntimeSpec:
         gpus=0,
         user=None,
         startup_timeout=600.0,
-        cleanup_timeout=120.0,
+        cleanup_timeout=DEFAULT_CLEANUP_TIMEOUT,
     )
 
 
-def _docker_build_source(task: TaskSpec, workdir: Path) -> DockerfileSource | None:
+def control_build_source(task: TaskSpec, workdir: Path) -> DockerfileSource | None:
     build = task.environment_requirements.docker_build
     if build is None:
         return None
@@ -148,7 +149,7 @@ async def _keepalive(machine) -> None:
             return
 
 
-def _grader_deadline(task: TaskSpec) -> float | None:
+def grader_deadline(task: TaskSpec) -> float | None:
     """The grader's declared sandbox deadline, whatever model carries it.
 
     Script graders carry ``timeout`` as a field; verifyit graders carry it in
@@ -168,107 +169,72 @@ def _grader_deadline(task: TaskSpec) -> float | None:
 
 async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
     """The negative control: the recorded bug state, graded by the converted grader."""
-    import os  # noqa: PLC0415
-
-    from shellbox.backends.daytona.connection import (  # noqa: PLC0415
-        DEFAULT_DAYTONA_API_URL,
-        DaytonaConnection,
-    )
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
     from shellbox.machine import Command  # noqa: PLC0415
+    from taskcompendium.runtime.grading import _download_artifact  # noqa: PLC0415
 
-    connection = DaytonaConnection(
-        api_key=os.environ["DAYTONA_API_KEY"],
-        api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
-        target=os.environ.get("DAYTONA_TARGET", "us"),
-    )
-    factory = DaytonaMachineFactory(client_factory=connection.client_factory())
-    runtime = _runtime(task, allow_network=True)
-    with TemporaryDirectory(prefix="acceptance-") as directory:
-        workdir = Path(directory)
-        build_source = _docker_build_source(task, workdir)
-        async with AsyncExitStack() as owned:
-            task_machine = await _prepare_machine(
-                task.environment_requirements,
-                runtime,
-                (),
-                {DAYTONA_BACKEND: factory},
-                _Cleanup(runtime.cleanup_timeout or 120.0),
-                owned,
-                docker_build_source=build_source,
+    try:
+        async with daytona_task_machine(task) as handle:
+            # The grading machine spec comes from the TASK's environment
+            # requirements, exactly as the maintained liveness machinery builds
+            # it (no_oracle_liveness): these cohorts' grader environments declare
+            # no image of their own, and a spec built from them carries no
+            # registry source for the Daytona admission to accept.
+            grading_spec = handle.grading_spec
+            grader_lock = (
+                task.grader.environment.packages_lock
+                if task.grader.environment is not None and task.grader.environment.packages_lock is not None
+                else None
             )
-            if task_machine is None:
-                return ControlOutcome(task.id, expected, None, "infra_error", "the task machine did not start")
-            # Daytona auto-stops a sandbox after 15 idle minutes and deletes it,
-            # and the grading machine's build runs while this one idles — keep
-            # the task machine's renewal alive until the grading returns.
-            keepalive = asyncio.create_task(_keepalive(task_machine))
-            try:
-                # The grading machine spec comes from the TASK's environment
-                # requirements, exactly as the maintained liveness machinery builds
-                # it (no_oracle_liveness): these cohorts' grader environments declare
-                # no image of their own, and a spec built from them carries no
-                # registry source for the Daytona admission to accept.
-                grading_spec = _machine_spec(task.environment_requirements, runtime, build_source)
-                grader_lock = (
-                    task.grader.environment.packages_lock
-                    if task.grader.environment is not None and task.grader.environment.packages_lock is not None
-                    else None
-                )
-                if grader_lock is not None:
-                    # The grader's frozen lock binds its grading machine to its
-                    # composed digest-pinned toolchain image (the toolchain-binding
-                    # ruling 2026-11-30): the machine runs that image with the lock
-                    # satisfied by it, never a lock runtime mounted over a host
-                    # image. Fail closed when no composed build exists.
-                    composed = resolved_toolchain_image(grader_lock)
-                    if composed is None:
-                        return ControlOutcome(
-                            task.id,
-                            expected,
-                            None,
-                            "infra_error",
-                            f"the grader's frozen lock has no composed toolchain image: {grader_lock}",
-                        )
-                    grading_spec = replace(grading_spec, source=RegistryImage(composed), lock_satisfied_by_image=True)
-                grade = await grade_empty_in_sandbox(
-                    task, factory, grading_spec, timeout=_grader_deadline(task), task_machine=task_machine
-                )
-            finally:
-                keepalive.cancel()
-            if grade.status is not Outcome.GRADED:
-                # The on-machine post-mortem: the harness's own exit code, the
-                # log directory state, and the artifact-download probe result,
-                # for a typed failure report.
-                probe = await task_machine.run(
-                    Command(
-                        (
-                            "bash",
-                            "-c",
-                            "ls -la /logs/verifier 2>&1 | tail -6; "
-                            "echo '--- exit-code:'; cat /logs/verifier/exit-code.txt 2>&1 | tail -1; "
-                            "echo '--- stdout tail:'; tail -3 /logs/verifier/test-stdout.txt 2>&1; "
-                            "echo '--- reward probe:'; "
-                            'if [ -f /logs/verifier/reward.txt ]; then printf "reward.txt=file "; '
-                            "cat /logs/verifier/reward.txt; "
-                            'else printf "reward.txt=missing\\n"; fi; '
-                            'if [ -f /logs/verifier/reward.json ]; then printf "reward.json=file\\n"; '
-                            'else printf "reward.json=missing\\n"; fi',
-                        ),
-                        timeout=60.0,
+            if grader_lock is not None:
+                # The grader's frozen lock binds its grading machine to its
+                # composed digest-pinned toolchain image (the toolchain-binding
+                # ruling 2026-11-30): the machine runs that image with the lock
+                # satisfied by it, never a lock runtime mounted over a host
+                # image. Fail closed when no composed build exists.
+                composed = resolved_toolchain_image(grader_lock)
+                if composed is None:
+                    return ControlOutcome(
+                        task.id,
+                        expected,
+                        None,
+                        "infra_error",
+                        f"the grader's frozen lock has no composed toolchain image: {grader_lock}",
                     )
+                grading_spec = replace(grading_spec, source=RegistryImage(composed), lock_satisfied_by_image=True)
+            grade = await grade_empty_in_sandbox(
+                task, handle.factory, grading_spec, timeout=grader_deadline(task), task_machine=handle.machine
+            )
+            if grade.status is Outcome.GRADED:
+                return ControlOutcome(task.id, expected, grade.reward, "graded", "")
+            # The on-machine post-mortem: the harness's own exit code, the log
+            # directory state, and the artifact-download probe result, for a typed
+            # failure report. The probe runs while the task machine is still alive.
+            probe = await handle.machine.run(
+                Command(
+                    (
+                        "bash",
+                        "-c",
+                        "ls -la /logs/verifier 2>&1 | tail -6; "
+                        "echo '--- exit-code:'; cat /logs/verifier/exit-code.txt 2>&1 | tail -1; "
+                        "echo '--- stdout tail:'; tail -3 /logs/verifier/test-stdout.txt 2>&1; "
+                        "echo '--- reward probe:'; "
+                        'if [ -f /logs/verifier/reward.txt ]; then printf "reward.txt=file "; '
+                        "cat /logs/verifier/reward.txt; "
+                        'else printf "reward.txt=missing\\n"; fi; '
+                        'if [ -f /logs/verifier/reward.json ]; then printf "reward.json=file\\n"; '
+                        'else printf "reward.json=missing\\n"; fi',
+                    ),
+                    timeout=60.0,
                 )
-                postmortem = probe.stdout.decode(errors="replace")[-600:]
-                # Reproduce the grading machinery's own artifact download for the
-                # reward file: a working download with the right bytes means the
-                # loss happens in the submission staging/install, not here.
-                from taskcompendium.runtime.grading import (  # noqa: PLC0415
-                    _download_artifact,
-                )
-
-                local = workdir / "probe-reward.txt"
+            )
+            postmortem = probe.stdout.decode(errors="replace")[-600:]
+            # Reproduce the grading machinery's own artifact download for the
+            # reward file: a working download with the right bytes means the
+            # loss happens in the submission staging/install, not here.
+            with TemporaryDirectory(prefix="acceptance-probe-") as directory:
+                local = Path(directory) / "probe-reward.txt"
                 download_ok = await _download_artifact(
-                    task_machine,
+                    handle.machine,
                     VerifierArtifact(
                         source="/logs/verifier/reward.txt", target="/probe-reward.txt", kind=ArtifactKind.FILE
                     ),
@@ -276,12 +242,83 @@ async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
                     120.0,
                 )
                 content = local.read_bytes()[:40] if download_ok and local.exists() else b"<not downloaded>"
-                detail = (
-                    f"{grade.error or grade.detail or ''} | machine: {postmortem} | "
-                    f"download_ok={download_ok} content={content!r}"
+            detail = (
+                f"{grade.error or grade.detail or ''} | machine: {postmortem} | "
+                f"download_ok={download_ok} content={content!r}"
+            )
+            return ControlOutcome(task.id, expected, grade.reward, grade.status.value, detail[:900])
+    except TaskMachineUnavailable as error:
+        return ControlOutcome(task.id, expected, None, "infra_error", str(error))
+
+
+@dataclass(frozen=True)
+class TaskMachineControls:
+    """A started Daytona task machine with the factory and grading spec its controls grade through."""
+
+    machine: Machine
+    factory: MachineFactory
+    grading_spec: MachineSpec
+    """The grading machine spec, built from the task's own environment requirements."""
+
+
+class TaskMachineUnavailable(RuntimeError):
+    """The Daytona task machine did not start; the control cannot run."""
+
+
+DEFAULT_CLEANUP_TIMEOUT = 120.0
+
+
+@asynccontextmanager
+async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) -> AsyncIterator[TaskMachineControls]:
+    """The maintained acceptance-controls Daytona task machine for one task.
+
+    Builds the task's own environment (declared image or materialized build
+    context), runs its setup commands, and keeps the sandbox's activity renewed
+    while the caller's grading machine builds. Fails closed: a machine that
+    does not start raises. The Daytona credentials come from the operating
+    environment (``DAYTONA_API_KEY``).
+    """
+    import os  # noqa: PLC0415
+
+    from shellbox.backends.daytona.connection import (  # noqa: PLC0415
+        DEFAULT_DAYTONA_API_URL,
+        DaytonaConnection,
+    )
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+
+    connection = DaytonaConnection(
+        api_key=os.environ["DAYTONA_API_KEY"],
+        api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
+        target=os.environ.get("DAYTONA_TARGET", "us"),
+    )
+    factory = DaytonaMachineFactory(client_factory=connection.client_factory())
+    runtime = control_runtime(task, allow_network=allow_network)
+    with TemporaryDirectory(prefix="acceptance-") as directory:
+        build_source = control_build_source(task, Path(directory))
+        async with AsyncExitStack() as owned:
+            machine = await _prepare_machine(
+                task.environment_requirements,
+                runtime,
+                (),
+                {DAYTONA_BACKEND: factory},
+                _Cleanup(runtime.cleanup_timeout or DEFAULT_CLEANUP_TIMEOUT),
+                owned,
+                docker_build_source=build_source,
+            )
+            if machine is None:
+                raise TaskMachineUnavailable("the task machine did not start")
+            # Daytona auto-stops a sandbox after 15 idle minutes and deletes it,
+            # and the grading machine's build runs while this one idles — keep
+            # the task machine's renewal alive until the caller finishes.
+            keepalive = asyncio.create_task(_keepalive(machine))
+            try:
+                yield TaskMachineControls(
+                    machine=machine,
+                    factory=factory,
+                    grading_spec=_machine_spec(task.environment_requirements, runtime, build_source),
                 )
-                return ControlOutcome(task.id, expected, grade.reward, grade.status.value, detail[:900])
-    return ControlOutcome(task.id, expected, grade.reward, "graded", "")
+            finally:
+                keepalive.cancel()
 
 
 def _expected_reward(task_id: str, rewards: dict[str, float]) -> float:

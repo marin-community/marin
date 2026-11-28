@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Protocol
 
-from shellbox.machine import Command, MachineFactory, MachineSpec
+from shellbox.machine import Command, Machine, MachineFactory, MachineSpec
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
@@ -269,6 +269,42 @@ async def _empty_sandbox_control(
     return control_result(grade, "empty", 0.0)
 
 
+async def oracle_attempt_on_machine(
+    task: TaskSpec,
+    command: OracleCommand,
+    machine: Machine,
+    *,
+    workspace: str,
+    timeout: float = ORACLE_TIMEOUT,
+) -> GradingAttempt:
+    """Run the oracle command on a running machine and capture its submission attempt.
+
+    The machine must already carry the task's resources (``upload_resources``) and,
+    for a fresh oracle machine, its environment setup. A nonzero oracle exit or an
+    unreadable answer file is an ``OracleFailed``; the caller decides how a control
+    reports it.
+    """
+    result = await run_oracle_command(
+        machine, command, cwd=workspace, timeout=timeout, output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
+    )
+    if result.exit_code != 0:
+        raise OracleFailed(f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}")
+    if command.answer_file is None:
+        evidence = await ShellEnvironment(machine, task.output_paths, timeout, ORACLE_OUTPUT_LIMIT_BYTES).evidence()
+        return GradingAttempt(ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), evidence.files)
+    try:
+        answer = await read_oracle_answer(
+            machine,
+            command.answer_file,
+            cwd=workspace,
+            timeout=timeout,
+            output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+        )
+    except OracleAnswerError as error:
+        raise OracleFailed(str(error)) from error
+    return oracle_answer_attempt(task, answer)
+
+
 async def _oracle_attempt(
     task: TaskSpec,
     command: OracleCommand,
@@ -305,30 +341,6 @@ async def _oracle_attempt(
                 raise OracleFailed(
                     f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}"
                 )
-        result = await run_oracle_command(
-            machine, command, cwd=workspace, timeout=ORACLE_TIMEOUT, output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
-        )
-        if result.exit_code != 0:
-            raise OracleFailed(
-                f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}"
-            )
-        if command.answer_file is None:
-            evidence = await ShellEnvironment(
-                machine, task.output_paths, ORACLE_TIMEOUT, ORACLE_OUTPUT_LIMIT_BYTES
-            ).evidence()
-            return GradingAttempt(
-                ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), evidence.files
-            )
-        try:
-            answer = await read_oracle_answer(
-                machine,
-                command.answer_file,
-                cwd=workspace,
-                timeout=ORACLE_TIMEOUT,
-                output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
-            )
-        except OracleAnswerError as error:
-            raise OracleFailed(str(error)) from error
-        return oracle_answer_attempt(task, answer)
+        return await oracle_attempt_on_machine(task, command, machine, workspace=workspace)
     finally:
         await machine.close()

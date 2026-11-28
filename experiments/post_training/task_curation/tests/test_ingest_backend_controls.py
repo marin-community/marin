@@ -8,27 +8,47 @@ submission; no-oracle tasks are retained under the current static-retention ruli
 that their grader fails closed on the empty submission.
 """
 
+import asyncio
+from dataclasses import replace
+
 import pytest
 from shellbox.backends.iris.machine import IrisMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.machine import Backend, MachineSpec, PackageSpec
 from taskcompendium.models import (
     AnswerType,
+    ArtifactKind,
     CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     ExecutionRequirements,
+    FileReward,
     PlainText,
     ResourceGroups,
+    RewardFile,
+    RewardFileFormat,
+    ScriptGrader,
     Source,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
+    VerifierCommand,
     VerifyitGrader,
 )
-from taskcompendium.pipeline.controls import answer_reply
+from taskcompendium.pipeline.controls import OracleCommand, answer_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.acceptance_controls import (
+    TaskMachineControls,
+    TaskMachineUnavailable,
+)
 from experiments.post_training.task_curation.ingest_stages import backend
-from experiments.post_training.task_curation.ingest_stages.backend import sampled_task_controls
+from experiments.post_training.task_curation.ingest_stages.backend import (
+    grader_collects_from_task,
+    sampled_task_controls,
+    task_machine_control_checks,
+)
 
 
 def exact_match_task(solution_files: tuple[str, ...] = ()) -> TaskSpec:
@@ -85,3 +105,129 @@ def test_campaign_machines_resolve_the_enclosing_iris_image_backend(monkeypatch)
     inside = backend.campaign_machines()
     assert isinstance(inside.image_factory, IrisMachineFactory)
     assert inside.image_factory.controller_url == "http://controller.invalid:1"
+
+
+FIXTURE_IMAGE = "fixture@sha256:" + "0" * 64
+ORACLE_TEXT = "oracle"
+
+
+def collect_grader_task() -> TaskSpec:
+    """A workspace-state task whose collect grader copies the task machine's workspace evidence.
+
+    The collect copies whatever the task machine's ``/app/answer.txt`` carries to
+    ``/grader/answer.txt``; the artifact bridges it into the grading machine; the
+    grader rewards 1 only for the oracle's text. An empty workspace scores 0.
+    """
+    grader = ScriptGrader(
+        argv=(
+            "sh",
+            "-c",
+            'if [ "$(cat /grader/answer.txt)" = "' + ORACLE_TEXT + '" ]; then printf 1 > /logs/verifier/reward.txt; '
+            "else printf 0 > /logs/verifier/reward.txt; fi",
+        ),
+        environment=EnvironmentRequirements(
+            docker_image=FIXTURE_IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS
+        ),
+        answer_path=None,
+        collect=(
+            VerifierCommand(
+                argv=(
+                    "sh",
+                    "-c",
+                    'mkdir -p /grader && printf "%s" "$(cat /app/answer.txt 2>/dev/null)" > /grader/answer.txt',
+                ),
+                cwd="/",
+            ),
+        ),
+        artifacts=(VerifierArtifact(source="/grader/answer.txt", target="/grader/answer.txt", kind=ArtifactKind.FILE),),
+        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        timeout=60.0,
+    )
+    return TaskSpec(
+        id="collect-fixture",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Produce the oracle marker."),)),
+        environment_requirements=EnvironmentRequirements(
+            docker_image=FIXTURE_IMAGE,
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            working_directory="/app",
+        ),
+        execution_requirements=ExecutionRequirements(
+            cpus=1, memory_mb=512, storage_mb=1024, agent_timeout_sec=60, verifier_timeout_sec=60
+        ),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=grader,
+        resources=ResourceGroups(oracle=(inline_resource("solution/solve.sh", b"#!/bin/sh\ntrue\n"),)),
+    )
+
+
+ORACLE_COMMAND = OracleCommand(f"printf {ORACLE_TEXT} > /app/answer.txt")
+
+
+class SimTaskMachineFactory:
+    """The test's Daytona stand-in: ShellSim machines for any resolved environment."""
+
+    backend = Backend.SHELLSIM
+
+    def check_environment(self, requirements, spec) -> None:
+        return None
+
+    async def create(self, spec: MachineSpec):
+        return await ShellSimMachineFactory().create(replace(spec, source=PackageSpec()))
+
+
+class SimTaskMachines:
+    """The test stand-in for ``daytona_task_machine``: one fresh ShellSim machine per entry."""
+
+    def __init__(self, *, fail_start: bool = False):
+        self.factory = SimTaskMachineFactory()
+        self.fail_start = fail_start
+        self.started = 0
+
+    async def __aenter__(self) -> TaskMachineControls:
+        if self.fail_start:
+            raise TaskMachineUnavailable("the task machine did not start")
+        self.started += 1
+        machine = await self.factory.create(MachineSpec(PackageSpec(), workdir="/app"))
+        return TaskMachineControls(
+            machine=machine,
+            factory=self.factory,
+            grading_spec=MachineSpec(PackageSpec(), workdir="/app"),
+        )
+
+    async def __aexit__(self, *args) -> bool:
+        return False
+
+
+def test_collect_graders_route_to_the_task_machine_pathway():
+    assert grader_collects_from_task(collect_grader_task())
+    plain = collect_grader_task().model_copy(
+        update={"grader": collect_grader_task().grader.model_copy(update={"collect": (), "artifacts": ()})}
+    )
+    assert not grader_collects_from_task(plain)
+    assert not grader_collects_from_task(exact_match_task())
+
+
+def test_task_machine_controls_grade_the_oracle_and_the_fresh_noop(monkeypatch):
+    sim = SimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
+    checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
+    assert sim.started == 2  # the oracle grading bridges one machine; the noop uses a fresh one
+    assert {check.check: check.status for check in checks} == {"golden": CheckStatus.PASS, "empty": CheckStatus.PASS}
+
+
+def test_task_machine_controls_fail_closed_when_the_machine_does_not_start(monkeypatch):
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: SimTaskMachines(fail_start=True))
+    with pytest.raises(TaskMachineUnavailable, match="the task machine did not start"):
+        asyncio.run(task_machine_control_checks(collect_grader_task(), Controls(), oracle_bearing=False))
+
+
+def test_task_machine_controls_report_a_failed_oracle_as_a_failing_control(monkeypatch):
+    sim = SimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    controls = Controls(golden=lambda _task: OracleCommand("exit 3"), memory_mb=512)
+    checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
+    assert {check.check: check.status for check in checks} == {"golden": CheckStatus.FAIL, "empty": CheckStatus.PASS}
+    assert "exited 3" in next(check for check in checks if check.check == "golden").detail

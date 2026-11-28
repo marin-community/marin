@@ -3,6 +3,7 @@
 
 """Bind production backend survey and positive/negative grader controls to sealed tasks."""
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
@@ -17,12 +18,22 @@ from shellbox.machine import NetworkPolicy
 from shellbox.survey import production_checkers
 from taskcompendium.backend_requirements import RuntimeProfile
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec
-from taskcompendium.pipeline.controls import run_controls
+from taskcompendium.models import ScriptGrader, TaskSpec
+from taskcompendium.pipeline.controls import (
+    ORACLE_TIMEOUT,
+    OracleFailed,
+    oracle_attempt_on_machine,
+    run_controls,
+)
 from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls
 from taskcompendium.pipeline.sampling import seeded_sample
+from taskcompendium.pipeline.verification import control_result
+from taskcompendium.runtime.environment import setup_user
+from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.resources import has_oracle_solution
+from taskcompendium.runtime.shell import upload_resources
 
+from experiments.post_training.task_curation.acceptance_controls import daytona_task_machine, grader_deadline
 from experiments.post_training.task_curation.backend_capabilities import build_survey
 from experiments.post_training.task_curation.backend_census_manifest import (
     MeasurementRow,
@@ -100,16 +111,77 @@ def sampled_task_controls(
 ) -> tuple[bool, list[CheckResult]]:
     """Sampled controls for one task: whether it bears an oracle, and its control checks.
 
-    Only oracle-bearing tasks run the production trial path with a reference control; a no-oracle
+    Oracle-bearing tasks run the production trial path with a reference control; a no-oracle
     task is retained under the current static-retention ruling and proves its grader fails closed
-    through the noop (empty-submission) control.
+    through the noop (empty-submission) control. A collect/artifact grader runs both through a
+    Daytona task machine (the maintained acceptance-controls construction), because its collect
+    commands grade the task machine's workspace.
     """
     oracle_bearing = has_oracle_solution(task)
     if oracle_bearing and (controls.golden is None or controls.golden(task) is None):
         raise ValueError("reference control is missing for a sampled task")
+    if grader_collects_from_task(task):
+        return oracle_bearing, asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing))
     positive = run_controls(task, controls=controls, machines=machines) if oracle_bearing else None
     negative = run_controls(task, controls=Controls(memory_mb=controls.memory_mb), machines=machines)
     return oracle_bearing, [*(positive.checks if positive is not None else []), *negative.checks]
+
+
+def grader_collects_from_task(task: TaskSpec) -> bool:
+    """Whether the grader's collect/artifact steps read the task machine's workspace.
+
+    A collect grader's controls cannot run in a standalone grader machine: the
+    runtime refuses them without the task machine that carries the workspace
+    the collect commands grade.
+    """
+    grader = task.grader
+    return isinstance(grader, ScriptGrader) and bool(grader.collect or grader.artifacts)
+
+
+async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, oracle_bearing: bool) -> list[CheckResult]:
+    """Run the sampled controls for a collect/artifact grader through a Daytona task machine.
+
+    The maintained acceptance-controls construction stages the task's own
+    environment as the task machine; the oracle command and the grader's collect
+    commands run on that machine and bridge to the verifier, exactly as a rollout
+    grades. Fail closed: a machine that does not start raises
+    ``TaskMachineUnavailable``. Machine and grading failures during a control
+    report as that control's failing check, never as a pass.
+    """
+    deadline = grader_deadline(task)
+    checks: list[CheckResult] = []
+    if oracle_bearing:
+        command = controls.golden(task)
+        async with daytona_task_machine(task) as handle:
+            try:
+                await upload_resources(
+                    handle.machine,
+                    (*task.resources.all, *task.resources.worker, *task.resources.oracle),
+                    ORACLE_TIMEOUT,
+                    user=setup_user(handle.factory.backend),
+                )
+                attempt = await oracle_attempt_on_machine(
+                    task, command, handle.machine, workspace=handle.grading_spec.workdir
+                )
+                grade = await grade_in_sandbox(
+                    task, attempt, handle.factory, handle.grading_spec, timeout=deadline, task_machine=handle.machine
+                )
+            except OracleFailed as error:
+                checks.append(CheckResult(check="golden", status=CheckStatus.FAIL, detail=str(error)))
+            except (RuntimeError, OSError) as error:
+                checks.append(CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail=str(error)))
+            else:
+                checks.append(control_result(grade, "golden", 1.0))
+    async with daytona_task_machine(task) as handle:
+        try:
+            grade = await grade_empty_in_sandbox(
+                task, handle.factory, handle.grading_spec, timeout=deadline, task_machine=handle.machine
+            )
+        except (RuntimeError, OSError) as error:
+            checks.append(CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error)))
+        else:
+            checks.append(control_result(grade, "empty", 0.0))
+    return checks
 
 
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
