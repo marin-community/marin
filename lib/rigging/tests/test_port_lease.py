@@ -29,7 +29,7 @@ def test_allocator_skips_occupied_tcp_port(family, host):
     allocator.release([port])
 
 
-def test_allocated_port_stays_unavailable_until_process_exit():
+def test_other_allocators_skip_port_until_owner_exits():
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe()
     child = context.Process(target=_hold_process_port, args=(sender,))

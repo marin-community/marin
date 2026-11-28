@@ -250,6 +250,7 @@ def test_gcp_tunnel_prefers_ssh_impersonation_config():
     with (
         unittest.mock.patch("iris.cluster.platforms.gcp.controller._check_gcloud_ssh_key"),
         unittest.mock.patch("iris.cluster.platforms.gcp.controller.wait_for_port"),
+        unittest.mock.patch("iris.cluster.platforms.gcp.controller.terminate_process_group"),
         unittest.mock.patch(
             "iris.cluster.platforms.gcp.controller.subprocess.Popen", return_value=ssh_proc
         ) as popen_mock,
@@ -290,6 +291,7 @@ def test_gcp_tunnel_forwards_the_controller_port_from_the_address(address, expec
     with (
         unittest.mock.patch("iris.cluster.platforms.gcp.controller._check_gcloud_ssh_key"),
         unittest.mock.patch("iris.cluster.platforms.gcp.controller.wait_for_port"),
+        unittest.mock.patch("iris.cluster.platforms.gcp.controller.terminate_process_group"),
         unittest.mock.patch(
             "iris.cluster.platforms.gcp.controller.subprocess.Popen", return_value=ssh_proc
         ) as popen_mock,
@@ -298,7 +300,8 @@ def test_gcp_tunnel_forwards_the_controller_port_from_the_address(address, expec
             pass
 
     ssh_cmd = popen_mock.call_args.args[0]
-    assert f"127.0.0.1:{local_port}:localhost:{expected_remote_port}" in ssh_cmd
+    forward_flag = ssh_cmd.index("-L")
+    assert ssh_cmd[forward_flag + 1] == f"127.0.0.1:{local_port}:localhost:{expected_remote_port}"
 
 
 def test_gce_remote_exec_builds_optional_flags_inline():

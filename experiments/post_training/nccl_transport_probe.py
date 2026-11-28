@@ -50,7 +50,8 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -59,7 +60,7 @@ from typing import IO, Literal
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.actor.resolver import Resolver
-from iris.client.client import NamespacedEndpointRegistry, iris_ctx
+from iris.client.client import IrisContext, iris_ctx
 from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.types import EndpointAccess
 from rigging.filesystem.factory import open_url
@@ -196,20 +197,26 @@ def parse_nccl_census(lines: list[str]) -> NcclCensus:
     return NcclCensus(version, transports, ib_device_lines, sorted(nvls_rank_counts), sorted(mnnvl_channels))
 
 
-def _publish_rendezvous(
-    cleanup: ExitStack,
-    registry: NamespacedEndpointRegistry,
+@contextmanager
+def _rendezvous(
+    ctx: IrisContext,
     endpoint_name: str,
-    host: str,
     variants: list[Variant],
+    *,
+    coordinator_host: str | None,
+    timeout: int = RENDEZVOUS_TIMEOUT_SECONDS,
     access: EndpointAccess = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
-) -> dict[str, int]:
+) -> Iterator[tuple[str, dict[str, int]]]:
+    if coordinator_host is None:
+        yield wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=timeout)
+        return
+
     ports = {variant.name: allocate_tcp_port() for variant in variants}
-    address = f"{host}:{ports[variants[0].name]}"
+    address = f"{coordinator_host}:{ports[variants[0].name]}"
     metadata = {name: str(port) for name, port in ports.items()}
-    cleanup.enter_context(registry.registered(endpoint_name, address, metadata=metadata, access=access))
-    logger.info("Registered rendezvous %s at %s", endpoint_name, address)
-    return ports
+    with ctx.registry.registered(endpoint_name, address, metadata=metadata, access=access):
+        logger.info("Registered rendezvous %s at %s", endpoint_name, address)
+        yield coordinator_host, ports
 
 
 def wait_for_rendezvous(
@@ -518,22 +525,15 @@ def run_launcher(args: argparse.Namespace) -> None:
         endpoint_name = rendezvous_endpoint_name(job_info, mode="launcher")
         coordinator = task_index == 0
     variants = build_variants(extra_env=args.env_pairs)
-    with ExitStack() as cleanup:
-        if coordinator:
-            master_host = job_info.advertise_host
-            access = (
-                EndpointAccess.ENDPOINT_ACCESS_LINK if args.endpoint_name else EndpointAccess.ENDPOINT_ACCESS_PRIVATE
-            )
-            ports = _publish_rendezvous(cleanup, ctx.registry, endpoint_name, master_host, variants, access)
-        else:
-            rendezvous_timeout = (
-                args.rendezvous_timeout_seconds
-                if args.rendezvous_timeout_seconds
-                else (args.init_timeout_seconds or RENDEZVOUS_TIMEOUT_SECONDS)
-            )
-            master_host, ports = wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=rendezvous_timeout)
-            logger.info("Resolved rendezvous on %s", master_host)
-
+    access = EndpointAccess.ENDPOINT_ACCESS_LINK if args.endpoint_name else EndpointAccess.ENDPOINT_ACCESS_PRIVATE
+    with _rendezvous(
+        ctx,
+        endpoint_name,
+        variants,
+        coordinator_host=job_info.advertise_host if coordinator else None,
+        timeout=args.rendezvous_timeout_seconds or args.init_timeout_seconds or RENDEZVOUS_TIMEOUT_SECONDS,
+        access=access,
+    ) as (master_host, ports):
         log_dir = RESULT_DIR / f"task{task_index}"
         log_dir.mkdir(parents=True, exist_ok=True)
         selected = set(args.variants.split(",")) if args.variants else None
@@ -610,14 +610,9 @@ def run_gate(args: argparse.Namespace) -> None:
         for variant in build_variants(extra_env=args.env_pairs or None)
         if variant.name in ("baseline_default_env", "env_overlay")
     ]
-    with ExitStack() as cleanup:
-        if task_index == 0:
-            master_host = job_info.advertise_host
-            ports = _publish_rendezvous(cleanup, ctx.registry, endpoint_name, master_host, gate_variants)
-        else:
-            master_host, ports = wait_for_rendezvous(ctx.resolver, endpoint_name)
-            logger.info("gate: resolved rendezvous on %s", master_host)
-
+    with _rendezvous(
+        ctx, endpoint_name, gate_variants, coordinator_host=job_info.advertise_host if task_index == 0 else None
+    ) as (master_host, ports):
         log_dir = RESULT_DIR / f"gate-task{task_index}"
         log_dir.mkdir(parents=True, exist_ok=True)
         rank_offset = task_index if args.gate_coverage == "first-pair" else task_index * local_gpus

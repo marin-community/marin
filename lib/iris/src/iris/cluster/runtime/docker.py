@@ -170,7 +170,7 @@ def _resolve_profiler_bin(container_id: str, venv_bin: str, fallback: str) -> st
 
 
 # Iris widens the ephemeral range for workloads with thousands of connections.
-# The kernel skips reserved ports when it assigns a source port (#7392).
+# The kernel skips reserved ports when it assigns a source port.
 EPHEMERAL_PORT_RANGE = "14000 65535"
 
 # Reserve TPU runtime, Megascale, Iris RPC, and the shared TCP lease pool.

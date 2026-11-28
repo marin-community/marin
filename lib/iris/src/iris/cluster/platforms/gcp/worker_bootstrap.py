@@ -329,9 +329,9 @@ if command -v snap &> /dev/null; then
 fi
 export PATH="$PATH:/snap/bin"
 
-# Widen the ephemeral range for high-connection workloads (#3066). The
+# Widen the ephemeral range for high-connection workloads. The
 # reservation keeps outbound connections from taking a task port while the
-# host-network container starts (#7392).
+# host-network container starts.
 sudo sysctl -w net.ipv4.ip_local_port_range="{{ port_range }}"
 sudo sysctl -w net.ipv4.ip_local_reserved_ports="{{ reserved_ports }}"
 sudo sysctl -w net.ipv4.tcp_tw_reuse=1

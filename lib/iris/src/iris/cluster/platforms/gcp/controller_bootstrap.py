@@ -80,7 +80,7 @@ if command -v snap &> /dev/null; then
 fi
 export PATH="$PATH:/snap/bin"
 
-# Widen the ephemeral range for high-connection workloads (#3066) and keep
+# Widen the ephemeral range for high-connection workloads and keep
 # server ports out of automatic assignment.
 sudo sysctl -w net.ipv4.ip_local_port_range="{{ port_range }}"
 sudo sysctl -w net.ipv4.ip_local_reserved_ports="{{ reserved_ports }}"

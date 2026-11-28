@@ -3,13 +3,10 @@
 
 """Ray endpoints allocated by Iris for each task on a shared host."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
 from rigging.port_lease import allocate_tcp_port
-
-from iris.cluster.runtime.env import task_ports_from_env
-
 
 class RayPort(StrEnum):
     HEAD = "ray_head"
@@ -26,9 +23,8 @@ class RayPort(StrEnum):
 RAY_WORKER_PORTS = tuple(port for port in RayPort if port not in (RayPort.HEAD, RayPort.DASHBOARD, RayPort.CLIENT))
 
 
-def resolve_ray_ports(names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
+def resolve_ray_ports(assigned_ports: Mapping[str, int], names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
     """Resolve the requested Ray endpoints, claiming unassigned ports until exit."""
-    assigned_ports = task_ports_from_env()
     ports = {port: assigned_ports.get(port, 0) for port in names}
     assigned = {port for port in ports.values() if port}
     for port, value in ports.items():

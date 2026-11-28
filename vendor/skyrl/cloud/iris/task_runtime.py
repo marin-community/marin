@@ -49,7 +49,7 @@ from typing import Any, Protocol
 import huggingface_hub.constants
 from filelock import FileLock
 from finestore.rl.run_records import RunIndexIdentity
-from iris.cluster.runtime.env import IRIS_NODE_NAME_ENV, IRIS_OUTPUT_DIR_ENV
+from iris.cluster.runtime.env import IRIS_NODE_NAME_ENV, IRIS_OUTPUT_DIR_ENV, task_ports_from_env
 from omegaconf import DictConfig, OmegaConf
 from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.timing import RateLimiter
@@ -2352,6 +2352,7 @@ def main() -> None:
         )
         apply_policy_chat_template(model_path, args.policy_chat_template)
     rank = _rank()
+    assigned_ports = task_ports_from_env()
     trainer = launch_config.skyrl.get("trainer", {})
     debug_mode = DebugMode(str(trainer.get("debug_mode", DebugMode.LIGHT.value)))
     if rank == 0:
@@ -2362,10 +2363,10 @@ def main() -> None:
             draft_model=draft_model,
         )
         exit_code = run_head(
-            args, final_config_path, derived_gloo_ifname, ports=resolve_ray_ports(), debug_mode=debug_mode
+            args, final_config_path, derived_gloo_ifname, ports=resolve_ray_ports(assigned_ports), debug_mode=debug_mode
         )
     else:
-        exit_code = run_worker(args, ports=resolve_ray_ports(RAY_WORKER_PORTS), debug_mode=debug_mode)
+        exit_code = run_worker(args, ports=resolve_ray_ports(assigned_ports, RAY_WORKER_PORTS), debug_mode=debug_mode)
     if exit_code != 0:
         sys.exit(exit_code)
 

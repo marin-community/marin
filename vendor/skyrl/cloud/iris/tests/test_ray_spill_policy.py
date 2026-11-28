@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from ray._private.parameter import RayParams
-from iris.cluster.runtime.env import port_env_var
+from iris.cluster.runtime.env import port_env_var, task_ports_from_env
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,7 +31,7 @@ def test_concurrent_ray_heads_use_disjoint_ports(tmp_path, monkeypatch, first_po
         requested = {port: first_port + index if first_port else 0 for index, port in enumerate(RayPort)}
         for port, value in requested.items():
             monkeypatch.setenv(port_env_var(port), str(value))
-        allocated = resolve_ray_ports()
+        allocated = resolve_ray_ports(task_ports_from_env())
         if first_port:
             assert allocated == requested
         else:

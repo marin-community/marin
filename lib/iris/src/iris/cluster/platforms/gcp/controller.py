@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from rigging.port_lease import lease_tcp_port
 from rigging.timing import ExponentialBackoff, retry_with_backoff
+from rigging.tunnel import terminate_process_group
 
 from iris.cluster.config import ControllerVmConfig, GcpControllerConfig, IrisClusterConfig, SshConfig
 from iris.cluster.platforms.gcp.service import GcpService
@@ -250,9 +251,8 @@ def _establish_tunnel(
     )
 
     if not wait_for_port(local_port, host="127.0.0.1", timeout=timeout):
+        terminate_process_group(proc)
         stderr = proc.stderr.read().decode() if proc.stderr else ""
-        proc.terminate()
-        proc.wait()
         raise RuntimeError(f"SSH tunnel failed to establish: {stderr}")
 
     return proc
@@ -307,9 +307,4 @@ def _gcp_tunnel(
             logger.info("Tunnel ready: 127.0.0.1:%d -> %s:%d", local_port, vm.name, remote_port)
             yield f"http://127.0.0.1:{local_port}"
         finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            terminate_process_group(proc)
