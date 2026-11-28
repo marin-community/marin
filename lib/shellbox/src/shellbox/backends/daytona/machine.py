@@ -154,6 +154,29 @@ async def _create_sandbox(
             await sleep(delay)
 
 
+async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
+    """Check a started sandbox can run commands and return ``spec`` with its working directory resolved."""
+    prepared = await sandbox.process.exec(
+        _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
+    )
+    if prepared.exit_code:
+        raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
+    if not spec.workdir:
+        default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
+        image_workdir = default_cwd.result.removesuffix("\n")
+        if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
+            raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
+        return replace(spec, workdir=image_workdir)
+    workdir_result = await sandbox.process.exec(
+        _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
+        cwd=CONTROL_CWD,
+        timeout=INTERRUPT_TIMEOUT,
+    )
+    if workdir_result.exit_code:
+        raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+    return spec
+
+
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
     """Renew activity while the machine is open; running guest processes do not renew it."""
     while True:
@@ -846,26 +869,10 @@ class DaytonaMachineFactory:
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
-            prepared = await sandbox.process.exec(
-                _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
-            )
-            if prepared.exit_code:
-                raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
-            effective_spec = spec
-            if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
-                image_workdir = default_cwd.result.removesuffix("\n")
-                if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
-                    raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
-                effective_spec = replace(spec, workdir=image_workdir)
-            else:
-                workdir_result = await sandbox.process.exec(
-                    _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
-                    cwd=CONTROL_CWD,
-                    timeout=INTERRUPT_TIMEOUT,
-                )
-                if workdir_result.exit_code:
-                    raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+            try:
+                effective_spec = await _prepared_spec(sandbox, spec)
+            except (DaytonaConnectionError, DaytonaTimeoutError) as error:
+                raise MachineUnavailable(f"Daytona sandbox {sandbox.id} did not answer after starting") from error
             machine = DaytonaMachine(
                 sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
             )

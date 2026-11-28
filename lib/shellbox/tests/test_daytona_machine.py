@@ -441,6 +441,22 @@ def test_daytona_creation_sets_orphan_cleanup_and_caller_labels(lifecycle_client
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", [DaytonaTimeoutError("timed out"), DaytonaConnectionError("reset")])
+def test_daytona_creation_reports_a_started_sandbox_that_does_not_answer_as_unavailable(failure):
+    async def scenario():
+        client = LocalDaytona()
+
+        async def unanswered(_command, **_kwargs):
+            raise failure
+
+        client.sandbox.process.exec = unanswered
+        with pytest.raises(MachineUnavailable):
+            await DaytonaMachineFactory(lambda: client).create(MachineSpec(source=RegistryImage("fixture:latest")))
+        assert client.deleted
+
+    asyncio.run(scenario())
+
+
 def test_daytona_open_machine_renews_activity_after_provider_failure_and_stops_before_deletion(
     lifecycle_client, monkeypatch
 ):
