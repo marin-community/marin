@@ -380,3 +380,96 @@ admission-event counts are direct counts; imported vLLM counters use per-series
 LAG with resets excluded, retaining cluster/job/execution/attributes identity.
 Local bounded query outputs and scalar summaries are under lr-step-count/
 diagnosis728-*.jsonl outside Git. The source recipe remains09d9069b02.
+
+
+### 2026-11-28 17:07 EST — Calibforge masking taxonomy and affected-run audit
+
+Calibforge masking audit, 09:00 EST–16:52:45 EST on 2026-11-28. Hub: 931 recorded group fates. Retention: 802 sampled trajectories join to those fates; 4 additional retained trajectories have no fate in this cutoff and are excluded from the tables. No run changes. The user ruled that .728 continues unchanged to50/export/Micro210, with a Calibforge-contaminated label.
+
+The original finding remains verified: **742/787 sampled Calibforge trajectories** fail grading because `/tests/test.sh` is missing(exit127). In this later joined sample it is **755/802 (94.14%)**. These are sample frequencies, not a complete rejected-trajectory census.
+
+Mechanism correction from submitted source09d9069b02: `fully_masked` means `trainable_count==0`, computed from final loss masks. It does **not** require zero baseline contributors. `group_is_fully_excluded_from_training` is a separate helper checking both. `below_minimum_group_size` checks baseline contributors against the minimum; .728 uses RLOO-N with configured minimum2. Both rejection conditions can hold; the event reports the primary one. Zero verifier reward alone does not mask a trajectory, and the later RLOO advantage filter does not explain these admission events.
+
+Per recorded hub step; source: native group-disposition events. "Rows*" is configured8×groups, an inference. Counts are groups with an observed fate, not all produced/pending groups. The event lacks lease batch_id; with lookahead, rejected groups can belong to a different assigned batch than this driver-drain step. A step with0 consumed groups is partial at this cutoff.
+
+| Hub step | Group fates | Consumed | Fully masked | Below min | Rows* | Sampled rows | Proven mixed |
+|---|---|---|---|---|---|---|---|
+| 1 | 206 | 13 | 178 | 15 | 1648 | 176 | 3 |
+| 2 | 118 | 13 | 88 | 17 | 944 | 113 | 0 |
+| 3 | 139 | 13 | 114 | 12 | 1112 | 128 | 5 |
+| 4 | 174 | 13 | 143 | 18 | 1392 | 147 | 6 |
+| 5 | 146 | 13 | 115 | 18 | 1168 | 118 | 2 |
+| 6 | 87 | 13 | 71 | 3 | 696 | 71 | 0 |
+| 7 | 61 | 0 | 54 | 7 | 488 | 49 | 1 |
+| Total | 931 | 78 | 763 | 90 | 7448 | 802 | 17 |
+
+Observed trajectory classes behind each fate; source: retained archive JSON joined by UID to hub fates. Missing-script, environment-start and Daytona-timeout rows have zero loss masks. Timeout and other-eligible columns have positive loss masks; they are not masking causes. "Unseen*" uses configured8×groups minus retained rows. No unseen cause is imputed.
+
+| Step | Group fate | Missing script | Env start timeout | Daytona timeout | Eligible timeout | Eligible other | Unseen* |
+|---|---|---|---|---|---|---|---|
+| 1 | fully masked | 148 | 1 | 0 | 0 | 0 | 1275 |
+| 1 | below min | 11 | 0 | 0 | 2 | 2 | 105 |
+| 1 | consumed | 7 | 0 | 0 | 5 | 0 | 92 |
+| 2 | fully masked | 82 | 0 | 0 | 0 | 0 | 622 |
+| 2 | below min | 19 | 0 | 0 | 1 | 0 | 116 |
+| 2 | consumed | 7 | 0 | 0 | 4 | 0 | 93 |
+| 3 | fully masked | 96 | 2 | 0 | 0 | 0 | 814 |
+| 3 | below min | 9 | 0 | 1 | 0 | 0 | 86 |
+| 3 | consumed | 8 | 0 | 0 | 12 | 0 | 84 |
+| 4 | fully masked | 117 | 0 | 1 | 0 | 0 | 1026 |
+| 4 | below min | 15 | 0 | 0 | 6 | 0 | 123 |
+| 4 | consumed | 6 | 0 | 0 | 2 | 0 | 96 |
+| 5 | fully masked | 92 | 1 | 0 | 0 | 0 | 827 |
+| 5 | below min | 19 | 0 | 0 | 0 | 0 | 125 |
+| 5 | consumed | 3 | 0 | 0 | 3 | 0 | 98 |
+| 6 | fully masked | 63 | 0 | 0 | 0 | 0 | 505 |
+| 6 | below min | 2 | 0 | 0 | 0 | 0 | 22 |
+| 6 | consumed | 4 | 0 | 0 | 2 | 0 | 98 |
+| 7 | fully masked | 42 | 0 | 1 | 0 | 0 | 389 |
+| 7 | below min | 5 | 0 | 0 | 1 | 0 | 50 |
+
+Totals and solver types for the joined retained sample; source: archive metadata plus deterministic pool UID replay. Missing-script rows record exception_type=VerifierRuntimeError, verifier reason="Grader did not write a reward file" and stderr missing /tests/test.sh. Daytona timeout rows retain generic exception_type=TaskMachineError; the inner class is read from stored diagnostic text. Solver types are mapped from exact pool order after replaying prompt filtering: all1357 Calibforge rows survive(max1572tokens); runtime filtered dataset size102026 gives global UID offset100669. This is a reconstruction from recorded pool/config, not a field stored in the hub event.
+
+| Observed trajectory class | Count | % sample | contrastive_solver | multi_solver | other |
+|---|---|---|---|---|---|
+| Missing /tests/test.sh; exit127 | 755 | 94.14% | 559 | 196 | 0 |
+| EnvironmentStartTimeoutError | 4 | 0.50% | 3 | 1 | 0 |
+| DaytonaTimeout in stored diagnostics | 3 | 0.37% | 3 | 0 | 0 |
+| total_turn_timeout; verifier verified; loss eligible | 38 | 4.74% | 33 | 5 | 0 |
+| Other verified; loss eligible | 2 | 0.25% | 2 | 0 | 0 |
+
+Whole-group attribution: **17 groups are proven mixed** because at least two sampled trajectories have different classes. **0 groups are proven homogeneous**: no group has all8 trajectories retained(maximum retained per group=4). The other914 whole-group causes remain unidentified. For mixed groups, the pair below is the top two observed classes; unseen trajectories may change their true ranking or add another cause.
+
+| Observed mixed pair | Groups | Recorded steps/counts |
+|---|---|---|
+| total_turn_timeout + verifier_missing_tests_test_sh | 9 | 1:1, 3:5, 4:3 |
+| verifier_missing_tests_test_sh + total_turn_timeout | 4 | 4:2, 5:1, 7:1 |
+| verifier_missing_tests_test_sh + environment_start_timeout | 1 | 1:1 |
+| verifier_missing_tests_test_sh + eligible_or_other | 1 | 1:1 |
+| verifier_missing_tests_test_sh + daytona_timeout | 1 | 4:1 |
+| environment_start_timeout + verifier_missing_tests_test_sh | 1 | 5:1 |
+
+All-fate solver totals from pool reconstruction: contrastive_solver=700, multi_solver=231. A per-UID metadata artifact records every fate, task_id, task type, sampled causes, observed mixed status and missing trajectory count.
+
+Coverage limits: `object_store_root=null`, so trainable payloads use Ray memory. Both payload writers discard the full rejected payload when verdict.trainable is false. Although verdict/GroupDisposition compute masked_reasons, the legacy hub event drops them and retains only uid/tokens/dwell plus step/source/fate attributes. Sampled trajectory records do not serialize TrainingDisposition.reason, baseline_eligible, original GradeResult.status, complete rollout-failure details or behavior-logprob availability. They preserve verifier reason/status/diagnostics and final masks for sampled rows. `verified` cannot distinguish original GRADED from SUBMISSION_FAILURE; those per-Calibforge counts are unavailable. Consumed batch dumps contain only selected training rows, not rejected groups; their3.7–9.6GB files were not downloaded. Logs are Ray-deduplicated and lack UID/repetition joins, so their error counts cannot be assigned to every group or batch.
+
+Rule-specific conclusions: verifier-runtime/missing-script masks are directly observed. No-verdict, verifier-unavailable, missing-logprob and empty-response categories have0 observations in this sample, with unknown unretained frequencies. Overlong filtering is disabled, so it is not a mask cause in this run. preserve_logprobs_on_timeout=true; timeout alone is not a mask cause, and all sampled timeout rows are loss-eligible. Missing required logprobs on an otherwise trainable row is a fatal contract error; no such event is established. There is no evidence justifying a complete population table for the unseen causes.
+
+The original816-archive receipt lists every immutable archive URI and SHA256 and reproduces742/787 exactly. Its snapshot was reconstructed uniquely from a saved813-key listing plus3 archives matching the original20,164,333-byte/1179-record totals, then verified by re-reading all archives. The receipt documents that reconstruction. Data sources and cutoff are included in the JSON summary. The forward-only telemetry fix will preserve the omitted rejection metadata; running jobs remain unchanged.
+
+Campaign exposure audit: six of78 queued mix definitions include smartie-calibforge-rebuilt. Only two mix families have submitted RL attempt roots in the retained Iris history. The four submitted roots are below; quota is the configured source weight, not an observed successful-training share. The .714 missing-script frequency was not independently audited; its contamination flag is based on source membership and the user ruling.
+
+| Run | Mix | Calibforge target weight | Primary state | Micro210 |
+|---|---|---|---|---|
+| .516 | v2-mix-017 | 20% | CPU preflight failed; no GPU child | No evaluation |
+| .713 | v3-mix-014 | 20% | GPU child failed; no evaluated result | No evaluation |
+| .714 | v3-mix-014 | 20% | Training50/export succeeded; canonical recovery evaluation complete | 0.601401 pooled; 425/434 scored; Calibforge-contaminated |
+| .728 | v2-mix-017 | 20%;13/64 groups per consumed batch | In flight; user ruled50/export/Micro210 unchanged | Pending; Calibforge-contaminated |
+
+The other four source-containing mixes are held and have no Iris RL root in the prefix inventory: v3-mix-045(12.5%),v2-mix-004(25%),v2-mix-035(14.2857%),v3-mix-005(25%). Cached .703/.710 plans for mix017 have no submitted root in that history. These unrun/planned cases have no contaminated training result or Micro210 score. .715 and its LR-arm control pool contain no Calibforge source.
+
+Exact original archive receipt: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/calibforge-audit/2026.11.28.165245/original-742-of-787-archive-receipt.json`, SHA256 `4847d2520d4f18429a2fc4cd919f4239cd22cc91ba21a55598f80184f6001323`. Every original archive URI and SHA256 is listed in that receipt. The verified repair-lane handoff used exact Rhizome session routing; no model data changed.
+
+Per-UID metadata artifact: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/calibforge-audit/2026.11.28.165245/masking728-group-taxonomy.json`. [Open in Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Fcalibforge-audit%2F2026.11.28.165245%2Fmasking728-group-taxonomy.json). This contains metadata only, with no task prompts, responses or checkpoint payloads.
+
+The user now explicitly requires L3 to take .726's freed slot and L10 the next training vacancy. The future-only telemetry fix will land both as a clean main PR and on long-loop via loop-push, with behavior tests and validation. No running job is restarted or modified.
