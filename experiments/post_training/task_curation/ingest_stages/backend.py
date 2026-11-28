@@ -17,8 +17,9 @@ from taskcompendium.backend_requirements import RuntimeProfile
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
-from taskcompendium.pipeline.models import CheckStatus, Controls
+from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls
 from taskcompendium.pipeline.sampling import seeded_sample
+from taskcompendium.runtime.resources import has_oracle_solution
 
 from experiments.post_training.task_curation.backend_capabilities import build_survey
 from experiments.post_training.task_curation.backend_census_manifest import (
@@ -74,6 +75,23 @@ def sealed_backend_manifest(job: StageJob) -> dict:
     )
 
 
+def sampled_task_controls(
+    task: TaskSpec, controls: Controls, machines: CampaignMachines
+) -> tuple[bool, list[CheckResult]]:
+    """Sampled controls for one task: whether it bears an oracle, and its control checks.
+
+    Only oracle-bearing tasks run the production trial path with a reference control; a no-oracle
+    task is retained under the current static-retention ruling and proves its grader fails closed
+    through the noop (empty-submission) control.
+    """
+    oracle_bearing = has_oracle_solution(task)
+    if oracle_bearing and (controls.golden is None or controls.golden(task) is None):
+        raise ValueError("reference control is missing for a sampled task")
+    positive = run_controls(task, controls=controls, machines=machines) if oracle_bearing else None
+    negative = run_controls(task, controls=Controls(memory_mb=controls.memory_mb), machines=machines)
+    return oracle_bearing, [*(positive.checks if positive is not None else []), *negative.checks]
+
+
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Measure the whole population, then require reference and noop controls."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
@@ -103,26 +121,31 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
             local_manifest["inputs"].append({**entry, "paths": local_paths})
         survey = build_survey(local_manifest, production_checkers(), job.execution.source_revision)
     population = SourceTextPopulation.model_validate(read_ref(job.inputs.artifacts["dedup/population"]))
+    rows = population_rows(population)
     count, selected = seeded_sample(
-        population_rows(population),
+        rows,
         size=CONTROL_SAMPLE,
         key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]}),
     )
     if count != population.task_count:
         raise ValueError("oracle sample input count differs from the declared population")
     controls = load_converter(job.execution.policy.converter_module).controls
-    if controls.golden is None:
+    if controls.golden is None and any(
+        has_oracle_solution(TaskSpec.model_validate_json(row["task_spec"])) for row in rows
+    ):
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
     machines = CampaignMachines()
     outcomes = []
     for row in selected:
         task = TaskSpec.model_validate_json(row["task_spec"])
-        if controls.golden(task) is None:
-            raise ValueError("reference control is missing for a sampled task")
-        positive = run_controls(task, controls=controls, machines=machines)
-        negative = run_controls(task, controls=Controls(memory_mb=controls.memory_mb), machines=machines)
-        checks = [*positive.checks, *negative.checks]
-        outcomes.append({"task_id": task.id, "checks": [check.model_dump(mode="json") for check in checks]})
+        oracle_bearing, checks = sampled_task_controls(task, controls, machines)
+        outcomes.append(
+            {
+                "task_id": task.id,
+                "oracle_solution": oracle_bearing,
+                "checks": [check.model_dump(mode="json") for check in checks],
+            }
+        )
         if any(check.status is not CheckStatus.PASS for check in checks):
             seal_manifest({"outcomes": outcomes}, prefix_join(root, "refused-controls.json"))
             raise ValueError("reference or noop grading control failed; source cannot be admitted")
