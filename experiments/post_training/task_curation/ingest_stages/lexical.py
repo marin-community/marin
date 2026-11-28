@@ -16,7 +16,7 @@ from experiments.post_training.task_curation.ingest_stages.placement import regi
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.launch_lexical_scan import BLOOM, EVAL_CORPUS_VERSION
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
-from experiments.post_training.task_curation.lexical_scan import scan_steps
+from experiments.post_training.task_curation.lexical_scan import WORKER_RESOURCES, scan_steps
 from experiments.post_training.task_curation.local import artifact_prefix, local_client
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
@@ -35,6 +35,7 @@ def lexical_stage(job: StageJob) -> dict[str, ArtifactRef]:
             ZephyrContext(
                 client=client,
                 max_workers=1,
+                resources=WORKER_RESOURCES,
                 chunk_storage_prefix=prefix_join(job.output_root, "chunks"),
             ) as context,
             runtime.activate(context),

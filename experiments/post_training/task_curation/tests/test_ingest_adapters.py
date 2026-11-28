@@ -10,6 +10,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from marin.datakit.decon import build_eval_bloom
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
@@ -17,12 +18,13 @@ from taskcompendium.models import ConversationInput, NoGrader, ResourceGroups, T
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
+from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
-from experiments.post_training.task_curation.ingest_stages import qc, submission
+from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
@@ -41,7 +43,9 @@ from experiments.post_training.task_curation.lexical_artifacts import (
     LexicalMeasurements,
     SourceTextPopulation,
 )
+from experiments.post_training.task_curation.lexical_scan import NGRAM, WORKER_RESOURCES
 from experiments.post_training.task_curation.license_check import CHECKER_VERSION
+from experiments.post_training.task_curation.local import local_client
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.source_fingerprints import fingerprint_source
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
@@ -96,6 +100,43 @@ def test_original_source_binding_uses_measured_unique_count_and_preserves_conver
         == read_ref(measured_job.inputs.artifacts["dedup/population"])["task_specs_sha256"]
     )
     assert source.info.license_receipt.source_id == source.info.id
+
+
+def test_lexical_adapter_runs_the_real_scan_on_the_deduplicated_population(measured_job, tmp_path, monkeypatch):
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    pq.write_table(
+        pa.Table.from_pylist([{"id": "fixture-eval", "text": " ".join(f"UnrelatedWord{n}" for n in range(40))}]),
+        evals / "eval.parquet",
+    )
+    with local_client() as client:
+        with ZephyrContext(client=client, max_workers=1, resources=WORKER_RESOURCES) as context:
+            bloom = build_eval_bloom(
+                eval_data_sources=[str(evals)],
+                output_path=str(tmp_path / "bloom"),
+                ngram=NGRAM,
+                estimated_doc_count=10000,
+                max_workers=1,
+                worker_resources=WORKER_RESOURCES,
+                zephyr_context=context,
+            )
+    monkeypatch.setattr(lexical, "BLOOM", bloom.bloom_dir)
+    monkeypatch.setattr(lexical, "regional_worker", lambda *args: "fixture")
+    inputs = measured_job.inputs.model_copy(update={"stage": IngestStage.BACKEND_ORACLE, "dependencies": {}})
+    oracle = seal_manifest({"complete": True}, str(tmp_path / "oracle.json"))
+    parent = seal_receipt(str(tmp_path / "backend"), StageReceipt(inputs=inputs, outputs={"oracle": oracle}))
+    job = replace(
+        measured_job,
+        inputs=inputs.model_copy(
+            update={"stage": IngestStage.LEXICAL, "dependencies": {IngestStage.BACKEND_ORACLE: parent}}
+        ),
+        output_root=str(tmp_path / "lexical"),
+    )
+    outputs = lexical.lexical_stage(job)
+    report = LexicalMeasurements.model_validate(read_ref(outputs["report"]))
+    measured = report.measurements[job.execution.policy.source_id]
+    assert measured["measured_tasks"] == 1 and measured["contaminated_tasks"] == 0
+    assert pq.read_table(report.drop_manifests[job.execution.policy.source_id]).num_rows == 0
 
 
 def test_failed_qc_is_a_sealed_informational_outcome_with_no_invented_verdict(measured_job, tmp_path, monkeypatch):
