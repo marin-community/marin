@@ -497,7 +497,7 @@ def test_daytona_failed_setup_cancels_activity_renewal(lifecycle_client, monkeyp
 
         async def failed_setup(_command, **_kwargs):
             await sleeping.wait()
-            raise DaytonaError("setup failed", status_code=500)
+            raise DaytonaValidationError("setup failed", status_code=400)
 
         lifecycle_client.sandbox.process.exec = failed_setup
         monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
@@ -528,6 +528,65 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
         assert client.closed
 
     asyncio.run(scenario())
+
+
+class SlowStart:
+    """A started sandbox whose first ``unanswered`` commands fail with ``error``; ``setsid`` names its result."""
+
+    def __init__(self, error: DaytonaError, *, unanswered: float, setsid: int = 0):
+        self.error = error
+        self.unanswered = unanswered
+        self.setsid = setsid
+        self.requests = 0
+
+    async def exec(self, command: str, **_kwargs):
+        self.requests += 1
+        await asyncio.sleep(0)
+        if self.requests <= self.unanswered:
+            raise self.error
+        if "command -v setsid" in command:
+            return SimpleNamespace(exit_code=self.setsid, result="" if self.setsid else "/usr/bin/setsid\n")
+        return SimpleNamespace(exit_code=0, result="/work\n")
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.parametrize("lost", ["timed-out", "connection-reset"])
+def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait, lost):
+    error = _sdk_error(TimeoutError()) if lost == "timed-out" else CONNECTION_RESET
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(error, unanswered=5)
+
+    async def scenario():
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(RegistryImage("fixture:latest"), workdir="")
+        )
+        try:
+            assert machine.spec.workdir == "/work"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+    assert client.sandbox.process.requests == 7
+
+
+def test_daytona_unanswered_startup_checks_report_a_lost_connection_at_the_startup_deadline(no_retry_wait):
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=math.inf)
+    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.2)
+    with pytest.raises(ConnectionError):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("fixture:latest"))))
+    assert client.deleted and client.closed
+
+
+def test_daytona_startup_check_that_answers_a_missing_setsid_fails_at_once(no_retry_wait):
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=1, setsid=1)
+    with pytest.raises(UnsupportedMachineSpec):
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("fixture:latest"))))
+    assert client.sandbox.process.requests == 2
+    assert client.deleted and client.closed
 
 
 def test_snapshot_preflight_builds_without_starting_sandbox_and_reuses_image():
