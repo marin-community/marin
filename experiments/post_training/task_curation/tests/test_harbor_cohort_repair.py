@@ -108,13 +108,15 @@ def test_convert_rejects_a_missing_base_as_source_defect(monkeypatch):
     assert rejection.reason == "base_image_missing"
 
 
-def test_convert_rejects_a_blocked_package_as_source_defect(monkeypatch):
+def test_convert_retains_an_oracle_less_package_under_static_retention(monkeypatch):
+    """The current static-retention ruling suspends the calibration-era no-oracle marker:
+    a no-oracle task is retained and proves its grader fails closed through the noop
+    control, so the conversion keeps it instead of rejecting the row."""
     task = _package(DOCKERFILE)
     stripped = task.model_copy(update={"resources": task.resources.model_copy(update={"oracle": ()})})
-    rejection = _convert(_row(stripped), monkeypatch)
-    assert rejection.kind is ImportFailureKind.SOURCE_DEFECT
-    assert rejection.reason == "static_blockers_remain"
-    assert "requires_calibration_solution_and_empty_liveness" in rejection.detail
+    normalized = _convert(_row(stripped), monkeypatch)
+    assert normalized.task.id == REPAIR_ROW_ID
+    assert normalized.task.resources.oracle == ()
 
 
 def test_golden_oracle_runs_the_package_solve_script():

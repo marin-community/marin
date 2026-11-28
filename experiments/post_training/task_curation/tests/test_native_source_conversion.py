@@ -185,6 +185,32 @@ def test_convert_native_source_row_refuses_when_blockers_remain():
         convert_native_source_row(stripped, input_task_sha256=task_spec_sha256(task), resolve=_resolve)
 
 
+def test_resolve_base_digest_normalizes_docker_hub_registry_prefixes(monkeypatch):
+    """Docker Hub's fully-qualified `docker.io/<repo>:tag` forms name the same repository
+    as `<repo>:tag`; the resolver normalizes the prefix and pins the canonical form
+    (the XiaomiMiMo cohorts' FROM bases use the fully-qualified form)."""
+    monkeypatch.setattr(native_source_conversion, "_DIGEST_CACHE", {})
+    scoped = []
+
+    def fake_manifest(registry_host, scope_repo, tag, reference, mint_token):
+        scoped.append((registry_host, scope_repo, tag))
+        return "sha256:" + "f" * 64
+
+    monkeypatch.setattr(native_source_conversion, "_fetch_manifest_digest", fake_manifest)
+    monkeypatch.setattr(native_source_conversion, "_docker_hub_bearer", lambda: None)
+    pinned = native_source_conversion._resolve_base_digest("docker.io/xiaomimimo/mimo-v2.6-rl-oss:general-agent-env-0")
+    assert pinned == "xiaomimimo/mimo-v2.6-rl-oss@sha256:" + "f" * 64
+    assert scoped == [("registry-1.docker.io", "xiaomimimo/mimo-v2.6-rl-oss", "general-agent-env-0")]
+    pinned = native_source_conversion._resolve_base_digest("registry-1.docker.io/library/ubuntu:22.04")
+    assert pinned == "library/ubuntu@sha256:" + "f" * 64
+    assert scoped[-1] == ("registry-1.docker.io", "library/ubuntu", "22.04")
+
+
+def test_resolve_base_digest_refuses_url_forms():
+    with pytest.raises(BasePinRejected):
+        native_source_conversion._resolve_base_digest("https://example.invalid/image:tag")
+
+
 def test_resolve_base_digest_caches_per_process():
     """A cohort's tasks share bases; one registry resolution serves every row."""
     native_source_conversion._DIGEST_CACHE.clear()

@@ -15,6 +15,7 @@ import pytest
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineSpec, PackageSpec
+from taskcompendium.integrity import SharedDependencyState, SharedIntegrityContract
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
@@ -36,7 +37,7 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.pipeline.controls import OracleCommand, answer_reply
-from taskcompendium.pipeline.models import CheckStatus, Controls
+from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.acceptance_controls import (
@@ -207,6 +208,32 @@ def test_collect_graders_route_to_the_task_machine_pathway():
     )
     assert not grader_collects_from_task(plain)
     assert not grader_collects_from_task(exact_match_task())
+
+
+def test_contract_tasks_run_the_protection_probe_before_their_controls(monkeypatch):
+    """A shared-source contract task's task-machine controls carry the in-sandbox
+    protection probe check (the ruling's evidence) ahead of the graded controls."""
+
+    contract = SharedIntegrityContract(
+        dependency_state=SharedDependencyState.AGENT_MUTABLE,
+        reference_sha256="c" * 64,
+        harness_sha256="d" * 64,
+    )
+    probed = []
+
+    async def fake_check(machine, contract):
+        probed.append(contract)
+        return CheckResult(check="shared-source-protection", status=CheckStatus.PASS, detail="probe ok")
+
+    sim = SimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    monkeypatch.setattr(backend, "shared_source_protection_check", fake_check)
+    task = collect_grader_task().model_copy(update={"integrity_contract": contract})
+    controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
+    checks = asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=True))
+    assert len(probed) == 1  # one probe per task: the bridged machine carries the contract check
+    assert checks[0].check == "shared-source-protection"
+    assert {check.check for check in checks} == {"shared-source-protection", "golden", "empty"}
 
 
 def test_task_machine_controls_grade_the_oracle_and_the_fresh_noop(monkeypatch):

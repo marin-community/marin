@@ -14,7 +14,11 @@ from taskcompendium.browsecomp import BROWSECOMP_ACTION_INTERFACE, browsecomp_st
 from taskcompendium.grading_environment import GradingEnvironmentMode, assess_grading_environment
 from taskcompendium.harbor.execution import native_execution_limits
 from taskcompendium.identity import task_spec_json
-from taskcompendium.integrity import MultiSweDeliveryContract, RootDeliveryContract
+from taskcompendium.integrity import (
+    MultiSweDeliveryContract,
+    RootDeliveryContract,
+    SharedIntegrityContract,
+)
 from taskcompendium.models import (
     AnswerType,
     DockerBuildExecution,
@@ -122,13 +126,14 @@ def unsupported_harbor_contract(
             or any(tool.name == SHELL_TOOL.name for tool in task.final_tools)
         ):
             return "task_spec_provider_contract_invalid"
-    # A root-delivery contract is the supported shared-executor opt-in: grading
-    # runs trusted root collect commands on the agent machine (quiesce, then
-    # deliver the private verifier files and run the source's verifier verbatim)
-    # and copies the reward to the grading machine.
+    # The delivery contracts (root delivery, multi-SWE) and the shared-source
+    # contract are the supported shared-executor opt-ins: grading runs on the
+    # agent machine — root collect commands delivering the verifier material, or
+    # the shared runner's protected, image-enforced grading identities — and
+    # copies the reward to the grading machine.
     shared_required = assess_grading_environment(task).required == GradingEnvironmentMode.SHARED
     if task.integrity_contract is not None and not isinstance(
-        task.integrity_contract, (RootDeliveryContract, MultiSweDeliveryContract)
+        task.integrity_contract, (RootDeliveryContract, MultiSweDeliveryContract, SharedIntegrityContract)
     ):
         return "task_spec_shared_executor_required"
     if task.integrity_contract is None and shared_required:

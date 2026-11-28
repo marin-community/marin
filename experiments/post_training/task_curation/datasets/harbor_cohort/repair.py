@@ -39,7 +39,10 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 
-from experiments.post_training.task_curation.calibration_inventory import task_blockers
+from experiments.post_training.task_curation.calibration_inventory import (
+    CALIBRATION_SOLUTION_BLOCKER,
+    task_blockers,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import solve_script
 from experiments.post_training.task_curation.harbor_cohort_conversion import (
     CohortConversionRejected,
@@ -61,6 +64,12 @@ STATIC_BLOCKERS_REMAIN = "static_blockers_remain"
 HARBOR_COHORT_REJECTED = "harbor_cohort_rejected"
 UNEXPECTED_ANSWER_TYPE = "unexpected_answer_type"
 
+SUSPENDED_BLOCKERS = frozenset({CALIBRATION_SOLUTION_BLOCKER})
+"""The calibration-era marker the current static-retention ruling suspends: a no-oracle
+task is retained and proves its grader fails closed through the noop control, so its
+missing solution is not a conversion blocker (the maintained static-retention
+convention subtracts the same marker)."""
+
 
 def pin_native_package(package: TaskSpec) -> TaskSpec | ImportRejection:
     """Digest-pin the package's external Dockerfile bases, or reject the row typed."""
@@ -70,7 +79,7 @@ def pin_native_package(package: TaskSpec) -> TaskSpec | ImportRejection:
         return source_defect(BASE_IMAGE_MISSING, str(error))
     except BasePinRejected as error:
         return source_defect(BASE_IMAGE_UNRESOLVED, str(error))
-    native_blockers = task_blockers(pinned)
+    native_blockers = task_blockers(pinned) - SUSPENDED_BLOCKERS
     if native_blockers:
         return source_defect(
             STATIC_BLOCKERS_REMAIN,
@@ -106,10 +115,11 @@ def repair_native_package_row(
             f"{pinned.id}: the cohort conversion produced answer type {outcome.task.answer_type}",
         )
     converted_blockers = task_blockers(outcome.task, docker_build=DockerBuildExecution.DECLARATIVE)
-    if converted_blockers:
+    if converted_blockers - SUSPENDED_BLOCKERS:
         return source_defect(
             STATIC_BLOCKERS_REMAIN,
-            f"{pinned.id}: static blockers remain on the converted task: {sorted(converted_blockers)}",
+            f"{pinned.id}: static blockers remain on the converted task: "
+            f"{sorted(converted_blockers - SUSPENDED_BLOCKERS)}",
         )
     repaired, changes = retarget_row_identity(outcome.task, row, reason=change_reason)
     return NormalizedTask(repaired, changes)

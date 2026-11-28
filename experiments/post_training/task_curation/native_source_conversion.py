@@ -379,9 +379,13 @@ def resolve_base_digest(reference: str) -> str:
 def _resolve_base_digest(reference: str) -> str:
     registry_host = DOCKER_HUB_REGISTRY
     name = reference
-    if "://" in reference or reference.startswith(("docker.io/", "registry-1.docker.io/")):
+    if "://" in reference:
         raise BasePinRejected(f"Unsupported base reference form: {reference}")
-    first, _, rest = reference.partition("/")
+    # Docker Hub's fully-qualified forms name the same repository: normalize the
+    # registry prefix away and resolve the canonical repo path (the pinned
+    # reference keeps the canonical, prefix-free form).
+    name = re.sub(r"^(?:docker\.io|registry-1\.docker\.io)/", "", name)
+    first, _, rest = name.partition("/")
     if "." in first and rest:
         registry_host = first if first != "docker.io" else DOCKER_HUB_REGISTRY
         name = rest

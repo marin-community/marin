@@ -15,10 +15,12 @@ from uuid import uuid4
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from shellbox.backends.iris.machine import IrisMachineFactory
-from shellbox.machine import NetworkPolicy
+from shellbox.machine import Command, Machine, NetworkPolicy
 from shellbox.survey import production_checkers
 from taskcompendium.backend_requirements import RuntimeProfile
+from taskcompendium.harbor.shared_source import PROTECTION_CHECK_NAME, PROTECTION_PROBE_MARKER, protection_probe_script
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.integrity import SharedIntegrityContract
 from taskcompendium.models import ScriptGrader, TaskSpec, grades_with_judge
 from taskcompendium.pipeline.controls import (
     ORACLE_TIMEOUT,
@@ -178,16 +180,21 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
     commands run on that machine and bridge to the verifier, exactly as a rollout
     grades. Fail closed: a machine that does not start raises
     ``TaskMachineUnavailable``. Machine and grading failures during a control
-    report as that control's failing check, never as a pass.
+    report as that control's failing check, never as a pass. A task carrying the
+    shared-source contract first runs the in-sandbox protection probe on the
+    prepared machine: a failed probe refuses the task.
     """
     deadline = grader_deadline(task)
     checks: list[CheckResult] = []
     golden = controls.golden
+    contract = task.integrity_contract
     if oracle_bearing:
         if golden is None:
             raise ValueError("reference control is missing for a sampled task")
         command = golden(task)
         async with daytona_task_machine(task) as handle:
+            if isinstance(contract, SharedIntegrityContract):
+                checks.append(await shared_source_protection_check(handle.machine, contract))
             try:
                 await upload_resources(
                     handle.machine,
@@ -208,6 +215,8 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
             else:
                 checks.append(control_result(grade, "golden", 1.0))
     async with daytona_task_machine(task) as handle:
+        if not oracle_bearing and isinstance(contract, SharedIntegrityContract):
+            checks.append(await shared_source_protection_check(handle.machine, contract))
         try:
             grade = await grade_empty_in_sandbox(
                 task, handle.factory, handle.grading_spec, timeout=deadline, task_machine=handle.machine
@@ -217,6 +226,33 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
         else:
             checks.append(control_result(grade, "empty", 0.0))
     return checks
+
+
+async def shared_source_protection_check(machine: Machine, contract: SharedIntegrityContract) -> CheckResult:
+    """The shared-source contract's in-sandbox protection probe as a control check.
+
+    Run as root on the prepared task machine (coordinator ruling 2026-11-28): the
+    agent identity must fail to read and write the protected root, the grader
+    identity and the root collect user must still read the pinned controller, and
+    the test-path write mode is recorded as the check's observation (test-path
+    tampering is detection-enforced at grading). A failed probe is a failing
+    check, so the stage refuses with the probe's typed evidence.
+    """
+    result = await machine.run(Command(("bash", "-c", protection_probe_script(contract)), timeout=120.0))
+    output = result.stdout.decode(errors="replace")
+    if result.exit_code != 0 or PROTECTION_PROBE_MARKER not in output:
+        return CheckResult(
+            check=PROTECTION_CHECK_NAME,
+            status=CheckStatus.FAIL,
+            detail=f"probe exit {result.exit_code}: {output[-400:]}",
+        )
+    lines = output.strip().splitlines()
+    observation = lines[-2] if len(lines) >= 2 else ""
+    return CheckResult(
+        check=PROTECTION_CHECK_NAME,
+        status=CheckStatus.PASS,
+        detail=f"image-enforced protection verified in-sandbox; {observation}",
+    )
 
 
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:

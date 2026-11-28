@@ -43,6 +43,11 @@ from taskcompendium.pipeline.oracle_filter import has_oracle_solution
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.admission_inventory import inventory_source
+
+# The actorless exemption the static classifier applies before the STATIC_REASONS gate.
+from experiments.post_training.task_curation.calibration_inventory import (
+    CALIBRATION_SOLUTION_BLOCKER as ACTORLESS_EXEMPTION,
+)
 from experiments.post_training.task_curation.calibration_inventory import task_blockers
 from experiments.post_training.task_curation.curriculum_backfill import FrozenCoverageSource, prepare_source
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
@@ -55,8 +60,7 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_s
 
 INPUTS_KIND = "atlas-population-census-inputs"
 RECEIPT_SUFFIX = "admission-population-census"
-# The actorless exemption the static classifier applies before the STATIC_REASONS gate.
-ACTORLESS_EXEMPTION = "requires_calibration_solution_and_empty_liveness"
+
 CLASSIFIER = "calibration_inventory.task_blockers with actorless exemption; static_retention.STATIC_REASONS"
 _PARQUET_BATCH_ROWS = 16
 

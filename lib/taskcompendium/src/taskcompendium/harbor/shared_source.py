@@ -329,6 +329,57 @@ def source_grader_script(contract: SharedIntegrityContract) -> bytes:
     ).encode()
 
 
+PROTECTION_PROBE_MARKER = "shared-source-protection-ok"
+PROTECTION_CHECK_NAME = "shared-source-protection"
+
+PROTECTION_PROBE_SCRIPT = """#!/bin/bash
+set -u
+agent={agent}
+grader={grader}
+protected={protected_root}
+workspace={workspace}
+# The grading identities the image layer installed must exist with the declared uids.
+[ "$(id -u taskcompendium-agent)" = "$agent" ] || exit 11
+[ "$(id -u taskcompendium-grade)" = "$grader" ] || exit 12
+# As the agent: the protected root must be neither listable nor writable.
+su -s /bin/sh taskcompendium-agent -c 'ls "$protected" >/dev/null 2>&1' && exit 13
+su -s /bin/sh taskcompendium-agent -c 'touch "$protected/probe-write"' >/dev/null 2>&1 && exit 14
+# As the grader identity: the pinned controller must be readable.
+su -s /bin/sh taskcompendium-grade -c 'cat "$protected/contract.json"' >/dev/null 2>&1 || exit 15
+# The root collect user must still read the controller.
+cat "$protected/contract.json" >/dev/null 2>&1 || exit 16
+# Test-path tampering is detection-enforced at grading, not filesystem-blocked:
+# record whether the agent's write succeeds so the receipt carries the observation.
+if su -s /bin/sh taskcompendium-agent -c 'touch "$workspace/tests/probe-write"' >/dev/null 2>&1; then
+  echo "test-path-write-permitted"
+  rm -f "$workspace/tests/probe-write"
+else
+  echo "test-path-write-blocked"
+fi
+echo {marker}
+"""
+
+
+def protection_probe_script(contract: SharedIntegrityContract) -> str:
+    """The in-sandbox check of the contract's image-enforced protection.
+
+    Run as root on a prepared task machine: the agent identity (``agent_uid``)
+    must fail to read and write the protected root, the grader identity
+    (``grader_uid``) and the root collect user must still read the pinned
+    controller, and the test-path write observation is recorded (tampering is
+    detection-enforced at grading). Exit 0 with the trailing
+    ``shared-source-protection-ok`` marker means the protection holds; any other
+    exit is the probe's typed failure code.
+    """
+    return PROTECTION_PROBE_SCRIPT.format(
+        agent=contract.agent_uid,
+        grader=contract.grader_uid,
+        protected_root=contract.protected_root,
+        workspace=contract.workspace,
+        marker=PROTECTION_PROBE_MARKER,
+    )
+
+
 def harden_shared_source(
     files: dict[str, bytes],
     *,

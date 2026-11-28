@@ -74,6 +74,12 @@ def packages_lock_available(path: str) -> bool:
     return StoragePath(regional_lock_url(path)).exists()
 
 
+CALIBRATION_SOLUTION_BLOCKER = "requires_calibration_solution_and_empty_liveness"
+"""The calibration-era no-oracle blocker: the current static-retention ruling suspends it
+(a no-oracle task is retained and proves its grader fails closed through the noop
+control), so consumers subtract it before judging remaining static blockers."""
+
+
 def task_blockers(task: TaskSpec, *, docker_build: DockerBuildExecution = DockerBuildExecution.REJECT) -> set[str]:
     """Record static execution blockers; an empty set supplies no qualification evidence."""
     if is_nonagentic_task(task):
@@ -108,7 +114,7 @@ def task_blockers(task: TaskSpec, *, docker_build: DockerBuildExecution = Docker
             if lock and not packages_lock_available(lock):
                 blockers.add("missing_packages_lock")
     if not has_oracle_solution(task):
-        blockers.add("requires_calibration_solution_and_empty_liveness")
+        blockers.add(CALIBRATION_SOLUTION_BLOCKER)
     boundary = assess_grading_environment(task)
     if boundary.status != "matched":
         blockers.add(f"grading_environment_{boundary.status}")

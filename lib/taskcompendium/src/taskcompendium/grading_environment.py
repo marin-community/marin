@@ -10,7 +10,11 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
-from taskcompendium.integrity import MultiSweDeliveryContract, RootDeliveryContract
+from taskcompendium.integrity import (
+    MultiSweDeliveryContract,
+    RootDeliveryContract,
+    SharedIntegrityContract,
+)
 from taskcompendium.integrity import SharedDependencyState as SharedDependencyState
 from taskcompendium.models import (
     AnswerType,
@@ -90,14 +94,16 @@ def assess_grading_environment(task: TaskSpec) -> GradingEnvironmentAssessment:
                 required=GradingEnvironmentMode.SEPARATE, declared=None, reason="No executable grader is declared"
             )
 
-    # A root-delivery contract declares the SHARED boundary itself, whatever the
-    # grader kind: the agent phase keeps the original root user and grading
-    # delivers the private verifier material at grading time.
-    if isinstance(task.integrity_contract, (RootDeliveryContract, MultiSweDeliveryContract)):
+    # A delivery contract (root delivery, multi-SWE) or the shared-source
+    # contract declares the SHARED boundary itself, whatever the grader kind:
+    # grading reads the agent's mutated workspace in the agent's environment —
+    # through delivered verifier material, or through the shared runner's
+    # protected, image-enforced grading identities.
+    if isinstance(task.integrity_contract, (RootDeliveryContract, MultiSweDeliveryContract, SharedIntegrityContract)):
         return GradingEnvironmentAssessment(
             required=GradingEnvironmentMode.SHARED,
             declared=GradingEnvironmentMode.SHARED,
-            reason="The root-delivery contract grades delivered verifier material in the agent's environment",
+            reason="The integrity contract grades the agent's mutated workspace in the agent's environment",
         )
 
     grader = task.grader
