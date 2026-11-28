@@ -31,6 +31,7 @@ from skyrl_train.rollout_diagnostics import (
     CONSUMED_DISPOSITION,
     GroupDisposition,
     TrajectorySummary,
+    prompt_data_source,
     summarize_trajectories,
 )
 from skyrl_train.rollout_observability import rollout_wait
@@ -285,6 +286,7 @@ class RolloutContentPolicy:
     admission: GroupAdmissionPolicy
     selection: GroupSelectionPolicy
     report_graders: bool = False
+    record_diagnostics: bool = False
 
     def verdict(self, group: RolloutGroup) -> RolloutVerdict:
         """Judge one group, raising when it violates the run's structural contract."""
@@ -295,9 +297,11 @@ class RolloutContentPolicy:
             )
         batch = group.trajectory_batch
         work = GeneratedWork.from_batch(batch["response_ids"], batch.get("is_last_step"))
-        task_input = group.prompt.get("input")
-        source = task_input.metadata.data_source if task_input is not None else None
-        summaries = summarize_trajectories(batch, uid=group.uid, source=source)
+        summaries = (
+            summarize_trajectories(batch, uid=group.uid, source=prompt_data_source(group.prompt))
+            if self.record_diagnostics
+            else ()
+        )
         masked_reasons = tuple(
             sorted(
                 collections.Counter(
@@ -803,14 +807,13 @@ class RolloutBuffer:
         primary_rejection: AdmissionRejection | None = None,
     ) -> None:
         dwell = None if rollout.committed_at is None else time.monotonic() - rollout.committed_at
-        task_input = rollout.prompt.get("input")
         self._dispositions.append(
             GroupDisposition(
                 uid=rollout.verdict.uid,
                 disposition=disposition,
                 tokens=rollout.verdict.work.generated_token_count,
                 dwell_seconds=dwell,
-                source=task_input.metadata.data_source if task_input is not None else None,
+                source=prompt_data_source(rollout.prompt),
                 batch_id=batch_id,
                 policy_step=rollout.policy_step,
                 trajectory_count=rollout.verdict.work.sample_count,

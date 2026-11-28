@@ -238,14 +238,17 @@ def record_group_disposition(outcome: GroupDisposition, *, step: int) -> None:
     if outcome.dwell_seconds is not None:
         buffer_dwell.record(outcome.dwell_seconds, attributes=attributes)
     primary = outcome.primary_rejection.value if outcome.primary_rejection is not None else None
+    identity = {
+        "batch_id": outcome.batch_id,
+        "rollout_policy_step": outcome.policy_step,
+        "primary_rejection": primary,
+    }
     fields = {
+        **identity,
         "uid": outcome.uid,
         "response_tokens": outcome.tokens,
         "dwell_seconds": outcome.dwell_seconds,
-        "batch_id": outcome.batch_id,
-        "rollout_policy_step": outcome.policy_step,
         "trajectory_count": outcome.trajectory_count,
-        "primary_rejection": primary,
         "masked_reasons": json.dumps(dict(outcome.masked_reasons), sort_keys=True, separators=(",", ":")),
     }
     record_event("rollout_group_disposition", fields, attributes=attributes)
@@ -256,9 +259,7 @@ def record_group_disposition(outcome: GroupDisposition, *, step: int) -> None:
             "rollout_rejected_trajectory",
             {
                 **asdict(summary),
-                "batch_id": outcome.batch_id,
-                "rollout_policy_step": outcome.policy_step,
-                "primary_rejection": primary,
+                **identity,
             },
             attributes=attributes,
         )
