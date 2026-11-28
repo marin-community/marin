@@ -45,6 +45,7 @@
     "Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
     "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
     "Nvidia:Nemotron-RL-InverseIFEval-v1",
+    "Nvidia:Nemotron-RL-litmus-bench-v0.2/train",
     "Nvidia:Nemotron-RL-QA-Abstention-v1",
     "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1",
     "OpenAthena:pdbthink-coordinate-tasks",
