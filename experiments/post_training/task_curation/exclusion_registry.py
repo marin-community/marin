@@ -258,12 +258,24 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
             evidence=_note(
-                "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey "
-                "(4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend "
-                "(daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build "
-                "context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) "
-                "never count for admission, and the declared TaskSpec population (925 tasks) stays intact pending "
-                "a pinned rebuild."
+                "Excluded per the coordinator's MiMo ruling (2026-11-28, option a): every row's package "
+                "carries a docker-compose stack whose separate 'grader' service builds its own image and "
+                "serves the client/serve grading bridge — the agent-side client (environment/client.py) "
+                "blocks on /atlas-results while the private native scorer and ground truth live only in "
+                "that second container — so the single-machine grading path cannot express the family "
+                "faithfully and no surveyed production backend can run it. The harbor-cohort conversion "
+                "refuses the bridge shape typed (harbor_cohort_rejected, landing cd61de6cab), never a "
+                "silent rewrite; the refused noop receipt proving the collapse loses the serving loop "
+                "(reward file never written) is the music family's "
+                "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c"
+                "920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/"
+                "1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818"
+                "/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json "
+                "(sha256 189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7). Documented, "
+                "unscheduled repair path: a root-collect single-machine re-expression delivering the "
+                "private grader assets at grading time only, after the quiesce step, with the serve loop "
+                "as a background root command. The 2026-11-17 live-qualification ruling's unresolved "
+                "Docker build context finding stands unchanged."
             ),
         ),
     ),
@@ -271,12 +283,25 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
             evidence=_note(
-                "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey "
-                "(4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend "
-                "(daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build "
-                "context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) "
-                "never count for admission, and the declared TaskSpec population (1000 tasks) stays intact "
-                "pending a pinned rebuild."
+                "Excluded per the coordinator's MiMo ruling (2026-11-28, option a): every row's package "
+                "carries a docker-compose stack whose separate 'grader' service builds its own image and "
+                "serves the client/serve grading bridge — the agent-side client (environment/client.py) "
+                "blocks on /atlas-results while the private native scorer and ground truth live only in "
+                "that second container — so the single-machine grading path cannot express the family "
+                "faithfully and no surveyed production backend can run it. The harbor-cohort conversion "
+                "refuses the bridge shape typed (harbor_cohort_rejected, landing cd61de6cab), never a "
+                "silent rewrite; the refused noop receipt proving the collapse loses the serving loop "
+                "(reward file never written, sampled task "
+                "...music-be11f3dd5606cfed2d17eb19ad618a48eba3dbc06fd9a89694e0638c35187ba4) is "
+                "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c"
+                "920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/"
+                "1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818"
+                "/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json "
+                "(sha256 189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7). Documented, "
+                "unscheduled repair path: a root-collect single-machine re-expression delivering the "
+                "private grader assets at grading time only, after the quiesce step, with the serve loop "
+                "as a background root command. The 2026-11-17 live-qualification ruling's unresolved "
+                "Docker build context finding stands unchanged."
             ),
         ),
     ),
