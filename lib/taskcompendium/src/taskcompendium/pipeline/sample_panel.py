@@ -26,9 +26,6 @@ from taskcompendium.identity import canonical_sha256
 
 SAMPLE_SEED = 0
 SAMPLE_SIZE = 100
-SAMPLE_REVIEWER_VERSION = "v4"
-SAMPLE_REVIEWER_SHA256 = "cad081d2e6c013e083ee1737ea42d65a175117ebaae9b56dfacbc8fb1cd2489a"
-SAMPLE_REVIEWER_V4_SHA256 = "9c0d83d65755be99ec382ac5c061c05db36ade8a2a800d3d48ddd82f7a88f3dc"
 
 PANEL_SCHEMA = pa.schema(
     [

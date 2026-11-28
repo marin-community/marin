@@ -4,8 +4,8 @@
 """The task/runtime contract every review lane hashes into its reviewer requests.
 
 The full-QC lane's input indexer (the retained-remainder contracts parquet over
-a frozen population) walks the census family's population reader and lands with
-that family's port; the SAMPLE lane needs only the contract itself.
+a frozen population) reads a frozen population through the census family's
+population reader; the SAMPLE lane needs only the contract itself.
 """
 
 from taskcompendium.identity import canonical_sha256, task_spec_sha256

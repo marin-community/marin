@@ -12,21 +12,8 @@ one through such a receipt; any differing task refuses the receipt, so the
 equality is exact or absent.
 """
 
-import logging
-from pathlib import Path
-
-import pyarrow as pa
-from finestore.rl.registry_reference import read_registry_json
 from finestore.rl.source_identity import SourceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-LOGGER = logging.getLogger(__name__)
-
-CONTENT_IDENTITY_RECEIPTS_PATH = Path(__file__).with_name("datasets") / "content_identity_receipts.json"
-
-TASK_DIGEST_SCHEMA = pa.schema(
-    [("task_id", pa.string()), ("original_sha256", pa.string()), ("reissued_sha256", pa.string())]
-)
 
 
 class PopulationDigest(BaseModel):
@@ -69,19 +56,3 @@ class ContentIdentityReceipt(BaseModel):
         if source_id != self.source_id:
             return False
         return {left_sha256, right_sha256} == {self.original.task_specs_sha256, self.reissued.task_specs_sha256}
-
-
-def _counts(values: list[str]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for value in values:
-        counts[value] = counts.get(value, 0) + 1
-    return counts
-
-
-def read_content_identity_receipts(
-    path: Path = CONTENT_IDENTITY_RECEIPTS_PATH,
-    *,
-    load_json=read_registry_json,
-) -> dict[str, ContentIdentityReceipt]:
-    """Load the pinned content-identity receipts through their registry reference."""
-    return {source_id: ContentIdentityReceipt.model_validate(record) for source_id, record in load_json(path).items()}

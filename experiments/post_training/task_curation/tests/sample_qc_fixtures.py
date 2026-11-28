@@ -39,17 +39,34 @@ from taskcompendium.pipeline.models import (
     ReviewStatus,
     ReviewVerdict,
 )
+from taskcompendium.pipeline.sample_panel import SAMPLE_SEED
 
 from experiments.post_training.task_curation.full_qc import REVIEW_RUBRIC, ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.full_qc_inputs import task_contract
 from experiments.post_training.task_curation.full_qc_review import RECORD_SCHEMA, REVIEW_BATCH_SIZE
 from experiments.post_training.task_curation.review_quality import quality_result
 from experiments.post_training.task_curation.sample_qc_artifacts import (
-    SAMPLE_SEED,
     SampleInventory,
     SamplePanel,
     SampleQCReview,
 )
+
+
+def conclusive_reviews(tasks: list[TaskSpec]) -> list[ReviewRecord]:
+    """One clean conclusive review per task, in order."""
+    return [
+        ReviewRecord(task_id=task.id, status=ReviewStatus.REVIEWED, verdict=review_verdict(task.id), detail="")
+        for task in tasks
+    ]
+
+
+def unavailable_reviews(tasks: list[TaskSpec]) -> list[ReviewRecord]:
+    """One unavailable observation per task, in order."""
+    return [
+        ReviewRecord(task_id=task.id, status=ReviewStatus.UNAVAILABLE, verdict=None, detail="no judge response")
+        for task in tasks
+    ]
+
 
 PANEL_SCHEMA = pa.schema(
     [("task_id", pa.string()), ("task_spec", pa.string()), ("runtime", pa.string())],

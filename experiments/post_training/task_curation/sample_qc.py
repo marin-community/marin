@@ -24,6 +24,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.review import Reviewer
+from taskcompendium.pipeline.sample_panel import SAMPLE_SEED, SAMPLE_SIZE
 
 from experiments.post_training.task_curation.full_qc import (
     REVIEW_REQUEST_TIMEOUTS,
@@ -44,8 +45,6 @@ from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpo
 from experiments.post_training.task_curation.review_quality import quality_result
 from experiments.post_training.task_curation.sample_qc_artifacts import (
     SAMPLE_REVIEWER_SHAS,
-    SAMPLE_SEED,
-    SAMPLE_SIZE,
     SampleInventory,
     SamplePanel,
     SampleQCReview,

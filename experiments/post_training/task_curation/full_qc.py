@@ -185,7 +185,7 @@ def _local_endpoint(model_config: Path, context_window_tokens: int) -> LocalJudg
 
 def local_reviewer(version: ReviewerVersion, *, payload_revision: str = REVIEW_PAYLOAD_REVISION) -> ReviewerSpec:
     if version is ReviewerVersion.V4:
-        # User ruling 2026-11-19: V4 is V3 with max_tokens 16384, everything
+        # Ruling 2026-11-19: V4 is V3 with max_tokens 16384, everything
         # else identical, so long-fixture reviews stop truncating. V4 is the
         # default for new SAMPLE campaigns; V3 receipts stay untouched.
         v4 = local_reviewer(ReviewerVersion.V3, payload_revision=payload_revision)
