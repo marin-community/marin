@@ -127,7 +127,12 @@ def place_per_task_images(recipe: dict, mix: CampaignMix) -> None:
 
 
 def campaign_round(
-    mix: CampaignMix, version: str, *, max_steps: int, coordinator_memory: str | None = None
+    mix: CampaignMix,
+    version: str,
+    *,
+    max_steps: int,
+    coordinator_memory: str | None = None,
+    native_checkpoint: str | None = None,
 ) -> AdoptedRlRound:
     """Apply only the campaign's mix, step stop, identities and storage policy to .131."""
     if max_steps != 50:
@@ -149,6 +154,8 @@ def campaign_round(
         if callback["type"] not in {"evaluation", "best_checkpoint"}
     ]
     trainer.update(ckpt_interval=5, eval_interval=-1, hf_export_checkpoint="latest")
+    if native_checkpoint is not None:
+        trainer.update(resume_mode="from_path", restore_dataloader_state=True, reset_global_step_on_resume=False)
     recipe["trainer"]["rollout_buffer"]["source_routes"] = {label: pin["route"] for label, pin in mix.sources.items()}
     recipe["trainer"]["rollout_buffer"].pop("consumed_route_quotas", None)
     # Stored TaskRolloutSpecs carry the catalog's per-task harness and machine sizing.
@@ -188,6 +195,7 @@ def campaign_round(
             retained_checkpoints=2,
             stopping=RlStopping.MAX_STEPS,
             native_checkpoint_storage=SkyRLCheckpointStorage.TEMPORARY,
+            native_checkpoint=native_checkpoint,
             execution={
                 **reference.rl.execution,
                 "coordinator_name": f"mochi-campaign-{mix.id}-{version}",
@@ -384,6 +392,9 @@ def campaign_graph(mix: CampaignMix, spec: AdoptedRlRound, *, pool_version: str 
     help="Raise only the training coordinator container's memory request (e.g. 810GiB) after a "
     "measured OOM; pool lowering keeps the reference request so pool adoption is unaffected.",
 )
+@click.option(
+    "--native-checkpoint", default=None, help="Resume complete native training state from this global_step_N directory."
+)
 @partial(rl_build_options, before_submit=purge_before_campaign_submission)
 def main(
     mix_id: str,
@@ -394,13 +405,16 @@ def main(
     daytona_api_url: str,
     snapshot_demand: str,
     coordinator_memory: str | None,
+    native_checkpoint: str | None,
     pool_version: str | None,
 ) -> ArtifactStep:
     """Build the campaign graph; --run is reserved for the coordinator's rated queue."""
     configure_coreweave_s3()
     mix = load_mix(mix_id)
     version = resolve_version(f"rl-data-campaign/{mix.id}", None)
-    spec = campaign_round(mix, version, max_steps=max_steps, coordinator_memory=coordinator_memory)
+    spec = campaign_round(
+        mix, version, max_steps=max_steps, coordinator_memory=coordinator_memory, native_checkpoint=native_checkpoint
+    )
     os.environ.update(MARIN_PREFIX=spec.storage.output_prefix, MARIN_TEMP_PREFIX=spec.storage.temporary_prefix)
     graph = campaign_graph(mix, spec, pool_version=pool_version)
     terminal, plan = graph.terminal, graph.plan
