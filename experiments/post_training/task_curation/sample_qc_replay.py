@@ -1,17 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Replay a sealed SAMPLE-QC receipt against its sealed request cache.
+"""Verify a sealed SAMPLE-QC receipt and recompute its quality result.
 
-The replay serves every review from the sealed batch evidence — the receipts'
-own batch attempt payloads, whose identity digests the replay recomputes. The
-serving is fail-closed: a task the sealed cache cannot answer aborts the
-replay instead of submitting a live request.
-
-The sealed panels are schema-vintage artifacts (the sealed branch serialized
-TaskSpecs under the pre-0.31 field names), so the replay consumes the sealed
-contracts and review records exactly as receipted, without re-parsing sealed
-TaskSpec bytes; the live lane keeps its own TaskSpec-keyed review path.
+The replay checks batch identity digests and reviewer and rubric pins, then
+rebuilds observations from the recorded reviews and compares them with the sealed
+observations. It reads the recorded task and runtime digests directly because
+the sealed TaskSpecs use pre-0.31 field names.
 """
 
 import argparse
@@ -97,10 +92,10 @@ def _verify_panel(panel: SamplePanel) -> dict[str, dict]:
 
 
 def replay_receipt(receipt: dict, output: StoragePath) -> dict:
-    """Re-review the sealed panel from the sealed request cache and compare every artifact.
+    """Recompute and verify the receipt from recorded reviews without calling a judge.
 
-    Returns a summary of the replay; every step raises rather than serving a
-    live request when the sealed evidence cannot answer the machinery.
+    Raise ValueError if any panel task lacks a recorded review or the replay
+    disagrees with the sealed receipt.
     """
     review = receipt["review"]
     panel = SamplePanel.model_validate(review["panel"])
@@ -194,7 +189,7 @@ def _write_replayed_batch(
 
 
 def _verify_records_equal(sealed: SampleQCReview, produced: SampleQCReview, source_id: str) -> None:
-    """Every replayed observation must equal its sealed record byte for byte."""
+    """Compare the task digest, runtime digest, and review for each task."""
     if file_sha256(StoragePath(sealed.records_path)) != sealed.records_sha256:
         raise ValueError(f"Sealed observations changed after review: {source_id}")
     sealed_rows = _read_records(sealed.records_path)

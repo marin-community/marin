@@ -7,7 +7,6 @@ from dataclasses import replace
 
 from finestore.rl.curation import ActorCensusInput, ContentEvidenceReference, IndependentQC, SamplePanelCurrency
 from finestore.rl.source_identity import SourceId
-from infra.marina.apps.rl_data_catalog.server.quality import SAMPLE_MAX_MISSING_FRACTION
 from pydantic import BaseModel, ConfigDict, model_validator
 from taskcompendium.pipeline.models import ReviewRecord
 
@@ -19,6 +18,7 @@ from experiments.post_training.task_curation.full_content_binding import (
 )
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleQCReview
 from experiments.post_training.task_curation.source import CatalogConfig, RlDataSource
+from infra.marina.apps.rl_data_catalog.server.quality import SAMPLE_MAX_MISSING_FRACTION
 
 SAMPLE_BINDING_DRIFTS: dict[str, str] = {}
 """The sample content panels whose source's census went pending at its pin, recorded by
