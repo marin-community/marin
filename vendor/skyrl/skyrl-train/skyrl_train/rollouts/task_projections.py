@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 from omegaconf import DictConfig
-from transformers import PreTrainedTokenizerBase
 from rigging.task_errors import VERIFIER_RUNTIME_ERROR
 from skyrl_gym.verification import (
     RewardResult,
@@ -246,7 +245,6 @@ class WholeTaskProjection:
     """Emit one training sample from each RolloutEngine record."""
 
     runner_config: DictConfig
-    tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
@@ -266,7 +264,6 @@ class WholeTaskProjection:
             decisions,
             required,
             self.runner_config,
-            self.tokenizer,
             classes,
             metrics,
         )
@@ -280,7 +277,6 @@ class StepTaskProjection:
     """Emit one training sample per model turn, with its exact served prompt."""
 
     runner_config: DictConfig
-    tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
@@ -317,7 +313,7 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
+        batch = _training_batch(samples, decisions, required, self.runner_config, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
         _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
@@ -337,7 +333,6 @@ def _training_batch(
     decisions: Sequence[_TrainingDecision],
     logprobs_required: bool,
     runner_config: DictConfig,
-    tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
 ) -> TrajectoryBatch:
@@ -354,8 +349,9 @@ def _training_batch(
         else [0] * len(response)
         for rollout, decision, response in zip(rollouts, decisions, responses, strict=True)
     ]
+    stop_reasons = [rollout.stop_reason for rollout in rollouts]
     if runner_config.apply_overlong_filtering:
-        masks = apply_overlong_filtering(masks, responses, tokenizer.eos_token_id)
+        masks = apply_overlong_filtering(masks, stop_reasons)
     logprobs = [
         _row_logprobs(rollout, decision, logprobs_required)
         for rollout, decision in zip(rollouts, decisions, strict=True)
@@ -368,7 +364,7 @@ def _training_batch(
         verification_results=verification,
         evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
         loss_masks=masks,
-        stop_reasons=[rollout.stop_reason for rollout in rollouts],
+        stop_reasons=stop_reasons,
         rollout_metrics={},
         rollout_logprobs=logprobs if logprobs_required else None,
         exclude_from_baseline=[not decision.disposition.baseline_eligible for decision in decisions],

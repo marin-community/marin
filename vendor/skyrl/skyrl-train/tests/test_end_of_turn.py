@@ -7,15 +7,21 @@ from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 
 import pytest
+from omegaconf import OmegaConf
+from taskcompendium.grading_result import GradeResult, Outcome
 
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
-from rolloutengine.models import ModelRequest
+from rolloutengine.models import ModelRequest, ModelTurn
 from skyrl_train.rollouts.agent_backend import AgentInferenceBackend, TRIAL_HEADER
+from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _model_turn
+from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
+from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryID
+from tests.cpu.task_specs import lowered_task, task_input, text_task
 
-PLAN, CALL, END_OF_TURN, TOOL_CALL_END, END_OF_TEXT = 3, 4, 5, 6, 9
+PLAN, CALL, END_OF_TURN, TOOL_CALL_END, TOOL_RESULT, END_OF_TEXT = 3, 4, 5, 6, 7, 9
 THINK_START, THINK_END = 1, 2
 HISTORY_CONTEXT_LENGTH = 1024
 AGENT_TRIAL_ID = "pi"
@@ -113,6 +119,50 @@ def test_a_tool_call_cut_off_at_the_budget_on_a_special_delimiter_is_a_length_st
     output = _generate([CALL, TOOL_CALL_END], "tool_calls", {"max_completion_tokens": 2})
 
     assert output["stop_reasons"] == ["length"]
+
+
+def _tool_using_attempt(task_id: str, final_reply: tuple[int, ...], stop_reason: str) -> TrainingRollout:
+    """A tool call that ended its turn with ``<|eot_id|>``, a tool result outside the loss, then ``final_reply``."""
+    tool_call = ModelTurn({"role": "assistant", "content": "call"}, (PLAN,), (CALL, END_OF_TURN), None, "tool_calls")
+    final = ModelTurn(
+        {"role": "assistant", "content": "plan"}, (PLAN, CALL, END_OF_TURN, TOOL_RESULT), final_reply, None, stop_reason
+    )
+    return TrainingRollout(
+        task_id=task_id,
+        messages=(),
+        prompt_token_ids=(PLAN,),
+        response_token_ids=(CALL, END_OF_TURN, TOOL_RESULT, *final_reply),
+        loss_mask=(1, 1, 0, 1, 1),
+        logprobs=None,
+        grade=GradeResult(Outcome.GRADED, 1.0 if stop_reason == "stop" else 0.0),
+        stop_reason=stop_reason,
+        steps=(
+            TrainingStep(tool_call, TrainingTransition(done=False), 1, ()),
+            TrainingStep(final, TrainingTransition(done=True), 4, ()),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "projection_type,expected_masks",
+    [
+        (WholeTaskProjection, [[1, 1, 0, 1, 1], [0, 0, 0, 0, 0]]),
+        (StepTaskProjection, [[1, 1], [1, 1], [1, 1], [0, 0]]),
+    ],
+    ids=["whole-task", "per-turn"],
+)
+def test_overlong_filtering_masks_only_replies_cut_off_at_the_generation_limit(projection_type, expected_masks):
+    finished = _tool_using_attempt("finished", (PLAN, END_OF_TURN), "stop")
+    cut_off = _tool_using_attempt("cut-off", (PLAN, PLAN), "length")
+    config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": True})
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(text_task("finished"))), task_input(lowered_task(text_task("cut-off")))),
+        trajectory_ids=(TrajectoryID("finished", 0), TrajectoryID("cut-off", 0)),
+    )
+
+    batch = projection_type(config).project([finished, cut_off], request)
+
+    assert batch["loss_masks"] == expected_masks
 
 
 @pytest.mark.parametrize(

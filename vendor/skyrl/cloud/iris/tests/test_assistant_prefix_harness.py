@@ -149,7 +149,7 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
 
     worker = TaskRolloutWorker(
         config,
-        WholeTaskProjection(config, WorkerTokenizer()),
+        WholeTaskProjection(config),
         DirectModelClient(Engine()),
         {},
         retry=RetrySettings(jitter=0),
@@ -225,7 +225,7 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
 
     worker = TaskRolloutWorker(
         config,
-        WholeTaskProjection(config, WorkerTokenizer()),
+        WholeTaskProjection(config),
         DirectModelClient(Engine()),
         {},
         retry=RetrySettings(jitter=0),
@@ -279,7 +279,7 @@ async def test_a_malformed_turn_is_rejected_or_penalized_by_reward_shaping(
 
     worker = TaskRolloutWorker(
         config,
-        WholeTaskProjection(config, WorkerTokenizer()),
+        WholeTaskProjection(config),
         Client(),
         {},
         retry=RetrySettings(jitter=0),

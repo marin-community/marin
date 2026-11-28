@@ -56,8 +56,6 @@ def test_engine_timeout_identity_survives_serialization(exception_type, operatio
 
 
 class EvidenceTokenizer:
-    eos_token_id = 99
-
     def decode(self, token_ids):
         return " ".join(str(token) for token in token_ids)
 
@@ -88,7 +86,7 @@ def test_failure_fields_survive_projection_mixed_batches_and_safe_eval_dump(tmp_
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
-    projection = WholeTaskProjection(config, tokenizer)
+    projection = WholeTaskProjection(config)
     request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
     batches = [projection.project([rollout], request) for rollout in (succeeded, failed)]
     combined = normalize_trajectory_batches(
