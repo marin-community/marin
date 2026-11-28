@@ -202,7 +202,12 @@ async def _grade_empty(task: TaskSpec, expected: float) -> ControlOutcome:
             # the task machine's renewal alive until the grading returns.
             keepalive = asyncio.create_task(_keepalive(task_machine))
             try:
-                grading_spec = _machine_spec(task.grader.environment, runtime, build_source)
+                # The grading machine spec comes from the TASK's environment
+                # requirements, exactly as the maintained liveness machinery builds
+                # it (no_oracle_liveness): these cohorts' grader environments declare
+                # no image of their own, and a spec built from them carries no
+                # registry source for the Daytona admission to accept.
+                grading_spec = _machine_spec(task.environment_requirements, runtime, build_source)
                 grade = await grade_empty_in_sandbox(
                     task, factory, grading_spec, timeout=_grader_deadline(task), task_machine=task_machine
                 )
