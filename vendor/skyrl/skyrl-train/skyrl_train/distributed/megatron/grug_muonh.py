@@ -7,8 +7,10 @@ The BF16 Newton--Schulz transform is adapted from NVIDIA NeMo
 Emerging-Optimizers at 6ef41445b246d2c64c2e6f82cc56fbc9c9c07937.
 """
 
+import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from enum import StrEnum
 from typing import Any, Literal
 
 import torch
@@ -17,6 +19,23 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 type MegatronGrugRoute = Literal["grug_muonh", "grug_muonh_qkv", "grug_muonh_gate_up", "grug_adamh", "adam"]
+
+
+class GrugUpdateGroup(StrEnum):
+    """Parameter groups whose relative update a MuonH policy logs; Adam-routed parameters have none."""
+
+    ATTENTION = "attention"
+    EXPERT_BANKS = "expert_banks"
+    SHARED_DENSE_MLP = "shared_dense_mlp"
+    # The MuonH projections of the gated norms; the norm gains are Adam-routed.
+    GATED_NORM_PROJECTIONS = "gated_norm_projections"
+    # The AdamH readout; the token embedding is Adam-routed.
+    OUTPUT_PROJ = "output_proj"
+
+
+# Local sums per update group for one step: [sum ||W_{t+1} - W_t||_F^2, sum ||W_t||_F^2].
+type UpdateNorms = dict[GrugUpdateGroup, Tensor]
+_GATED_NORM_MODULES = ("embed_norm", "final_layernorm", "input_layernorm", "pre_mlp_layernorm")
 _DIRECTION_SCRATCH_BYTES = 16 * 1024 * 1024
 
 _QUINTIC_COEFFICIENTS = (
@@ -61,6 +80,27 @@ def _matrix_norm(value: Tensor) -> Tensor:
     return torch.linalg.vector_norm(value, dim=(-2, -1), keepdim=True, dtype=torch.float32).square_().sqrt_()
 
 
+def _squared_norm(value: Tensor) -> Tensor:
+    """Return ||value||_F^2 from row norms.
+
+    A single FP32 accumulation over a few million elements is accurate only to about 1e-4 on CPU.
+    Each row is still one FP32 accumulation, so a row of millions of elements keeps that error;
+    Grug weights have rows of at most tens of thousands.
+    """
+    return torch.linalg.vector_norm(value, dim=-1).square().sum()
+
+
+def _squared_distance(left: Tensor, right: Tensor) -> Tensor:
+    """Return ||left - right||_F^2, materializing the difference a few rows at a time."""
+    rows_per_chunk = max(1, _DIRECTION_SCRATCH_BYTES // (left[0].numel() * left.element_size()))
+    return torch.stack(
+        [
+            _squared_norm(left[start : start + rows_per_chunk] - right[start : start + rows_per_chunk])
+            for start in range(0, left.shape[0], rows_per_chunk)
+        ]
+    ).sum()
+
+
 def _matrix_step_(
     parameter: Tensor,
     direction: Tensor,
@@ -69,8 +109,12 @@ def _matrix_step_(
     ns_steps: int | None = None,
     muon_eps: float = 1e-8,
     clamp_final_norm: bool,
+    update_square: Tensor | None = None,
 ) -> None:
-    """Apply HyperBall to each complete matrix, consuming direction as scratch."""
+    """Apply HyperBall to each complete matrix, consuming direction as scratch.
+
+    When given, ``update_square`` accumulates the applied update's squared Frobenius norm.
+    """
     if ns_steps is not None:
         direction = _muon_direction(direction, steps=ns_steps, eps=muon_eps)
     parameter_norm = _matrix_norm(parameter)
@@ -80,17 +124,22 @@ def _matrix_step_(
     if clamp_final_norm:
         candidate_norm.clamp_min_(_HYPERBALL_EPS)
     direction.mul_(parameter_norm / candidate_norm)
+    if update_square is not None:
+        update_square.add_(_squared_distance(direction, parameter))
     parameter.copy_(direction)
+
+
+def _is_gated_norm_projection(lower: str) -> bool:
+    return "gated_norm" in lower or (
+        lower.endswith((".down_proj.weight", ".up_proj.weight"))
+        and any(f"{norm}." in lower for norm in _GATED_NORM_MODULES)
+    )
 
 
 def megatron_grug_route(name: str, parameter: Tensor) -> MegatronGrugRoute:
     """Classify Megatron's fused parameter names using the Grug recipe."""
     lower = name.lower()
-    if "gated_norm" in lower:
-        return "grug_muonh"
-    if lower.endswith((".down_proj.weight", ".up_proj.weight")) and any(
-        f"{norm}." in lower for norm in ("embed_norm", "final_layernorm", "input_layernorm", "pre_mlp_layernorm")
-    ):
+    if _is_gated_norm_projection(lower):
         return "grug_muonh"
     if "output_layer.weight" in lower or "output_proj" in lower or "lm_head" in lower:
         return "grug_adamh"
@@ -107,6 +156,35 @@ def megatron_grug_route(name: str, parameter: Tensor) -> MegatronGrugRoute:
     if "linear_fc1.weight" in lower and (".experts." in lower or ".shared_experts." in lower):
         return "grug_muonh_gate_up"
     return "grug_muonh" if parameter.ndim in (2, 3) else "adam"
+
+
+def megatron_grug_update_group(name: str, parameter: Tensor) -> GrugUpdateGroup | None:
+    """Name the relative-update group of a parameter; Adam-routed parameters have none."""
+    route = megatron_grug_route(name, parameter)
+    lower = name.lower()
+    if route == "adam":
+        return None
+    if route == "grug_adamh":
+        return GrugUpdateGroup.OUTPUT_PROJ
+    if _is_gated_norm_projection(lower):
+        return GrugUpdateGroup.GATED_NORM_PROJECTIONS
+    if ".mlp.experts." in lower:
+        return GrugUpdateGroup.EXPERT_BANKS
+    if ".self_attention." in lower:
+        return GrugUpdateGroup.ATTENTION
+    if ".mlp." in lower:
+        return GrugUpdateGroup.SHARED_DENSE_MLP
+    raise ValueError(f"No relative-update group for MuonH parameter: {name}")
+
+
+def megatron_grug_update_groups(model_chunks: Iterable[torch.nn.Module]) -> dict[Tensor, GrugUpdateGroup]:
+    """Map the MuonH and AdamH parameters of the model chunks to their relative-update group."""
+    return {
+        parameter: update_group
+        for chunk in model_chunks
+        for name, parameter in chunk.named_parameters()
+        if (update_group := megatron_grug_update_group(name, parameter)) is not None
+    }
 
 
 def megatron_grug_expert_bank(name: str) -> str | None:
@@ -128,28 +206,34 @@ def megatron_grug_parameter_banks(model_chunks: Iterable[torch.nn.Module]) -> di
 
 
 def _expert_bank_step_(
-    matrices: list[tuple[Tensor, Tensor]], *, lr: float, expert_parallel_group: dist.ProcessGroup | None
+    matrices: list[tuple[Tensor, Tensor, Tensor | None]], *, lr: float, expert_parallel_group: dist.ProcessGroup | None
 ) -> None:
-    """Update a routed bank on one Frobenius sphere; consume its directions."""
+    """Update a routed bank on one Frobenius sphere; consume its directions.
+
+    Each entry is a local matrix, its direction and an optional update-norm accumulator.
+    """
     # Reduce norm scalars across expert owners without gathering their matrices.
     norms = torch.stack(
         [
-            torch.stack([_matrix_norm(value).square().sum() for value, _ in matrices]).sum(),
-            torch.stack([_matrix_norm(direction).square().sum() for _, direction in matrices]).sum(),
+            torch.stack([_matrix_norm(value).square().sum() for value, _, _ in matrices]).sum(),
+            torch.stack([_matrix_norm(direction).square().sum() for _, direction, _ in matrices]).sum(),
         ]
     )
     if expert_parallel_group is not None:
         dist.all_reduce(norms, group=expert_parallel_group)
     parameter_norm, direction_norm = norms.sqrt().unbind()
     scale = parameter_norm / direction_norm.clamp_min(_HYPERBALL_EPS)
-    for parameter, direction in matrices:
+    for parameter, direction, _ in matrices:
         direction.mul_(scale).mul_(-lr).add_(parameter)
-    candidate_norm = torch.stack([_matrix_norm(direction).square().sum() for _, direction in matrices]).sum()
+    candidate_norm = torch.stack([_matrix_norm(direction).square().sum() for _, direction, _ in matrices]).sum()
     if expert_parallel_group is not None:
         dist.all_reduce(candidate_norm, group=expert_parallel_group)
     scale = parameter_norm / candidate_norm.sqrt().clamp_min_(_HYPERBALL_EPS)
-    for parameter, direction in matrices:
-        parameter.copy_(direction.mul_(scale))
+    for parameter, direction, update_square in matrices:
+        direction.mul_(scale)
+        if update_square is not None:
+            update_square.add_(_squared_distance(direction, parameter))
+        parameter.copy_(direction)
 
 
 def _muon_update_(
@@ -161,6 +245,7 @@ def _muon_update_(
     eps: float,
     route: MegatronGrugRoute,
     qkv_split_shapes: tuple[int, int, int],
+    update_square: Tensor | None,
 ) -> None:
     """Update complete logical matrices, gathering Q/K/V across all KV groups.
 
@@ -182,7 +267,13 @@ def _muon_update_(
             logical_parameter = parameter_part.reshape(-1, parameter.shape[1]).clone()
             logical_direction = direction_part.reshape_as(logical_parameter).contiguous()
             _matrix_step_(
-                logical_parameter, logical_direction, lr=lr, ns_steps=ns_steps, muon_eps=eps, clamp_final_norm=True
+                logical_parameter,
+                logical_direction,
+                lr=lr,
+                ns_steps=ns_steps,
+                muon_eps=eps,
+                clamp_final_norm=True,
+                update_square=update_square,
             )
             parameter_part.copy_(logical_parameter.view_as(parameter_part))
         return
@@ -191,10 +282,26 @@ def _muon_update_(
         if parameter.ndim not in (2, 3) or parameter.shape[-2] % 2:
             raise ValueError(f"Unexpected fused gate/up shape: {tuple(parameter.shape)}")
         for parameter_part, direction_part in zip(parameter.chunk(2, dim=-2), direction.chunk(2, dim=-2)):
-            _matrix_step_(parameter_part, direction_part, lr=lr, ns_steps=ns_steps, muon_eps=eps, clamp_final_norm=True)
+            _matrix_step_(
+                parameter_part,
+                direction_part,
+                lr=lr,
+                ns_steps=ns_steps,
+                muon_eps=eps,
+                clamp_final_norm=True,
+                update_square=update_square,
+            )
         return
 
-    _matrix_step_(parameter, direction, lr=lr, ns_steps=ns_steps, muon_eps=eps, clamp_final_norm=True)
+    _matrix_step_(
+        parameter,
+        direction,
+        lr=lr,
+        ns_steps=ns_steps,
+        muon_eps=eps,
+        clamp_final_norm=True,
+        update_square=update_square,
+    )
 
 
 def _adamh_direction_in_grad_(
@@ -241,6 +348,9 @@ class MegatronGrugMuonH(Optimizer):
 
     Megatron creates a separate instance per optimizer route and expert-parallel
     group. Its standard Adam path owns the remaining parameters.
+
+    Parameters labeled in ``update_groups`` contribute to ``update_norms``, which
+    each step refills with this rank's sums for those parameters.
     """
 
     def __init__(
@@ -258,6 +368,7 @@ class MegatronGrugMuonH(Optimizer):
         offload_momentum: bool = False,
         parameter_banks: dict[Tensor, str] | None = None,
         expert_parallel_group: dist.ProcessGroup | None = None,
+        update_groups: dict[Tensor, GrugUpdateGroup] | None = None,
     ) -> None:
         self.qkv_split_shapes = qkv_split_shapes
         self.offload_momentum = offload_momentum
@@ -282,6 +393,11 @@ class MegatronGrugMuonH(Optimizer):
         self.parameter_bank_ids = [
             [banks.get(parameter) for parameter in group["params"]] for group in self.param_groups
         ]
+        labels = update_groups or {}
+        self.parameter_update_groups = [
+            [labels.get(parameter) for parameter in group["params"]] for group in self.param_groups
+        ]
+        self.update_norms: UpdateNorms = {}
 
     def initialize_state(self) -> None:
         """Materialize all moments before Megatron builds a checkpoint load template."""
@@ -340,12 +456,15 @@ class MegatronGrugMuonH(Optimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        expert_banks: dict[tuple[str, int], tuple[float, list[tuple[Tensor, Tensor]]]] = {}
-        for group, bank_ids in zip(self.param_groups, self.parameter_bank_ids, strict=True):
+        self.update_norms.clear()
+        expert_banks: dict[tuple[str, int], tuple[float, list[tuple[Tensor, Tensor, Tensor | None]]]] = {}
+        for group, bank_ids, update_groups in zip(
+            self.param_groups, self.parameter_bank_ids, self.parameter_update_groups, strict=True
+        ):
             route = group.get("optimizer", "grug_muonh")
             if route not in ("grug_muonh", "grug_muonh_qkv", "grug_muonh_gate_up", "grug_adamh"):
                 raise ValueError(f"Unsupported Grug Megatron optimizer route: {route}")
-            for parameter, bank_id in zip(group["params"], bank_ids, strict=True):
+            for parameter, bank_id, update_group in zip(group["params"], bank_ids, update_groups, strict=True):
                 gradient = parameter.grad
                 if gradient is None:
                     continue
@@ -356,6 +475,11 @@ class MegatronGrugMuonH(Optimizer):
                 state = self.state[parameter]
                 if not state:
                     self.initialize_state()
+                update_square = None
+                if update_group is not None:
+                    norms = self.update_norms.setdefault(update_group, parameter.new_zeros(2))
+                    norms[1].add_(_squared_norm(parameter))
+                    update_square = norms[0]
 
                 if route == "grug_adamh":
                     beta1, beta2 = group["betas"]
@@ -371,7 +495,9 @@ class MegatronGrugMuonH(Optimizer):
                         betas=(beta1, beta2),
                         eps=group["eps"],
                     )
-                    _matrix_step_(parameter, gradient, lr=group["lr"], clamp_final_norm=False)
+                    _matrix_step_(
+                        parameter, gradient, lr=group["lr"], clamp_final_norm=False, update_square=update_square
+                    )
                     continue
 
                 momentum_buffer = state["momentum_buffer"]
@@ -398,7 +524,7 @@ class MegatronGrugMuonH(Optimizer):
                             _muon_direction(direction_part, steps=group["ns_steps"], eps=group["muon_eps"])
                         )
                         _, matrices = expert_banks.setdefault((bank_id, part_index), (group["lr"], []))
-                        matrices.append((parameter_part, direction_part))
+                        matrices.append((parameter_part, direction_part, update_square))
                     continue
                 _muon_update_(
                     parameter,
@@ -408,8 +534,34 @@ class MegatronGrugMuonH(Optimizer):
                     eps=group["muon_eps"],
                     route=route,
                     qkv_split_shapes=self.qkv_split_shapes,
+                    update_square=update_square,
                 )
         for key in sorted(expert_banks):
             lr, matrices = expert_banks[key]
             _expert_bank_step_(matrices, lr=lr, expert_parallel_group=self.expert_parallel_group)
         return loss
+
+
+def grug_relative_updates(
+    sources: Sequence[tuple[UpdateNorms, dist.ProcessGroup | None]], device: torch.device
+) -> dict[GrugUpdateGroup, float]:
+    """Return ||W_{t+1} - W_t||_F / ||W_t||_F for each update group over the latest step.
+
+    Each source holds one optimizer's local sums and the process group over which summing them
+    counts every parameter once, which is Megatron's gradient-norm group for that optimizer. Every
+    rank passes the same sources in the same order. Groups without parameters are omitted.
+    """
+    update_groups = list(GrugUpdateGroup)
+    totals = torch.zeros(len(update_groups), 2, device=device)
+    for norms, group in sources:
+        local = torch.zeros_like(totals)
+        for update_group, sums in norms.items():
+            local[update_groups.index(update_group)] += sums
+        if group is not None:
+            dist.all_reduce(local, group=group)
+        totals += local
+    return {
+        update_group: math.sqrt(update / weight)
+        for update_group, (update, weight) in zip(update_groups, totals.tolist(), strict=True)
+        if weight > 0
+    }

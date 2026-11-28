@@ -20,7 +20,13 @@
 from collections.abc import Mapping
 
 import torch
-from megatron.core.optimizer import OptimizerConfig, ParamKey, ParamWithNamePredicate, get_standard_config_overrides
+from megatron.core.optimizer import (
+    ChainedOptimizer,
+    OptimizerConfig,
+    ParamKey,
+    ParamWithNamePredicate,
+    get_standard_config_overrides,
+)
 from megatron.core.optimizer import get_megatron_optimizer as get_megatron_optimizer_native
 from megatron.core.optimizer.cpu_offloading import HybridDeviceOptimizer
 from megatron.core.optimizer.emerging_optimizers import EmergingOptimizerEntry, _EMERGING_OPTIMIZERS
@@ -29,8 +35,10 @@ from megatron.core.utils import get_model_config
 from skyrl_train.config.validation import validate_muonh_geometry, validate_muonh_weight_decay
 from skyrl_train.distributed.megatron.grug_muonh import (
     MegatronGrugMuonH,
+    UpdateNorms,
     megatron_grug_parameter_banks,
     megatron_grug_route,
+    megatron_grug_update_groups,
 )
 
 _GRUG_MUONH_NAME = "grug_muonh"
@@ -99,12 +107,14 @@ def _grug_muonh_extra(optim_config: Mapping) -> dict:
         "muon_epsilon",
         "offload_momentum",
         "expert_normalization",
+        "log_relative_update",
     }
     unknown = sorted(set(extra) - known)
     if unknown:
         raise ValueError(f"Unknown MuonH optimizer_kwargs: {unknown}")
-    if "offload_momentum" in extra and not isinstance(extra["offload_momentum"], bool):
-        raise TypeError("MuonH offload_momentum must be a bool")
+    for flag in ("offload_momentum", "log_relative_update"):
+        if flag in extra and not isinstance(extra[flag], bool):
+            raise TypeError(f"MuonH {flag} must be a bool")
     if extra.get("expert_normalization", "per_expert") not in ("per_expert", "all_experts"):
         raise ValueError("MuonH expert_normalization must be per_expert or all_experts")
     return extra
@@ -145,6 +155,9 @@ def _register_grug_muonh(optim_config: Mapping) -> None:
             if extra.get("expert_normalization", "per_expert") == "all_experts"
             else {},
             "expert_parallel_group": pg_collection.ep,
+            "update_groups": megatron_grug_update_groups(model_chunks)
+            if extra.get("log_relative_update", False)
+            else {},
         }
 
     entry = EmergingOptimizerEntry(
@@ -155,6 +168,29 @@ def _register_grug_muonh(optim_config: Mapping) -> None:
     )
     for route in (_GRUG_MUONH_NAME, *_GRUG_EMERGING_ROUTES):
         _EMERGING_OPTIMIZERS[route] = entry
+
+
+def logs_relative_update(optim_config: Mapping) -> bool:
+    """Whether a MuonH policy records the relative update of each parameter group at every step."""
+    if str(optim_config.get("optimizer", "adam")).lower() != "muonh":
+        return False
+    return _grug_muonh_extra(optim_config).get("log_relative_update", False)
+
+
+def grug_update_norm_sources(optimizer: ChainedOptimizer) -> list[tuple[UpdateNorms, torch.distributed.ProcessGroup]]:
+    """Pair each sub-optimizer's update sums with the group that reduces its gradient norm.
+
+    Only MuonH sub-optimizers record sums. The others stay in the list with empty sums, so every
+    rank runs the same reductions in the same order.
+    """
+    sources = []
+    for child in optimizer.chained_optimizers:
+        group = child.get_grad_stats_parallel_group()
+        if child.is_stub_optimizer or not isinstance(child.optimizer, MegatronGrugMuonH):
+            sources.append(({}, group))
+        else:
+            sources.append((child.optimizer.update_norms, group))
+    return sources
 
 
 class _MegatronParamScheduler(OptimizerParamScheduler):

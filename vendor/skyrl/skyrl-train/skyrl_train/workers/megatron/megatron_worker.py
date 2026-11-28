@@ -36,9 +36,12 @@ from skyrl_train.distributed.megatron.megatron_utils import (
     dp_weight_checksum_mismatch,
     print_model_size,
 )
+from skyrl_train.distributed.megatron.grug_muonh import grug_relative_updates
 from skyrl_train.distributed.megatron.optimizer import (
     get_megatron_optimizer,
     get_megatron_optimizer_param_scheduler,
+    grug_update_norm_sources,
+    logs_relative_update,
 )
 from skyrl_train.distributed.megatron.remote_model import install_remote_hf_state, make_prefetch_hook
 from skyrl_train.distributed.utils import init_worker_process_group_with_device
@@ -441,6 +444,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         self.actor_module: list[nn.Module] = None
         self.scheduler: OptimizerParamScheduler = None
         self.optimizer: DistributedOptimizer = None
+        self._update_norm_sources = None
         self.profiler: Profiler | None = None
         self._warned_exact_unit_policy_ratio = False
         self._consecutive_nonfinite_steps = 0
@@ -565,6 +569,9 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             self.cfg.trainer.policy.optimizer_config,
             self.cfg.trainer.policy.megatron_config.optimizer_config_kwargs,
         )
+
+        if logs_relative_update(self.cfg.trainer.policy.optimizer_config):
+            self._update_norm_sources = grug_update_norm_sources(self.optimizer)
 
         self._normalize_mini_batch_size()
 
@@ -858,6 +865,11 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         self._consecutive_nonfinite_steps = 0
                     elif step_result.grad_norm is None:
                         self._consecutive_nonfinite_steps += 1
+                    relative_updates = (
+                        grug_relative_updates(self._update_norm_sources, self.strategy.collective_device())
+                        if self._update_norm_sources is not None and step_result.applied
+                        else {}
+                    )
 
                     # within a DP group, metrics are already the same across all workers - we then just all reduce across
                     # the whole world size to get the metrics for the global micro batch
@@ -874,6 +886,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                                 status["dp_weight_checksum_mismatch"] = checksum_mismatch
                             if step_result.grad_norm is not None:
                                 status["raw_grad_norm"] = step_result.grad_norm
+                            for update_group, relative_update in relative_updates.items():
+                                status[f"relative_update/{update_group}"] = relative_update
 
                         # attach response_length
                         status["response_length"] = micro_buffer[i].num_actions

@@ -76,6 +76,8 @@ def validate_megatron_config(cfg: DictConfig):
         megatron = policy.megatron_config
         validate_muonh_geometry(megatron.tensor_model_parallel_size, megatron.expert_tensor_parallel_size)
         validate_muonh_weight_decay(policy.optimizer_config, megatron.optimizer_config_kwargs)
+    elif policy.optimizer_config.get("optimizer_kwargs", {}).get("log_relative_update", False):
+        raise ValueError("optimizer_kwargs.log_relative_update requires optimizer='MuonH'")
 
     worker_configs = [(cfg.trainer.policy, "policy"), (cfg.trainer.ref, "ref")]
     for config, worker_type in worker_configs:

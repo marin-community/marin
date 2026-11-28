@@ -177,6 +177,20 @@ Use `weight_decay: 0`, TP=ETP=1, FP32 master parameters and
 Megatron's AdamW CPU offload and precision-aware optimizer are unsupported.
 `optimizer_kwargs.offload_momentum: true` keeps Muon momentum in pinned CPU memory.
 
+`optimizer_kwargs.log_relative_update: true` logs
+`policy/relative_update/<group>`, the realized `||W_{t+1} - W_t||_F / ||W_t||_F`
+of each applied optimizer update, with both norms taken over every parameter of
+the group: `attention` (Q, K, V and output projections), `expert_banks`
+(routed experts), `shared_dense_mlp` (shared experts and latent projections),
+`gated_norm_projections` (the low-rank projections of the gated norms) and
+`output_proj` (the AdamH readout). Adam-routed parameters are not logged.
+MuonH keeps each matrix, or routed bank, on its norm sphere, so its value is
+about the learning rate times the sine of the angle between W and its update.
+The sums are taken inside the update and hold no copy of the weights. A
+training step with several optimizer updates logs their mean, and a skipped
+update logs nothing. The flag defaults to false and is rejected for other
+optimizers.
+
 Native checkpoints record `MuonH:hero_ep_all_experts` or `MuonH` for whole-bank
 or per-expert state. Training-state restore rejects a mismatched recipe;
 model-only restore can start a fresh optimizer with a different recipe.
