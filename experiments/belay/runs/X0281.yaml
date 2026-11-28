@@ -1,0 +1,21 @@
+experiment: X0281
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: X0259 + control-matched AIR matrix LR
+    flags:
+    - --opt-set
+    - muonc_anneal_decay=0.2
+    - --opt-set
+    - muonc_anneal_adamc=12.5
+    - --opt-set
+    - adamc_adam_decay=0.3
+    - --opt-set
+    - muonc_anneal_decay_floor_frac=0.05
+    - --opt-set
+    - muonc_anneal_air=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
