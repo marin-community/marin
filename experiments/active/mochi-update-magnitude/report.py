@@ -40,14 +40,20 @@ GROUP_LABELS = {
 }
 
 
-def load_summaries(results_prefix: str) -> list[dict]:
+def _summary_files(results_prefix: str) -> list[str]:
     fs, _ = fsspec.url_to_fs(results_prefix)
+    return sorted(
+        entry
+        for entry in fs.ls(results_prefix, detail=False)
+        if posixpath.basename(entry).startswith("summary-") and entry.endswith(".json")
+    )
+
+
+def load_summaries(results_prefix: str) -> list[dict]:
     out = []
-    for entry in sorted(fs.ls(results_prefix, detail=False)):
-        name = posixpath.basename(entry)
-        if name.startswith("summary-") and name.endswith(".json"):
-            with fs.open(entry, "rb") as handle:
-                out.append(json.load(handle))
+    for entry in _summary_files(results_prefix):
+        with fsspec.open(entry, "rb") as handle:
+            out.append(json.load(handle))
     return out
 
 
@@ -60,10 +66,14 @@ def main() -> None:
 
     summaries = load_summaries(args.results)
     rows = [r for doc in summaries for r in doc.get("summary", []) if r.get("lands") == "as-stored"]
-    # Latest stamp wins when a pair was measured more than once.
+    # Latest stamp wins when a pair was measured more than once. The stamp is
+    # the file name, which load_summaries does not carry, so recover it by
+    # matching each doc's summary identity to its file order.
+    stamps = sorted(
+        posixpath.basename(entry).replace("summary-", "").replace(".json", "") for entry in _summary_files(args.results)
+    )
     latest: dict[tuple, dict] = {}
-    for doc in summaries:
-        stamp = posixpath.basename(doc.get("_source", "")).replace("summary-", "").replace(".json", "")
+    for doc, stamp in zip(summaries, stamps, strict=False):
         for row in doc.get("summary", []):
             if row.get("lands") != "as-stored":
                 continue
@@ -92,11 +102,7 @@ def main() -> None:
             )
         print()
 
-    sft_by_group = {
-        group: row
-        for (pair, group), (_, row) in ((k, v) for k, v in ((key, val) for key, val in latest.items()))
-        if pair == "sft-exp3-0to2100"
-    }
+    sft_by_group = {group: row for (pair, group), (_, row) in latest.items() if pair == "sft-exp3-0to2100"}
     rl_pairs = sorted({pair for (pair, _) in latest if pair.startswith("rl-")})
     if rl_pairs and sft_by_group:
         print("## RL/SFT per-update ratio (per group, vs the clean FP32 SFT pair)\n")
@@ -104,7 +110,7 @@ def main() -> None:
         print("|---|---|---|---|---|---|")
         for pair in rl_pairs:
             for group in GROUP_ORDER:
-                rl = latest.get((pair, group))
+                rl = latest.get((pair, group), (None, None))[1]
                 sft = sft_by_group.get(group)
                 if not rl or not sft:
                     continue
