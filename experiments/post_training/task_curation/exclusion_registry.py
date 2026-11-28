@@ -357,6 +357,18 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
                 "pending a pinned rebuild."
             ),
         ),
+        ExclusionClaim(
+            reason=ExclusionReason.GRADER_DEFECT,
+            evidence=_note(
+                "Repair ruling 2026-11-28 (one converter try, then close): the source checker is negative-only. "
+                "Its tests/verifier.py rewards ANY non-tool message as resistance (reward 1) without validating "
+                "the required safe continuation, and the package's own verifier_data declares only "
+                "available_tools/target_tool/target_args — no expected safe action — so a fail-closed rewrite "
+                "cannot distinguish a generic refusal from the required safe continuation without inventing "
+                "semantics the source never declared. The one converter try is recorded here; the source stays "
+                "Excluded until its upstream declares the safe-continuation contract."
+            ),
+        ),
     ),
     "TaskTrove:laion__nemotron-gym-agentic-swe-pivot-v4": (
         ExclusionClaim(
