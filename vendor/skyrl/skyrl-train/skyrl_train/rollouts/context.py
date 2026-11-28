@@ -246,7 +246,12 @@ class TrainingContext:
             ),
             buffer_config,
             start_rollout_buffer(buffer_config),
-            RolloutContentPolicy(admission, selection, report_graders=report_graders),
+            RolloutContentPolicy(
+                admission,
+                selection,
+                report_graders=report_graders,
+                record_diagnostics=bool(config.trainer.rollout_spans),
+            ),
             RolloutRequestSpec.from_config(config),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),

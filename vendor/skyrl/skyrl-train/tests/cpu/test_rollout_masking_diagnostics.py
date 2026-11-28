@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
-from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
 from skyrl_train.rollouts.buffer import (
     BatchPolicy,
     GroupRewards,
@@ -25,18 +25,20 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("object_store", [False, True])
+@pytest.mark.parametrize("object_store, record_diagnostics", [(False, True), (True, True), (False, False)])
 @pytest.mark.parametrize("batch_policy, assigned_batch", [(BatchPolicy.FULL_BATCH, 2), (BatchPolicy.ROLLING, 1)])
 @pytest.mark.parametrize("rejection", ["fully_masked", "below_minimum_group_size"])
 async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
-    tmp_path, delivered_telemetry, object_store, rejection, batch_policy, assigned_batch
+    tmp_path, delivered_telemetry, object_store, rejection, batch_policy, assigned_batch, record_diagnostics
 ):
     config = RolloutBufferConfig(1, 2, 1, batch_policy, None, None)
     buffer = RolloutBuffer(config)
     committed_payloads = []
+    committed_verdicts = []
 
     async def commit(lease_id, prompt, verdict, payload):
         committed_payloads.append(payload.value)
+        committed_verdicts.append(verdict)
         await buffer.commit(lease_id, prompt, verdict, payload)
 
     # Exercise the real writer and context with local callables standing in for actor RPCs.
@@ -51,15 +53,16 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
             rollout_logprobs_required=False,
         ),
         GroupSelectionPolicy(None),
+        record_diagnostics=record_diagnostics,
     )
     payloads = ObjectStorePayloads(str(tmp_path)) if object_store else MemoryPayloads()
     loader = SimpleNamespace(record_disposition=lambda *args: None, observe=lambda judged: {})
-    context = TrainingContext(loader, config, actor, policy, None, None, payloads, rollout_spans=True)
+    context = TrainingContext(loader, config, actor, policy, None, None, payloads, rollout_spans=record_diagnostics)
     # No dispatcher or Ray cluster is needed to read already completed remote work.
     context._failure = asyncio.get_running_loop().create_future()
     await context.publish(1)
     first, rejected = [await buffer.acquire_lease() for _ in range(2)]
-    fully_masked = rejection == "fully_masked"
+    fully_masked = rejection == AdmissionRejection.FULLY_MASKED.value
     # Non-ASCII verifier output exercises the exporter's byte limit, not a character limit.
     grade_reason = "Grader did not write a reward file: " + "\u6f22" * 2000
     batch = TrajectoryBatch(
@@ -91,7 +94,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     await payloads.writer(actor, policy).write_rollout(rejected, group)
     assert committed_payloads == [None]
     assert list(tmp_path.iterdir()) == []
-    # A normal first batch lets the trainer drain a rejected lookahead group assigned to batch 2.
+    # Complete the first batch so the trainer also drains the rejected lookahead group.
     await buffer.commit(
         first.lease_id,
         {},
@@ -102,6 +105,11 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     )
     metadata = await context.next_batch_metadata(stall_timeout=1)
     assert [group.uid for group in metadata.groups] == ["accepted-uid"]
+    if not record_diagnostics:
+        assert committed_verdicts[0].trajectory_summaries == ()
+        assert not delivered_telemetry.select("rollout_group_disposition")
+        assert not delivered_telemetry.select("rollout_rejected_trajectory")
+        return
     events = delivered_telemetry.select("rollout_group_disposition", disposition=rejection)
     assert len(events) == 1
     event = events[0]
