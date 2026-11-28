@@ -76,7 +76,8 @@ def review_events(number: int) -> Iterable[dict]:
     )
     yield from records(
         f"pulls/{number}/commits",
-        "{user: .author.login, user_type: .author.type, body: null, timestamp: .commit.committer.date}",
+        '{event: "committed", user: (.author.login // .committer.login),'
+        " user_type: (.author.type // .committer.type), body: null, timestamp: .commit.committer.date}",
     )
 
 
@@ -100,7 +101,10 @@ def overdue_since(
             requested.add(login)
         else:
             login = event["user"]
-            if not login or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
+            if kind == "committed" and not login:
+                # A commit without a linked account still updates the author's branch.
+                login = author
+            elif not login or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
                 continue
             activity[login] = max(activity.get(login, when), when)
             if kind == "reviewed":

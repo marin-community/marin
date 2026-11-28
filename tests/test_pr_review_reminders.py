@@ -52,7 +52,7 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
         return {
             "issues/10/timeline": timeline,
             "pulls/10/comments": [{"user": "inline", "user_type": "User", "body": "Feedback", "timestamp": friday}],
-            "pulls/10/commits": [{"user": "committer", "user_type": "User", "body": None, "timestamp": friday}],
+            "pulls/10/commits": [timeline_event("committed", friday, user="committer")],
         }[endpoint]
 
     monkeypatch.setattr(reminders, "records", read)
@@ -66,8 +66,12 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
     assert all(name not in line for name in pull["reviewers"] if name != "early")
 
 
-@pytest.mark.parametrize("author_pushed", [False, True])
-def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatch, author_pushed):
+@pytest.mark.parametrize(
+    ("commit_actor", "review_due"),
+    [(None, False), (("author", "User"), True), ((None, None), True), (("automation[bot]", "Bot"), False)],
+    ids=["no-commit", "author-commit", "unlinked-commit", "bot-commit"],
+)
+def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatch, commit_actor, review_due):
     """A repeat request after a review leaves the PR with the author until they respond."""
     pull = dict(
         number=12228,
@@ -89,19 +93,18 @@ def test_digest_respects_latest_human_review_activity_after_rerequest(monkeypatc
             timeline_event("commented", "2026-11-26T04:00:00Z", user="author", body="🤖 Checks passed"),
         ],
         "pulls/12228/comments": [],
-        "pulls/12228/commits": (
-            [
-                {"user": "author", "user_type": "User", "body": None, "timestamp": "2026-11-26T02:00:00Z"},
-            ]
-            if author_pushed
-            else []
-        ),
+        "pulls/12228/commits": [],
     }
+    if commit_actor is not None:
+        login, actor_type = commit_actor
+        responses["pulls/12228/commits"] = [
+            timeline_event("committed", "2026-11-26T02:00:00Z", user=login, user_type=actor_type)
+        ]
     monkeypatch.setattr(reminders, "records", lambda endpoint, fields: responses[endpoint])
     monkeypatch.setattr(reminders, "has_write_access", lambda login: True)
 
     lines = list(reminders.reminder_lines(datetime.fromisoformat("2026-11-27T18:00:00Z")))
-    if author_pushed:
+    if review_due:
         (line,) = lines
         assert "reviewer (1d 16h)" in line
     else:

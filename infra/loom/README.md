@@ -373,6 +373,7 @@ predates the same time on the previous weekday and the reviewer has had no
 activity since then. A new request or human comment, review, or commit by
 that reviewer restarts the clock. The digest skips a PR when its latest human
 comment, review, or commit came from a requested or previous reviewer.
+Commits without a linked GitHub identity count as updates from the PR author.
 Weekends are excluded and holidays count as weekdays. The digest also skips
 drafts, PRs last updated over seven days ago, and PRs by bots or people without
 repository write access.
