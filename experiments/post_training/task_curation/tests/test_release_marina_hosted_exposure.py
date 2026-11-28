@@ -665,6 +665,13 @@ class _FakeDisplayPage:
         self.texts.append(text)
 
 
+@pytest.fixture(autouse=True)
+def public_display_boundary(monkeypatch):
+    page = _FakeDisplayPage()
+    monkeypatch.setattr(exposure_probe, "public_display_page", lambda: nullcontext(page))
+    return page
+
+
 def _exposure_inputs(tmp_path: Path, **overrides) -> exposure_probe.ExposureProbeInputs:
     defaults = dict(
         release_id=RELEASE_ID,
@@ -702,7 +709,7 @@ def test_exposure_probe_passes_anonymously_and_seals_receipt(tmp_path):
     assert receipt["root"] == f"{PUBLIC_ROOT}/v/{NEW_VERSION}/"
     assert receipt["anonymous"] is True
     assert receipt["public_display_approvals"] == [
-        {"source_id": SOURCE_A, "license_id": "cc-by-4.0", "upstream_url": GRANT["upstream_url"], "status": "skipped"}
+        {"source_id": SOURCE_A, "license_id": "cc-by-4.0", "upstream_url": GRANT["upstream_url"], "status": "verified"}
     ]
     assert receipt["content_route_checks"][0]["content_withheld"] is True
     assert _last_alert(tmp_path)["kind"] == exposure_probe.alerts.KIND_FINISH
@@ -742,6 +749,15 @@ def test_exposure_retry_rechecks_routes_and_returns_the_same_bound_seal(tmp_path
     http.routes[f"/v/{NEW_VERSION}/api/difficulty-rollout"] = (200, {"content": "leaked after the first seal"})
     with pytest.raises(ValueError, match="leaks content"):
         exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+
+
+def test_exposure_default_browser_failure_cannot_be_reported_as_a_pass(tmp_path, public_display_boundary):
+    public_display_boundary.fail_text = True
+    with pytest.raises(ValueError, match="license text not rendered"):
+        exposure_probe.run_exposure_probe(
+            _exposure_inputs(tmp_path), dry_run=False, http=_FakeHttp(_withheld_routes()), feeds=_feeds(tmp_path)
+        )
+    assert not (tmp_path / "release" / "exposure" / "exposure-probe.json").exists()
 
 
 def test_exposure_probe_never_sends_credentials(tmp_path):

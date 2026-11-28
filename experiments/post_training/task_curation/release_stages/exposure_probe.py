@@ -12,17 +12,16 @@ For every license-withheld source the probe verifies the content routes withhold
 content (difficulty attempts and rollout with the probe marker, the curriculum
 sample and detail, and the assessment evidence route), with the response-key
 allowlist the reference scripts pinned. For every publication grant it verifies the
-upstream link and license render publicly, through the graph-supplied browser
-adapter when one is provided; otherwise the receipt records the display check as
-skipped. Any failure is reported with the failed routes listed; the receipt seals
-only on a full pass.
+upstream link and license render publicly in a fresh anonymous Chromium context.
+Tests can supply a browser adapter. Write mode never skips these checks, and the
+receipt seals only on a full pass.
 """
 
 import argparse
 import hashlib
 import json
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +29,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 import requests
+from playwright.sync_api import Page, Response, expect, sync_playwright
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
@@ -45,6 +45,7 @@ from infra.marina.apps.rl_data_catalog.server.publication_scope import (
 )
 
 EXPOSURE_SUFFIX = "anonymous-publication-exposure"
+EXPOSURE_SCHEMA = "public-display-v2"
 PROBE_MARKER = "exposure-guard-probe"
 REQUEST_TIMEOUT = 60
 WITHHELD_RESPONSE_KEYS = frozenset({"data_restriction", "content_withheld", "withheld_reason", "content", "marker"})
@@ -54,7 +55,7 @@ PageFactory = Callable[[], AbstractContextManager["PublicDisplayPage"]]
 
 
 class PublicDisplayPage(Protocol):
-    """The graph-supplied browser adapter for the public source pages.
+    """The browser surface required for the public source pages.
 
     ``visible_link`` and ``body_contains`` raise when the rendered page fails the
     assertion (the Playwright ``expect`` contract).
@@ -63,6 +64,38 @@ class PublicDisplayPage(Protocol):
     def goto(self, url: str) -> Any: ...
     def visible_link(self, href: str) -> None: ...
     def body_contains(self, text: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class ChromiumPublicDisplayPage:
+    page: Page
+
+    def goto(self, url: str) -> Response | None:
+        # Source pages bootstrap on DOMContentLoaded; changing only their hash
+        # must load a fresh document for the next source.
+        self.page.goto("about:blank")
+        return self.page.goto(url, wait_until="domcontentloaded")
+
+    def visible_link(self, href: str) -> None:
+        expect(self.page.locator(f"a[href={json.dumps(href)}]:visible").first).to_be_visible(
+            timeout=REQUEST_TIMEOUT * 1000
+        )
+
+    def body_contains(self, text: str) -> None:
+        expect(self.page.locator("body")).to_contain_text(text, timeout=REQUEST_TIMEOUT * 1000)
+
+
+@contextmanager
+def public_display_page() -> Iterator[PublicDisplayPage]:
+    """Open a fresh browser with no user profile, credentials or stored session."""
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.set_default_timeout(REQUEST_TIMEOUT * 1000)
+            yield ChromiumPublicDisplayPage(page)
+        finally:
+            browser.close()
 
 
 @dataclass(frozen=True)
@@ -330,21 +363,19 @@ def _probe_assessment_evidence(
             checks.append({"source_id": source_id, "endpoint": "evidence", "content_withheld": True})
 
 
-def _approval(grant: dict, status: str) -> dict:
+def _approval(grant: dict) -> dict:
     return {
         "source_id": grant["source_id"],
         "license_id": grant["license_id"],
         "upstream_url": grant["upstream_url"],
-        "status": status,
+        "status": "verified",
     }
 
 
 def verify_public_display(
-    page_factory: PageFactory | None, grants: tuple[dict, ...], base: str
+    page_factory: PageFactory, grants: tuple[dict, ...], base: str
 ) -> tuple[list[dict], list[str]]:
-    """Verify each grant's upstream link and license render publicly; skipped without a browser."""
-    if page_factory is None:
-        return [_approval(grant, "skipped") for grant in grants], []
+    """Verify every applicable grant's upstream link and license render publicly."""
     approvals: list[dict] = []
     failures: list[str] = []
     with page_factory() as page:
@@ -362,7 +393,7 @@ def verify_public_display(
             except (AssertionError, ValueError) as error:
                 failures.append(f"public display for {source_id}: {error}")
                 continue
-            approvals.append(_approval(grant, "verified"))
+            approvals.append(_approval(grant))
     return approvals, failures
 
 
@@ -410,7 +441,9 @@ def run_exposure_probe(
             source_checks, source_failures = probe_withheld_source(get, base, source_id, headers)
             checks.extend(source_checks)
             failures.extend(source_failures)
-        approvals, display_failures = verify_public_display(page_factory, inputs.publication_grants, base)
+        approvals, display_failures = verify_public_display(
+            page_factory or public_display_page, inputs.publication_grants, base
+        )
         failures.extend(display_failures)
         if failures:
             raise ValueError(f"Anonymous exposure probe failed {len(failures)} check(s): {'; '.join(failures)}")

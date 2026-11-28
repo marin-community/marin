@@ -2445,7 +2445,7 @@ def _exposure_probe_step(
             "publication_grants": grants,
             "inapplicable_publication_grants": inapplicable,
             "input_check_receipt": _ref_dict(plan.pins.exposure_input_check),
-            "output_root": stage_output_root(plan, "exposure-probe"),
+            "output_root": stage_output_root(plan, f"exposure-probe/{exposure_probe_stage.EXPOSURE_SCHEMA}"),
         }
 
     return _stage_step(
@@ -2456,6 +2456,7 @@ def _exposure_probe_step(
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=exposure_probe_stage.ExposureProbeInputs,
+        name_suffix=f"-{exposure_probe_stage.EXPOSURE_SCHEMA}",
     )
 
 
