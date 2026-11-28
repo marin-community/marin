@@ -442,14 +442,14 @@ Whole-group attribution: **17 groups are proven mixed** because at least two sam
 
 | Observed mixed pair | Groups | Recorded steps/counts |
 |---|---|---|
-| total_turn_timeout + verifier_missing_tests_test_sh | 9 | 1:1, 3:5, 4:3 |
-| verifier_missing_tests_test_sh + total_turn_timeout | 4 | 4:2, 5:1, 7:1 |
-| verifier_missing_tests_test_sh + environment_start_timeout | 1 | 1:1 |
-| verifier_missing_tests_test_sh + eligible_or_other | 1 | 1:1 |
-| verifier_missing_tests_test_sh + daytona_timeout | 1 | 4:1 |
-| environment_start_timeout + verifier_missing_tests_test_sh | 1 | 5:1 |
+| total_turn_timeout + verifier_missing_tests_test_sh | 13 | 1:1, 3:5, 4:5, 5:1, 7:1 |
+| environment_start_timeout + verifier_missing_tests_test_sh | 2 | 1:1, 5:1 |
+| eligible_or_other + verifier_missing_tests_test_sh | 1 | 1:1 |
+| daytona_timeout + verifier_missing_tests_test_sh | 1 | 4:1 |
 
 All-fate solver totals from pool reconstruction: contrastive_solver=700, multi_solver=231. A per-UID metadata artifact records every fate, task_id, task type, sampled causes, observed mixed status and missing trajectory count.
+
+Group totals: consumed78/931(8.38%), fully masked763/931(81.95%), below minimum90/931(9.67%). Observed trajectory coverage is802/7448(10.77%) of the configured physical-row population; 17 mixed groups is a lower bound.
 
 Coverage limits: `object_store_root=null`, so trainable payloads use Ray memory. Both payload writers discard the full rejected payload when verdict.trainable is false. Although verdict/GroupDisposition compute masked_reasons, the legacy hub event drops them and retains only uid/tokens/dwell plus step/source/fate attributes. Sampled trajectory records do not serialize TrainingDisposition.reason, baseline_eligible, original GradeResult.status, complete rollout-failure details or behavior-logprob availability. They preserve verifier reason/status/diagnostics and final masks for sampled rows. `verified` cannot distinguish original GRADED from SUBMISSION_FAILURE; those per-Calibforge counts are unavailable. Consumed batch dumps contain only selected training rows, not rejected groups; their3.7–9.6GB files were not downloaded. Logs are Ray-deduplicated and lack UID/repetition joins, so their error counts cannot be assigned to every group or batch.
 
