@@ -501,6 +501,21 @@ class TrainingContext:
         if self._running:
             await self.wait(asyncio.gather(*self._running))
 
+    async def record_evaluation_work(self, step: int) -> None:
+        """Record pending training costs after generation drains and before evaluation starts."""
+        work = [item for _, item in await self.wait(self._buffer.unreported_generation_work.remote())]
+        record_event(
+            "rollout_evaluation_work",
+            {
+                "step": step,
+                "groups": len(work),
+                "paid_response_tokens": sum(item.paid_tokens for item in work),
+                "unobserved_generation_calls": sum(item.unobserved_calls for item in work),
+                "unobserved_generation_token_limit": sum(item.unobserved_token_limit for item in work),
+                "groups_without_served_token_count": sum(item.served_token_count is None for item in work),
+            },
+        )
+
     def resume(self) -> None:
         self._submission_allowed.set()
 

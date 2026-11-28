@@ -810,6 +810,10 @@ class RolloutBuffer:
         """Report all completed groups, including groups rejected for training."""
         return self._grader_stats.summary()
 
+    def unreported_generation_work(self) -> tuple[tuple[int, GeneratedWork], ...]:
+        """Read committed work that has not reached an optimizer interval's cost ledger."""
+        return tuple(self._generated)
+
     def snapshot(self) -> BufferSnapshot:
         """Copy committed groups not yet in a taken batch, and prompts awaiting regeneration."""
         admitted = [
@@ -832,7 +836,7 @@ class RolloutBuffer:
                 outcome for outcome in self._dispositions if outcome.sampling_result is not None
             ),
             family_order=tuple(self._family_order),
-            unreported_work=tuple(self._generated),
+            unreported_work=self.unreported_generation_work(),
         )
 
     async def restore(self, snapshot: BufferSnapshot) -> None:
