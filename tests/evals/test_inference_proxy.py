@@ -1382,11 +1382,12 @@ async def test_auxiliary_endpoint_recovers_when_broker_restarts() -> None:
     original = InferenceBroker(request_lease_timeout_seconds=BROKER_LEASE_TIMEOUT_SECONDS)
     replacement = InferenceBroker(request_lease_timeout_seconds=BROKER_LEASE_TIMEOUT_SECONDS)
     connection = RestartableBroker(original)
+    worker_id = "worker"
     with serve_deterministic_openai_stub() as upstream, _serve_auxiliary(upstream) as auxiliary_url:
         metadata = InferenceWorkerMetadata(1, "vllm", auxiliary_url)
-        original.register_worker("worker", metadata)
+        original.register_worker(worker_id, metadata)
         worker = InferenceWorker(
-            worker_id="worker",
+            worker_id=worker_id,
             metadata=metadata,
             broker=cast(InferenceRequestProvider, connection),
             upstream=RunningModel(OpenAIEndpoint(upstream.base_url, upstream.model)),
