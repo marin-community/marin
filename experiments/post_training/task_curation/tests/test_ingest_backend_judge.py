@@ -26,9 +26,9 @@ from taskcompendium.models import (
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec, McqSpec
 
+from experiments.post_training.task_curation.difficulty_config import TOGETHER_BASE_URL
 from experiments.post_training.task_curation.ingest_stages.backend import (
     TOGETHER_API_KEY_ENV,
-    TOGETHER_BASE_URL,
     served_judge,
 )
 from experiments.post_training.task_curation.ingest_stages.submission import WORKER_SECRETS

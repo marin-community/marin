@@ -16,6 +16,9 @@ DATA_ACCOUNT = "data"
 SELF_HOSTED_SOLVERS = (Solver.SMALL, Solver.LARGE, Solver.SNOWBALL)
 SOLVER_POOL_GPU_COUNT = 64
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+"""The Together serverless judge endpoint: the served substitute judge's route
+(the source-judge-substitution ruling; the difficulty runtime serves the same URL)."""
 # Provider credential env names a task bundle may resolve from its granted
 # guest environment. Each resolves from the GSM-backed secret bundle at wave
 # start; a bundle naming any other provider credential fails the wave closed

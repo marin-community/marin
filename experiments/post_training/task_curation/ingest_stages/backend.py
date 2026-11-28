@@ -42,7 +42,11 @@ from experiments.post_training.task_curation.backend_census_manifest import (
     compose_manifest,
     seal_manifest,
 )
-from experiments.post_training.task_curation.difficulty_config import SUBSTITUTE_JUDGE_MODEL, TOGETHER_API_KEY_ENV
+from experiments.post_training.task_curation.difficulty_config import (
+    SUBSTITUTE_JUDGE_MODEL,
+    TOGETHER_API_KEY_ENV,
+    TOGETHER_BASE_URL,
+)
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -56,10 +60,6 @@ CONTROL_SAMPLE = 12
 CONTROL_SEED = 0
 IMAGE_BACKEND_JOB_TTL = 1800
 """The driver's sandbox-job TTL for Iris image controls."""
-
-TOGETHER_BASE_URL = "https://api.together.xyz/v1"
-"""The Together serverless endpoint the served substitute judge runs on (the difficulty
-lane serves the same route; the credential is the existing Together secret resolution)."""
 
 
 def campaign_machines() -> CampaignMachines:
