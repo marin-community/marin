@@ -426,16 +426,23 @@ STABLE_IDENTITY_FIELDS = (
     "test_hashes",
     "url_hashes",
     "lineage",
-    "inputs",
 )
 """The fingerprint fields a real change to a source's pinned content or converter moves.
-Task IDs and the review sample ride the run revision, so they are excluded: a landing
-re-keys them without touching the pair's disposition."""
+Task IDs and the review sample ride the run revision, and the staged-input URIs embed the
+run's artifact root, so they are excluded: the identity binds the input content digests
+instead, and a landing re-keys none of it."""
 
 
 def population_identity(fingerprint: SourceFingerprint) -> dict:
-    """The revision-stable identity of one fingerprinted population."""
-    return fingerprint.model_dump(mode="json", include=STABLE_IDENTITY_FIELDS)
+    """The revision-stable identity of one fingerprinted population.
+
+    The staged-input URIs embed the run's artifact root, so the identity binds the
+    pinned content digests themselves — a new upstream pin changes them, a landing
+    does not.
+    """
+    data = fingerprint.model_dump(mode="json", include=STABLE_IDENTITY_FIELDS)
+    data["inputs"] = sorted(fingerprint.inputs.values())
+    return data
 
 
 def acknowledgement_key(left_id: str, left: SourceFingerprint, right_id: str, right: SourceFingerprint) -> str:

@@ -50,9 +50,12 @@ def fingerprint(
 
 
 def test_the_key_survives_a_pointer_landing() -> None:
-    """A landing re-keys the run's task IDs; the pair's disposition must survive it."""
+    """A landing re-keys the run's task IDs and relocates its staged-input URIs; the
+    pair's disposition must survive both."""
     before = fingerprint(task_id_hashes=("1" * 64,))
-    after_landing = fingerprint(task_id_hashes=("2" * 64,))
+    after_landing = fingerprint(task_id_hashes=("2" * 64,)).model_copy(
+        update={"inputs": {"s3://fixture/other-root/ce1b612d0eb0d87f926bb015cde15210276bddde/tasks.parquet": "a" * 64}}
+    )
     assert acknowledgement_key(SOURCE_LEFT, before, SOURCE_RIGHT, fingerprint()) == (
         acknowledgement_key(SOURCE_LEFT, after_landing, SOURCE_RIGHT, fingerprint())
     )
