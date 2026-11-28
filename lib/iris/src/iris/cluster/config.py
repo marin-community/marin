@@ -28,6 +28,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
     is_secret_reference,
@@ -51,7 +52,6 @@ from iris.cluster.types import (
     availability_key,
     parse_memory_string,
 )
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -454,9 +454,8 @@ class WorkerConfig(_Config):
     docker_image: str = ""
     host: str = "0.0.0.0"
     port: int = 10001
-    # Task named-port allocation range (end exclusive); see
-    # DEFAULT_TASK_PORT_RANGE for the shared lease range.
-    port_range: str = f"{DEFAULT_TASK_PORT_RANGE[0]}-{DEFAULT_TASK_PORT_RANGE[1]}"
+    # Task port range, end exclusive.
+    port_range: str = f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop}"
     worker_id: str = ""  # auto-generated if empty
     controller_address: str = ""
     cache_dir: str = "/dev/shm/iris"

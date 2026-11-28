@@ -125,13 +125,8 @@ def _assert_native_rank_affinity(url, rank_count):
     assert ranks == set(range(rank_count))
 
 
-@pytest.fixture
-def router_port():
-    return allocate_tcp_port()
-
-
-def test_router_later_turns_reach_the_same_dp_rank(router_worker, router_port):
-    port = router_port
+def test_router_later_turns_reach_the_same_dp_rank(router_worker):
+    port = allocate_tcp_port()
     with vllm_router(
         VllmRouterConfig(), router_worker.url, data_parallel_size=4, port=port, startup_timeout_seconds=30
     ) as router:
@@ -158,10 +153,10 @@ def test_router_does_not_retry_a_failed_generation(router_worker):
 
 @pytest.mark.parametrize("workload_error", [False, True])
 def test_router_forced_shutdown_reaps_the_process_and_preserves_caller_errors(
-    router_worker, monkeypatch, workload_error, router_port
+    router_worker, monkeypatch, workload_error
 ):
     monkeypatch.setattr("marin.inference.vllm_router._ROUTER_SHUTDOWN_TIMEOUT", 1)
-    port = router_port
+    port = allocate_tcp_port()
     expected = pytest.raises(RuntimeError, match="workload failed") if workload_error else nullcontext()
     with expected:
         with vllm_router(
@@ -188,10 +183,10 @@ def test_router_client_disconnect_cancels_the_worker_stream(router_worker):
         )
 
 
-def test_router_never_publishes_an_endpoint_with_an_unavailable_worker(router_port):
+def test_router_never_publishes_an_endpoint_with_an_unavailable_worker():
     worker_port = allocate_tcp_port()
     missing = f"http://127.0.0.1:{worker_port}"
-    port = router_port
+    port = allocate_tcp_port()
     with pytest.raises((RuntimeError, TimeoutError)):
         with vllm_router(VllmRouterConfig(), missing, data_parallel_size=1, port=port, startup_timeout_seconds=2):
             pytest.fail("published an endpoint with an unavailable worker")
@@ -218,12 +213,12 @@ def test_router_never_publishes_an_endpoint_with_an_unavailable_worker(router_po
     ],
 )
 def test_local_inference_owns_router_and_worker_lifetimes_with_separate_metrics(
-    monkeypatch, tmp_path, native_args, expected_dp, router_port
+    monkeypatch, tmp_path, native_args, expected_dp
 ):
     # The real router must not inherit the serving runtime's dependency constraints.
     monkeypatch.setenv("UV_CONSTRAINT", str(tmp_path / "vllm-only-constraints.txt"))
     monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _: FakeVllmLauncher("serve"))
-    port = router_port
+    port = allocate_tcp_port()
     with local_inference(
         ServedModelConfig(weights="fake", chat_template_content="{{ messages }}"),
         VllmEngineConfig(router=VllmRouterConfig(), extra_args=native_args),

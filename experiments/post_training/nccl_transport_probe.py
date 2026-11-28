@@ -64,7 +64,7 @@ from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.types import EndpointAccess
 from rigging.filesystem.factory import open_url
 from rigging.network import interface_for_ipv4
-from rigging.port_lease import lease_tcp_port_block
+from rigging.port_lease import allocate_tcp_port
 
 logger = logging.getLogger("nccl_transport_probe")
 
@@ -197,32 +197,33 @@ def parse_nccl_census(lines: list[str]) -> NcclCensus:
 
 
 def _publish_rendezvous(
-    leases: ExitStack,
+    cleanup: ExitStack,
     registry: NamespacedEndpointRegistry,
     endpoint_name: str,
     host: str,
-    port_count: int,
+    variants: list[Variant],
     access: EndpointAccess = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
-) -> int:
-    """Register the rendezvous and return the first port of its leased block."""
-    port = leases.enter_context(lease_tcp_port_block(port_count))
-    leases.enter_context(registry.registered(endpoint_name, f"{host}:{port}", access=access))
-    logger.info("Registered rendezvous %s at %s:%d", endpoint_name, host, port)
-    return port
+) -> dict[str, int]:
+    ports = {variant.name: allocate_tcp_port() for variant in variants}
+    address = f"{host}:{ports[variants[0].name]}"
+    metadata = {name: str(port) for name, port in ports.items()}
+    cleanup.enter_context(registry.registered(endpoint_name, address, metadata=metadata, access=access))
+    logger.info("Registered rendezvous %s at %s", endpoint_name, address)
+    return ports
 
 
 def wait_for_rendezvous(
     resolver: Resolver, endpoint_name: str, timeout: int = RENDEZVOUS_TIMEOUT_SECONDS
-) -> tuple[str, int]:
-    """Poll the Iris endpoint registry until task 0's master address appears."""
+) -> tuple[str, dict[str, int]]:
+    """Find task 0's address and its port for each variant."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             resolved = resolver.resolve(endpoint_name)
             if not resolved.is_empty:
-                url = resolved.first().url
-                host, _, port = url.rpartition(":")
-                return host, int(port)
+                endpoint = resolved.first()
+                host, _, _ = endpoint.url.rpartition(":")
+                return host, {name: int(port) for name, port in endpoint.metadata.items()}
         except ConnectError as error:
             # A not-yet-registered endpoint and a briefly unreachable controller
             # are both expected while task 0 starts; everything else is real.
@@ -517,34 +518,32 @@ def run_launcher(args: argparse.Namespace) -> None:
         endpoint_name = rendezvous_endpoint_name(job_info, mode="launcher")
         coordinator = task_index == 0
     variants = build_variants(extra_env=args.env_pairs)
-    with ExitStack() as leases:
+    with ExitStack() as cleanup:
         if coordinator:
             master_host = job_info.advertise_host
             access = (
                 EndpointAccess.ENDPOINT_ACCESS_LINK if args.endpoint_name else EndpointAccess.ENDPOINT_ACCESS_PRIVATE
             )
-            base_port = _publish_rendezvous(leases, ctx.registry, endpoint_name, master_host, len(variants) + 1, access)
+            ports = _publish_rendezvous(cleanup, ctx.registry, endpoint_name, master_host, variants, access)
         else:
             rendezvous_timeout = (
                 args.rendezvous_timeout_seconds
                 if args.rendezvous_timeout_seconds
                 else (args.init_timeout_seconds or RENDEZVOUS_TIMEOUT_SECONDS)
             )
-            master_host, base_port = wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=rendezvous_timeout)
-            logger.info("Resolved rendezvous at %s:%d", master_host, base_port)
+            master_host, ports = wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=rendezvous_timeout)
+            logger.info("Resolved rendezvous on %s", master_host)
 
         log_dir = RESULT_DIR / f"task{task_index}"
         log_dir.mkdir(parents=True, exist_ok=True)
         selected = set(args.variants.split(",")) if args.variants else None
         results = []
         run = partial(run_variant, pynccl_init=args.pynccl_init)
-        for offset, variant in enumerate(variants):
+        for variant in variants:
             if selected is not None and variant.name not in selected:
                 continue
             logger.info("[task %s] variant %s starting", task_index, variant.name)
-            results.append(
-                run(variant, rank_offset, local_gpus, world_size, master_host, base_port + 1 + offset, log_dir)
-            )
+            results.append(run(variant, rank_offset, local_gpus, world_size, master_host, ports[variant.name], log_dir))
             logger.info("[task %s] variant %s finished pass=%s", task_index, variant.name, results[-1]["pass"])
 
     report = {
@@ -611,21 +610,21 @@ def run_gate(args: argparse.Namespace) -> None:
         for variant in build_variants(extra_env=args.env_pairs or None)
         if variant.name in ("baseline_default_env", "env_overlay")
     ]
-    with ExitStack() as leases:
+    with ExitStack() as cleanup:
         if task_index == 0:
             master_host = job_info.advertise_host
-            base_port = _publish_rendezvous(leases, ctx.registry, endpoint_name, master_host, len(gate_variants))
+            ports = _publish_rendezvous(cleanup, ctx.registry, endpoint_name, master_host, gate_variants)
         else:
-            master_host, base_port = wait_for_rendezvous(ctx.resolver, endpoint_name)
-            logger.info("gate: resolved rendezvous at %s:%d", master_host, base_port)
+            master_host, ports = wait_for_rendezvous(ctx.resolver, endpoint_name)
+            logger.info("gate: resolved rendezvous on %s", master_host)
 
         log_dir = RESULT_DIR / f"gate-task{task_index}"
         log_dir.mkdir(parents=True, exist_ok=True)
         rank_offset = task_index if args.gate_coverage == "first-pair" else task_index * local_gpus
         results = []
         run = partial(run_variant, pynccl_init=args.pynccl_init, allow_interhost_nvlink=args.gate_single_nvlink_domain)
-        for offset, variant in enumerate(gate_variants):
-            results.append(run(variant, rank_offset, local_gpus, world_size, master_host, base_port + offset, log_dir))
+        for variant in gate_variants:
+            results.append(run(variant, rank_offset, local_gpus, world_size, master_host, ports[variant.name], log_dir))
     verdicts = [result["interconnect_verdict"] for result in results]
     verdict = next((item for item in verdicts if item != "pass"), "pass")
     report = {

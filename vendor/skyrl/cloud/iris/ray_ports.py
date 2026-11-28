@@ -6,7 +6,9 @@
 from collections.abc import Iterable
 from enum import StrEnum
 
-from rigging.port_lease import allocate_tcp_port, configured_tcp_port
+from rigging.port_lease import allocate_tcp_port
+
+from iris.cluster.runtime.env import task_ports_from_env
 
 
 class RayPort(StrEnum):
@@ -26,7 +28,8 @@ RAY_WORKER_PORTS = tuple(port for port in RayPort if port not in (RayPort.HEAD, 
 
 def resolve_ray_ports(names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
     """Resolve the requested Ray endpoints, claiming unassigned ports until exit."""
-    ports = {port: configured_tcp_port(port) for port in names}
+    assigned_ports = task_ports_from_env()
+    ports = {port: assigned_ports.get(port, 0) for port in names}
     assigned = {port for port in ports.values() if port}
     for port, value in ports.items():
         if not value:

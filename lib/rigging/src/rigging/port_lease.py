@@ -8,7 +8,8 @@ import os
 import socket
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Iterator
+import threading
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from itertools import chain
 from pathlib import Path
@@ -17,27 +18,10 @@ from random import randrange
 from filelock import FileLock, Timeout
 
 DYNAMIC_TCP_PORTS = range(20_000, 24_000)
-PORT_ENV_PREFIX = "IRIS_PORT_"
-_MAX_TCP_PORT = 65_535
-_PROCESS_RELEASES: list[Callable[[], None]] = []
-
-
-def port_env_var(name: str) -> str:
-    """Convert a port name such as `dashboard` to `IRIS_PORT_DASHBOARD`."""
-    return f"{PORT_ENV_PREFIX}{name.upper()}"
-
-
-def configured_tcp_port(name: str) -> int:
-    """Read a named port from the environment, defaulting to zero."""
-    key = port_env_var(name)
-    port = int(os.environ.get(key, "0"))
-    if not 0 <= port <= _MAX_TCP_PORT:
-        raise ValueError(f"{key} must be a TCP port in 0-{_MAX_TCP_PORT}")
-    return port
 
 
 def _probe_tcp_port(port: int) -> None:
-    # Detect conflicts on every interface. Neither socket calls listen().
+    # Detect conflicts on every interface without opening a listener.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("", port))
     if socket.has_ipv6:
@@ -50,100 +34,99 @@ def _probe_tcp_port(port: int) -> None:
                 raise
 
 
-def claim_tcp_port(port: int) -> Callable[[], None]:
-    """Claim a port and return its release callback. The port may be bound."""
+def _lock_port(port: int) -> Callable[[], None]:
     if sys.platform == "linux":
-        # Abstract names coordinate even when host-network pods have separate filesystems.
-        claim = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # Host-network containers share abstract socket names across filesystems.
+        lock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            claim.bind(f"\0rigging-tcp-port-{port}")
+            lock.bind(f"\0rigging-tcp-port-{port}")
         except BaseException:
-            claim.close()
+            lock.close()
             raise
-        return claim.close
+        return lock.close
 
     directory = Path(tempfile.gettempdir()) / f"rigging-tcp-ports-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
-    lock = FileLock(directory / str(port), thread_local=False)
-    lock.acquire(timeout=0)
-    return lock.release
+    file_lock = FileLock(directory / str(port), thread_local=False)
+    file_lock.acquire(timeout=0)
+    return file_lock.release
 
 
-def try_claim_free_tcp_port(port: int) -> Callable[[], None] | None:
-    """Claim an unbound port, returning its release callback if available."""
-    release = None
-    try:
-        release = claim_tcp_port(port)
-        _probe_tcp_port(port)
-    except Timeout:
-        return None
-    except BaseException as error:
-        if release is not None:
-            release()
-        if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
-            return None
-        raise
-    return release
+class PortAllocator:
+    """Hold TCP port allocations until released or the allocator is discarded."""
+
+    def __init__(self, port_range: range = DYNAMIC_TCP_PORTS):
+        self._ports = port_range
+        self._locks: dict[int, Callable[[], None]] = {}
+        self._mutex = threading.Lock()
+
+    def allocate(self, count: int = 1, *, excluded: Collection[int] = ()) -> list[int]:
+        """Allocate a batch of free ports, or release the partial batch on failure."""
+        if count == 0:
+            return []
+        with self._mutex, ExitStack() as rollback:
+            selected: dict[int, Callable[[], None]] = {}
+            first = randrange(len(self._ports)) if self._ports else 0
+            for port in chain(self._ports[first:], self._ports[:first]):
+                if port in excluded or port in self._locks:
+                    continue
+                release = None
+                try:
+                    release = _lock_port(port)
+                    _probe_tcp_port(port)
+                except Timeout:
+                    continue
+                except BaseException as error:
+                    if release is not None:
+                        release()
+                    if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
+                        continue
+                    raise
+                rollback.callback(release)
+                selected[port] = release
+                if len(selected) == count:
+                    self._locks.update(selected)
+                    rollback.pop_all()
+                    return list(selected)
+        raise RuntimeError(f"No free TCP ports for {count} allocations in {self._ports.start}-{self._ports.stop - 1}")
+
+    def reserve(self, ports: Iterable[int]) -> None:
+        """Restore allocations for servers that may already have bound their ports."""
+        with self._mutex, ExitStack() as rollback:
+            selected: dict[int, Callable[[], None]] = {}
+            for port in ports:
+                if port in self._locks or port in selected:
+                    continue
+                release = _lock_port(port)
+                rollback.callback(release)
+                selected[port] = release
+            self._locks.update(selected)
+            rollback.pop_all()
+
+    def release(self, ports: Iterable[int]) -> None:
+        """Release allocations owned by this allocator."""
+        with self._mutex:
+            for port in ports:
+                if (release := self._locks.pop(port, None)) is not None:
+                    release()
 
 
-def _port_candidates(ports: range) -> Iterator[int]:
-    if ports:
-        first = randrange(ports.start, ports.stop)
-        yield from chain(range(first, ports.stop), range(ports.start, first))
+_process_ports = PortAllocator()
 
 
-def _claim_dynamic_tcp_port(excluded: Collection[int]) -> tuple[int, Callable[[], None]]:
-    for port in _port_candidates(DYNAMIC_TCP_PORTS):
-        if port not in excluded and (release := try_claim_free_tcp_port(port)) is not None:
-            return port, release
-    raise RuntimeError(f"No free TCP ports in {DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop - 1}")
+def allocate_tcp_port(port: int = 0, *, excluded: Collection[int] = ()) -> int:
+    """Use a supplied port or allocate one for the lifetime of this process."""
+    return port or _process_ports.allocate(excluded=excluded)[0]
 
 
 @contextmanager
 def lease_tcp_port(port: int = 0, *, excluded: Collection[int] = ()) -> Iterator[int]:
-    """Use an explicit port or hold a dynamic claim until context exit."""
+    """Use a supplied port or allocate one until context exit."""
     if port:
         yield port
         return
-    port, release = _claim_dynamic_tcp_port(excluded)
+    ports = _process_ports.allocate(excluded=excluded)
     try:
-        yield port
+        yield ports[0]
     finally:
-        release()
-
-
-def allocate_tcp_port(port: int = 0, *, name: str | None = None, excluded: Collection[int] = ()) -> int:
-    """Use a named or explicit port, or claim a dynamic port until process exit."""
-    if name is not None:
-        port = configured_tcp_port(name) or port
-    if port:
-        return port
-    port, release = _claim_dynamic_tcp_port(excluded)
-    _PROCESS_RELEASES.append(release)
-    return port
-
-
-@contextmanager
-def lease_tcp_ports(count: int, *, excluded: Collection[int] = ()) -> Iterator[list[int]]:
-    """Hold multiple dynamic claims until context exit."""
-    with ExitStack() as leases:
-        yield [leases.enter_context(lease_tcp_port(excluded=excluded)) for _ in range(count)]
-
-
-@contextmanager
-def lease_tcp_port_block(count: int) -> Iterator[int]:
-    """Lease a contiguous block and yield its first port."""
-    if count < 1:
-        raise ValueError("count must be positive")
-    bases = range(DYNAMIC_TCP_PORTS.start, DYNAMIC_TCP_PORTS.stop - count + 1)
-    for base in _port_candidates(bases):
-        with ExitStack() as leases:
-            for port in range(base, base + count):
-                release = try_claim_free_tcp_port(port)
-                if release is None:
-                    break
-                leases.callback(release)
-            else:
-                yield base
-                return
-    raise RuntimeError(f"Could not lease a contiguous block of {count} TCP ports")
+        _process_ports.release(ports)

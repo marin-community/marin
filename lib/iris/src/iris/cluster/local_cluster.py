@@ -22,7 +22,7 @@ from pathlib import Path
 
 from finelog.client.log_client import Table
 from rigging.credential_store import CredentialRecord, save_credentials
-from rigging.port_lease import lease_tcp_port
+from rigging.port_lease import PortAllocator, lease_tcp_port
 from rigging.timing import Duration
 
 from iris.cluster.backends.rpc.backend import RpcTaskBackend, RpcWorkerStubFactory
@@ -53,7 +53,6 @@ from iris.cluster.platforms.gcp.workers import GcpWorkerProvider
 from iris.cluster.platforms.vm_lifecycle import ControllerStatus
 from iris.cluster.service_mode import ServiceMode
 from iris.cluster.types import DEFAULT_BACKEND_ID, AcceleratorType
-from iris.cluster.worker.port_allocator import PortAllocator
 from iris.managed_thread import ThreadContainer
 
 # The cluster name of a local cluster whose config leaves `name` empty.

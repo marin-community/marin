@@ -9,12 +9,12 @@ and Kubernetes paths, plus workdir file writing utilities.
 
 import json
 import logging
+import os
 import posixpath
 from collections.abc import Sequence
 from pathlib import Path
 
 from google.protobuf import json_format
-from rigging.port_lease import port_env_var
 from rigging.timing import Duration
 
 from iris.cluster.constraints import INHERITED_CONSTRAINT_KEYS
@@ -35,6 +35,7 @@ IRIS_NODE_NAME_ENV = "IRIS_NODE_NAME"
 IRIS_NAMESPACE_ENV = "IRIS_NAMESPACE"
 IRIS_WORKER_REGION_ENV = "IRIS_WORKER_REGION"
 IRIS_OUTPUT_DIR_ENV = "IRIS_OUTPUT_DIR"
+PORT_ENV_PREFIX = "IRIS_PORT_"
 TASK_OUTPUT_FINALIZING_STATUS = "finalizing task outputs"
 
 # Container paths shared across runtimes: the bundle unpacks into WORKDIR_PATH and
@@ -79,6 +80,19 @@ STANDARD_MOUNTS: tuple[MountSpec, ...] = (
     MountSpec("cargo", CARGO_HOME_PATH, kind=MountKind.CACHE),
     MountSpec("scratch-cache", SCRATCH_CACHE_PATH, kind=MountKind.CACHE),
 )
+
+
+def port_env_var(name: str) -> str:
+    return f"{PORT_ENV_PREFIX}{name.upper()}"
+
+
+def task_ports_from_env() -> dict[str, int]:
+    """Read scheduler-assigned ports keyed by lowercase name."""
+    return {
+        key.removeprefix(PORT_ENV_PREFIX).lower(): int(value)
+        for key, value in os.environ.items()
+        if key.startswith(PORT_ENV_PREFIX)
+    }
 
 
 def cache_host_dirname(container_path: str) -> str:

@@ -90,7 +90,7 @@ def main() -> None:
         shutil.copyfileobj(source, target)
     binary.chmod(0o755)
 
-    port = allocate_tcp_port(name=PORT_NAME)
+    port = allocate_tcp_port(job_info.ports.get(PORT_NAME, 0))
     backend_port = allocate_tcp_port(excluded={port})
     with _serve_backend(binary, cache_dir, backend_port):
         app = XprofGateway(RustProxy(backend_port), ProfileStageManager(cache), PUBLIC_PATH)

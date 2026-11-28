@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import requests
-from rigging.port_lease import lease_tcp_ports
+from rigging.port_lease import lease_tcp_port
 from rigging.timing import Duration, ExponentialBackoff
 
 from marin.inference.backend import OPENAI_API_SUFFIX
@@ -61,11 +61,7 @@ def vllm_router(
     """
     if data_parallel_size < 1:
         raise ValueError("router data parallel size must be positive")
-    dynamic_count = 2 if port is None else 1
-    excluded = {port} if port is not None else ()
-    with lease_tcp_ports(dynamic_count, excluded=excluded) as ports:
-        port = ports[0] if port is None else port
-        metrics_port = ports[-1]
+    with lease_tcp_port(port or 0) as port, lease_tcp_port(excluded={port}) as metrics_port:
         log_dir = Path(tempfile.mkdtemp(prefix="vllm_router_"))
         command = (
             "uvx",

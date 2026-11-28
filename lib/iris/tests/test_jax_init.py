@@ -206,13 +206,13 @@ def test_initialize_jax_maps_supervised_global_rank_zero(
     exit_hooks: FakeExitHooks,
 ) -> None:
     info = _make_job_info(task_index=0, num_tasks=2, attempt_id=3)
+    info.ports = {"jax": 12345}
     mock_get_job_info.return_value = info
     fake_ctx = FakeContext()
     mock_iris_ctx.return_value = fake_ctx
     monkeypatch.setenv("IRIS_MULTIGPU_PROCESS_COUNT", "16")
     monkeypatch.setenv("IRIS_MULTIGPU_PROCESS_INDEX", "0")
     monkeypatch.setenv("IRIS_MULTIGPU_LOCAL_DEVICE_IDS", "0")
-    monkeypatch.setenv("IRIS_PORT_JAX", "12345")
 
     initialize_jax(port=9999)
 

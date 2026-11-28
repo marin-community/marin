@@ -171,7 +171,7 @@ staged local weights and S3 streaming. An actor startup failure recreates the
 whole engine gang with fresh rendezvous ports, within the existing
 `generator.engine_init_timeout_seconds` deadline.
 
-Rigging claims DP rendezvous ports from 20000–23999 on the engine's target
+Rigging allocates DP rendezvous ports from 20000–23999 on the engine's target
 node. The same RPC and process-group ports are passed to every rank. Iris
 reserves this pool from automatic kernel assignment when GCP hosts run the
 updated bootstrap. On older hosts, an outbound connection can still take a

@@ -17,12 +17,13 @@ from collections.abc import Callable
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from rigging.port_lease import allocate_tcp_port, port_env_var
+from rigging.port_lease import allocate_tcp_port
 from rigging.timing import Deadline, Duration, ExponentialBackoff
 
 from iris.actor.resolver import Resolver
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import JobInfo, get_job_info
+from iris.cluster.runtime.env import port_env_var
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.compile_guard import install_gpu_compile_guard
 from iris.jax.multigpu import (
@@ -162,6 +163,10 @@ def _register_coordinator(job_info: JobInfo, port: int, endpoint_name: str) -> s
     return coordinator
 
 
+def _coordinator_port(job_info: JobInfo, port: int | None) -> int:
+    return allocate_tcp_port(job_info.ports.get(_JAX_PORT_NAME) or port or 0)
+
+
 def _initialize_supervised_jax(
     jax,
     job_info,
@@ -198,7 +203,7 @@ def _initialize_supervised_jax(
         raise RuntimeError("multi-process JAX initialization requires an Iris job context")
 
     if proc_index == 0:
-        resolved_port = allocate_tcp_port(port or 0, name=_JAX_PORT_NAME)
+        resolved_port = _coordinator_port(job_info, port)
         coordinator = _register_coordinator(
             job_info, resolved_port, _attempt_endpoint_name(endpoint_name, job_info.attempt_id)
         )
@@ -309,7 +314,7 @@ def initialize_jax(
 
     task_index = job_info.task_index
     if job_info.num_tasks <= 1:
-        resolved_port = allocate_tcp_port(port or 0, name=_JAX_PORT_NAME)
+        resolved_port = _coordinator_port(job_info, port)
         jax.distributed.initialize(
             f"{job_info.advertise_host}:{resolved_port}",
             num_processes=1,
@@ -319,7 +324,7 @@ def initialize_jax(
         return
 
     if task_index == 0:
-        resolved_port = allocate_tcp_port(port or 0, name=_JAX_PORT_NAME)
+        resolved_port = _coordinator_port(job_info, port)
         # Initialization blocks until peers connect, so publish the address first.
         coordinator = _register_coordinator(job_info, resolved_port, endpoint_name)
     else:

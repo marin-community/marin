@@ -138,31 +138,33 @@ class VllmBackend:
         cache reference even when the restore missed, and ``None`` for a caller-managed cache.
         """
         chat_template_content = _resolved_chat_template(spec)
+        model = self._model_config(spec)
+        launcher = _with_subprocess_env(
+            vllm_launcher(self.config),
+            subprocess_env,
+            self.config.startup_timeout_seconds,
+        )
         worker_port = 0 if self.config.router is not None else self.port or 0
         excluded = {self.port} if self.port is not None else ()
-        with lease_tcp_port(worker_port, excluded=excluded) as resolved_port:
-            model = self._model_config(spec)
-            launcher = _with_subprocess_env(
-                vllm_launcher(self.config),
-                subprocess_env,
-                self.config.startup_timeout_seconds,
-            )
-            with _chat_template_argument(chat_template_content) as chat_template_args:
-                with VllmEnvironment(
-                    model=model,
-                    host=self.host,
-                    port=resolved_port,
-                    timeout_seconds=self.config.startup_timeout_seconds,
-                    extra_args=self._serve_args(spec, chat_template_args, extra_args),
-                    launcher=launcher,
-                    compilation_cache_mode=self.config.compilation_cache,
-                    extra_metric_families=self.config.extra_metric_families,
-                    router=self.config.router,
-                    router_port=self.port,
-                    wait_for_ready=False,
-                    on_compilation_cache_ready=on_compilation_cache_ready,
-                ) as environment:
-                    yield environment
+        with (
+            lease_tcp_port(worker_port, excluded=excluded) as resolved_port,
+            _chat_template_argument(chat_template_content) as chat_template_args,
+            VllmEnvironment(
+                model=model,
+                host=self.host,
+                port=resolved_port,
+                timeout_seconds=self.config.startup_timeout_seconds,
+                extra_args=self._serve_args(spec, chat_template_args, extra_args),
+                launcher=launcher,
+                compilation_cache_mode=self.config.compilation_cache,
+                extra_metric_families=self.config.extra_metric_families,
+                router=self.config.router,
+                router_port=self.port,
+                wait_for_ready=False,
+                on_compilation_cache_ready=on_compilation_cache_ready,
+            ) as environment,
+        ):
+            yield environment
 
     def _serve_args(
         self,

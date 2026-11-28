@@ -1,7 +1,6 @@
 import hashlib
 import random
 from collections.abc import Collection
-from contextlib import ExitStack
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -10,7 +9,7 @@ import ray
 from omegaconf import DictConfig, ListConfig
 from ray.actor import ActorHandle
 from ray.util.placement_group import PlacementGroupSchedulingStrategy
-from rigging.port_lease import lease_tcp_ports
+from rigging.port_lease import PortAllocator
 
 from skyrl_train.inference_engines.inference_engine_client_http_endpoint import ErrorInfo, ErrorResponse
 
@@ -219,15 +218,15 @@ class RendezvousPortReservation:
     """Hold node-local port claims while the vLLM coordinator starts."""
 
     def __init__(self, port_count: int, excluded_ports: Collection[int]):
-        self._leases = ExitStack()
-        self._ports = self._leases.enter_context(lease_tcp_ports(port_count, excluded=excluded_ports))
+        self._allocator = PortAllocator()
+        self._ports = self._allocator.allocate(port_count, excluded=excluded_ports)
 
     def details(self) -> Tuple[str, list[int]]:
         """Return the node IP address and held port numbers."""
         return ray.util.get_node_ip_address(), self._ports
 
     def release(self) -> None:
-        self._leases.close()
+        self._allocator.release(self._ports)
 
 
 @dataclass(frozen=True)

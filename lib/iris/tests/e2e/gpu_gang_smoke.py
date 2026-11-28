@@ -87,7 +87,7 @@ from iris.cluster.platforms.types import Labels
 from iris.cluster.types import AcceleratorType, CoschedulingConfig, Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
-from rigging.port_lease import lease_tcp_port
+from rigging.port_lease import allocate_tcp_port
 from rigging.timing import Duration, ExponentialBackoff
 
 # install_kueue is a sibling ops script under lib/iris/scripts/ (not part of the
@@ -307,18 +307,18 @@ class ControllerTarget:
         # "localhost" resolves to the OTHER listener — the smoke then submits
         # its gang to that cluster. --address makes a genuine conflict fail
         # loudly instead.
-        with lease_tcp_port(local_port) as local_port:
-            self._tunnel = subprocess.Popen(
-                self._kc(
-                    "port-forward", "--address", "127.0.0.1", "-n", self.namespace, f"svc/{svc}", f"{local_port}:{port}"
-                ),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _wait_port("127.0.0.1", local_port, timeout=60)
-            url = f"http://127.0.0.1:{local_port}"
-            logger.info("controller tunnel open: %s", url)
-            return url
+        local_port = allocate_tcp_port(local_port)
+        self._tunnel = subprocess.Popen(
+            self._kc(
+                "port-forward", "--address", "127.0.0.1", "-n", self.namespace, f"svc/{svc}", f"{local_port}:{port}"
+            ),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _wait_port("127.0.0.1", local_port, timeout=60)
+        url = f"http://127.0.0.1:{local_port}"
+        logger.info("controller tunnel open: %s", url)
+        return url
 
     def close_tunnel(self) -> None:
         if self._tunnel is not None:

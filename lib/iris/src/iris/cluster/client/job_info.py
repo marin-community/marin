@@ -16,11 +16,15 @@ from dataclasses import dataclass, field
 from google.protobuf import json_format
 from rigging.auth import StaticTokenProvider
 from rigging.credentials import ClientCredentials
-from rigging.port_lease import PORT_ENV_PREFIX
 from rigging.timing import Duration
 
 from iris.cluster.constraints import Constraint
-from iris.cluster.runtime.env import IRIS_ATTEMPT_UID_ENV, IRIS_TASK_TOKEN_ENV, IRIS_WORKER_REGION_ENV
+from iris.cluster.runtime.env import (
+    IRIS_ATTEMPT_UID_ENV,
+    IRIS_TASK_TOKEN_ENV,
+    IRIS_WORKER_REGION_ENV,
+    task_ports_from_env,
+)
 from iris.cluster.types import JobName, TaskAttempt
 from iris.preemption import DEFAULT_TERMINATION_GRACE, TERMINATION_GRACE_ENV, resolve_termination_grace
 from iris.rpc import job_pb2
@@ -141,7 +145,7 @@ def get_job_info() -> JobInfo | None:
                 json.loads(os.environ["IRIS_JOB_SETUP_SCRIPTS"]) if "IRIS_JOB_SETUP_SCRIPTS" in os.environ else None
             ),
             bundle_id=os.environ.get("IRIS_BUNDLE_ID"),
-            ports=_parse_ports_from_env(),
+            ports=task_ports_from_env(),
             env=job_env,
             constraints=constraints,
             worker_region=os.environ.get(IRIS_WORKER_REGION_ENV),
@@ -192,13 +196,3 @@ def resolve_job_user(explicit_user: str | None = None) -> str:
         logger.warning("Falling back to default Iris job user 'root': local user was empty")
         return "root"
     return resolved
-
-
-def _parse_ports_from_env(env: dict[str, str] | None = None) -> dict[str, int]:
-    source = env if env is not None else os.environ
-    ports = {}
-    for key, value in source.items():
-        if key.startswith(PORT_ENV_PREFIX):
-            port_name = key.removeprefix(PORT_ENV_PREFIX).lower()
-            ports[port_name] = int(value)
-    return ports

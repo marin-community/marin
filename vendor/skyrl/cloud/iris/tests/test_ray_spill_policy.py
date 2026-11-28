@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 from ray._private.parameter import RayParams
-from rigging.port_lease import DYNAMIC_TCP_PORTS, port_env_var
+from iris.cluster.runtime.env import port_env_var
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:

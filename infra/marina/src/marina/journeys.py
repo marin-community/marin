@@ -22,6 +22,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 from playwright.sync_api import Page, expect
+from rigging.port_lease import allocate_tcp_port
 
 from marina.server import MarinaConfig, create_app
 
@@ -61,7 +62,7 @@ class Kernel:
     """A kernel serving ``config`` on a loopback port from a background thread."""
 
     config: MarinaConfig
-    port: int = 0
+    port: int = field(default_factory=allocate_tcp_port)
     _server: uvicorn.Server | None = None
     _thread: threading.Thread | None = None
 
@@ -75,13 +76,6 @@ class Kernel:
         self._thread = threading.Thread(target=self._server.run, name="marina-kernel", daemon=True)
         self._thread.start()
         deadline = time.monotonic() + KERNEL_START_TIMEOUT
-        while time.monotonic() < deadline:
-            if self._server.started:
-                self.port = self._server.servers[0].sockets[0].getsockname()[1]
-                break
-            time.sleep(0.05)
-        else:
-            raise RuntimeError("kernel did not start")
         while time.monotonic() < deadline:
             with contextlib.suppress(httpx.HTTPError):
                 if httpx.get(f"{self.origin}/healthz", timeout=1).status_code == 200:
