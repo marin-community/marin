@@ -8,11 +8,15 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from marin.execution.lazy import ArtifactStep
+from marin.rl.cli import _skyrl_executions, _submission_route
 from marin.rl.curriculum import CurriculumEntry, CurriculumValidation, RlCurriculum, SamplingMode, SourcePin
+from marin.rl.skyrl import SkyRLRun
 
 from experiments.post_training.long_loop.mochi_lr_data import prepare_validation_pool
-from experiments.post_training.long_loop.mochi_lr_steps import CONTROL, Arm, arm_round
+from experiments.post_training.long_loop.mochi_lr_steps import CONTROL, Arm, arm_evaluation, arm_round, main
 from experiments.post_training.long_loop.round_runner import load_round
+from experiments.post_training.long_loop.spec_pipeline import runtime_execution
 from experiments.post_training.task_curation.curriculum_manifest import curriculum_from_manifest
 
 
@@ -90,3 +94,31 @@ def test_arms_preserve_control_optimizer_and_initializer_except_muon_rate(arm, r
     assert spec.rl.recipe["trainer"]["rollout_buffer"] == control.rl.recipe["trainer"]["rollout_buffer"]
     assert spec.rl.max_steps == steps
     assert spec.rl.pools == {"uri": "/fixture/shared-validation"}
+
+
+def test_public_cli_accepts_documented_arm_value(tmp_path):
+    with main.make_context(
+        "mochi-lr-steps",
+        [
+            "--arm",
+            "lr-s-150",
+            "--version",
+            "2026.11.28.731",
+            "--validation-pool",
+            "/fixture/pool",
+            "--validation-output",
+            str(tmp_path),
+        ],
+    ) as context:
+        assert context.params["arm"] == "lr-s-150"
+
+
+def test_training_and_best_final_evaluations_share_one_named_coordinator(tmp_path):
+    spec = arm_round(Arm.STEPS, "2026.11.28.731", "/fixture/pool")
+    training = ArtifactStep.adopt(spec.name, spec.version, str(tmp_path), kind=SkyRLRun)
+    training = dataclasses.replace(training, runtime_args={"skyrl_execution": runtime_execution(spec.rl.execution)})
+    terminal = arm_evaluation(spec, training)
+    route = _submission_route(_skyrl_executions([terminal]))
+    assert route.coordinator_name == "mochi-lr-s-150-2026.11.28.731"
+    assert route.priority == "production"
+    assert route.target_cluster == "cw-us-east-08a"

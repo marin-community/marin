@@ -210,3 +210,30 @@ The four new cohort/control tests and lint/type checks pass. No assertions,
 markers or timeouts were relaxed. Source landing runs the focused tests again;
 actual regional cohort qualification and native launch validation remain
 required before any new GPU allocation.
+
+
+### 2026-11-28 15:02 EST — Frozen cohort committed; entry-point regressions caught before GPU allocation
+
+The CPU cohort root /benfeuer/mochi-lr-validation-2026.11.28.731 and worker
+prepare_validation_pool-fd271541 succeeded. The cohort retains all 93,338
+training rows and every original training-file SHA. It adds 200 validation
+rows that remain in training, using seed 20261020. Its manifest SHA is
+82ff040bd017d812c29d8321ebcda777dcbef6f7d9f9ba3ca9fb3157f843433d.
+The pre-submit protected purge deleted zero snapshots (RL zero free, EVAL27
+free); no pool or model was removed.
+
+The first native dry-run rejected the documented arm value because Click's
+Enum choice exposed member names. Inspection also found that the combined
+training/best/final graph needed one explicit coordinator name. Commit
+8b2362c1fd fixes these entry-point bindings without changing any model, pool
+or optimizer setting. Six focused/affected tests pass, including parsing the
+public CLI and routing the real evaluation graph from an adopted producer.
+Native composition and advisory review are in progress before live submission.
+The qualified cohort does not need rebuilding.
+
+Step-50 scoring avoids duplicates: after terminal selection, the normal best
+score supplies S50 when that is best; otherwise one standalone S50 evaluation
+is required in addition to best/final. Thus policies50/150 and a distinct best
+are scored once each; the S50 score may be recorded after training reaches150.
+Its native checkpoint remains protected meanwhile. No new RL root exists at
+this entry. The existing in-flight data runs remain unchanged.
