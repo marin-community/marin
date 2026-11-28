@@ -107,6 +107,7 @@ def seeded_extras(journey: Journey):
             "upstream_dataset": "fixture/queued",
             "upstream_url": "https://example.org/queued",
             "notes": "Awaiting licensed intake conversion.",
+            "owner": "Fixture owner",
             "use": "train",
             "method_tags": ["RL"],
             "reasons": [],
@@ -313,11 +314,12 @@ def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, se
     expect(page.locator("#rows tr").first).to_be_visible()
     expect(page.locator("#message")).to_have_text("")
     headers = page.locator("#status-table th").all_text_contents()
-    assert headers == ["Source", "Status", "Use", "Method", "Reasons", "Evidence", "Last change"]
+    assert headers == ["Source", "Status", "Use", "Method", "Owner", "Reasons", "Evidence", "Last change"]
 
     queued = page.locator('tr[data-source-id="Fixture:queued-source"]')
     expect(queued.locator("td").nth(2)).to_have_text("Training")
     expect(queued.locator("td").nth(3)).to_have_text("RL")
+    expect(queued.locator("td").nth(4)).to_have_text("Fixture owner")
     # A row without a typed column renders an explicit absence, never free text.
     excluded = page.locator('tr[data-source-id="Fixture:metadata-excluded"]')
     expect(excluded.locator("td").nth(2)).to_have_text("—")
@@ -327,7 +329,9 @@ def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, se
     stage_chip.click()
     explanation = queued.locator(".status-explanation")
     expect(explanation).to_be_visible()
-    expect(explanation.locator(".meaning")).to_contain_text("no standard measurement receipt")
+    taxonomy = page.request.get(base + "api/taxonomy").json()
+    stage = seeded_extras["pending"][0]["stage"]
+    expect(explanation.locator(".meaning")).to_have_text(taxonomy["stage"][stage]["meaning"])
     expect(explanation).to_contain_text("Advanced by:")
 
     # Each chip filter row filters the table; the pressed chip is marked, and a

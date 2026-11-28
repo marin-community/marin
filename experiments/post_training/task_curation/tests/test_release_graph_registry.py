@@ -85,7 +85,7 @@ EXPECTED_NODES = (
 DOC_NODE_DASH_NAMES = {
     "census_inputs": "census-inputs",
     "compose_manifest": "compose-manifest-served-prior-v2",
-    "package_preview": "package_preview-isolated-assets-v1",
+    "package_preview": "package_preview-isolated-assets-v2",
 }
 
 
