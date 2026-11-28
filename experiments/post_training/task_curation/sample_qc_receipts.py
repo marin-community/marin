@@ -31,6 +31,27 @@ from experiments.post_training.task_curation.sample_qc_binding import (
 )
 
 
+def review_record_path(panel_root: str) -> str:
+    """The completed review record under a SAMPLE panel's output root.
+
+    The maintained campaign writes each review attempt under ``attempts/<uuid>/``
+    (``write_observations``) and seals the attempt's artifact record only when the
+    attempt completes, so the recorded attempts under a panel root are its completed
+    reviews. A root carrying several completed records is ambiguous — the reader
+    holds one frozen request whose outcome must be one review — and a root with
+    none has no completed review to read.
+    """
+    attempts = StoragePath(panel_root) / "attempts"
+    records = sorted(str(record.parent) for record in (attempts / "*" / RECORD_FILENAME).glob())
+    if not records:
+        raise ValueError(f"The SAMPLE panel root carries no completed review record: {panel_root}")
+    if len(records) > 1:
+        raise ValueError(
+            f"The SAMPLE panel root carries several completed review records: {panel_root} ({len(records)})"
+        )
+    return records[0]
+
+
 def sample_qc_observations(path: str) -> SampleQCReceipt:
     """Recompute counts from immutable observations with the exact pinned panel contracts."""
     record = read_record(path)

@@ -45,7 +45,11 @@ from experiments.post_training.task_curation.review_quality import quality_resul
 from experiments.post_training.task_curation.sample_qc import panel_tasks, review_panel
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleInventory, SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import bind_sample_result
-from experiments.post_training.task_curation.sample_qc_receipts import sample_qc_observations, sample_qc_receipt
+from experiments.post_training.task_curation.sample_qc_receipts import (
+    review_record_path,
+    sample_qc_observations,
+    sample_qc_receipt,
+)
 from experiments.post_training.task_curation.source import SourceOrigin, SourceReference
 from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
@@ -480,3 +484,34 @@ def test_sample_qc_rejects_a_stale_panel_before_any_serving_starts(sample_panel,
     )
     with pytest.raises(ValueError, match="Frozen sample panel changed"):
         sample_qc_module.main()
+
+
+def test_review_record_resolves_the_panel_root_completed_attempt(tmp_path):
+    """The ingest's panel-root reader resolves the campaign's attempts/<uuid> record layout.
+
+    The campaign seals each completed attempt's record under ``attempts/<uuid>/``, so
+    the reader holding only the panel root finds exactly that record; attempt
+    directories without a completed record are not reviews, and several completed
+    records are ambiguous for one frozen request.
+    """
+    panel_root = str(tmp_path / "review" / "panel-hash20")
+    completed = StoragePath(panel_root) / "attempts" / "completed-attempt"
+    record = ArtifactRecord(output_path=str(completed), result_type="SampleQCReview", result={"path": str(completed)})
+    write_record(record)
+    incomplete = StoragePath(panel_root) / "attempts" / "abandoned-attempt"
+    incomplete.mkdirs()
+    (incomplete / "reviews.parquet").write_bytes(b"")
+
+    resolved = review_record_path(panel_root)
+    assert resolved == str(completed)
+    assert read_record(resolved) is not None
+
+    empty_root = str(tmp_path / "review" / "unreviewed")
+    with pytest.raises(ValueError, match="no completed review record"):
+        review_record_path(empty_root)
+
+    for name in ("second-attempt", "third-attempt"):
+        other = StoragePath(panel_root) / "attempts" / name
+        write_record(ArtifactRecord(output_path=str(other), result_type="SampleQCReview", result={"path": str(other)}))
+    with pytest.raises(ValueError, match="several completed review records"):
+        review_record_path(panel_root)

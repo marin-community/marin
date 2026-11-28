@@ -26,7 +26,7 @@ from experiments.post_training.task_curation.lexical_artifacts import SourceText
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.sample_qc_artifacts import SAMPLE_REVIEWER_SHAS
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
-from experiments.post_training.task_curation.sample_qc_receipts import sample_qc_observations
+from experiments.post_training.task_curation.sample_qc_receipts import review_record_path, sample_qc_observations
 
 MAX_NO_VERDICT_FRACTION = 0.05
 
@@ -148,7 +148,7 @@ def sample_outcome(request_ref: ArtifactRef, job_id: str, exit_code: int) -> QCO
             review=None,
         )
     root = prefix_join(request.output_root, canonical_sha256(request.source_id)[:20])
-    observed = sample_qc_observations(root)
+    observed = sample_qc_observations(review_record_path(root))
     result = observed.review
     if (
         result.panel.source_id != request.source_id
