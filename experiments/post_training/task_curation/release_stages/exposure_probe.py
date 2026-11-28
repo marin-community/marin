@@ -76,6 +76,7 @@ class ExposureProbeInputs:
     publication_grants: tuple[dict, ...]
     input_check_receipt: ArtifactRef | None
     output_root: str
+    inapplicable_publication_grants: tuple[dict, ...] = ()
 
     def validate(self) -> None:
         """Refuse malformed inputs before any request runs."""
@@ -95,30 +96,61 @@ class ExposureProbeInputs:
                 raise ValueError(f"publication grant {position} lacks {missing}")
 
 
-def exposure_lists(declarations: dict[str, dict]) -> tuple[tuple[str, ...], tuple[dict, ...]]:
+def exposure_lists(declarations: dict[str, dict]) -> tuple[tuple[str, ...], tuple[dict, ...], tuple[dict, ...]]:
     """The license-withheld sources and public-display grants of the release's declaration cut.
 
     The withheld list is every declaration whose content the served app withholds; the
     grants are the recorded public-display decisions, each bound to its exact declared
-    release. Fails closed on a withheld source the probe cannot verify (one withheld
-    for a reason other than its license carries a different marker) and on a grant
-    whose source is missing from the cut, withheld, or declared at another release.
+    release. Historical decisions at another dataset pin confer no grant on this
+    cut. Record those separately so the anonymous API check verifies that the
+    served declaration does not inherit their approval. Applicable grants must
+    never name a withheld source.
     """
     withheld = tuple(sorted(source_id for source_id, row in declarations.items() if content_is_withheld(row)))
     unverifiable = [source_id for source_id in withheld if not license_content_excluded(declarations[source_id])]
     if unverifiable:
         raise ValueError(f"the probe verifies only license withholding; withheld for another reason: {unverifiable}")
     grants: list[dict] = []
+    inapplicable: list[dict] = []
     for decision in PUBLICATION_DECISIONS:
         declaration = declarations.get(decision.source_id)
         if declaration is None:
             raise ValueError(f"publication grant {decision.source_id!r} names a source outside the declaration cut")
         if publication_scope_decision(declaration) != decision:
-            raise ValueError(f"publication grant {decision.source_id!r} does not match its declared release")
+            inapplicable.append(
+                {
+                    "reason": "dataset-release-mismatch",
+                    "historical_decision": decision.model_dump(mode="json"),
+                    "declaration": {key: declaration.get(key) for key in ("id", "dataset_id", "dataset_revision")},
+                }
+            )
+            continue
         if content_is_withheld(declaration):
             raise ValueError(f"publication grant {decision.source_id!r} names a withheld source")
         grants.append(decision.model_dump(mode="json"))
-    return withheld, tuple(grants)
+    return withheld, tuple(grants), tuple(inapplicable)
+
+
+def verify_inapplicable_grants(http: HttpGet, base: str, historical: tuple[dict, ...]) -> tuple[list[dict], list[str]]:
+    """Verify old approvals do not transfer to a different served dataset release."""
+    checks: list[dict] = []
+    failures: list[str] = []
+    for row in historical:
+        declaration = row["declaration"]
+        source_id = declaration["id"]
+        document = _fetch_json(
+            http, base + "api/source?" + urlencode({"source_id": source_id}), {}, source_id, "api/source", failures
+        )
+        if document is None:
+            continue
+        served = document.get("declaration")
+        if not isinstance(served, dict) or any(served.get(key) != value for key, value in declaration.items()):
+            failures.append(f"api/source for {source_id} does not match the frozen dataset release")
+        elif served.get("publication_scope") is not None:
+            failures.append(f"api/source for {source_id} inherits an inapplicable publication grant")
+        else:
+            checks.append({**row, "status": "verified-not-applicable"})
+    return checks, failures
 
 
 def seal(path: str, value: dict) -> ArtifactRef:
@@ -357,6 +389,7 @@ def run_exposure_probe(
                 "root": version_root(inputs.root, inputs.revision),
                 "withheld_sources": len(inputs.withheld_sources),
                 "publication_grants": len(inputs.publication_grants),
+                "inapplicable_publication_grants": len(inputs.inapplicable_publication_grants),
                 "requests": 0,
                 "browser_checks": "skipped",
                 "dry_run": True,
@@ -369,6 +402,10 @@ def run_exposure_probe(
         headers: dict[str, str] = {}
         checks: list[dict] = []
         failures: list[str] = []
+        historical_checks, historical_failures = verify_inapplicable_grants(
+            get, base, inputs.inapplicable_publication_grants
+        )
+        failures.extend(historical_failures)
         for source_id in sorted(inputs.withheld_sources):
             source_checks, source_failures = probe_withheld_source(get, base, source_id, headers)
             checks.extend(source_checks)
@@ -385,6 +422,7 @@ def run_exposure_probe(
             "license_withheld_sources": len(inputs.withheld_sources),
             "content_route_checks": checks,
             "public_display_approvals": approvals,
+            "inapplicable_publication_grants": historical_checks,
             "anonymous": True,
             "sealed_at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
         }
@@ -397,6 +435,7 @@ def run_exposure_probe(
             "license_withheld_sources": len(inputs.withheld_sources),
             "content_route_checks": len(checks),
             "public_display_approvals": len(approvals),
+            "inapplicable_publication_grants": len(historical_checks),
             "anonymous": True,
             "dry_run": False,
             "sql_writes": 0,

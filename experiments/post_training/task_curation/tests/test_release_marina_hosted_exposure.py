@@ -707,6 +707,25 @@ def test_exposure_probe_passes_anonymously_and_seals_receipt(tmp_path):
     assert _last_alert(tmp_path)["kind"] == exposure_probe.alerts.KIND_FINISH
 
 
+@pytest.mark.parametrize("inherited_approval", [False, True])
+def test_exposure_probe_checks_historical_approval_does_not_transfer(tmp_path, inherited_approval):
+    declaration = {"id": SOURCE_A, "dataset_id": "replacement", "dataset_revision": "b" * 40}
+    historical = {"historical_decision": GRANT, "declaration": declaration}
+    served = {**declaration, **({"publication_scope": GRANT} if inherited_approval else {})}
+    http = _FakeHttp({**_withheld_routes(), f"/v/{NEW_VERSION}/api/source": (200, {"declaration": served})})
+    inputs = _exposure_inputs(tmp_path, inapplicable_publication_grants=(historical,))
+    if inherited_approval:
+        with pytest.raises(ValueError, match="inherits an inapplicable publication grant"):
+            exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+        assert not (tmp_path / "release" / "exposure" / "exposure-probe.json").exists()
+    else:
+        proof = exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+        assert proof["inapplicable_publication_grants"] == 1
+        receipt = json.loads((tmp_path / "release" / "exposure" / "exposure-probe.json").read_text())
+        assert receipt["inapplicable_publication_grants"] == [{**historical, "status": "verified-not-applicable"}]
+        assert proof["content_route_checks"] == 12
+
+
 def test_exposure_probe_never_sends_credentials(tmp_path):
     http = _FakeHttp(_withheld_routes())
     inputs = _exposure_inputs(tmp_path, withheld_sources=(SOURCE_A,))

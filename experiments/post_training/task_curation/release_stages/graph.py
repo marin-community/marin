@@ -2434,7 +2434,7 @@ def _exposure_probe_step(
         # The withheld sources and grants come from the release's sealed declaration
         # cut; an exposure_input_check pin, when a plan carries one, is a cross-check.
         publish = _resolved_proof(ctx, marina)["publish"]
-        withheld, grants = exposure_probe_stage.exposure_lists(
+        withheld, grants, inapplicable = exposure_probe_stage.exposure_lists(
             read_ref(ArtifactRef(**_resolved_receipt(ctx, declarations)))
         )
         return {
@@ -2443,6 +2443,7 @@ def _exposure_probe_step(
             "root": plan.service.public_root,
             "withheld_sources": withheld,
             "publication_grants": grants,
+            "inapplicable_publication_grants": inapplicable,
             "input_check_receipt": _ref_dict(plan.pins.exposure_input_check),
             "output_root": stage_output_root(plan, "exposure-probe"),
         }

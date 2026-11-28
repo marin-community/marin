@@ -813,12 +813,15 @@ def test_exposure_probe_derives_its_lists_from_the_declaration_cut(tmp_path):
     assert inputs["root"] == plan.service.public_root
 
 
-def test_exposure_lists_refuse_a_grant_declared_at_another_release():
+def test_exposure_lists_do_not_transfer_a_historical_grant_to_another_release():
     declarations = _exposure_declarations()
     granted = PUBLICATION_DECISIONS[0].source_id
     declarations[granted] = {**declarations[granted], "dataset_revision": "0" * 40}
-    with pytest.raises(ValueError, match="does not match its declared release"):
-        exposure_lists(declarations)
+    withheld, grants, historical = exposure_lists(declarations)
+    assert withheld == ("Marin:secret",)
+    assert granted not in {grant["source_id"] for grant in grants}
+    assert historical[0]["declaration"] == declarations[granted]
+    assert historical[0]["historical_decision"]["dataset_revision"] != "0" * 40
 
 
 def test_exposure_lists_refuse_a_withheld_grant():
