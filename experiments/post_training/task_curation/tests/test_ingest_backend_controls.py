@@ -9,6 +9,7 @@ that their grader fails closed on the empty submission.
 """
 
 import pytest
+from shellbox.backends.iris.machine import IrisMachineFactory
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
@@ -26,6 +27,7 @@ from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.ingest_stages import backend
 from experiments.post_training.task_curation.ingest_stages.backend import sampled_task_controls
 
 
@@ -68,3 +70,18 @@ def test_oracle_bearing_task_runs_the_reference_and_noop_controls():
 def test_oracle_bearing_task_requires_a_reference_submission():
     with pytest.raises(ValueError, match="reference control is missing"):
         sampled_task_controls(exact_match_task(solution_files=("solve.py",)), Controls(), machines=None)
+
+
+def test_campaign_machines_resolve_the_enclosing_iris_image_backend(monkeypatch):
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    monkeypatch.delenv("IRIS_CONTROLLER_ADDRESS", raising=False)
+    outside = backend.campaign_machines()
+    assert outside.image_factory is None
+
+    class JobInfo:
+        controller_address = "http://controller.invalid:1"
+
+    monkeypatch.setattr(backend, "get_job_info", lambda: JobInfo())
+    inside = backend.campaign_machines()
+    assert isinstance(inside.image_factory, IrisMachineFactory)
+    assert inside.image_factory.controller_url == "http://controller.invalid:1"

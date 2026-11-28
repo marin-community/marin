@@ -10,7 +10,9 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import NetworkPolicy
 from shellbox.survey import production_checkers
 from taskcompendium.backend_requirements import RuntimeProfile
@@ -38,6 +40,24 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 
 CONTROL_SAMPLE = 12
 CONTROL_SEED = 0
+IMAGE_BACKEND_JOB_TTL = 1800
+"""The driver's sandbox-job TTL for Iris image controls."""
+
+
+def campaign_machines() -> CampaignMachines:
+    """Sampled-control machines, including the sanctioned in-region image backend.
+
+    Image-declared graders run their controls in gVisor sandbox jobs created through the
+    enclosing Iris job's controller, the maintained driver's in-region image route. Outside an
+    Iris job there is no controller, and image controls keep their maintained refusal.
+    """
+    job = get_job_info()
+    factory = (
+        IrisMachineFactory(controller_url=job.controller_address, job_ttl=IMAGE_BACKEND_JOB_TTL, secret_env=None)
+        if job is not None and job.controller_address is not None
+        else None
+    )
+    return CampaignMachines(image_factory=factory)
 
 
 def runtime_profiles() -> dict[str, dict]:
@@ -134,7 +154,7 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         has_oracle_solution(TaskSpec.model_validate_json(row["task_spec"])) for row in rows
     ):
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
-    machines = CampaignMachines()
+    machines = campaign_machines()
     outcomes = []
     for row in selected:
         task = TaskSpec.model_validate_json(row["task_spec"])
