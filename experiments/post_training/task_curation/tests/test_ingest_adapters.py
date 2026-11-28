@@ -3,6 +3,7 @@
 
 """Measured original bindings and frozen QC retain the sealed population's identity."""
 
+import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -32,12 +33,13 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.runtime.staging import resource_files
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.datasets import structeval_repair
+from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
@@ -393,3 +395,57 @@ def test_the_shipped_structeval_grader_imports_in_a_fresh_machine(tmp_path):
         "assert callable(path_exists)"
     )
     subprocess.run([sys.executable, "-c", program.format(root=str(tests))], check=True)
+
+
+def _calibforge_envelope() -> dict:
+    task = TaskSpec(
+        id="contrastive_solver/data-processing_20260420_020307_004",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Build the combined orders file."),)),
+        environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS),
+        execution_requirements=ExecutionRequirements(
+            cpus=2, memory_mb=4096, storage_mb=10240, agent_timeout_sec=1500, verifier_timeout_sec=600
+        ),
+        answer_type=AnswerType.FILE,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("bash", "/tests/test.sh"),
+            cwd="/app",
+            answer_path=None,
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="ubuntu:24.04@sha256:" + "7" * 64,
+            ),
+        ),
+        resources=ResourceGroups(
+            all=(inline_resource("setup_files/calibforge-initialize.sh", b"setup"),),
+            verifier=(
+                inline_resource("tests/test.sh", b"bash /tests/test.sh"),
+                inline_resource("tests/test_outputs.py", b"def test_output():\n    assert True\n"),
+            ),
+        ),
+    )
+    return {"task": json.loads(task.model_dump_json()), "runtime": {"task_machine": {}, "verifier_machine": {}}}
+
+
+def test_calibforge_repair_strips_the_redundant_tests_prefix():
+    original = TaskSpec.model_validate(_calibforge_envelope()["task"])
+    row_source = Source(dataset="open-athena/calibforge-v1-rebuilt", revision="1", row="0", importer_revision="repair")
+    raw = RawRow(id="calibforge-repaired", source=row_source, data={"task_spec": original.model_dump_json()})
+    converted = calibforge_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
+    assert converted.task.grader == original.grader
+    assert [resource.path for resource in converted.task.resources.verifier] == ["test.sh", "test_outputs.py"]
+    assert [resource.path for resource in converted.task.resources.all] == ["setup_files/calibforge-initialize.sh"]
+    # The staged layout must meet the grader argv: the runtime installs verifier resources
+    # at /tests/<path>, so the stripped declaration is what makes /tests/test.sh exist.
+    staged = {staged.path for staged in resource_files(converted.task.resources.verifier, "/tests")}
+    assert staged == {"/tests/test.sh", "/tests/test_outputs.py"}
+    assert {change.field for change in converted.changes} == {"id", "source", "resources.verifier"}
+
+
+def test_calibforge_repair_requires_the_script_verifier():
+    original = TaskSpec.model_validate(_calibforge_envelope()["task"])
+    nograder = original.model_copy(update={"grader": NoGrader(reason="the verifier script is absent")})
+    raw = RawRow(id="calibforge-repaired", source=original.source, data={"task_spec": nograder.model_dump_json()})
+    with pytest.raises(ValueError, match="script verifier grader"):
+        calibforge_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
