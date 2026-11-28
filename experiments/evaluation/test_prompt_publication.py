@@ -15,9 +15,11 @@ from fray.local_backend import LocalClient
 from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import select_cases
+from taskcompendium.importers.evalchemy.scorers.fewshot import score
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
+from taskcompendium.runtime.resources import resource_bytes
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.catalog import evaluation_benchmarks
@@ -129,6 +131,61 @@ def test_publication_compiles_selected_fewshots_and_retains_duplicate_rows(tmp_p
     assert published.curation.processed_rows == 2
     assert published.curation.raw_population_count == 2
     assert published.declaration.type == "eval"
+
+
+def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_path):
+    selection = tmp_path / "eval.yaml"
+    selection.write_text("evaluations:\n  selected:\n    benchmark: gsm8k\n    protocol: cot-chat\n    num_fewshot: 8\n")
+    (selected,) = load_evaluations(selection)
+    (source,) = evaluation_benchmarks()[selected.benchmark].resolve(
+        selected.protocol, selected.num_fewshot, model_format=PromptFormat.CHAT
+    )
+    dataset = source.config
+    assert dataset is not None
+    source_root = tmp_path / "source"
+    primary = source_root / dataset.recipe.files[0]
+    primary.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{"question": "Which integer is even?", "answer": "Two.\n#### 2"}]), primary)
+    recipe = source_recipe(
+        dataset.recipe,
+        {},
+        EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            package_spec=PackageSpec(pypi_packages=dataset.recipe.grader.requirements),
+        ),
+    )
+    protocol = dataset.protocol.model_copy(update={"expected_population": 1})
+    output = str(tmp_path / "output")
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe, protocol, dataset.item_builder, context, str(source_root), output, protocol_name="cot-chat"
+            )
+    finally:
+        client.shutdown()
+    (case,) = evaluation_cases(output)
+    published, _ = evaluation_protocol(output)
+    assert published.operation.value == "chat_generation"
+    assert published.sampling is not None and published.sampling.stop == ()
+    assert published.sampling.chat_template_kwargs == {}
+    assert case.item.operation.response_selection == "final_only"
+    events = case.task.context.events
+    assert [event.role for event in events] == ["user", "assistant"] * 8 + ["user"]
+    assert events[0].content == (
+        "Q: There are 15 trees in the grove. Grove workers will plant trees in the grove today. "
+        "After they are done, there will be 21 trees. How many trees did the grove workers plant today?\nA:"
+    )
+    assert events[1].content == (
+        "There are 15 trees originally. Then there were 21 trees after some more were planted. "
+        "So there must have been 21 - 15 = 6. The answer is 6."
+    )
+    assert events[-1].content == "Q: Which integer is even?\nA:"
+    (config,) = [json.loads(resource_bytes(item)) for item in case.task.resources.verifier if item.path == "config.json"]
+    assert score("gsm8k_cot", config, "Two is even. The answer is 2.").detail["metrics"] == {
+        "exact_match,flexible-extract": 1.0,
+        "exact_match,strict-match": 1.0,
+    }
 
 
 @pytest.mark.parametrize("benchmark", ["humanevalplus", "mbppplus", "ifbench"])

@@ -10,7 +10,7 @@ from typing import Literal
 
 from evalrecords.records import PromptFormat
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.evaluation.corpus import ItemBuilder
+from taskcompendium.evaluation.corpus import ItemBuilder, chat_item
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     LikelihoodMetric,
@@ -35,7 +35,15 @@ from taskcompendium.importers.evaluation_harness import (
 from taskcompendium.importers.evaluation_harness import (
     read_generation_file as read_lm_eval_generation,
 )
-from taskcompendium.importers.fewshot import ChoiceTemplate, GenerationTemplate, convert_generation, read_generation_file
+from taskcompendium.importers.fewshot import (
+    ChoiceTemplate,
+    GenerationTemplate,
+    MultiturnTemplate,
+    convert_generation,
+    convert_multiturn_generation,
+    read_generation_file,
+    read_multiturn_generation_file,
+)
 from taskcompendium.importers.fewshot import read_choice_file as read_fewshot_choices
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Converter, IntendedUse
@@ -47,6 +55,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 EXPLICIT_TEMPLATE_VERSION = "2026.11.05.3"
+MULTITURN_TEMPLATE_VERSION = "2026.11.28"
 
 
 def evaluation_source(
@@ -284,6 +293,57 @@ def text_generation_evaluation(
                 expected_population=population,
             ),
             generation_item,
+        ),
+        pipeline=prepare_evaluation,
+    )
+
+
+def multiturn_generation_evaluation(
+    *,
+    name: str,
+    benchmark: str,
+    source: HfSource,
+    population: int,
+    template: MultiturnTemplate,
+    metrics: tuple[str, ...],
+    sampling: Sampling,
+    scorer: str,
+    grader: Environment,
+) -> RlDataSource[EvaluationCorpusRecipe]:
+    """Bind chat demonstrations, a source scorer of the final answer and a sampling protocol."""
+    return RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            build_path="Checkpoint",
+            origin=SourceOrigin.LM_EVAL,
+            family="checkpoint",
+            tags=("eval", "benchmark"),
+            count=population,
+        ),
+        config=EvaluationCorpusRecipe(
+            CurationRecipe(
+                name="checkpoint-" + name,
+                source=replace(source, read=partial(read_multiturn_generation_file, template=template)),
+                convert=partial(convert_multiturn_generation, scorer=scorer),
+                version=MULTITURN_TEMPLATE_VERSION + "-" + scorer_revision(scorer),
+                intended_use=IntendedUse.EVAL,
+                grader=grader,
+            ),
+            EvaluationProtocol(
+                benchmark=benchmark,
+                version=MULTITURN_TEMPLATE_VERSION,
+                operation=OperationKind.CHAT_GENERATION,
+                sampling=sampling,
+                trials=TrialPolicy(count=1, seed=None),
+                metrics=tuple(Metric(name=metric, kind=MetricKind.BINARY, higher_is_better=True) for metric in metrics),
+                primary_metric=metrics[0],
+                num_fewshot=template.fewshot.shots,
+                summary=SummaryKind.MEAN,
+                expected_population=population,
+            ),
+            partial(chat_item, response_selection="final_only"),
         ),
         pipeline=prepare_evaluation,
     )
