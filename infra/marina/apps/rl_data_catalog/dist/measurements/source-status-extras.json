@@ -77,6 +77,7 @@
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": "repair-env-grader-lexical",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": "repair-env-grader-lexical",
     "Tiger-lab:StructEval": "ingest B \u00b7 OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
+    "TaskTrove:smartie-calibforge-rebuilt-v1": "R41 self-executing \u00b7 ses_deccb722",
     "TaskTrove:swesmith-verifier-repaired-v5": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "Harbor Hub:skill2env/skill2env": "no lane \u2014 license-ban by ruling #11497; lifts only by user ruling",
     "TaskTrove:DCAgent__exp_rle_adversarial-v6": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
