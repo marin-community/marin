@@ -246,6 +246,9 @@ class LocalJudgeEndpoint:
                 config.iris,
                 worker_resources=replace(
                     config.iris.worker_resources,
+                    # Long reviewer serving must not be evicted mid-review: the
+                    # serving holds non-preemptible capacity.
+                    preemptible=False,
                     # The explicitly targeted root has already federated; its whole
                     # job tree stays on that peer, and another cluster directive
                     # from within it would request a second handoff.

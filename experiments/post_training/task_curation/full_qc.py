@@ -172,7 +172,6 @@ def _local_endpoint(model_config: Path, context_window_tokens: int) -> LocalJudg
             gpu_type="GB200",
             gpu_count=4,
             region=ANY_REGION,
-            preemptible=False,
         ),
         priority=job_pb2.PRIORITY_BAND_BATCH,
         env_vars={"MARIN_TEMP_PREFIX": "s3://marin-us-east-08a"},

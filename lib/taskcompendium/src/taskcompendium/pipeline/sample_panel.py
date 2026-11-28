@@ -116,7 +116,9 @@ def freeze_panel(rows: Iterator[dict[str, Any]], *, output: StoragePath) -> Samp
 
 def population_documents(panel_path: str) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """Read the frozen panel back as (task document, runtime) pairs."""
-    for row in pq.read_table(StoragePath(panel_path)).to_pylist():
+    with StoragePath(panel_path).open("rb") as stream:
+        rows = pq.read_table(stream).to_pylist()
+    for row in rows:
         yield json.loads(row["task_spec"]), json.loads(row["runtime"])
 
 

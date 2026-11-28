@@ -34,3 +34,17 @@ def receipts_from_documents[T: BaseModel](
 def read_receipt_shards[T: BaseModel](directory: Path, model: type[T], kind: str) -> dict[str, T]:
     documents = {path.name: json.loads(path.read_text()) for path in sorted(directory.glob("part-*.json"))}
     return receipts_from_documents(documents, model, kind)
+
+
+RECEIPTS_PER_SHARD = 100
+
+
+def write_receipt_shards(
+    directory: Path, receipts: Mapping[str, Mapping[str, object]], *, records_per_shard: int = RECEIPTS_PER_SHARD
+) -> None:
+    """Write one sorted ``part-NNN.json`` document per shard; each file is exclusive."""
+    directory.mkdir(parents=True, exist_ok=False)
+    entries = sorted(receipts.items())
+    for part, offset in enumerate(range(0, len(entries), records_per_shard)):
+        with (directory / f"part-{part:03d}.json").open("x") as output:
+            output.write(json.dumps(dict(entries[offset : offset + records_per_shard]), indent=2, sort_keys=True) + "\n")
