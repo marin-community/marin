@@ -59,6 +59,7 @@ WORKER_SECRETS = (
     "GITHUB_TOKEN",
     "TOGETHER_API_KEY",
     "DAYTONA_API_KEY",
+    "TASKFORGE_REGISTRY_CREDENTIAL",
 )
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
 judge-graded controls (the served substitute judge); DAYTONA_API_KEY serves the backend
@@ -176,6 +177,16 @@ def worker_command(
     command.extend(["--include", f"{converter}/**"])
     for name in secret_names:
         command.extend(["--secret", name, f"env:{name}"])
+    if "TASKFORGE_REGISTRY_CREDENTIAL" not in secret_names:
+        # The registry credential resolves from Secret Manager at submission when the
+        # host environment does not carry it (the capability publisher's GSM secret).
+        command.extend(
+            [
+                "--secret",
+                "TASKFORGE_REGISTRY_CREDENTIAL",
+                "gcp-secret://projects/hai-gcp-models/secrets/capability-registry-publisher/versions/1",
+            ]
+        )
     return [*command, "--", *execution.worker_argv]
 
 

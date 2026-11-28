@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.secrets import require_secret
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import Command, Machine, NetworkPolicy
 from shellbox.survey import production_checkers
@@ -35,6 +36,7 @@ from taskcompendium.runtime.environment import setup_user
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.resources import has_oracle_solution
 from taskcompendium.runtime.shell import upload_resources
+from taskforge.sandbox.image_builder import RegistryCredential
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.task_curation.acceptance_controls import daytona_task_machine, grader_deadline
@@ -51,6 +53,7 @@ from experiments.post_training.task_curation.difficulty_config import (
 )
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
+    REGISTRY_CREDENTIAL_ENV,
     bake_environment,
     rewrite_baked,
 )
@@ -136,13 +139,15 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
 
 
-def baked_sample(sampled: list[TaskSpec]) -> tuple[list[TaskSpec], list[dict]]:
+def baked_sample(
+    sampled: list[TaskSpec], *, controller_url: str, credential: RegistryCredential
+) -> tuple[list[TaskSpec], list[dict]]:
     """Build each sampled task's declared environments into digest-pinned images.
 
-    The declared setup is baked in-region (the census image machinery's route); the
-    controls then run offline on the built images. Identical declared environments
-    build once and share their image. The receipt records every environment's
-    identity digest and pushed reference.
+    The declared setup is baked in-region through the maintained Iris image builder
+    (the census image machinery's route); the controls then run offline on the built
+    images. Identical declared environments build once and share their image. The
+    receipt records every environment's identity digest and pushed reference.
     """
     built: dict[str, str] = {}
     receipt: list[dict] = []
@@ -156,7 +161,7 @@ def baked_sample(sampled: list[TaskSpec]) -> tuple[list[TaskSpec], list[dict]]:
             if identity in built:
                 task = rewrite_baked(task, grader=grader, reference=built[identity])
             else:
-                task, entry = bake_environment(task, grader=grader)
+                task, entry = bake_environment(task, grader=grader, controller_url=controller_url, credential=credential)
                 built[identity] = entry["image"]
                 receipt.append({"task_id": task.id, **entry})
         tasks[task.id] = task
@@ -342,7 +347,11 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
     machines = campaign_machines()
     sampled = [TaskSpec.model_validate_json(row["task_spec"]) for row in selected]
-    sampled, environment_builds = baked_sample(sampled)
+    sampled, environment_builds = baked_sample(
+        sampled,
+        controller_url=get_job_info().controller_address,
+        credential=RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV)),
+    )
     judge = served_judge(sampled)
     outcomes = []
     for task in sampled:
