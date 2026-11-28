@@ -93,6 +93,7 @@ async def test_checkpoint_preserves_generated_cost_of_pending_sampled_rejections
     await restored.restore(buffer.snapshot())
     await restored.publish(1)
     admission = await restored.admit(1)
+    assert admission.generated == [(1, rejected.work)]
     (outcome,) = admission.dispositions
     assert outcome.uid == "8"
     assert outcome.tokens == 27

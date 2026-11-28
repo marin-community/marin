@@ -85,7 +85,7 @@ from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads, P
 from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
-from skyrl_train.telemetry import record_event, record_generated_work, record_rollout_buffer
+from skyrl_train.telemetry import GeneratedWork, record_event, record_generated_work, record_rollout_buffer
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
 from skyrl_train.config.objective_spec import rollout_logprobs_required
@@ -130,6 +130,7 @@ class TrainingContextState:
     source_rejections: SourceRejections | None = None
     sampling_dispositions: tuple[GroupDisposition, ...] = ()
     family_order: tuple[str, ...] = ()
+    unreported_work: tuple[tuple[int, GeneratedWork], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -653,6 +654,7 @@ class TrainingContext:
             snapshot.source_rejections,
             snapshot.sampling_dispositions,
             snapshot.family_order,
+            snapshot.unreported_work,
         )
 
     async def load_state_dict(self, state: TrainingContextState) -> None:
@@ -692,6 +694,7 @@ class TrainingContext:
                 source_rejections=state.source_rejections,
                 sampling_dispositions=state.sampling_dispositions,
                 family_order=state.family_order,
+                unreported_work=state.unreported_work,
             )
         )
         self._live_uids.update(rollout.verdict.uid for rollout in ready)

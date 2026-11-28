@@ -397,7 +397,7 @@ class DiscardedCandidate:
 
 @dataclass(frozen=True)
 class BufferSnapshot:
-    """Committed groups, prompts awaiting regeneration, and leases not yet committed, for a checkpoint."""
+    """Committed groups, prompts awaiting regeneration, and pending work accounting for a checkpoint."""
 
     ready: list[ReadyRollout]
     retries: list[dict]
@@ -406,6 +406,7 @@ class BufferSnapshot:
     source_rejections: SourceRejections | None = None
     sampling_dispositions: tuple[GroupDisposition, ...] = ()
     family_order: tuple[str, ...] = ()
+    unreported_work: tuple[tuple[int, GeneratedWork], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -831,12 +832,20 @@ class RolloutBuffer:
                 outcome for outcome in self._dispositions if outcome.sampling_result is not None
             ),
             family_order=tuple(self._family_order),
+            unreported_work=tuple(self._generated),
         )
 
     async def restore(self, snapshot: BufferSnapshot) -> None:
         """Load a checkpoint's groups into an unpublished, empty buffer."""
         async with self._changed:
-            if self._policy_step or self._leases or self._ready or self._retries or any(self._admitted.values()):
+            if (
+                self._policy_step
+                or self._leases
+                or self._ready
+                or self._retries
+                or self._generated
+                or any(self._admitted.values())
+            ):
                 raise RuntimeError("a rollout buffer can only be restored before training starts")
             if self.config.groups_per_family:
                 occupied = collections.Counter((row.batch_id, row.prompt.get(FAMILY_COLUMN)) for row in snapshot.ready)
@@ -851,6 +860,7 @@ class RolloutBuffer:
                 self._family_order = collections.deque(snapshot.family_order)
             self._ready.extend(snapshot.ready)
             self._retries.extend(snapshot.retries)
+            self._generated.extend(snapshot.unreported_work)
             self._dispositions.extend(snapshot.sampling_dispositions)
             for candidate in snapshot.discarded:
                 self._stats[candidate.batch_id].discard(candidate)
