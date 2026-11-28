@@ -311,3 +311,72 @@ remain on a separate preparation branch so the author's default full-stage
 measurements do not acquire future checkpoint inputs. Incorporate them into
 the latest author branch before measurements, and verify L3/L10's accepted
 versions still match. No drift job has been submitted.
+
+
+### 2026-11-28 16:30 EST — .728 is limited by Calibforge yield and task tails
+
+The marin hub confirms .728 full step5 at16:25:22 EST. Its rollout batch5
+finished16:04:28, policy training16:09:27, and checkpoint save16:25:21.
+The checkpoint took947.22 seconds; it is committed. All36 tasks are running,
+with no Iris failures or preemptions. No run or recipe was changed or cancelled.
+Arm S first completed step1 at16:02:20 EST, then2/3/4 at16:06:08,
+16:10:21 and16:15:25. .726 reached44 at16:14:57.
+
+The slowdown is primarily usable rollout supply. .728 steps2-4 spent1321,
+1941 and2004 seconds waiting for generation batches (75-84% of step wall time);
+policy training took231-273 seconds. Batch5 waited2262.8 seconds, trained
+for299.9 seconds, then paid the checkpoint cost. Recent .726 policy training
+takes186-198 seconds and most batches wait much less for admission.
+
+Hub native `rollout_group_disposition` events over09:00-16:25 EST resolve783
+Calibforge group fates:638 fully masked,80 below minimum group size,65 consumed.
+The consumed65 groups are13 per batch across five batches, matching the fixed
+20% agentic-route share; the other sources supplied255 consumed groups.
+Only8.30% of observed Calibforge group fates yielded consumed work. Rejected
+Calibforge groups generated24.28 million response tokens, compared with15.25
+million in its consumed groups. This is an admission-yield measurement,
+not a sandbox-creation error rate. Fully masked groups can reflect lack of
+usable training signal as well as infrastructure failure; the aggregate does
+not identify every rejection's underlying cause.
+
+Across .728's first four consumed batches,255/2048 trajectories were infra
+errors(12.45%);602/2048 failed across all categories(29.39%). Step4 alone had
+67 infra errors,188 submission failures and2 rollout failures among512;
+189 trajectories hit total-turn timeout. Generation p95 is about1771 seconds.
+A separate339-call native sample over15:00-16:25 has call-duration p95
+1802.9 seconds, with95 calls at least1700 seconds. The configured task limit
+is1800 seconds. The long task tail and repeated rejected-group refill explain
+the30-40-minute non-checkpoint cycles.
+
+The Ray-deduplicated task error history contains26 Daytona command timeouts,
+17 environment-start timeouts,10 malformed-target-URL failures,6 Unauthorized
+failures,5 snapshot-quota failures(maximum40), and4 verifier timeouts. Observed
+interrupted task prefixes are contrastive_solver/multi_solver. These are log
+counts without a complete sandbox-attempt denominator. Neither a true sandbox
+creation failure rate nor attribution of all masked groups is available from
+this telemetry. Consumed step4 setup p95 is2.55 seconds, but that excludes
+rejected attempts. No claim that sandbox creation is healthy follows from it.
+
+All80 engine series are fresh for each run over16:10-16:25 EST. Partitioned
+cumulative generation counters show no resets: .728 generated2.715 million
+tokens(~3017/s total) and .72613.378 million(~14865/s total). Engine queue
+timeouts are zero and median waiting requests are zero in the consumed-step
+metrics. There is no evidence of dead inference engines; low useful supply
+and task behavior account for the observed utilization difference.
+
+Keep .728 unchanged through50 under the wind-down and let-RL-run directives.
+A straight-line forecast from the current cycles is about28 more training
+hours plus checkpoints/export, roughly30-35 hours remaining if rates persist.
+This fits the approximately44 hours remaining on the48-hour job limit, but
+is much slower than .726. Preserve the low-yield and failure-contamination
+caveats when interpreting its reward/evaluation. Do not shorten timeouts,
+remove Calibforge or change route shares mid-run. L3 takes the next freed .726
+slot; the coordinator received the proposal that L10 can take the next free
+training slot if L3 finishes before .728. No change to launch order was made.
+
+Queries used the marin hub `log` and `telemetry_v1.marinskyrl` namespaces,
+exact driver keys, and execution UID iris:6ffc4e281b3ff007 for .728. Native
+admission-event counts are direct counts; imported vLLM counters use per-series
+LAG with resets excluded, retaining cluster/job/execution/attributes identity.
+Local bounded query outputs and scalar summaries are under lr-step-count/
+diagnosis728-*.jsonl outside Git. The source recipe remains09d9069b02.
