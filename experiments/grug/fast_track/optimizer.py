@@ -253,6 +253,19 @@ class EmbedOptimizer(StrEnum):
 _TOKEN_EMBED = re.compile(r"(?:^|\.)token_embed$")
 
 
+def _exp_decay_embed_lr(adam_lr_schedule, peak: float, warmup_steps: int, total_steps: int, tau: float):
+    """``adam_lr_schedule``'s warmup, then ``peak (f + (1 - f) exp(-u / tau))`` with ``u`` the post-warmup progress
+    and ``f = EMBED_EXP_LR_FLOOR``."""
+
+    def schedule(step):
+        step = jnp.asarray(step, jnp.float32)
+        progress = jnp.clip((step - warmup_steps) / max(total_steps - warmup_steps, 1), 0.0, 1.0)
+        decayed = peak * (EMBED_EXP_LR_FLOOR + (1.0 - EMBED_EXP_LR_FLOOR) * jnp.exp(-progress / tau))
+        return jnp.where(step < warmup_steps, adam_lr_schedule(step), decayed)
+
+    return schedule
+
+
 def _power_decay_schedule(peak: float, floor: float, warmup_steps: int, total_steps: int, power: float):
     """Linear warmup to ``peak``, then ``floor + (peak - floor) * (1 - p**power)``, ``p`` = post-warmup progress."""
 
@@ -785,6 +798,8 @@ NONSI_RADIUS_B2 = 0.99
 """``muonh_nonsi_anneal``: Adam betas of the log-radius step."""
 MUONC_ANNEAL_ADAMW_DECAY = 0.05
 """``muonc_anneal_decay``: AdamW decoupled decay of the head and of the rank >= 2 leaves of every Adam group."""
+EMBED_EXP_LR_FLOOR = 0.05
+"""``muonc_anneal_embed_row_adamh_exp_tau``: the token_embed LR's floor as a fraction of the Adam peak LR."""
 TOKEN_NORM_HEAD_MOMENTUM = 0.95
 TOKEN_NORM_HEAD_SCALE = 0.02
 TOKEN_NORM_HEAD_EPS = 1e-8
@@ -958,6 +973,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     muonc_anneal_embed_row_adamh_lr_div: float = 0.0
     """With ``muonc_anneal_embed_row_adamh``: the row-wise AdamH step on ``token_embed`` takes ``adam_lr_t /
     muonc_anneal_embed_row_adamh_lr_div``, every row still held at its norm. 0: off."""
+    muonc_anneal_embed_row_adamh_exp_tau: float = 0.0
+    """With ``muonc_anneal_embed_row_adamh``: the row-wise AdamH step on ``token_embed`` takes
+    ``adam_lr (f + (1 - f) exp(-u / tau))`` after the Adam warmup (``u`` the post-warmup progress,
+    ``f = EMBED_EXP_LR_FLOOR``, ``tau`` this value) in place of the Adam cosine; the warmup and every other Adam leaf
+    keep the Adam schedule. 0: off."""
     muonc_anneal_front_heavy: bool = False
     """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_muonc_front_heavy_matrix_lr``:
     after the warmup it holds at ``lr_max`` until ``WN_STAR_HOLD_FRAC`` of the post-warmup run, then decays as
@@ -1013,6 +1033,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         if self.muonc_anneal_adam_decay_lr_steps:
             adam_decay_scale = self.muonc_anneal_adam_decay_lr_steps / (self.adam_lr * num_train_steps)
         hyperparams = {"learning_rate": learning_rate_schedule, "adam_lr": adam_lr_schedule}
+        # Only when on, so the optimizer state of runs without it keeps its hyperparameters.
+        if self.muonc_anneal_embed_row_adamh_exp_tau:
+            hyperparams["embed_exp_lr"] = _exp_decay_embed_lr(
+                adam_lr_schedule,
+                self.adam_lr,
+                _convert_frac_or_steps(self.warmup, num_train_steps),
+                num_train_steps,
+                self.muonc_anneal_embed_row_adamh_exp_tau,
+            )
         if self.muonh_nonsi_anneal or self.muonc_anneal_decay or self.muonh_law_cap_ball:
             late_anneal_start = round(LATE_ANNEAL_FRAC * num_train_steps)
             lr_at_late_anneal_start = learning_rate_schedule(late_anneal_start)
@@ -1191,7 +1220,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 )
             return optax.chain(scale_by_adamh(self.beta1, self.beta2, self.epsilon, lr))
 
-        def optimizer(learning_rate, adam_lr, matrix_lr=None):
+        def optimizer(learning_rate, adam_lr, matrix_lr=None, embed_exp_lr=None):
             transforms = {
                 "muonh": muonc_at(learning_rate) if self.muonc_decay_mult else muonh_at(learning_rate),
                 "adamh": adamh_at(learning_rate),
@@ -1285,10 +1314,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                         _match_named_update_sharding(),
                     )
             if self.muonc_anneal_embed_row_adamh:
-                embed_lr = adam_lr
+                row_lr = adam_lr
                 if self.muonc_anneal_embed_row_adamh_lr_div:
-                    embed_lr = adam_lr / self.muonc_anneal_embed_row_adamh_lr_div
-                transforms["embed"] = scale_by_row_sphere_adam(self.beta1, self.beta2, self.epsilon, embed_lr)
+                    row_lr = adam_lr / self.muonc_anneal_embed_row_adamh_lr_div
+                if self.muonc_anneal_embed_row_adamh_exp_tau:
+                    row_lr = embed_exp_lr
+                transforms["embed"] = scale_by_row_sphere_adam(self.beta1, self.beta2, self.epsilon, row_lr)
             if self.muonc_anneal_law_cap_ball:
                 transforms["muonh"] = muon_law_cap_at(matrix_lr)
                 transforms["kda_beta"] = muon_law_cap_at(matrix_lr * KDA_BETA_LR_MULT)
@@ -1384,6 +1415,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         ):
             raise ValueError(
                 "muonc_anneal_embed_row_adamh_lr_div must be non-negative and needs muonc_anneal_embed_row_adamh"
+            )
+        if self.muonc_anneal_embed_row_adamh_exp_tau < 0 or (
+            self.muonc_anneal_embed_row_adamh_exp_tau
+            and (not self.muonc_anneal_embed_row_adamh or self.muonc_anneal_embed_row_adamh_lr_div)
+        ):
+            raise ValueError(
+                "muonc_anneal_embed_row_adamh_exp_tau must be non-negative, needs muonc_anneal_embed_row_adamh and "
+                "excludes muonc_anneal_embed_row_adamh_lr_div"
             )
         if self.muonc_matrix_lr_mult < 0 or (
             self.muonc_matrix_lr_mult and (not self.muonc_anneal_decay or self.muonc_anneal_law_cap_ball)
