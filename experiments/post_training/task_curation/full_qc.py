@@ -124,6 +124,10 @@ class ReadyChatReviewer:
         return self._reviewer(current).review(tasks, rubric, originals=originals, cached=cached)
 
 
+SAMPLE_REVIEWER_VERSION = ReviewerVersion.V4
+"""The pinned default SAMPLE reviewer profile for new campaigns: V4 is V3
+with max_tokens 16384; V3 receipts stay untouched (ruling 2026-11-19)."""
+
 QUALIFICATION_TASK = TaskSpec(
     id="sample-profile-qualification",
     context=ConversationInput(events=(TextMessage(role="user", content="Return the single word: ready."),)),
