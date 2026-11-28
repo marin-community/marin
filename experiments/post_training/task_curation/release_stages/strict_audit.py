@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +38,7 @@ from taskcompendium.source_fingerprints import SourceIdentitySurvey
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.catalog_identity import verify_population_coverage
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
 from infra.marina.apps.rl_data_catalog.release_browser import evidence_sweep
 from infra.marina.apps.rl_data_catalog.release_check import CatalogReader, browser_checks
 from infra.marina.apps.rl_data_catalog.release_curriculum import curriculum_invariants
@@ -81,6 +83,8 @@ class StrictAuditInputs:
     expected_source_count: int
     retained_tasks: int
     phase: str
+    candidate_service_url: str | None = None
+    candidate_applet_id: str | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -91,6 +95,9 @@ class StrictAuditInputs:
             raise ValueError(f"phase must be one of {AUDIT_PHASES}, got {self.phase!r}")
         if self.expected_source_count <= 0 or self.retained_tasks <= 0:
             raise ValueError("expected_source_count and retained_tasks must be positive")
+        if self.candidate_service_url or self.candidate_applet_id:
+            if self.phase != "before" or not (self.candidate_service_url and self.candidate_applet_id):
+                raise ValueError("candidate source projection requires both service pins and the before phase")
 
 
 def default_reader_factory(origin: str) -> CatalogReader:
@@ -326,10 +333,24 @@ def run_strict_audit(
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     mode = "dry-run" if dry_run else "write"
     alerts.stage_started(inputs.release_id, "strict_audit", {"mode": mode, "phase": inputs.phase}, alert_feeds)
+    cleanup = ExitStack()
     try:
         inputs.validate()
-        build_reader = reader_factory if reader_factory is not None else default_reader_factory
-        reader = build_reader(inputs.origin)
+        source_projection = "hosted"
+        if reader_factory is not None:
+            reader = reader_factory(inputs.origin)
+            source_projection = "injected"
+        elif inputs.candidate_service_url and inputs.candidate_applet_id:
+            # Prepublication checks the code about to ship against the selected
+            # SQL cut. The predecessor app can still apply an older policy.
+            query = open_paced_query(inputs.candidate_service_url, inputs.candidate_applet_id, RetryControl())
+            session = cleanup.enter_context(requests.Session())
+            reader = CatalogReader(inputs.origin, session, query=query)
+            if reader.candidate_api is not None:
+                cleanup.callback(reader.candidate_api.close)
+            source_projection = "candidate"
+        else:
+            reader = default_reader_factory(inputs.origin)
         declarations = read_ref(inputs.declarations)
         if not isinstance(declarations, dict) or not declarations:
             raise ValueError("sealed declarations document is empty or malformed")
@@ -384,6 +405,7 @@ def run_strict_audit(
             "phase": inputs.phase,
             "origin": inputs.origin,
             "local": inputs.local,
+            "source_projection": source_projection,
             "source_count": len(served_rows),
             "checks": checks,
             "mismatches": {},
@@ -417,6 +439,8 @@ def run_strict_audit(
             alert_feeds,
         )
         raise
+    finally:
+        cleanup.close()
 
 
 def main() -> None:

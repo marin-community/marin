@@ -2201,7 +2201,21 @@ def _strict_audit_step(
             raise ValueError("the after-phase audit needs the marina release for its published origin")
         deps = (declarations, identity_backend, census, origin_handle)
     spec = _STAGE_SPECS[f"strict_audit_{phase}"]
-    identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count")
+    base_identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count")
+
+    def identity() -> dict:
+        return {
+            **base_identity(),
+            **(
+                {
+                    "source_projection": "candidate",
+                    "candidate_service_url": plan.service.service_url,
+                    "candidate_applet_id": plan.service.applet_id,
+                }
+                if phase == "before"
+                else {}
+            ),
+        }
 
     def build_inputs(ctx: StepContext) -> dict:
         if phase == "before":
@@ -2222,6 +2236,8 @@ def _strict_audit_step(
             # The measured census total, not the plan's hand count (R40: 4,272,894 vs 4,363,214).
             "retained_tasks": _resolved_proof(ctx, census)["tasks"],
             "phase": phase,
+            "candidate_service_url": plan.service.service_url if phase == "before" else None,
+            "candidate_applet_id": plan.service.applet_id if phase == "before" else None,
         }
 
     return _stage_step(

@@ -563,3 +563,9 @@ verifies the frozen prior load ID and every retained actor/population binding,
 replaces fresh rows, and requires the exact declaration inventory and task counts.
 Audits, hosted verification and preview packaging consume the conserved full view.
 The original census, embeddings, composition and serving loads keep their identities.
+
+The audit before publication checks candidate source policy against the selected SQL cut using
+the existing read-only candidate gateway. The predecessor app may still implement
+older consumer/status policy. The audit after publication reads the newly hosted API and cannot
+use the candidate gateway; a wrong published status remains a strict failure.
+Both phases retain the same frozen declarations, counts, surveys and identity checks.

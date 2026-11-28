@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -274,6 +275,32 @@ def test_strict_audit_dry_run_skips_browser_and_writes_nothing(tmp_path):
     assert by_name["browser-evidence"]["browser_checks"] == strict_audit.SKIPPED_BROWSER
     assert not (tmp_path / "release" / "audit").exists()
     assert _last_alert_kind(tmp_path) == strict_audit.alerts.KIND_FINISH
+
+
+def test_before_audit_checks_candidate_while_after_checks_hosted(tmp_path, monkeypatch):
+    fixture = _audit_fixture(tmp_path, local=False)
+    hosted_documents = deepcopy(fixture.reader.documents)
+    hosted_documents["api/sources"]["sources"][0]["status"] = "Pending"
+    hosted_documents["api/sources"]["sources"][0]["stage"] = None
+    hosted = _FakeReader(hosted_documents)
+
+    def transport(origin, session, query=None):
+        selected = fixture.reader if query is not None else hosted
+        return SimpleNamespace(get=selected.get, candidate_api=SimpleNamespace(close=lambda: None), session=session)
+
+    monkeypatch.setattr(strict_audit, "CatalogReader", transport)
+    monkeypatch.setattr(strict_audit, "open_paced_query", lambda *args: (lambda sql, parameters: {"rows": []}))
+    inputs = dataclasses.replace(
+        fixture.inputs, candidate_service_url="https://service.example", candidate_applet_id="fixture-applet"
+    )
+    proof = strict_audit.run_strict_audit(inputs, dry_run=True, feeds=_feeds(tmp_path))
+    assert proof["source_projection"] == "candidate"
+    assert {check["name"]: check for check in proof["checks"]}["identity-duplicates"]["status"] == "checked"
+    after = dataclasses.replace(inputs, phase="after", candidate_service_url=None, candidate_applet_id=None)
+    with pytest.raises(ValueError, match="served status differs"):
+        strict_audit.run_strict_audit(after, dry_run=True, feeds=_feeds(tmp_path))
+    with pytest.raises(ValueError, match="before phase"):
+        strict_audit.run_strict_audit(dataclasses.replace(inputs, phase="after"), dry_run=True, feeds=_feeds(tmp_path))
 
 
 def test_strict_audit_runs_browser_evidence_when_injected(tmp_path, monkeypatch):
