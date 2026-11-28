@@ -65,6 +65,12 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
+Default math grading reads the last sentence of an unboxed final line. It takes the text after
+`is`, `equals`, or an opening `Answer:` when present and removes a trailing period. An unboxed
+candidate must parse as a whole expression to earn credit. Each member of a LIST answer parses
+separately. A reference that fails whole-expression parsing makes the task invalid. TaskCompendium
+rejects such a row during conversion as `invalid_reference`.
+
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
 A single uppercase letter from A through E is read as a label.
