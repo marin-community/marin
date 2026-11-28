@@ -9,7 +9,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.guard import (
     STAGE_DIRECTORY,
     assert_bundle_allowed,
@@ -19,6 +21,7 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
 )
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
+from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"
 
@@ -126,3 +129,39 @@ def test_copied_bundle_refuses_new_unattested_stage_code(checkout, tmp_path):
 
 def test_actual_ingest_stage_sources_pass_the_literal_guard():
     assert_stage_sources_clean(Path(__file__).resolve().parents[4])
+
+
+def test_resume_preserves_original_worker_bytes_and_sealed_execution(checkout, remote, capfd):
+    root, policy = checkout
+    original = derive_execution(root / "config.json", root, ("python", "-m", "worker"), {})
+    path = StoragePath(original.artifact_root) / "execution.json"
+    seal_manifest(original.model_dump(mode="json"), str(path))
+    sealed = path.read_bytes()
+    helper = root / "lib/fixture/src/helper.py"
+    helper.write_text("VALUE = 2\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Change host helper"], cwd=root, check=True)
+    current = derive_execution(root / "config.json", root, original.worker_argv, {})
+    resumed = frozen_execution(current, original.source_revision, root)
+    with execution_checkout(resumed, root) as worker_root:
+        assert worker_root != root
+        assert (worker_root / "lib/fixture/src/helper.py").read_text() == "VALUE = 1\n"
+        assert checkout_witness(worker_root, policy).source_revision == original.source_revision
+        assert helper.read_text() == "VALUE = 2\n"
+    assert not worker_root.exists()
+    assert path.read_bytes() == sealed
+    assert resumed == original
+    assert current.source_revision == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    assert capfd.readouterr().out == ""
+
+
+def test_resume_cannot_create_a_missing_execution_or_accept_another_worker(checkout, remote):
+    root, _ = checkout
+    original = derive_execution(root / "config.json", root, ("python", "-m", "worker"), {})
+    with pytest.raises(ValueError, match="existing sealed execution"):
+        frozen_execution(original, original.source_revision, root)
+    path = StoragePath(original.artifact_root) / "execution.json"
+    incompatible = original.model_copy(update={"worker_argv": ("python", "different-worker")})
+    path.write_text(incompatible.model_dump_json(), auto_mkdir=True)
+    with pytest.raises(ValueError, match="differs from the reviewed policy"):
+        frozen_execution(original, original.source_revision, root)

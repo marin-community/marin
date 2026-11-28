@@ -74,6 +74,22 @@ jobs. The JSON output includes every stage fingerprint, planned job names, revie
 version and resolved QC cluster.
 Production stage behavior is covered separately by behavior tests and a regional run.
 
+To resume an existing sealed execution after a host integration fix, add
+`--execution-revision <full-worker-revision>` to `run` or `dry-run`. The command
+resolves the execution manifest from its policy and revision; output paths are
+not operator inputs. It refuses a missing manifest or mismatched policy, argv,
+artifact version or location. Fresh live eligibility and queue checks still run.
+For submission, both the current host and the original worker must be clean and
+landed. The worker is preflighted and bundled from an isolated checkout at its
+original revision; receipts are not transplanted into the host's new graph.
+
+Completed SAMPLE observations are resolved through the producer campaign
+manifest's actual review-artifact pointer. The host verifies the frozen panel,
+reviewer identity, observations and counts before binding them. Missing,
+ambiguous or corrupt successful results fail closed. An existing controller job
+is reattached instead of submitted again. A completed review remains evidence
+even if the driver later failed during cleanup; returned judgments are preserved.
+
 The equivalent module entrypoint is:
 
 ```bash

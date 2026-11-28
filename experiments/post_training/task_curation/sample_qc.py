@@ -47,6 +47,7 @@ from experiments.post_training.task_curation.sample_qc_artifacts import (
     SAMPLE_REVIEWER_SHAS,
     SAMPLE_SEED,
     SAMPLE_SIZE,
+    SampleCampaignSource,
     SampleInventory,
     SamplePanel,
     SampleQCReview,
@@ -187,17 +188,14 @@ def main() -> None:
         for panel in panels:
             result = review_panel(panel, reviewer, args.output_root)
             (campaign / f"{canonical_sha256(panel.source_id)[:20]}.json").write_text(
-                json.dumps(
-                    {
-                        "source_id": panel.source_id,
-                        "review_artifact": result.path,
-                        "result": result.result.model_dump(mode="json"),
-                        "serving_jobs": endpoint.job_ids,
-                        "reviewer_version": SAMPLE_REVIEWER_VERSION.value,
-                        "qualification_status": "pending",
-                    },
-                    indent=2,
-                )
+                SampleCampaignSource(
+                    source_id=panel.source_id,
+                    review_artifact=result.path,
+                    result=result.result,
+                    serving_jobs=tuple(endpoint.job_ids),
+                    reviewer_version=SAMPLE_REVIEWER_VERSION.value,
+                    qualification_status="pending",
+                ).model_dump_json(indent=2)
                 + "\n",
                 auto_mkdir=True,
             )

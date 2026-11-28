@@ -16,10 +16,15 @@ from tempfile import TemporaryDirectory
 import requests
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.guard import assert_checkout_allowed, checkout_witness
+from experiments.post_training.task_curation.ingest_stages.guard import (
+    SourceWitness,
+    assert_checkout_allowed,
+    checkout_witness,
+)
 from experiments.post_training.task_curation.ingest_stages.host_inputs import metadata_inputs
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
@@ -27,6 +32,7 @@ from experiments.post_training.task_curation.ingest_stages.preflight import work
 from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
 from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
+from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
 from experiments.post_training.task_curation.ingest_stages.submission import (
     job_name,
     review_sample,
@@ -45,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("workflow", type=IngestMode, choices=list(IngestMode))
     parser.add_argument("mode", choices=("preflight", "dry-run", "run"))
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--execution-revision", help="Resume an existing sealed execution at this full landed revision")
     parser.add_argument(
         "--queue", type=Path, default=Path.home() / "Documents/experiments/active/new-rl-data-ingest/CANDIDATES.md"
     )
@@ -75,60 +82,77 @@ def execute(args: argparse.Namespace) -> dict:
         output = Path(temporary)
         references = metadata_inputs(policy, REPO_ROOT, args.queue, output)
         execution = derive_execution(args.config, REPO_ROOT, worker_argv(policy.mode), references)
-        witness = checkout_witness(REPO_ROOT, policy)
-        preflight = worker_preflight(execution, witness, REPO_ROOT)
-        if args.mode != "run":
-            return {
-                "workflow": policy.mode.value,
-                "mode": args.mode,
-                "source_id": policy.source_id,
-                "preflight": preflight,
-                "planned_jobs": [
-                    job_name(execution, WorkerPhase.PREPARE),
-                    sample_job_name(execution),
-                    job_name(execution, WorkerPhase.COMPLETE),
-                ],
-                "worker_argv": list(execution.worker_argv),
-            }
-        assert_checkout_allowed(REPO_ROOT, policy, witness, args.landing_log)
-        lock_root = Path.home() / ".local/share/atlas-ingest/locks"
-        lock_root.mkdir(parents=True, exist_ok=True)
-        with (lock_root / policy.digest()).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            frozen = StoragePath(execution.artifact_root) / "execution.json"
-            if frozen.exists():
-                previous = IngestExecution.model_validate_json(frozen.read_bytes())
-                if previous.policy != policy or previous.source_revision != execution.source_revision:
-                    raise ValueError("Saved execution belongs to another source policy or code revision")
-                execution = previous
-            else:
-                execution = upload_metadata(execution)
-                seal_manifest(execution.model_dump(mode="json"), str(frozen))
-            captured = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
-            if policy.mode is IngestMode.INGEST and claim_queue(args.queue, policy, captured.selection) != captured:
-                raise ValueError("Live queue claim differs from the frozen preflight selection")
-            if not os.environ.get("GITHUB_TOKEN"):
-                os.environ["GITHUB_TOKEN"] = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
-            alert(args.watchdog_feed, "atlas-ingest-start", policy.source_id, {"revision": execution.source_revision})
-            prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, REPO_ROOT, args.landing_log)
-            review_sample(prepared, execution, REPO_ROOT)
-            completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, REPO_ROOT, args.landing_log)
-            revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
-            outputs = read_ref(completed)["outputs"]
-            declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
-            declaration = read_ref(declaration_ref)
-            claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
-            with requests.Session() as session:
-                terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
-            result = {
-                "source_id": policy.source_id,
-                "status": declaration["status"],
-                "landing_revision": revision,
-                "receipt": completed.model_dump(mode="json"),
-                "terminal": terminal.model_dump(mode="json"),
-            }
-            alert(args.watchdog_feed, "atlas-ingest-complete", policy.source_id, result)
-            return result
+        if args.execution_revision:
+            execution = frozen_execution(execution, args.execution_revision, REPO_ROOT)
+        with execution_checkout(execution, REPO_ROOT) as worker_root:
+            witness = checkout_witness(worker_root, policy)
+            local = execution.model_copy(update={"initial_artifacts": references})
+            preflight = worker_preflight(local, witness, worker_root)
+            if args.mode != "run":
+                return {
+                    "workflow": policy.mode.value,
+                    "mode": args.mode,
+                    "source_id": policy.source_id,
+                    "source_revision": execution.source_revision,
+                    "execution_sha256": canonical_sha256(execution.identity()),
+                    "preflight": preflight,
+                    "planned_jobs": [
+                        job_name(execution, WorkerPhase.PREPARE),
+                        sample_job_name(execution),
+                        job_name(execution, WorkerPhase.COMPLETE),
+                    ],
+                    "worker_argv": list(execution.worker_argv),
+                }
+            assert_checkout_allowed(REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log)
+            assert_checkout_allowed(worker_root, policy, witness, args.landing_log)
+            return run_execution(args, execution, witness, worker_root)
+
+
+def run_execution(
+    args: argparse.Namespace, execution: IngestExecution, witness: SourceWitness, worker_root: Path
+) -> dict:
+    """Use sealed original workers and the current host's validated result adapters."""
+    policy = execution.policy
+    lock_root = Path.home() / ".local/share/atlas-ingest/locks"
+    lock_root.mkdir(parents=True, exist_ok=True)
+    with (lock_root / policy.digest()).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        frozen = StoragePath(execution.artifact_root) / "execution.json"
+        if frozen.exists():
+            previous = IngestExecution.model_validate_json(frozen.read_bytes())
+            if previous.policy != policy or previous.source_revision != execution.source_revision:
+                raise ValueError("Saved execution belongs to another source policy or code revision")
+            execution = previous
+        elif args.execution_revision:
+            raise ValueError("The requested frozen execution disappeared before resume")
+        else:
+            execution = upload_metadata(execution)
+            seal_manifest(execution.model_dump(mode="json"), str(frozen))
+        captured = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
+        if policy.mode is IngestMode.INGEST and claim_queue(args.queue, policy, captured.selection) != captured:
+            raise ValueError("Live queue claim differs from the frozen preflight selection")
+        if not os.environ.get("GITHUB_TOKEN"):
+            os.environ["GITHUB_TOKEN"] = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
+        alert(args.watchdog_feed, "atlas-ingest-start", policy.source_id, {"revision": execution.source_revision})
+        prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log)
+        review_sample(prepared, execution, REPO_ROOT)
+        completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, args.landing_log)
+        revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
+        outputs = read_ref(completed)["outputs"]
+        declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
+        declaration = read_ref(declaration_ref)
+        claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
+        with requests.Session() as session:
+            terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
+        result = {
+            "source_id": policy.source_id,
+            "status": declaration["status"],
+            "landing_revision": revision,
+            "receipt": completed.model_dump(mode="json"),
+            "terminal": terminal.model_dump(mode="json"),
+        }
+        alert(args.watchdog_feed, "atlas-ingest-complete", policy.source_id, result)
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:

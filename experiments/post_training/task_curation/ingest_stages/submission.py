@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from iris.cli.connect import connect_controller
+from iris.client.client import IrisClient
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
@@ -40,6 +42,7 @@ from experiments.post_training.task_curation.ingest_stages.worker import (
     WorkerRequest,
 )
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.sample_qc_receipts import campaign_source
 
 JOB_PREFIX = "atlas-ingest"
 JOB_OWNER = "benfeuer"
@@ -51,6 +54,13 @@ WORKER_SECRETS = ("HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET", "GITHUB_TOKEN", "TOG
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
 judge-graded controls (the served substitute judge); the others serve acquisition,
 publication and issue writes."""
+
+
+def submitted_job(job_id: str) -> bool:
+    """Query the maintained controller before attempting a duplicate submission."""
+    with connect_controller(cluster_name="marin") as endpoint:
+        with IrisClient.remote(endpoint.url, credentials=endpoint.credentials) as client:
+            return any(str(row.job_id) == job_id for row in client.list_jobs(prefix=job_id))
 
 
 def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:
@@ -76,6 +86,23 @@ def submit_worker(
     """Bundle a clean landed revision; runtime documents never enter the checkout."""
     assert_checkout_allowed(repo_root, execution.policy, witness, landing_log)
     path = StoragePath(prefix_join(execution.artifact_root, f"{phase.value}-report.json"))
+    if not path.exists() and submitted_job(f"/{JOB_OWNER}/{job_name(execution, phase)}"):
+        subprocess.run(
+            [
+                "uv",
+                "run",
+                "--no-sync",
+                "iris",
+                "--cluster=marin",
+                "job",
+                "wait",
+                f"/{JOB_OWNER}/{job_name(execution, phase)}",
+            ],
+            cwd=repo_root,
+            check=True,
+        )
+        if not path.exists():
+            raise ValueError("Completed source worker has no sealed report")
     if path.exists():
         if json.loads(path.read_bytes())["execution_sha256"] != canonical_sha256(execution.identity()):
             raise ValueError("Worker report belongs to another frozen execution")
@@ -150,12 +177,29 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
     report = read_ref(prepared_report)
     request_ref = ArtifactRef.model_validate(report["sample_request"])
     request = QCRequest.model_validate(read_ref(request_ref))
+    if request.source_id != execution.policy.source_id or request.source_revision != execution.source_revision:
+        raise ValueError("SAMPLE request belongs to another source execution")
     outcome_path = StoragePath(report["qc_outcome_uri"])
     if outcome_path.exists():
         outcome = QCOutcome.model_validate_json(outcome_path.read_bytes())
         if outcome.request_sha256 != request_ref.sha256:
             raise ValueError("Existing QC outcome belongs to another request")
+        verified = sample_outcome(request_ref, outcome.job_id, 1 if outcome.review is None else 0)
+        if outcome != verified:
+            raise ValueError("Existing QC outcome differs from current verified observations")
         return ArtifactRef(uri=str(outcome_path), sha256=file_sha256(outcome_path))
+    if campaign_source(request.output_root, request.source_id) is not None:
+        outcome = sample_outcome(request_ref, f"/{JOB_OWNER}/{sample_job_name(execution)}", 0)
+        return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
+    job_id = f"/{JOB_OWNER}/{sample_job_name(execution)}"
+    if submitted_job(job_id):
+        completed = subprocess.run(
+            ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
+            cwd=repo_root,
+            check=False,
+        )
+        outcome = sample_outcome(request_ref, job_id, completed.returncode)
+        return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
     panels = read_ref(request.queue)["panels"]
     array_path = StoragePath(request.queue.uri).parent / "queue.json"
     payload = (json.dumps(panels, sort_keys=True, indent=2) + "\n").encode()

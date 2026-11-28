@@ -89,3 +89,16 @@ class SampleQCReview(Artifact):
     records_path: str
     records_sha256: str
     batch_receipts: list[str]
+
+
+class SampleCampaignSource(BaseModel):
+    """Producer-owned pointer to one completed source review in a campaign."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    review_artifact: str
+    result: SourceQualityResult
+    serving_jobs: tuple[str, ...]
+    reviewer_version: str
+    qualification_status: Literal["pending"]

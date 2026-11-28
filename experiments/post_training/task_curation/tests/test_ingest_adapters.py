@@ -156,6 +156,8 @@ def test_lexical_adapter_runs_the_real_scan_on_the_deduplicated_population(measu
 
 
 def test_failed_qc_is_a_sealed_informational_outcome_with_no_invented_verdict(measured_job, tmp_path, monkeypatch):
+    # Controller discovery and process submission are external I/O boundaries.
+    monkeypatch.setattr(submission, "submitted_job", lambda _: False)
     monkeypatch.setattr(qc, "regional_worker", lambda *args: "fixture")
     inputs = measured_job.inputs.model_copy(update={"stage": IngestStage.LEXICAL, "dependencies": {}})
     report = seal_manifest({"complete": True}, str(tmp_path / "lexical.json"))

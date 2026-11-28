@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.review_quality import quality_resul
 from experiments.post_training.task_curation.sample_qc import panel_tasks
 from experiments.post_training.task_curation.sample_qc_artifacts import (
     SAMPLE_REVIEWER_SHA256_BY_PAYLOAD_REVISION,
+    SampleCampaignSource,
     SampleQCReview,
 )
 from experiments.post_training.task_curation.sample_qc_binding import (
@@ -50,6 +51,18 @@ def review_record_path(panel_root: str) -> str:
             f"The SAMPLE panel root carries several completed review records: {panel_root} ({len(records)})"
         )
     return records[0]
+
+
+def campaign_source(output_root: str, source_id: str) -> SampleCampaignSource | None:
+    """Resolve the sole producer campaign pointer; never infer the review's attempt path."""
+    selected = []
+    for path in (StoragePath(output_root) / "campaigns/*/*.json").glob():
+        record = SampleCampaignSource.model_validate_json(path.read_bytes())
+        if record.source_id == source_id:
+            selected.append(record)
+    if len(selected) > 1:
+        raise ValueError("SAMPLE output has ambiguous campaign records for this source")
+    return selected[0] if selected else None
 
 
 def sample_qc_observations(path: str) -> SampleQCReceipt:

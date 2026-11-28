@@ -26,7 +26,7 @@ from experiments.post_training.task_curation.lexical_artifacts import SourceText
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.sample_qc_artifacts import SAMPLE_REVIEWER_SHAS
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
-from experiments.post_training.task_curation.sample_qc_receipts import review_record_path, sample_qc_observations
+from experiments.post_training.task_curation.sample_qc_receipts import campaign_source, sample_qc_observations
 
 MAX_NO_VERDICT_FRACTION = 0.05
 
@@ -137,7 +137,8 @@ def sample_outcome(request_ref: ArtifactRef, job_id: str, exit_code: int) -> QCO
     """Preserve infrastructure failure as no verdict; QC never gates admission."""
     request = QCRequest.model_validate(read_ref(request_ref))
     panel = read_ref(request.queue)["panels"][0]
-    if exit_code:
+    campaign = campaign_source(request.output_root, request.source_id)
+    if campaign is None and exit_code:
         return QCOutcome(
             request_sha256=request_ref.sha256,
             job_id=job_id,
@@ -147,11 +148,15 @@ def sample_outcome(request_ref: ArtifactRef, job_id: str, exit_code: int) -> QCO
             sample_passed=False,
             review=None,
         )
-    root = prefix_join(request.output_root, canonical_sha256(request.source_id)[:20])
-    observed = sample_qc_observations(review_record_path(root))
+    if campaign is None:
+        raise ValueError("Successful SAMPLE job has no producer campaign pointer")
+    if campaign.reviewer_version != SAMPLE_REVIEWER_VERSION.value:
+        raise ValueError("SAMPLE campaign uses another reviewer version")
+    observed = sample_qc_observations(campaign.review_artifact)
     result = observed.review
     if (
-        result.panel.source_id != request.source_id
+        campaign.result != result.result
+        or result.panel.source_id != request.source_id
         or result.panel.panel_sha256 != panel["panel_sha256"]
         or canonical_sha256({key: value for key, value in result.reviewer.items() if key != "mode"})
         != SAMPLE_REVIEWER_SHAS[SAMPLE_REVIEWER_VERSION]
