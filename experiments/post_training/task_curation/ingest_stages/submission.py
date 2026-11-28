@@ -50,9 +50,17 @@ SOURCE_CPU = 16
 SOURCE_MEMORY = "64GB"
 SOURCE_DISK = "128GB"
 JOB_TIMEOUT = 259200
-WORKER_SECRETS = ("HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET", "GITHUB_TOKEN", "TOGETHER_API_KEY")
+WORKER_SECRETS = (
+    "HF_TOKEN",
+    "CW_KEY_ID",
+    "CW_KEY_SECRET",
+    "GITHUB_TOKEN",
+    "TOGETHER_API_KEY",
+    "DAYTONA_API_KEY",
+)
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
-judge-graded controls (the served substitute judge); the others serve acquisition,
+judge-graded controls (the served substitute judge); DAYTONA_API_KEY serves the backend
+stage's task-machine pathway for collect/artifact graders; the others serve acquisition,
 publication and issue writes."""
 
 
