@@ -12,6 +12,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from iris.resources.state import JobState
 from marin.datakit.decon import build_eval_bloom
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
@@ -43,6 +44,8 @@ from experiments.post_training.task_curation.datasets import calibforge_repair, 
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
+from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.overlap import review_population
 from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
 from experiments.post_training.task_curation.ingest_stages.publication import retention_plan, source_conversion
@@ -52,6 +55,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_qc_stage,
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt, seal_receipt
+from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import (
     LexicalMeasurements,
@@ -416,3 +420,31 @@ def test_calibforge_repair_requires_the_script_verifier():
     raw = RawRow(id="calibforge-repaired", source=original.source, data={"task_spec": nograder.model_dump_json()})
     with pytest.raises(ValueError, match="script verifier grader"):
         calibforge_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
+
+
+def _report_execution(tmp_path):
+    configs = Path(__file__).parents[1] / "ingest_stages/configs"
+    return IngestExecution(
+        policy=load_ingest_config(configs / "litmus-train.json"),
+        source_revision="a" * 40,
+        artifact_version="2026.11.28",
+        artifact_root=str(tmp_path),
+        worker_argv=("python", "-m", "worker"),
+        initial_artifacts={},
+    )
+
+
+def test_worker_report_resubmits_a_failed_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(submission, "submitted_job_state", lambda job_id: JobState.FAILED)
+    waited = []
+    monkeypatch.setattr(submission.subprocess, "run", lambda *args, **kwargs: waited.append(args))
+    assert submission.worker_report(_report_execution(tmp_path), WorkerPhase.PREPARE, tmp_path) is None
+    assert waited == []
+
+
+def test_worker_report_waits_on_a_live_worker_before_resubmitting(tmp_path, monkeypatch):
+    monkeypatch.setattr(submission, "submitted_job_state", lambda job_id: JobState.RUNNING)
+    waited = []
+    monkeypatch.setattr(submission.subprocess, "run", lambda *args, **kwargs: waited.append(args[0]))
+    assert submission.worker_report(_report_execution(tmp_path), WorkerPhase.PREPARE, tmp_path) is None
+    assert waited and waited[0][6] == "wait"

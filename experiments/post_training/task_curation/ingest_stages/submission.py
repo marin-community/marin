@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from iris.cli.connect import connect_controller
 from iris.client.client import IrisClient
+from iris.resources.state import JobState, is_job_finished
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
@@ -67,9 +68,17 @@ publication and issue writes."""
 
 def submitted_job(job_id: str) -> bool:
     """Query the maintained controller before attempting a duplicate submission."""
+    return submitted_job_state(job_id) is not None
+
+
+def submitted_job_state(job_id: str) -> JobState | None:
+    """The controller's state for a submitted job name, ``None`` when nothing owns it."""
     with connect_controller(cluster_name="marin") as endpoint:
         with IrisClient.remote(endpoint.url, credentials=endpoint.credentials) as client:
-            return any(str(row.job_id) == job_id for row in client.list_jobs(prefix=job_id))
+            for row in client.list_jobs(prefix=job_id):
+                if str(row.job_id) == job_id:
+                    return JobState(row.state)
+    return None
 
 
 def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:
@@ -95,7 +104,9 @@ def upload_metadata(execution: IngestExecution) -> IngestExecution:
 def worker_report(execution: IngestExecution, phase: WorkerPhase, repo_root: Path) -> ArtifactRef | None:
     """Reattach a submitted worker and verify its sealed execution report."""
     path = StoragePath(prefix_join(execution.artifact_root, f"{phase.value}-report.json"))
-    if not path.exists() and submitted_job(f"/{JOB_OWNER}/{job_name(execution, phase)}"):
+    job_id = f"/{JOB_OWNER}/{job_name(execution, phase)}"
+    state = submitted_job_state(job_id)
+    if not path.exists() and state is not None and not is_job_finished(state):
         subprocess.run(
             [
                 "uv",
@@ -105,17 +116,17 @@ def worker_report(execution: IngestExecution, phase: WorkerPhase, repo_root: Pat
                 "--cluster=marin",
                 "job",
                 "wait",
-                f"/{JOB_OWNER}/{job_name(execution, phase)}",
+                job_id,
             ],
             cwd=repo_root,
-            check=True,
+            check=False,
         )
-        if not path.exists():
-            raise ValueError("Completed source worker has no sealed report")
     if path.exists():
         if json.loads(path.read_bytes())["execution_sha256"] != canonical_sha256(execution.identity()):
             raise ValueError("Worker report belongs to another frozen execution")
         return ArtifactRef(uri=str(path), sha256=file_sha256(path))
+    # A finished job without a sealed report is a failed attempt: resubmission replaces
+    # it under the controller's default existing-job policy.
     return None
 
 

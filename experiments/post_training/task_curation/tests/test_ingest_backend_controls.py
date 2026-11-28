@@ -267,3 +267,14 @@ def test_task_machine_controls_report_a_failed_oracle_as_a_failing_control(monke
     checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
     assert {check.check: check.status for check in checks} == {"golden": CheckStatus.FAIL, "empty": CheckStatus.PASS}
     assert "exited 3" in next(check for check in checks if check.check == "golden").detail
+
+
+def test_the_negative_control_honors_the_binding_declared_invalid_submission():
+    task = exact_match_task()
+    oracle_bearing, checks = sampled_task_controls(
+        task,
+        Controls(negative=lambda _task: answer_reply(task, "wrong"), negative_reward=lambda _task: 0.0),
+        machines=None,
+    )
+    assert not oracle_bearing
+    assert {check.check: check.status for check in checks} == {"negative": CheckStatus.PASS}
