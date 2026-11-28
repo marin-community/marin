@@ -14,7 +14,20 @@ from marin.datakit.decon import build_eval_bloom
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ConversationInput, NoGrader, ResourceGroups, TaskSpec, TextMessage
+from taskcompendium.models import (
+    AnswerType,
+    CommandSemantics,
+    ConversationInput,
+    EnvironmentRequirements,
+    ExecutionRequirements,
+    NoGrader,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
@@ -22,6 +35,7 @@ from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.datasets import structeval_repair
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
@@ -311,3 +325,33 @@ def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor()
     )
     h100 = replace(profile, endpoint=replace(endpoint, local=local))
     assert qc.sample_root_cluster(root, h100) == "cw-rno2a"
+
+
+def test_structeval_repair_preserves_contracts_and_requires_the_official_grader():
+    original = TaskSpec(
+        id="structeval-path-validation-0001",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Convert the JSON to CSV."),)),
+        environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS),
+        execution_requirements=ExecutionRequirements(
+            cpus=1, memory_mb=512, storage_mb=1024, agent_timeout_sec=60, verifier_timeout_sec=60
+        ),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("bash", "/tests/test.sh"),
+            cwd="/",
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="structeval.lock"
+            ),
+        ),
+    )
+    context = ConversionContext(inputs={}, grader_environment=None)
+    raw = RawRow(id="repaired", source=original.source, data={"task_spec": original.model_dump_json()})
+    converted = structeval_repair.convert(raw, context)
+    assert converted.task.grader == original.grader and converted.task.resources == original.resources
+    assert {change.field for change in converted.changes} == {"id"}
+    nograder = original.model_copy(update={"grader": NoGrader(reason="the evaluator grader is absent")})
+    raw = replace(raw, data={"task_spec": nograder.model_dump_json()})
+    with pytest.raises(ValueError, match="official non-renderable evaluator"):
+        structeval_repair.convert(raw, context)

@@ -1,0 +1,12 @@
+{
+  "source_id": "Tiger-lab:StructEval",
+  "upstream": {
+    "repository": "open-athena/tiger-lab-structeval-7e2568fe-retained-20261127-b-structeval-v1",
+    "revision": "c1e37fa3909cd58bc8ef3726e8a2acc09479c9bd",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["eval"],
+  "converter_module": "experiments.post_training.task_curation.datasets.structeval_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
