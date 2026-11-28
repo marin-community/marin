@@ -10,45 +10,56 @@ from uuid import uuid4
 from finestore.rl.curation import ActorCensusInput
 from iris.cluster.config import load_config
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from rigging.filesystem.cluster_config import load_cluster_config_from_dirs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.pipeline.reviewer_spec import ReviewerSpec
 
 from experiments.post_training.task_curation.admission_inventory import inventory_population
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
+from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
-from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint, require_review_serving_root
+from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.sample_qc_artifacts import SAMPLE_REVIEWER_SHAS
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
 from experiments.post_training.task_curation.sample_qc_receipts import sample_qc_observations
 
-QC_CLUSTER = "cw-us-east-08a"
 MAX_NO_VERDICT_FRACTION = 0.05
 
 
-def require_sample_capacity(repo_root: Path) -> None:
-    """Refuse a QC root without the pinned reviewer's declared GPU flavor."""
-    require_review_serving_root(QC_CLUSTER)
-    endpoint = local_reviewer(SAMPLE_REVIEWER_VERSION).endpoint
-    assert isinstance(endpoint, PinnedLocalJudgeEndpoint)
+def sample_root_cluster(repo_root: Path, reviewer: ReviewerSpec) -> str:
+    """Resolve one enabled GPU root in the pinned profile's scratch-bucket region."""
+    endpoint = reviewer.endpoint
+    if not isinstance(endpoint, PinnedLocalJudgeEndpoint):
+        raise ValueError("SAMPLE requires a pinned local reviewer deployment")
     accelerator = endpoint.local.accelerator
-    config = load_config(repo_root / "lib/iris/config" / f"{QC_CLUSTER}.yaml")
-    for group in config.scale_groups.values():
-        resource = group.resources
-        if (
-            resource is not None
-            and group.max_slices > 0
-            and (
-                resource.device_variant == accelerator.gpu_type
-                and resource.device_count * (group.num_vms or 1) >= accelerator.gpu_count
-            )
-        ):
-            return
-    raise ValueError("The QC root lacks the pinned reviewer's required accelerators")
+    prefix = StoragePath(endpoint.local.env_vars["MARIN_TEMP_PREFIX"])
+    data = load_cluster_config_from_dirs("coreweave", [repo_root / "config"])
+    region = data.buckets[prefix.bucket].signing_region
+    if region is None:
+        raise ValueError("The reviewer scratch bucket has no declared CoreWeave region")
+    candidates = []
+    for path in sorted((repo_root / "lib/iris/config").glob("cw-*.yaml")):
+        config = load_config(path)
+        platform = config.platform.coreweave
+        if platform is None or platform.region.casefold() != region.casefold():
+            continue
+        for group in config.scale_groups.values():
+            resource = group.resources
+            if (
+                resource is not None
+                and group.max_slices > 0
+                and (resource.device_variant == accelerator.gpu_type and resource.device_count >= accelerator.gpu_count)
+            ):
+                candidates.append(config.name)
+                break
+    if len(candidates) != 1:
+        raise ValueError("The reviewer region and accelerator must identify exactly one enabled Iris root")
+    return candidates[0]
 
 
 class QCState(StrEnum):

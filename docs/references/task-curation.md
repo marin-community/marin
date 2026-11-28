@@ -655,7 +655,7 @@ Excluded declaration and Reasons. Neither path permits a config to supply its
 own status, measured counts or acceptance verdicts. Local preflight invokes the
 regional worker's exact argv with small local metadata references; all dataset
 processing stays on in-region interactive CPU jobs. The pinned default SAMPLE reviewer
-runs from a separate GB200 root, and its inconclusive or unavailable result does
+runs from a separate root matching its pinned region and accelerators, and its inconclusive or unavailable result does
 not block admission. Corrupt evidence still fails verification.
 
 It is the only flow that starts every stage from scratch and creates a new source

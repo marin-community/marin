@@ -21,6 +21,7 @@ from taskcompendium.source_fingerprints import SourceIdentitySurvey
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
+from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import qc, submission
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
@@ -34,6 +35,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_qc_stage,
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt, seal_receipt
+from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import (
     ActorCensus,
     LexicalMeasurements,
@@ -121,7 +123,7 @@ def test_failed_qc_is_a_sealed_informational_outcome_with_no_invented_verdict(me
         },
         str(tmp_path / "prepared.json"),
     )
-    outcome_ref = submission.review_sample(prepared, job.execution, tmp_path)
+    outcome_ref = submission.review_sample(prepared, job.execution, Path(__file__).resolve().parents[4])
     outcome = qc.QCOutcome.model_validate(read_ref(outcome_ref))
     assert outcome.sample_count == outcome.no_verdict_count == 1
     assert not outcome.sample_passed and outcome.review is None
@@ -253,3 +255,18 @@ def test_repair_preserves_contracts_but_refuses_floating_workspace_dependencies(
     raw = replace(raw, data={"task_spec": floating.model_dump_json()})
     with pytest.raises(ValueError, match="hashed dependency locks"):
         code_contests_repair.convert(raw, context)
+
+
+def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor():
+    root = Path(__file__).resolve().parents[4]
+    profile = local_reviewer(ReviewerVersion.V5)
+    assert qc.sample_root_cluster(root, profile) == "cw-us-east-08a"
+    endpoint = profile.endpoint
+    assert isinstance(endpoint, PinnedLocalJudgeEndpoint)
+    local = replace(
+        endpoint.local,
+        accelerator=replace(endpoint.local.accelerator, gpu_type="H100", gpu_count=8),
+        env_vars={"MARIN_TEMP_PREFIX": "s3://marin-rno2a"},
+    )
+    h100 = replace(profile, endpoint=replace(endpoint, local=local))
+    assert qc.sample_root_cluster(root, h100) == "cw-rno2a"

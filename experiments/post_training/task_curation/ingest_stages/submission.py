@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Submit source-region workers and a separate GB200 SAMPLE root from the host."""
+"""Submit source-region workers and a separate profile-selected SAMPLE root from the host."""
 
 import json
 import os
@@ -14,6 +14,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.guard import (
     SOURCE_SUFFIXES,
@@ -21,14 +22,18 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_checkout_allowed,
     converter_directory,
 )
-from experiments.post_training.task_curation.ingest_stages.qc import QC_CLUSTER, QCOutcome, QCRequest, sample_outcome
+from experiments.post_training.task_curation.ingest_stages.qc import (
+    QCOutcome,
+    QCRequest,
+    sample_outcome,
+    sample_root_cluster,
+)
 from experiments.post_training.task_curation.ingest_stages.worker import (
     LANDING_FILENAME,
     REQUEST_FILENAME,
     WorkerPhase,
     WorkerRequest,
 )
-from experiments.post_training.task_curation.judges import require_review_serving_root
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 JOB_PREFIX = "atlas-ingest"
@@ -138,7 +143,7 @@ def submit_worker(
 
 def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo_root: Path) -> ArtifactRef:
     """Use the maintained launcher from the host so QC has its own regional root."""
-    require_review_serving_root(QC_CLUSTER)
+    qc_cluster = sample_root_cluster(repo_root, local_reviewer(SAMPLE_REVIEWER_VERSION))
     report = read_ref(prepared_report)
     request_ref = ArtifactRef.model_validate(report["sample_request"])
     request = QCRequest.model_validate(read_ref(request_ref))
@@ -176,7 +181,7 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         "--job-name",
         name,
         "--target-cluster",
-        QC_CLUSTER,
+        qc_cluster,
     ]
     launched = subprocess.run(command, cwd=repo_root, check=False)
     job_id = f"/{JOB_OWNER}/{name}"

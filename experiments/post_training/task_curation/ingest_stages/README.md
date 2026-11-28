@@ -69,7 +69,8 @@ They type-check the stages and invoke the regional worker's exact argv with
 local metadata references. This exercises parsing, imports, source attestation,
 eligibility, converter loading, GPU placement and graph construction. It does
 not run graders, scan dataset payloads, call models, mutate the queue or submit
-jobs. The JSON output includes every stage fingerprint and all planned job names.
+jobs. The JSON output includes every stage fingerprint, planned job names, reviewer
+version and resolved QC cluster.
 Production stage behavior is covered separately by behavior tests and a regional run.
 
 The equivalent module entrypoint is:
@@ -100,9 +101,11 @@ uv run --no-sync atlas-ingest run \
 Replace `atlas-ingest` with `atlas-repair` for the repair config. The host freezes
 execution metadata before claiming work. It submits interactive CPU roots in
 `cw-us-east-02a`, where all upstream downloads, conversion, census, overlap,
-lexical scans and private publication run. Dataset payloads never pass through
-the workstation. SAMPLE has its own root on `cw-us-east-08a` for the pinned default
-reviewer's GB200 requirements; only its selected panel crosses to that region.
+lexical scans and private publication run. Full source populations stay on regional
+workers. The host reads small metadata,
+frozen review panels and receipts. SAMPLE has its own root, resolved from the pinned
+reviewer's scratch-bucket region and accelerator requirements in checked-in storage
+and Iris configurations. Only its selected panel crosses to that region.
 
 The stages are claim, license, upstream staging, conversion, dedup, census,
 fingerprint/overlap, backend/oracle controls, lexical scan, SAMPLE and declaration.

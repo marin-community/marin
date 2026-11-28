@@ -19,6 +19,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
 from experiments.post_training.task_curation.ingest_stages.backend import backend_oracle_stage
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
@@ -44,8 +45,8 @@ from experiments.post_training.task_curation.ingest_stages.placement import regi
 from experiments.post_training.task_curation.ingest_stages.publication import declare_stage
 from experiments.post_training.task_curation.ingest_stages.qc import (
     prepare_sample,
-    require_sample_capacity,
     sample_qc_stage,
+    sample_root_cluster,
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.ingest_stages.requester import Requester, claim_stage
@@ -111,7 +112,7 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     declarations = read_ref(execution.initial_artifacts["starting-declarations"])
     require_starting_state(execution.policy, declarations)
     load_converter(execution.policy.converter_module)
-    require_sample_capacity(repo_root)
+    qc_cluster = sample_root_cluster(repo_root, local_reviewer(SAMPLE_REVIEWER_VERSION))
     with requests.Session() as session:
         token = os.environ.get("GITHUB_TOKEN")
         if token:
@@ -125,6 +126,8 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
             return {
                 "phase": request.phase.value,
                 "execution_sha256": canonical_sha256(execution.identity()),
+                "qc_cluster": qc_cluster,
+                "reviewer_version": SAMPLE_REVIEWER_VERSION.value,
                 "stages": plan,
             }
         assert_bundle_allowed(repo_root, execution.policy, request.witness, repo_root / LANDING_FILENAME)
