@@ -70,6 +70,7 @@ class WorkerPhase(StrEnum):
     PREFLIGHT = "preflight"
     PREPARE = "prepare"
     COMPLETE = "complete"
+    PUBLICATION = "publication"
 
 
 class WorkerRequest(BaseModel):
@@ -102,6 +103,8 @@ def production_handlers(requester: Requester) -> dict[IngestStage, StageHandler]
 
 def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Path) -> dict:
     execution = request.execution
+    if request.phase is WorkerPhase.PUBLICATION:
+        raise ValueError("Publication-only requests require the publication worker")
     if execution.policy.mode is not workflow or execution.worker_argv != worker_argv(workflow):
         raise ValueError("worker argv or workflow differs from the reviewed source policy")
     if len(execution.policy.intended_use) != 1:

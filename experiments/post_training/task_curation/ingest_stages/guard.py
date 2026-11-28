@@ -107,14 +107,18 @@ def assert_stage_sources_clean(repo_root: Path) -> None:
         raise ValueError(f"ingest stage source guard refused: {detail}")
 
 
-def converter_directory(repo_root: Path, policy: IngestConfig) -> Path:
+def converter_path(repo_root: Path, policy: IngestConfig) -> Path:
     relative = Path(*policy.converter_module.split("."))
     if policy.converter_module.startswith("taskcompendium."):
         relative = Path("lib/taskcompendium/src") / relative
     module = repo_root / relative.with_suffix(".py")
     if not module.is_file():
         raise ValueError("the configured converter must resolve to a repository module file")
-    return module.parent
+    return module
+
+
+def converter_directory(repo_root: Path, policy: IngestConfig) -> Path:
+    return converter_path(repo_root, policy).parent
 
 
 def required_source_files(repo_root: Path, policy: IngestConfig) -> set[Path]:

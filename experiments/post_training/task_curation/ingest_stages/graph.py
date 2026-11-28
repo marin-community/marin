@@ -70,9 +70,8 @@ class IngestGraph:
     nodes: tuple[ArtifactStep[StageArtifact], ...]
 
 
-def parent_receipt(execution: IngestExecution, stage: IngestStage, reference: ArtifactRef) -> StageReceipt:
-    """Check a dependency's lineage before exposing its outputs to a stage body."""
-    receipt = StageReceipt.model_validate(read_ref(reference))
+def require_parent_identity(execution: IngestExecution, stage: IngestStage, receipt: StageReceipt) -> None:
+    """Check lineage without reading regional evidence payloads on the host."""
     inputs = receipt.inputs
     if (
         inputs.stage != stage
@@ -82,7 +81,13 @@ def parent_receipt(execution: IngestExecution, stage: IngestStage, reference: Ar
         or inputs.worker_argv_sha256 != canonical_sha256({"argv": list(execution.worker_argv)})
     ):
         raise ValueError("upstream ingest receipt belongs to another stage or execution")
-    return load_receipt(reference, inputs)
+
+
+def parent_receipt(execution: IngestExecution, stage: IngestStage, reference: ArtifactRef) -> StageReceipt:
+    """Check a dependency's lineage and regional evidence before exposing outputs."""
+    receipt = StageReceipt.model_validate(read_ref(reference))
+    require_parent_identity(execution, stage, receipt)
+    return load_receipt(reference, receipt.inputs)
 
 
 def stage_config(

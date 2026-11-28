@@ -9,7 +9,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,6 +31,7 @@ from experiments.post_training.task_curation.ingest_stages.host_inputs import me
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
 from experiments.post_training.task_curation.ingest_stages.preflight import worker_preflight
+from experiments.post_training.task_curation.ingest_stages.publication_parent import PARENT_ROLE, publication_execution
 from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
 from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
@@ -51,7 +54,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("workflow", type=IngestMode, choices=list(IngestMode))
     parser.add_argument("mode", choices=("preflight", "dry-run", "run"))
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--execution-revision", help="Resume an existing sealed execution at this full landed revision")
+    continuation = parser.add_mutually_exclusive_group()
+    continuation.add_argument(
+        "--execution-revision", help="Resume an existing sealed execution at this full landed revision"
+    )
+    continuation.add_argument(
+        "--publish-from-execution", help="Publish from sealed SAMPLE evidence under a new code identity"
+    )
     parser.add_argument(
         "--queue", type=Path, default=Path.home() / "Documents/experiments/active/new-rl-data-ingest/CANDIDATES.md"
     )
@@ -84,10 +93,27 @@ def execute(args: argparse.Namespace) -> dict:
         execution = derive_execution(args.config, REPO_ROOT, worker_argv(policy.mode), references)
         if args.execution_revision:
             execution = frozen_execution(execution, args.execution_revision, REPO_ROOT)
+        if args.publish_from_execution:
+            execution = publication_execution(execution, args.publish_from_execution, REPO_ROOT, output)
         with execution_checkout(execution, REPO_ROOT) as worker_root:
             witness = checkout_witness(worker_root, policy)
-            local = execution.model_copy(update={"initial_artifacts": references})
+            local_references = dict(references)
+            if args.publish_from_execution:
+                local_references[PARENT_ROLE] = execution.initial_artifacts[PARENT_ROLE]
+            local = execution.model_copy(update={"initial_artifacts": local_references})
             preflight = worker_preflight(local, witness, worker_root)
+            if args.publish_from_execution:
+                jobs = [job_name(execution, WorkerPhase.PUBLICATION)]
+                completion = partial(
+                    submit_worker, phase=WorkerPhase.PUBLICATION, repo_root=worker_root, landing_log=args.landing_log
+                )
+            else:
+                jobs = [
+                    job_name(execution, WorkerPhase.PREPARE),
+                    sample_job_name(execution),
+                    job_name(execution, WorkerPhase.COMPLETE),
+                ]
+                completion = partial(complete_ingest, worker_root=worker_root, landing_log=args.landing_log)
             if args.mode != "run":
                 return {
                     "workflow": policy.mode.value,
@@ -96,20 +122,27 @@ def execute(args: argparse.Namespace) -> dict:
                     "source_revision": execution.source_revision,
                     "execution_sha256": canonical_sha256(execution.identity()),
                     "preflight": preflight,
-                    "planned_jobs": [
-                        job_name(execution, WorkerPhase.PREPARE),
-                        sample_job_name(execution),
-                        job_name(execution, WorkerPhase.COMPLETE),
-                    ],
+                    "planned_jobs": jobs,
                     "worker_argv": list(execution.worker_argv),
                 }
             assert_checkout_allowed(REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log)
             assert_checkout_allowed(worker_root, policy, witness, args.landing_log)
-            return run_execution(args, execution, witness, worker_root)
+            return run_execution(args, execution, witness, completion)
+
+
+def complete_ingest(
+    execution: IngestExecution, witness: SourceWitness, worker_root: Path, landing_log: Path
+) -> ArtifactRef:
+    prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, landing_log)
+    review_sample(prepared, execution, REPO_ROOT)
+    return submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, landing_log)
 
 
 def run_execution(
-    args: argparse.Namespace, execution: IngestExecution, witness: SourceWitness, worker_root: Path
+    args: argparse.Namespace,
+    execution: IngestExecution,
+    witness: SourceWitness,
+    completion: Callable[[IngestExecution, SourceWitness], ArtifactRef],
 ) -> dict:
     """Use sealed original workers and the current host's validated result adapters."""
     policy = execution.policy
@@ -120,7 +153,13 @@ def run_execution(
         frozen = StoragePath(execution.artifact_root) / "execution.json"
         if frozen.exists():
             previous = IngestExecution.model_validate_json(frozen.read_bytes())
-            if previous.policy != policy or previous.source_revision != execution.source_revision:
+            if (
+                previous.policy != policy
+                or previous.source_revision != execution.source_revision
+                or previous.worker_argv != execution.worker_argv
+                or {name: ref.sha256 for name, ref in previous.initial_artifacts.items()}
+                != {name: ref.sha256 for name, ref in execution.initial_artifacts.items()}
+            ):
                 raise ValueError("Saved execution belongs to another source policy or code revision")
             execution = previous
         elif args.execution_revision:
@@ -134,9 +173,7 @@ def run_execution(
         if not os.environ.get("GITHUB_TOKEN"):
             os.environ["GITHUB_TOKEN"] = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
         alert(args.watchdog_feed, "atlas-ingest-start", policy.source_id, {"revision": execution.source_revision})
-        prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log)
-        review_sample(prepared, execution, REPO_ROOT)
-        completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, args.landing_log)
+        completed = completion(execution, witness)
         revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
         outputs = read_ref(completed)["outputs"]
         declaration_ref = ArtifactRef.model_validate(outputs["declaration"])

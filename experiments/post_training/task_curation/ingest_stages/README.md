@@ -164,3 +164,30 @@ row identifies an open issue.
 
 See [INVENTORY.md](INVENTORY.md) for the maintained-helper mapping and historical
 script retirement policy.
+
+
+## Publication-only continuation
+
+When publication code needs a correction after SAMPLE has completed, keep the
+original execution and its receipts sealed. Run a new publication execution at
+the current landed revision:
+
+```bash
+atlas-ingest dry-run --config path/to/source-train.json \
+  --publish-from-execution <full-original-worker-sha>
+atlas-ingest run --config path/to/source-train.json \
+  --publish-from-execution <full-original-worker-sha>
+```
+
+The dry-run reports one publication root and its validated HF destination. The
+command binds the original execution and SAMPLE receipt by URI and digest,
+requires unchanged converter bytes, and repeats eligibility, queue and license
+checks. The regional worker verifies the parent evidence and reviewer identity,
+then publishes and qualifies the retained population. Original conversion and
+QC provenance stay attached to their original producers; the publication and
+retained measurements record the new code revision. Fresh catalog inputs and
+registry pointers govern the final overlap check and guarded Git landing.
+
+This option and `--execution-revision` are mutually exclusive. Source starting
+state gates apply to each invocation. Register the reported Iris root before
+submission under the standing operating procedure.

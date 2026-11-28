@@ -119,7 +119,7 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
             policy.upstream.repository, policy.upstream.revision, (policy.upstream.path,), binding.source_format
         ),
         convert=binding.convert,
-        version=job.execution.source_revision,
+        version=actor.input.converter_version,
         intended_use=policy.intended_use[0],
         controls=binding.controls,
         grader=binding.grader,
@@ -147,8 +147,8 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
             },
             source_dataset_id=policy.upstream.repository,
             source_revision=policy.upstream.revision,
-            converter_revision=job.execution.source_revision,
-            converter_version=job.execution.source_revision,
+            converter_revision=actor.input.converter_revision,
+            converter_version=actor.input.converter_version,
             evidence_url=job.inputs.artifacts["dedup/population-stage"].uri,
         ),
         converted_examples=ConvertedExamples(
@@ -158,8 +158,8 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
             admission_rejections={},
             source_dataset_id=policy.upstream.repository,
             source_revision=policy.upstream.revision,
-            converter_revision=job.execution.source_revision,
-            converter_version=job.execution.source_revision,
+            converter_revision=actor.input.converter_revision,
+            converter_version=actor.input.converter_version,
             evidence_url=job.inputs.artifacts["convert/manifest"].uri,
         ),
     )
@@ -319,7 +319,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
         publication = PublicationReceipt.model_validate(
             publish_plan(
                 plan,
-                job.execution.source_revision,
+                job.inputs.source_revision,
                 prefix_join(root, "publication"),
                 original.info.license_receipt,
                 archive,
@@ -332,7 +332,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
         census = json.loads(census_path.read_bytes())
     else:
         census = census_release(
-            publication, prefix_join(root, f"census-attempts/{uuid4().hex}"), job.execution.source_revision
+            publication, prefix_join(root, f"census-attempts/{uuid4().hex}"), job.inputs.source_revision
         )
         seal_manifest(census, str(census_path))
     grading_path = StoragePath(root) / "retained-grading.json"
@@ -369,11 +369,13 @@ def publication_fingerprint(
     source_id = retained.source_id
     population = SourceTextPopulation.model_validate(read_ref(job.inputs.artifacts["dedup/population"]))
     population_ref = seal_manifest(qualified.population.model_dump(mode="json"), prefix_join(root, "population.json"))
-    measured = fingerprint_population(
-        source_id, retained.actor.input, population_ref, region_prefix=job.execution.artifact_root
-    )
-    if measured.population.task_specs_sha256 == population.task_specs_sha256:
-        previous = canonical_identity_survey(read_ref(job.inputs.artifacts["fingerprint-overlap/survey"]))
+    measured = fingerprint_population(source_id, retained.actor.input, population_ref, region_prefix=job.output_root)
+    baseline, locations = baseline_survey(job, read_ref(job.inputs.artifacts["catalog-declarations"]))
+    previous = canonical_identity_survey(read_ref(job.inputs.artifacts["fingerprint-overlap/survey"]))
+    unchanged_baseline = {key: value for key, value in previous.fingerprints.items() if key != source_id} == {
+        key: value for key, value in baseline.fingerprints.items() if key != source_id
+    }
+    if measured.population.task_specs_sha256 == population.task_specs_sha256 and unchanged_baseline:
         survey = previous.model_copy(update={"fingerprints": {**previous.fingerprints, source_id: measured.fingerprint}})
         survey_ref = seal_manifest(survey.model_dump(mode="json"), prefix_join(root, "survey.json"))
         locations = PopulationLocations.model_validate(read_ref(job.inputs.artifacts["fingerprint-overlap/locators"]))
@@ -382,7 +384,6 @@ def publication_fingerprint(
         )
         locations = measured.locations.model_copy(update={"prepared": {source_id: prepared}})
     else:
-        baseline, locations = baseline_survey(job, read_ref(job.inputs.artifacts["catalog-declarations"]))
         reviewed = review_population(job, measured, baseline, locations, prefix_join(root, "retained-overlap"))
         survey_ref = reviewed["survey"]
         locations = PopulationLocations.model_validate(read_ref(reviewed["locators"]))
@@ -404,6 +405,11 @@ def declare_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Publish, remeasure and seal a qualification for host-side Git landing."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
     parent_receipt(job.execution, IngestStage.SAMPLE_QC, job.inputs.dependencies[IngestStage.SAMPLE_QC])
+    return publish_qualification(job)
+
+
+def publish_qualification(job: StageJob) -> dict[str, ArtifactRef]:
+    """Publish after the worker has validated its exact original SAMPLE parent."""
     complete = StoragePath(job.output_root) / "completed.json"
     if complete.exists():
         previous = DeclarationOutputs.model_validate_json(complete.read_bytes())

@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_checkout_allowed,
     converter_directory,
 )
+from experiments.post_training.task_curation.ingest_stages.publication_parent import publication_inputs_sha256
 from experiments.post_training.task_curation.ingest_stages.qc import (
     QCOutcome,
     QCRequest,
@@ -72,7 +73,10 @@ def submitted_job(job_id: str) -> bool:
 
 
 def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:
-    return f"{JOB_PREFIX}-{execution.policy.digest()[:12]}-{execution.source_revision[:12]}-{phase.value}"
+    name = f"{JOB_PREFIX}-{execution.policy.digest()[:12]}-{execution.source_revision[:12]}-{phase.value}"
+    if phase is WorkerPhase.PUBLICATION:
+        return f"{name}-{publication_inputs_sha256(execution)[:12]}"
+    return name
 
 
 def sample_job_name(execution: IngestExecution) -> str:

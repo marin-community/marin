@@ -107,8 +107,17 @@ def measured_job(staged_job, tmp_path):
     )
 
 
-def test_original_source_binding_uses_measured_unique_count_and_preserves_conversion_drops(measured_job):
+@pytest.mark.parametrize("publisher_revision", ["a" * 40, "b" * 40])
+def test_original_source_binding_uses_measured_unique_count_and_preserves_conversion_drops(
+    measured_job, publisher_revision
+):
+    original_revision = measured_job.execution.source_revision
+    measured_job = replace(
+        measured_job, execution=measured_job.execution.model_copy(update={"source_revision": publisher_revision})
+    )
     source = source_conversion(measured_job)
+    assert source.info.converted_examples.converter_revision == original_revision
+    assert source.info.within_source_dedup.converter_revision == original_revision
     declaration = source.declaration
     assert declaration.task_count == 1
     assert source.info.converted_examples.input_rows == 2
