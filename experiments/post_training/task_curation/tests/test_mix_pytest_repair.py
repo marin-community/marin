@@ -163,7 +163,10 @@ def test_invalid_hidden_test_rejects_typed() -> None:
     files = {**PACKAGE_FILES, "tests/test_solution.py": "def broken(:\n"}
     result = convert(row_with_files(files), CONTEXT)
     assert isinstance(result, ImportRejection)
-    assert result.reason == "unsupported_variant"
+    # The archive's own grader could not have parsed this test either: a demonstrated
+    # source defect, recorded with the converter's evidence.
+    assert result.kind is ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == "package_variant"
 
 
 def test_missing_instruction_rejects_unsupported() -> None:

@@ -20,9 +20,11 @@ the source's python:3.10 interpreter. Each cohort's lock directory is keyed by i
 TaskTrove config name, and the converter reads the cohort a row belongs to from its
 declared dataset pin.
 
-A row whose package the conversion cannot express (no instruction, no valid pytest
-file, an unreadable archive) is a typed rejection with its evidence, never a silent
-rewrite.
+A row whose package deviates from the family contract its own grader requires (no
+parsable hidden pytest file, several, or a test-free one) is a demonstrated source
+defect recorded with the converter's evidence — the archive's ``tests/test.sh`` could
+not have graded it either. A missing instruction, an unreadable archive, or an
+unrecognized cohort pin rejects typed as well; nothing is silently rewritten.
 """
 
 import base64
@@ -107,7 +109,7 @@ def _convert_row(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
             "missing_compiled_locks",
             f"{config}: the cohort's compiled actor and grader locks are required before conversion",
         )
-    return tasktrove_archive_task(
+    converted = tasktrove_archive_task(
         row,
         convert=convert_unit_tests,
         environment=pinned_actor,
@@ -115,6 +117,13 @@ def _convert_row(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
         output_paths=("/app",),
         pinned=pinned,
     )
+    if isinstance(converted, ImportRejection) and converted.reason == "unsupported_variant":
+        # The package deviates from the family contract its own grader requires: the hidden
+        # pytest file is absent, unparsable, test-free, or the archive carries several. The
+        # archive's tests/test.sh could not have graded it either — a demonstrated source
+        # defect, recorded with the converter's evidence.
+        return source_defect("package_variant", converted.detail)
+    return converted
 
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
