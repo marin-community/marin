@@ -279,3 +279,35 @@ cc64ea3f07389d3764555261c7854d8dc996b9e189aa4189de316cb6d22691b0.
 Canonical standalone Micro210 recovery is registered and being submitted;
 its immutable old source still requires the native-manifest binding recovery.
 No training configuration, export, or weights are duplicated.
+
+
+### 2026-11-28 15:31 EST — Recovery eval admitted; drift pairs prepared
+
+The .721 canonical recovery evaluation was accepted at15:24:09 EST as
+`/benfeuer/rl-data-campaign-v2-mix-019-micro210-2026.11.27.721-coordinator-693a961d`.
+Its actual-agent preflight succeeded and GPU child `a950f96cb03f` is running
+on all4 tasks at15:29 EST. The existing step50 export was reused. .719's
+standalone evaluation remains running; neither score is available yet.
+The continuing data runs advance: .726 completed39 at15:26:50 EST, with raw
+reward mean0.651640625 over30-39; .728 completed4 at15:26:42 EST, with partial
+mean0.412939453125 over1-4. The tracker records the windows explicitly.
+
+Arm S is still starting: all36 tasks are joined, but the driver reports0/80
+inference engines ready at15:30 EST with about22 minutes of its existing
+startup budget remaining. There is no first optimizer update yet. Earlier
+operator shorthand referring to48 engines described repeated log lines rather
+than the actual configured total; the real plan has80 rollout engines.
+
+Three drift pairs are prepared in source commit
+f0f8453d85fcaed32257f18044ab3bed3a88e4b6 on branch
+`benfeuer/mochi-lr-drift-20261128`, based on the tool author's latest branch
+commit0db181feb0 (after99d4565c24). Each starts at the actual exp3-v5 step2100
+export and ends at the rendered permanent final native policy: S .731/150,
+L3 planned .732/50 and L10 planned .733/50. Pin checks against all three native
+plans pass. File-scoped lint and whole-project Pyrefly pass; broader branch
+lint reports15 pre-existing errors in the author's unchanged debug_align.py.
+No measurement runs before its final checkpoint commits. These pending pairs
+remain on a separate preparation branch so the author's default full-stage
+measurements do not acquire future checkpoint inputs. Incorporate them into
+the latest author branch before measurements, and verify L3/L10's accepted
+versions still match. No drift job has been submitted.
