@@ -65,7 +65,17 @@ def pq_read(path: Path) -> list[tuple[dict, dict]]:
     documents = []
     for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
         for row in batch.to_pylist():
-            documents.append((json.loads(row["task_spec"]), json.loads(row.get("runtime") or "{}")))
+            if "task_spec" in row:
+                documents.append((json.loads(row["task_spec"]), json.loads(row.get("runtime") or "{}")))
+            elif "lowered_task_spec" in row:
+                # The lowered rebuild envelope is already the (task, runtime-shapes)
+                # pair the census consumes.
+                envelope = json.loads(row["lowered_task_spec"])
+                documents.append((envelope["task"], envelope.get("runtime") or {}))
+            else:
+                raise KeyError(
+                    f"The carrier row carries neither task_spec nor lowered_task_spec: {row.get('path', '?')}"
+                )
     return documents
 
 
