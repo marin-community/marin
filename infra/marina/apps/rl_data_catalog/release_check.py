@@ -478,16 +478,29 @@ def hosted_sweep_baseline(path: Path, revision: int) -> dict[str, Any]:
     return browser
 
 
-POSTPUBLISH_READ_WORKERS = 16
+POSTPUBLISH_READ_WORKERS = 4
+POSTPUBLISH_READ_ATTEMPTS = 3
+POSTPUBLISH_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
 
 
 def changed_api_keys(reader: CatalogReader, recorded: dict[str, str]) -> list[str]:
     """Every response the hosted sweep read whose served content has changed since, re-read uncached."""
 
     def current(key: str) -> str:
-        reader.cache.pop(key, None)
-        status, data = browser_api_response(reader, key, [])
-        return json_sha256(data) if status == 200 else f"status:{status}"
+        for attempt in range(POSTPUBLISH_READ_ATTEMPTS):
+            reader.cache.pop(key, None)
+            try:
+                status, data = browser_api_response(reader, key, [])
+                return json_sha256(data) if status == 200 else f"status:{status}"
+            except (MarinaRequestError, requests.Timeout, requests.ConnectionError) as error:
+                transient = (
+                    not isinstance(error, MarinaRequestError) or error.status_code in POSTPUBLISH_TRANSIENT_STATUS
+                )
+                if not transient or attempt + 1 == POSTPUBLISH_READ_ATTEMPTS:
+                    raise RuntimeError(f"Postpublish response {key} failed on attempt {attempt + 1}: {error}") from error
+                LOGGER.warning("Retry postpublish response %s after transient failure: %s", key, error)
+                time.sleep(attempt + 1)
+        raise AssertionError("Postpublish read attempts must be positive")
 
     keys = sorted(recorded)
     with ThreadPoolExecutor(max_workers=POSTPUBLISH_READ_WORKERS) as pool:

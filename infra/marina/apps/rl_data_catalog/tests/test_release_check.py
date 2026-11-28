@@ -541,3 +541,41 @@ def test_curriculum_latency_refuses_a_slow_subject_page():
     slow = _TimedCurriculumReader({"D01": 3.0, "D02": 61.0, "D03": None}, clock)
     with pytest.raises(ValueError, match=re.escape("'D02': 61.0, 'D03': None")):
         release_check.curriculum_latency(slow, releases, clock=lambda: clock[0])
+
+
+@pytest.mark.parametrize(
+    "transient", [MarinaRequestError(500, "temporary server failure"), requests.ReadTimeout("temporary timeout")]
+)
+def test_postpublish_retries_transient_reads_and_still_compares_every_recorded_key(monkeypatch, transient):
+    documents = {f"api/source?source_id={index}": {"value": index} for index in range(6)}
+    recorded = {key: json_sha256(value) for key, value in documents.items()}
+    changed = "api/source?source_id=5"
+    documents[changed] = {"value": 999}
+    calls = Counter()
+
+    class RecoveringReader(_ServedReader):
+        def get(self, path):
+            calls[path] += 1
+            if path == changed and calls[path] == 1:
+                raise transient
+            return super().get(path)
+
+    monkeypatch.setattr(release_check.time, "sleep", lambda delay: None)
+    assert release_check.changed_api_keys(RecoveringReader(documents), recorded) == [changed]
+    assert set(calls) == set(recorded)
+    assert calls[changed] == 2
+
+
+@pytest.mark.parametrize("status, attempts", [(401, 1), (500, 3)])
+def test_postpublish_refuses_unreadable_responses_with_the_route_and_bounded_attempts(monkeypatch, status, attempts):
+    calls = []
+
+    class FailingReader(_ServedReader):
+        def get(self, path):
+            calls.append(path)
+            raise MarinaRequestError(status, "unavailable")
+
+    monkeypatch.setattr(release_check.time, "sleep", lambda delay: None)
+    with pytest.raises(RuntimeError, match=r"Postpublish response api/source\?source_id=unreadable failed"):
+        release_check.changed_api_keys(FailingReader({}), {"api/source?source_id=unreadable": "sealed"})
+    assert len(calls) == attempts
