@@ -110,6 +110,6 @@ Here `keep` retains a permanent checkpoint every 1,000 steps in addition to the 
 
 ## Match the served vLLM forward
 
-Select `--preset vllm-parity-32k-4node` in the commands above to use dropless routing and FP32 router scoring and activations. For Python workflows, import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`.
+Select `--preset vllm-parity-32k-4node` in the commands above to use dropless routing and FP32 router scoring, activations, and expert combine. For Python workflows, import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`.
 
 See [Serving Numerical Parity](../references/serving-parity.md) for the measured scope and checkpoint conversion settings.

@@ -150,7 +150,12 @@ VLLM_PARITY_SPEC = replace(
     name="checkpoints/snowball-openthoughts-agent-sft-vllm-parity",
     model=replace(
         _BASE_MODEL,
-        model=SnowballConfig(moe_capacity_factor=8.0, router_dot_fp32=True, fp32_activations=True),
+        model=SnowballConfig(
+            moe_capacity_factor=8.0,
+            router_dot_fp32=True,
+            fp32_activations=True,
+            router_combine_fp32=True,
+        ),
     ),
     field_dtype_overrides={"router_bias": "float32"},
 )

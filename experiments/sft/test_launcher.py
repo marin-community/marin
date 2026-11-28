@@ -50,6 +50,7 @@ def invoke_sft(monkeypatch, presets, *args):
     [
         (None, "Build a Hugging Face export for the GrugModel trainer"),
         ({"xla_flags": ("--flag",)}, "xla_flags"),
+        ({"field_dtype_overrides": {"router_bias": "float32"}}, "field_dtype_overrides"),
         ({"per_device_parallelism": 1}, "per_device_parallelism"),
         ({"timeout": Duration.from_minutes(12)}, "timeout"),
     ],
