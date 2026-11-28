@@ -336,15 +336,18 @@ def test_daytona_machine_close_reclaims_active_process_and_releases_reader(sessi
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("wire", ["D!\n", "D" + "A" * 200000, ""])
+@pytest.mark.parametrize(
+    "wire,expected", [("D!\n", ValueError), ("D" + "A" * 200000, ValueError), ("", ConnectionError)]
+)
 @pytest.mark.requires_linux_process_api
-def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire):
+def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire, expected):
     async def scenario():
         machine, api = session_machine
         api.corrupt_output = wire
         try:
             session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
-            with pytest.raises((ValueError, RuntimeError)):
+            # A stream that ends before the exit frame is a lost connection, which callers retry.
+            with pytest.raises(expected):
                 await asyncio.wait_for(session.read(), 5)
             await session.close()
             assert not api.sessions

@@ -220,6 +220,35 @@ def test_daytona_creation_reports_a_sandbox_removed_while_starting_as_unavailabl
     asyncio.run(scenario())
 
 
+GATEWAY_ERROR_PAGE = "<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>"
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [("gateway-page-while-starting", ConnectionError), ("invalid-spec", DaytonaValidationError)],
+)
+def test_daytona_creation_reports_only_a_refused_request_as_the_provider_error(failure, expected):
+    async def scenario():
+        async def endpoint(request):
+            if request.method == "POST" and failure == "invalid-spec":
+                return web.json_response({"message": "Invalid snapshot"}, status=HTTPStatus.BAD_REQUEST)
+            if request.method == "POST":
+                return web.json_response(sandbox_json("starting", "starting", "https://fixture.invalid/toolbox"))
+            return web.Response(text=GATEWAY_ERROR_PAGE, status=HTTPStatus.BAD_GATEWAY, content_type="text/html")
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                with pytest.raises(expected):
+                    await _create_sandbox(client, params, 60)
+
+    asyncio.run(scenario())
+
+
 def command_script(command: str) -> str:
     script = shlex.split(command)[2].partition("export PATH; ")[2]
     argv = shlex.split(script)
