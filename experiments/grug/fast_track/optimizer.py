@@ -1024,6 +1024,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``1 - x^q`` to the ``min_lr_ratio`` floor, and from ``t0`` it is ``lr_max b(t)^2 / b(t0)`` on that shape. ``q`` is
     solved per run so the post-warmup mean matrix LR equals ``muonc_anneal_decay``'s. The matrix decay ``lambda_t``
     follows the new ``lr_m``; the head and Adam LRs are unchanged."""
+    muonc_anneal_air: bool = False
+    """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_control_matched_air_matrix_lr``
+    in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
+    to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
+    LRs are unchanged."""
     muonh_law_cap_ball: bool = False
     """Law-cap ball (``scale_with_grug_muon_law_cap``) in place of the MuonH sphere for the ``muonh`` and ``kda_beta``
     groups, ``s(t) = lr_t / lr_max`` of the MuonH schedule: a plain Muon step at the matrix LR ``lr_m = lr_t`` until
@@ -1132,6 +1137,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 num_train_steps,
                 _convert_frac_or_steps(self.warmup, num_train_steps),
                 self.min_lr_ratio * self.learning_rate,
+            )
+        if self.muonc_anneal_air:
+            hyperparams["matrix_lr"], _ = _control_matched_air_matrix_lr(
+                learning_rate_schedule,
+                num_train_steps,
+                _convert_frac_or_steps(self.warmup, num_train_steps),
+                round(LATE_ANNEAL_FRAC * num_train_steps),
             )
 
         def muonh_radial_at(lr, radius_lr, softcap, b1, b2):
@@ -1456,6 +1468,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc_anneal_lr_floor needs muonc_anneal_decay")
         if self.muonc_anneal_front_heavy and (not self.muonc_anneal_decay or self.muonc_anneal_lr_floor):
             raise ValueError("muonc_anneal_front_heavy needs muonc_anneal_decay and excludes muonc_anneal_lr_floor")
+        if self.muonc_anneal_air and (
+            not self.muonc_anneal_decay or self.muonc_anneal_lr_floor or self.muonc_anneal_front_heavy
+        ):
+            raise ValueError(
+                "muonc_anneal_air needs muonc_anneal_decay and excludes muonc_anneal_lr_floor and "
+                "muonc_anneal_front_heavy"
+            )
         if self.muonc_anneal_head_token_norm and not self.muonc_anneal_adamc:
             raise ValueError("muonc_anneal_head_token_norm needs muonc_anneal_adamc")
         if self.muonc_anneal_head_adamw and (not self.muonc_anneal_adamc or self.muonc_anneal_head_token_norm):
