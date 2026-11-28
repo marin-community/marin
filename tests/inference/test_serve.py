@@ -297,6 +297,37 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
     assert observed_templates == ["{{ messages }}"]
 
 
+@pytest.mark.parametrize("eos_token_ids", [(), (128001, 128009)])
+def test_vllm_backend_serves_configured_stop_tokens(monkeypatch, eos_token_ids):
+    observed_generation_configs = []
+
+    @contextmanager
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        if "--generation-config" in extra_args:
+            directory = Path(extra_args[extra_args.index("--generation-config") + 1])
+            observed_generation_configs.append(json.loads((directory / "generation_config.json").read_text()))
+        yield SimpleNamespace()
+
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
+    spec = ModelSpec(
+        weights="org/model",
+        api_model="public-model",
+        num_chips=None,
+        tensor_parallel_size=None,
+        dtype="auto",
+        max_model_len=1024,
+        chat_template_content="{{ messages }}",
+    )
+
+    with VllmBackend(VllmEngineConfig(eos_token_ids=eos_token_ids), port=8000).start(spec):
+        pass
+
+    expected = [{"eos_token_id": list(eos_token_ids)}] if eos_token_ids else []
+    assert observed_generation_configs == expected
+
+
 def test_vllm_backend_propagates_startup_timeout_to_engine_processes(tmp_path, monkeypatch):
     observed = tmp_path / "engine-timeout.json"
     monkeypatch.setenv("VLLM_ENGINE_READY_TIMEOUT_S", "17")

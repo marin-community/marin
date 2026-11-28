@@ -4,10 +4,12 @@
 """vLLM local inference backend."""
 
 import contextlib
+import json
 import os
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT, VLLM_GPU_RELEASE
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
@@ -80,6 +82,17 @@ def _chat_template_argument(content: str | None) -> Iterator[tuple[str, ...]]:
             os.unlink(path)
 
 
+@contextlib.contextmanager
+def _generation_config_argument(eos_token_ids: tuple[int, ...]) -> Iterator[tuple[str, ...]]:
+    """Serve with a generation config that names ``eos_token_ids`` as the stop tokens."""
+    if not eos_token_ids:
+        yield ()
+        return
+    with tempfile.TemporaryDirectory(prefix="marin_serve_generation_") as directory:
+        (Path(directory) / "generation_config.json").write_text(json.dumps({"eos_token_id": list(eos_token_ids)}))
+        yield ("--generation-config", directory)
+
+
 def _resolved_chat_template(spec: ModelSpec) -> str | None:
     if spec.chat_template_content is not None:
         return spec.chat_template_content
@@ -138,13 +151,16 @@ class VllmBackend:
             subprocess_env,
             self.config.startup_timeout_seconds,
         )
-        with _chat_template_argument(chat_template_content) as chat_template_args:
+        with (
+            _chat_template_argument(chat_template_content) as chat_template_args,
+            _generation_config_argument(self.config.eos_token_ids) as generation_config_args,
+        ):
             with VllmEnvironment(
                 model=model,
                 host=self.host,
                 port=resolved_port,
                 timeout_seconds=self.config.startup_timeout_seconds,
-                extra_args=self._serve_args(spec, chat_template_args, extra_args),
+                extra_args=self._serve_args(spec, (*chat_template_args, *generation_config_args), extra_args),
                 launcher=launcher,
                 compilation_cache_mode=self.config.compilation_cache,
                 extra_metric_families=self.config.extra_metric_families,
@@ -157,7 +173,7 @@ class VllmBackend:
     def _serve_args(
         self,
         spec: ModelSpec,
-        chat_template_args: Sequence[str],
+        file_args: Sequence[str],
         extra_args: Sequence[str],
     ) -> list[str]:
         loader_args = (*self.config.extra_args, *extra_args)
@@ -178,7 +194,7 @@ class VllmBackend:
             *(("--revision", spec.revision) if spec.revision is not None else ()),
             *(("--tokenizer", spec.tokenizer) if spec.tokenizer is not None else ()),
             *(("--tokenizer-revision", spec.tokenizer_revision) if spec.tokenizer_revision is not None else ()),
-            *chat_template_args,
+            *file_args,
             *(
                 ("--speculative-config", self.config.speculative.vllm_argument())
                 if self.config.speculative is not None

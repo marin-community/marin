@@ -16,9 +16,11 @@ from rigging.filesystem.storage_path import StoragePath
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
     ObjectStoreLoadMode,
+    ServingGeometry,
     SpeculativeServingConfig,
     VllmSource,
     resolve_tokenizer_revision,
+    uses_native_vllm_group,
     validate_serving_geometry_args,
 )
 
@@ -74,8 +76,10 @@ class ServeConfig:
     """Model-server behavior independent of scheduler placement.
 
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
-    inference settings. ``instances`` starts independent servers behind Marin's inference broker;
-    it is distinct from pipeline parallelism, which splits one server across multiple Iris tasks.
+    inference settings. ``data_parallel_size`` counts a server's replicas; when tensor x data ranks
+    exceed the selected GPUs per task, the server spans that many Iris tasks. ``instances`` starts
+    independent servers behind Marin's inference broker; it is distinct from pipeline parallelism and
+    multi-task data parallelism, which split one server across multiple Iris tasks.
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
@@ -85,6 +89,8 @@ class ServeConfig:
     When ``auto_overrides`` is true, the lowering path inspects the Hugging Face ``config.json`` to
     fill portable architecture-specific vLLM flags and clamp an explicit context length to the
     checkpoint's native limit. ``chat_template`` is literal Jinja content passed to the server.
+    ``eos_token_ids`` are the tokens that end a reply; the server takes them from a generation config
+    that replaces the checkpoint's.
     """
 
     backend: ServeBackend = ServeBackend.VLLM
@@ -113,6 +119,7 @@ class ServeConfig:
     vllm_extra_args: tuple[str, ...] = ()
     speculative: SpeculativeServingConfig | None = None
     chat_template: str | None = None
+    eos_token_ids: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     auto_overrides: bool = True
 
     def __post_init__(self) -> None:
@@ -160,6 +167,11 @@ class ServeConfig:
                 raise ValueError("runai_streamer_concurrency must be positive")
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("runai_streamer_concurrency requires the vLLM backend")
+        if self.eos_token_ids:
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("eos_token_ids requires the vLLM backend")
+            if has_vllm_option(self.vllm_extra_args, "--generation-config"):
+                raise ValueError("eos_token_ids conflicts with --generation-config in extra args")
 
 
 @dataclass(frozen=True)
@@ -241,15 +253,16 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
     return any(arg == option or arg.startswith(f"{option}=") for arg in args)
 
 
-def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:
+def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | None) -> tuple[str, ...]:
     """Render a :class:`ServeConfig`'s typed serve knobs into ``vllm serve`` flags.
 
     The typed knobs (``hf_overrides``, ``limit_mm_per_prompt``, ``tool_call_parser``,
     ``reasoning_parser``, ``data_parallel_size``) come first, then the explicit ``vllm_extra_args``
-    escape hatch. An explicit ``vllm_extra_args`` entry wins: a typed knob is skipped when its flag is
+    escape hatch; ``data_parallel_size`` is left to a ``geometry`` that spans several Iris tasks. An
+    explicit ``vllm_extra_args`` entry wins: a typed knob is skipped when its flag is
     already present there, so a hand-tuned value is never duplicated. ``tensor_parallel_size``,
-    ``max_model_len``, ``max_num_batched_tokens``, ``max_num_seqs``, ``chat_template``, and
-    ``auto_overrides`` are consumed by serving configuration or lowering rather than rendered as
+    ``max_model_len``, ``max_num_batched_tokens``, ``max_num_seqs``, ``chat_template``,
+    ``eos_token_ids`` and ``auto_overrides`` are consumed by serving configuration or lowering rather than rendered as
     extra flags. ``vllm_batch_invariant``, ``vllm_use_flashinfer_sampler`` and ``vllm_use_nccl_symm_mem``
     become GPU-worker process settings. ``--trust-remote-code`` is not rendered here: the native
     server forces it on for every evaluated model.
@@ -261,7 +274,7 @@ def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and serve.pipeline_parallel_size == 1:
+    if serve.data_parallel_size is not None and not uses_native_vllm_group(geometry):
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))
