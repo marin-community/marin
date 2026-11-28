@@ -183,9 +183,9 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
     deadline = grader_deadline(task)
     checks: list[CheckResult] = []
     golden = controls.golden
-    if oracle_bearing and golden is None:
-        raise ValueError("reference control is missing for a sampled task")
     if oracle_bearing:
+        if golden is None:
+            raise ValueError("reference control is missing for a sampled task")
         command = golden(task)
         async with daytona_task_machine(task) as handle:
             try:
