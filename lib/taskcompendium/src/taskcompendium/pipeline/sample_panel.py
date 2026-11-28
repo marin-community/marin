@@ -1,9 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Copyright The Authors
-# SPDX-License-Identifier: Apache-2.0
-
 """The frozen seed-zero sample panel: pipeline freeze, records and readers.
 
 During a SAMPLE/full source run the pipeline freezes the quality panel's
