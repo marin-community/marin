@@ -72,6 +72,11 @@ def evidence_record(evidence_url: str) -> Mapping:
     return record
 
 
+def receipt_evidence_mismatches(receipt: ActorCensusReceipt, record: Mapping) -> list[str]:
+    """The measurement-defining fields a receipt claims beyond what its evidence supports."""
+    return [name for name, claimed in EVIDENCE_FIELDS if record.get(name) != claimed(receipt)]
+
+
 def check_receipt_evidence(receipt: ActorCensusReceipt) -> None:
     """Refuse a census receipt that claims a measurement its evidence does not support.
 
@@ -81,7 +86,7 @@ def check_receipt_evidence(receipt: ActorCensusReceipt) -> None:
     re-pin-without-census defect), and re-measuring at the declared pin is the only repair.
     """
     record = evidence_record(receipt.input.evidence_url)
-    mismatches = [name for name, claimed in EVIDENCE_FIELDS if record.get(name) != claimed(receipt)]
+    mismatches = receipt_evidence_mismatches(receipt, record)
     if mismatches:
         raise ValueError(
             f"Census receipt evidence disagrees with the receipt binding for {receipt.source_id} "
