@@ -102,6 +102,13 @@ trials:
   commit: fe683a9ed8
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.6079
+  delta:
+  - -0.0041
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: 0%
 - id: t005
   variant: row-AdamH embed + matrix decay floor f=0.05
   rung: competitive-d1024
