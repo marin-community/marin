@@ -253,14 +253,14 @@ class EmbedOptimizer(StrEnum):
 _TOKEN_EMBED = re.compile(r"(?:^|\.)token_embed$")
 
 
-def _exp_decay_embed_lr(adam_lr_schedule, peak: float, warmup_steps: int, total_steps: int, tau: float):
+def _exp_decay_embed_lr(adam_lr_schedule, peak: float, warmup_steps: int, total_steps: int, tau: float, floor: float):
     """``adam_lr_schedule``'s warmup, then ``peak (f + (1 - f) exp(-u / tau))`` with ``u`` the post-warmup progress
-    and ``f = EMBED_EXP_LR_FLOOR``."""
+    and ``f = floor``."""
 
     def schedule(step):
         step = jnp.asarray(step, jnp.float32)
         progress = jnp.clip((step - warmup_steps) / max(total_steps - warmup_steps, 1), 0.0, 1.0)
-        decayed = peak * (EMBED_EXP_LR_FLOOR + (1.0 - EMBED_EXP_LR_FLOOR) * jnp.exp(-progress / tau))
+        decayed = peak * (floor + (1.0 - floor) * jnp.exp(-progress / tau))
         return jnp.where(step < warmup_steps, adam_lr_schedule(step), decayed)
 
     return schedule
@@ -978,6 +978,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``adam_lr (f + (1 - f) exp(-u / tau))`` after the Adam warmup (``u`` the post-warmup progress,
     ``f = EMBED_EXP_LR_FLOOR``, ``tau`` this value) in place of the Adam cosine; the warmup and every other Adam leaf
     keep the Adam schedule. 0: off."""
+    muonc_anneal_embed_row_adamh_exp_floor: float = 0.0
+    """With ``muonc_anneal_embed_row_adamh_exp_tau``: the floor ``f`` of the token_embed exponential LR, as a fraction
+    of the Adam peak LR, in place of ``EMBED_EXP_LR_FLOOR``. 0: off (``EMBED_EXP_LR_FLOOR``)."""
     muonc_anneal_front_heavy: bool = False
     """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_muonc_front_heavy_matrix_lr``:
     after the warmup it holds at ``lr_max`` until ``WN_STAR_HOLD_FRAC`` of the post-warmup run, then decays as
@@ -1041,6 +1044,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 _convert_frac_or_steps(self.warmup, num_train_steps),
                 num_train_steps,
                 self.muonc_anneal_embed_row_adamh_exp_tau,
+                self.muonc_anneal_embed_row_adamh_exp_floor or EMBED_EXP_LR_FLOOR,
             )
         if self.muonh_nonsi_anneal or self.muonc_anneal_decay or self.muonh_law_cap_ball:
             late_anneal_start = round(LATE_ANNEAL_FRAC * num_train_steps)
@@ -1423,6 +1427,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(
                 "muonc_anneal_embed_row_adamh_exp_tau must be non-negative, needs muonc_anneal_embed_row_adamh and "
                 "excludes muonc_anneal_embed_row_adamh_lr_div"
+            )
+        if not 0 <= self.muonc_anneal_embed_row_adamh_exp_floor < 1 or (
+            self.muonc_anneal_embed_row_adamh_exp_floor and not self.muonc_anneal_embed_row_adamh_exp_tau
+        ):
+            raise ValueError(
+                "muonc_anneal_embed_row_adamh_exp_floor must be in [0, 1) and needs muonc_anneal_embed_row_adamh_exp_tau"
             )
         if self.muonc_matrix_lr_mult < 0 or (
             self.muonc_matrix_lr_mult and (not self.muonc_anneal_decay or self.muonc_anneal_law_cap_ball)
