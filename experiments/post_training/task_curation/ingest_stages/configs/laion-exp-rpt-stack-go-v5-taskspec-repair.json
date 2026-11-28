@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-go-v5",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_stack-go-v5-af6f8a71-taskspec-20261124g",
+    "revision": "d9fb75357d82e19ae86bbcd4d68c664926c04fb8",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-instruction-following-citation-v2-0d39748a-taskspec-20261124g",
+    "revision": "3199677fd3e03a4412b4575f2552c429d248dea2",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

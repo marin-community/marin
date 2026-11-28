@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:DCAgent__exp_rle_adversarial-v6",
+  "upstream": {
+    "repository": "open-athena/dcagent__exp_rle_adversarial-v6-36115e18-taskspec-20261124g",
+    "revision": "b7030315a2b8bdcc1f25937ef50d3e44803619db",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

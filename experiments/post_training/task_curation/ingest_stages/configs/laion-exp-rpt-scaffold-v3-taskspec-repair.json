@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_scaffold-v3",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_scaffold-v3-ecbc76ed-taskspec-20261124g",
+    "revision": "34e49d94dcbfafdbb35d96ef34f695c0d4e25116",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

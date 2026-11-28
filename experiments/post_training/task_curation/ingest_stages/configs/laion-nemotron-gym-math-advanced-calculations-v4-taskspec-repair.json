@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-math-advanced-calculations-v4-e77ac5c3-taskspec-20261124g",
+    "revision": "8d0d4895144b912222d89fd4aec006d2afce71b8",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

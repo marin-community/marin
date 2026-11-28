@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-dockerfile-gpt5mini-v7",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_stack-dockerfile-gpt5mini-v7-244c9e9b-taskspec-20261124g",
+    "revision": "ca695b15cdd885cfd8f24698f2cbd9ea8708ef23",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

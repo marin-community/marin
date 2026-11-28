@@ -44,6 +44,7 @@ from experiments.post_training.task_curation.difficulty_config import (
     SUBSTITUTE_JUDGE_PIN,
     TASK_PROVIDER_SECRETS,
     TOGETHER_API_KEY_ENV,
+    TOGETHER_BASE_URL,
     CandidateRun,
     JudgeRun,
 )
@@ -70,7 +71,6 @@ from experiments.post_training.task_curation.difficulty_serving_probe import (
 )
 from experiments.post_training.task_curation.judges import JUDGE_TIERS, LocalJudgeEndpoint
 
-TOGETHER_BASE_URL = "https://api.together.xyz/v1"
 TOGETHER_MODEL = "zai-org/GLM-5.3"
 
 LOCAL_IMAGE_CACHE = "/cache/atlas-difficulty/images"

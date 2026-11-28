@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-instruction-following-freeform-v2-81a8db03-taskspec-20261124g",
+    "revision": "b818792e584a1cf040cc0185e0ec70ba31eea591",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

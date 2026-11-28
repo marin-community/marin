@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_ghactions-v3",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_ghactions-v3-461f3304-taskspec-20261124g",
+    "revision": "f9bafd4fec61823f419317b79df642caad2ae583",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

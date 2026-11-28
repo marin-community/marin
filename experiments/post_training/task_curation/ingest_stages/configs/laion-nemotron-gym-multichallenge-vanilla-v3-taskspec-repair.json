@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-multichallenge-vanilla-v3-5a62b949-taskspec-20261124g",
+    "revision": "a5331b7b3b9d043e3fcde61c02e2343cd8de7dac",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

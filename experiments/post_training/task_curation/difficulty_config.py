@@ -32,6 +32,10 @@ DECLARED_JUDGE_PROVIDER_PREFIX = "together_ai/"
 # the wave points it at Harbor's in-guest relay to keep the credential host-side.
 TOGETHER_AI_API_BASE_ENV = "TOGETHER_AI_API_BASE"
 
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+"""The Together serverless endpoint the served substitute judge runs on; the
+difficulty lane and the ingest repair lane share this one route."""
+
 
 @dataclass(frozen=True)
 class DeclaredJudgePin:
