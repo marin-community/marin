@@ -52,6 +52,13 @@ trials:
   commit: 633e2f6b6d
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5949
+  delta:
+  - -0.0171
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: +1%
 - id: t003
   variant: softcap 2 + sqrt8 start + AIR angle + head law + embed LR x4
   rung: competitive-d1024
