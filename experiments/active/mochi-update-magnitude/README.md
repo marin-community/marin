@@ -82,6 +82,30 @@ python experiments/active/mochi-update-magnitude/measure.py \
   --pairs sft-exp3-0to2100 --limit-tensors 1 --out /tmp/mum-smoke
 ```
 
+## Corrected results (2026-11-28, final)
+
+Per-update relative movement (‖ΔW‖_F/‖W‖_F per applied step; full tables in
+`STATUS.md` under the coordinator brief and the results prefix):
+
+| group | RL .131 (per update) | exp3-v5 SFT (per update) | hero SFT (stage avg) |
+|---|---|---|---|
+| attention | ≈1.0e-5 | 1.92e-6 | 3.35e-6 |
+| expert banks | ≈0.9e-5 | 9.21e-6 | 2.72e-6 |
+| shared/dense MLP | ≈1.0e-5 | 1.79e-6 | 3.11e-6 |
+| router | ≈3e-6 | 6.4e-7 | 3.38e-6 |
+| norms | ≈3.4e-7 | 5.9e-8 | 4.7e-7 |
+| embeddings+output | ≈5e-7 | 2.4e-7 | 1.3e-6 |
+
+Stage totals: hero SFT (6,916 updates) moved banks 1.9%, attention 2.3%, router
+2.3% of norm; the 50-update RL stage moves the Muon tensors ≈4.4e-5. MuonH is a
+scale-invariant (Frobenius-sphere) update: per-step movement ≈ lr, net drift
+≈ lr·√(coherent steps). The hero SFT inherited the pretrain grouping (banks in
+MuonH, router under Adam), so its per-update movement is below RL everywhere, and
+its large total drift comes from 6,916 sustained updates — while Exp1's BF16
+storage capped the same accumulation to ~0.13% (bank class). Cross-lineage
+comparisons require the per-layer expert alignment (router-column matching);
+comparing raw indices silently compares unrelated experts.
+
 ## Outputs
 
 `rows-<stamp>.jsonl` (one row per pair x tensor-slice x lands) and
