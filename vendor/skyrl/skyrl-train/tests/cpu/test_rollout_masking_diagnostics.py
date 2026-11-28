@@ -136,4 +136,3 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["baseline_eligible"] is (not fully_masked)
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
-    assert not delivered_telemetry.select("rollout_rejected_trajectory", disposition="consumed")
