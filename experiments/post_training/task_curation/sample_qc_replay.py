@@ -3,12 +3,15 @@
 
 """Replay a sealed SAMPLE-QC receipt against its sealed request cache.
 
-Every review is served from the sealed batch evidence: the reviewer session is
-fail-closed, so a task the cache cannot answer aborts the replay instead of
-submitting a live request. The replay also proves the ported machinery names
-the sealed evidence identically — each batch's canonical identity digest must
-equal the digest the sealed batch URI was filed under — and that the replayed
-observations and recomputed Result equal the sealed receipt's.
+The replay serves every review from the sealed batch evidence — the receipts'
+own batch attempt payloads, whose identity digests the replay recomputes. The
+serving is fail-closed: a task the sealed cache cannot answer aborts the
+replay instead of submitting a live request.
+
+The sealed panels are schema-vintage artifacts (the sealed branch serialized
+TaskSpecs under the pre-0.31 field names), so the replay consumes the sealed
+contracts and review records exactly as receipted, without re-parsing sealed
+TaskSpec bytes; the live lane keeps its own TaskSpec-keyed review path.
 """
 
 import argparse
@@ -17,6 +20,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
@@ -25,51 +29,26 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.models import ReviewRecord, ReviewStatus
-from taskcompendium.pipeline.review import ReviewBatchResult
 
-from experiments.post_training.task_curation.full_qc import REVIEW_RUBRIC
-from experiments.post_training.task_curation.full_qc_review import (
-    REVIEW_BATCH_SIZE,
-    ContractBatch,
-    review_batch,
-    write_observations,
-)
+from experiments.post_training.task_curation.full_qc_review import write_observations
 from experiments.post_training.task_curation.review_quality import quality_result
-from experiments.post_training.task_curation.sample_qc import panel_tasks
-from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
+from experiments.post_training.task_curation.sample_qc_artifacts import (
+    SampleInventory,
+    SamplePanel,
+    SampleQCReview,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class CacheBackedReviewer:
-    """Serve every review from the sealed batch evidence; never submit a request."""
+class SealedBatch:
+    """One sealed batch's contracts, digest and receipt URI."""
 
-    identity_payload: dict[str, Any]
-    evidence: dict[str, ReviewRecord]
-
-    @property
-    def identity(self) -> dict[str, Any]:
-        return self.identity_payload
-
-    def review(
-        self,
-        tasks,
-        rubric,
-        *,
-        originals=None,
-        cached=None,
-    ) -> ReviewBatchResult:
-        served = []
-        for task in tasks:
-            record = self.evidence.get(task.id)
-            if record is None:
-                raise ValueError(f"The sealed request cache cannot answer task {task.id}")
-            served.append(record)
-        return ReviewBatchResult(served, [])
-
-    def read_cache(self, batches, rubric):
-        return [None] * len(batches)
+    index: int
+    contracts: list[dict]
+    digest: str
+    uri: str
 
 
 def _batch_digest(uri: str) -> str:
@@ -77,38 +56,44 @@ def _batch_digest(uri: str) -> str:
     return StoragePath(uri).parent.parent.name
 
 
-def load_batch_evidence(receipt: dict) -> dict[str, ReviewRecord]:
-    """Verify each sealed batch's self-describing identity and collect its task reviews."""
+def _load_sealed_batches(receipt: dict) -> tuple[list[SealedBatch], dict[str, ReviewRecord]]:
+    """Verify every sealed batch's self-describing identity; collect its evidence.
+
+    Each batch attempt payload carries the identity the sealed run filed it
+    under — contracts, rubric and reviewer — and the batch URI's directory name
+    is that identity's digest. A payload that disagrees with its URI, with the
+    receipt's pins, or with another batch's evidence about the same task
+    refuses the replay.
+    """
+    review = receipt["review"]
+    batches: list[SealedBatch] = []
     evidence: dict[str, ReviewRecord] = {}
-    for uri in receipt["review"]["batch_receipts"]:
+    for index, uri in enumerate(review["batch_receipts"]):
         payload = json.loads(StoragePath(uri).read_text())
-        if canonical_sha256(payload["identity"]) != _batch_digest(uri):
+        identity = payload["identity"]
+        if canonical_sha256(identity) != _batch_digest(uri):
             raise ValueError(f"Sealed batch evidence does not match its identity digest: {uri}")
+        if identity["rubric"] != review["rubric"] or identity["reviewer"] != review["reviewer"]:
+            raise ValueError(f"Sealed batch identity disagrees with the receipt's pins: {uri}")
         for row in payload["reviews"]:
             record = ReviewRecord.model_validate_json(json.dumps(row))
             previous = evidence.get(record.task_id)
             if previous is not None and previous != record:
                 raise ValueError(f"Sealed batch evidence disagrees about task {record.task_id}: {uri}")
             evidence[record.task_id] = record
-    return evidence
+        batches.append(SealedBatch(index, identity["contracts"], canonical_sha256(identity), uri))
+    return batches, evidence
 
 
-def _verify_batch_naming(receipt: dict, tasks, contracts) -> None:
-    """The replayed batches must carry the sealed identity digests, in the sealed order."""
-    sealed = [_batch_digest(uri) for uri in receipt["review"]["batch_receipts"]]
-    replayed = []
-    for start in range(0, len(tasks), REVIEW_BATCH_SIZE):
-        identity = {
-            "contracts": contracts[start : start + REVIEW_BATCH_SIZE],
-            "rubric": receipt["review"]["rubric"],
-            "reviewer": receipt["review"]["reviewer"],
-        }
-        replayed.append(canonical_sha256(identity))
-    if sealed != replayed:
-        raise ValueError(
-            "The replayed batch identities do not name the sealed evidence: "
-            f"sealed={sealed[:2]}... replayed={replayed[:2]}..."
-        )
+def _verify_panel(panel: SamplePanel) -> dict[str, dict]:
+    """Check the frozen panel's bytes and inventory evidence; return its task rows."""
+    if SampleInventory.model_validate_json(StoragePath(panel.evidence_url).read_text()).qc_panel() != panel:
+        raise ValueError(f"Sample panel differs from its complete-population census: {panel.source_id}")
+    path = StoragePath(panel.panel_path)
+    if file_sha256(path) != panel.panel_sha256:
+        raise ValueError(f"Frozen sample panel changed: {panel.source_id}")
+    with path.open("rb") as stream:
+        return {row["task_id"]: row for row in pq.read_table(stream).to_pylist()}
 
 
 def replay_receipt(receipt: dict, output: StoragePath) -> dict:
@@ -119,32 +104,36 @@ def replay_receipt(receipt: dict, output: StoragePath) -> dict:
     """
     review = receipt["review"]
     panel = SamplePanel.model_validate(review["panel"])
-    tasks, contracts = panel_tasks(panel)
-    evidence = load_batch_evidence(receipt)
-    unanswered = sorted({task.id for task in tasks} - set(evidence))
+    panel_rows = _verify_panel(panel)
+    batches, evidence = _load_sealed_batches(receipt)
+    covered = [contract["task_id"] for batch in batches for contract in batch.contracts]
+    if len(covered) != len(panel_rows) or set(covered) != set(panel_rows) or len(set(covered)) != len(covered):
+        raise ValueError(f"Sealed batch evidence does not cover the frozen panel exactly once: {panel.source_id}")
+    unanswered = sorted(set(covered) - set(evidence))
     if unanswered:
         raise ValueError(f"The sealed request cache cannot answer {len(unanswered)} panel tasks: {unanswered[:3]}")
-    _verify_batch_naming(receipt, tasks, contracts)
 
-    reviewer = CacheBackedReviewer(review["reviewer"], evidence)
+    def batches_to_write():
+        for batch in batches:
+            reviews = []
+            for contract in batch.contracts:
+                record = evidence.get(contract["task_id"])
+                if record is None:
+                    raise ValueError(f"The sealed request cache cannot answer task {contract['task_id']}")
+                if record.task_id != contract["task_id"]:
+                    raise ValueError(f"Sealed review belongs to another contract: {record.task_id}")
+                reviews.append(record)
+            # The replayed attempt file carries the same identity payload the
+            # sealed batch filed, so the receipt's batch digests stay valid.
+            yield batch, reviews, _write_replayed_batch(output, batch, reviews, review["rubric"], review["reviewer"])
 
-    def batches():
-        for start in range(0, len(tasks), REVIEW_BATCH_SIZE):
-            batch = ContractBatch(
-                start // REVIEW_BATCH_SIZE,
-                tasks[start : start + REVIEW_BATCH_SIZE],
-                contracts[start : start + REVIEW_BATCH_SIZE],
-            )
-            reviews, receipt_uri = review_batch(batch.tasks, batch.contracts, REVIEW_RUBRIC, reviewer, output)
-            yield batch, reviews, receipt_uri
-
-    observations = write_observations(str(output), batches())
+    observations = write_observations(str(output), batches_to_write())
     produced = SampleQCReview(
         path=str(observations.records_path.parent),
         panel=panel,
         reviewer=review["reviewer"],
         rubric=review["rubric"],
-        panel_coverage_complete=all(row.status is ReviewStatus.REVIEWED for row in observations.reviews),
+        panel_coverage_complete=all(record.status is ReviewStatus.REVIEWED for record in observations.reviews),
         attempted_count=len(observations.reviews),
         result=quality_result(observations.reviews),
         records_path=str(observations.records_path),
@@ -163,9 +152,10 @@ def replay_receipt(receipt: dict, output: StoragePath) -> dict:
         raise ValueError(f"Replayed review differs from the sealed receipt: {receipt['source_id']}")
     _verify_records_equal(sealed, produced, receipt["source_id"])
     LOGGER.info(
-        "%s: replayed %d observations; result %s (issues %d/%d reviewed)",
+        "%s: replayed %d observations from %d sealed batches; result %s (issues %d/%d reviewed)",
         receipt["source_id"],
         len(observations.reviews),
+        len(batches),
         produced.result.verdict,
         produced.result.issue_count,
         produced.result.reviewed,
@@ -182,9 +172,25 @@ def replay_receipt(receipt: dict, output: StoragePath) -> dict:
     }
 
 
-def _read_records(records_path: str) -> dict[str, dict]:
-    with StoragePath(records_path).open("rb") as stream:
-        return {row["task_id"]: row for row in pq.read_table(stream).to_pylist()}
+def _write_replayed_batch(
+    output: StoragePath, batch: Any, reviews: list[ReviewRecord], rubric: dict, reviewer: dict
+) -> str:
+    """File one replayed batch under its sealed identity digest with a fresh attempt file."""
+    identity = {"contracts": batch.contracts, "rubric": rubric, "reviewer": reviewer}
+    if canonical_sha256(identity) != batch.digest:
+        raise ValueError(f"Replayed batch identity does not name the sealed evidence: {batch.uri}")
+    path = StoragePath(output) / "batches" / batch.digest / "attempts" / f"{uuid4().hex}.json"
+    with path.open("w", auto_mkdir=True) as stream:
+        json.dump(
+            {
+                "identity": identity,
+                "reviews": [record.model_dump(mode="json") for record in reviews],
+                "attempts": [],
+            },
+            stream,
+            ensure_ascii=False,
+        )
+    return str(path)
 
 
 def _verify_records_equal(sealed: SampleQCReview, produced: SampleQCReview, source_id: str) -> None:
@@ -200,6 +206,11 @@ def _verify_records_equal(sealed: SampleQCReview, produced: SampleQCReview, sour
         content = ("task_sha256", "runtime_sha256", "review")
         if tuple(produced_row[key] for key in content) != tuple(sealed_row[key] for key in content):
             raise ValueError(f"Replayed observation differs from the sealed record for {task_id}: {source_id}")
+
+
+def _read_records(records_path: str) -> dict[str, dict]:
+    with StoragePath(records_path).open("rb") as stream:
+        return {row["task_id"]: row for row in pq.read_table(stream).to_pylist()}
 
 
 def _load_receipt_shard(reference: str, sha256: str | None) -> dict:
