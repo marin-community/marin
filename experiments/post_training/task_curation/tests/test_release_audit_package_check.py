@@ -745,7 +745,7 @@ def test_release_check_preflight_dry_run_plans_without_execution(tmp_path):
     assert planned["module"] == release_check.CHECKER_MODULE
     argv = planned["arguments"]
     assert argv[argv.index("--dist") + 1] == str(package_dir)
-    staged = tmp_path / "work" / "release-check" / "release-check-preflight" / "inputs"
+    staged = Path(planned["receipt"]).parent.parent / "inputs"
     assert argv[argv.index("--source-counts") + 1] == str(staged / "source-counts.json")
     assert argv[argv.index("--oracle-inventory") + 1] == str(staged / "oracle-inventory.json")
     assert argv[argv.index("--production-version") + 1] == "41"
@@ -785,7 +785,7 @@ def test_release_check_preflight_write_delegates_and_seals(tmp_path):
     assert repo_arg == repo
     # The checker reads and writes local files: digest-verified inputs staged beside its receipt.
     work = tmp_path / "work" / "release-check" / "release-check-preflight"
-    assert receipt_path == str(work / "checker" / "preflight.json")
+    assert Path(receipt_path).is_relative_to(work / "attempts")
     for flag, ref in (("--source-counts", counts_ref), ("--oracle-inventory", oracle_ref)):
         assert Path(argv[argv.index(flag) + 1]).read_bytes() == Path(ref.uri).read_bytes()
     stage_receipt = json.loads((tmp_path / "release" / "release-check" / "release-check-preflight.json").read_text())
@@ -874,9 +874,7 @@ def test_release_check_hosted_delegates_with_baseline_and_seals(tmp_path):
     assert argv[argv.index("--revision") + 1] == str(PUBLISHED_VERSION)
     assert argv[argv.index("--expected-mode") + 1] == "public"
     baseline = Path(argv[argv.index("--baseline") + 1])
-    assert (
-        baseline == tmp_path / "work" / "release-check" / "release-check-hosted" / "inputs" / "preflight-baseline.json"
-    )
+    assert baseline == Path(receipt_path).parent.parent / "inputs" / "preflight-baseline.json"
     assert json.loads(baseline.read_text()) == _preflight_receipt_document(REVISION)
     assert "--dist" not in argv
     assert receipt_path.endswith("checker/hosted.json")
@@ -1071,3 +1069,24 @@ def test_package_preview_records_the_fix_forward_checkout_beside_the_cut(tmp_pat
         _package_inputs(tmp_path, cut), dry_run=False, repo_root=repo, feeds=_feeds(tmp_path)
     )
     assert (proof["source_revision"], proof["code_revision"]) == (cut, head)
+
+
+def test_failed_hosted_check_retries_without_overwriting_failed_artifacts(tmp_path):
+    inputs = _release_check_inputs(
+        tmp_path, "hosted", preflight_receipt=_preflight_stage_receipt(tmp_path), published_revision=PUBLISHED_VERSION
+    )
+    failed = _FakeChecker("hosted", REVISION, passed=False)
+    with pytest.raises(ValueError, match="maintained hosted check failed"):
+        release_check.run_release_check(
+            inputs, dry_run=False, repo_root=tmp_path, feeds=_feeds(tmp_path), checker=failed
+        )
+    failed_path = Path(failed.calls[0][2])
+    failed_bytes = failed_path.read_bytes()
+    passed = _FakeChecker("hosted", REVISION)
+    proof = release_check.run_release_check(
+        inputs, dry_run=False, repo_root=tmp_path, feeds=_feeds(tmp_path), checker=passed
+    )
+    assert proof["passed"] is True
+    assert Path(passed.calls[0][2]) != failed_path
+    assert failed_path.read_bytes() == failed_bytes
+    assert json.loads(Path(proof["checker_receipt"]["uri"]).read_text())["passed"] is True
