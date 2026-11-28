@@ -70,6 +70,26 @@ def test_shard_population_splits_deterministically_without_overlap():
     assert corpus_qualification.shard_population(rows, 0, 3) == corpus_qualification.shard_population(rows, 0, 3)
 
 
+def test_gap_population_keeps_only_uncovered_rows():
+    rows = [grader_row(instance_id=f"acme__row-{index}") for index in range(5)]
+    gap = corpus_qualification.gap_population(rows, frozenset({"acme__row-1", "acme__row-3"}))
+    assert [row.instance_id for row in gap] == ["acme__row-0", "acme__row-2", "acme__row-4"]
+    assert corpus_qualification.gap_population(rows, frozenset(row.instance_id for row in rows)) == []
+
+
+def test_staged_covered_ids_reads_every_staged_shard(tmp_path):
+    root = tmp_path / "staged"
+    for shard, ids in (("shard-0", ["acme__a-1", "acme__a-2"]), ("shard-1", ["acme__b-1"])):
+        report = root / shard
+        report.mkdir(parents=True)
+        (report / "rows.jsonl").write_text(
+            "".join(json.dumps({"instance_id": i, "status": "qualified"}) + "\n" for i in ids)
+        )
+    (root / "shard-2").mkdir()  # a shard dir with no rows yet reads as covered-nothing
+    covered = corpus_qualification.staged_covered_ids(str(root))
+    assert covered == frozenset({"acme__a-1", "acme__a-2", "acme__b-1"})
+
+
 def test_decide_condensed_fails_closed_on_every_mismatch():
     record = corpus_qualification.decide_condensed(
         "acme__row-1", "corpus", ArmRecord(arm="condensed", noop=control("noop", 0), oracle=control("oracle", 1))

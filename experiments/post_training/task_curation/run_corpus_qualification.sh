@@ -13,6 +13,8 @@
 #   $5 = the shard count
 #   $6 = the report root (object storage; the shard stages to <root>/shard-<index>/)
 #   $7 = the sandbox concurrency for this shard
+#   $8 = the staged report root to read covered ids from (empty = a normal
+#        shard run; set = the --only-missing gap run, staged to shard-gap)
 # Env:
 #   WORKDIR    = the scratch directory (default /workspace)
 #   DAYTONA_*  = the eval account credentials
@@ -27,7 +29,16 @@ SHARD_INDEX="${4:?shard index}"
 SHARD_COUNT="${5:?shard count}"
 REPORT_ROOT="${6:?report root}"
 CONCURRENCY="${7:?sandbox concurrency}"
+COVERED_FROM="${8:-}"
 WORKDIR="${WORKDIR:-/workspace}"
+
+GAP_ARGS=()
+if [ -n "$COVERED_FROM" ]; then
+  REPORT_DIR="$WORKDIR/qualification/shard-gap"
+  GAP_ARGS+=(--only-missing --covered-from "$COVERED_FROM")
+else
+  REPORT_DIR="$WORKDIR/qualification/shard-$SHARD_INDEX"
+fi
 
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
@@ -39,15 +50,22 @@ test -f "marin-$REVISION/experiments/post_training/task_curation/datasets/opensw
   || { echo "corpus qualification: the extracted tree is missing the driver module" >&2; exit 1; }
 cd "marin-$REVISION"
 
-REPORT_DIR="$WORKDIR/qualification/shard-$SHARD_INDEX"
+SHARD_ARGS=()
+if [ -z "$COVERED_FROM" ]; then
+  SHARD_ARGS+=(--shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT")
+fi
 uv run --frozen --prerelease=allow --with-editable ./lib/taskcompendium[pipeline] \
   --with-editable ./lib/shellbox[daytona] python -m \
   experiments.post_training.task_curation.datasets.openswe.corpus_qualification \
-  --shard-index "$SHARD_INDEX" \
-  --shard-count "$SHARD_COUNT" \
+  "${SHARD_ARGS[@]+"${SHARD_ARGS[@]}"}" \
+  "${GAP_ARGS[@]+"${GAP_ARGS[@]}"}" \
   --condensed-bindings "$CONDENSED_BINDINGS" \
   --gate-root "$GATE_ROOT" \
   --report-dir "$REPORT_DIR" \
   --concurrency "$CONCURRENCY"
-uv run --no-sync fsutil cp -r "$REPORT_DIR/." "$REPORT_ROOT/shard-$SHARD_INDEX/"
-echo "corpus qualification shard $SHARD_INDEX complete"
+STAGED_NAME="shard-$SHARD_INDEX"
+if [ -n "$COVERED_FROM" ]; then
+  STAGED_NAME="shard-gap"
+fi
+uv run --no-sync fsutil cp -r "$REPORT_DIR/." "$REPORT_ROOT/$STAGED_NAME/"
+echo "corpus qualification $STAGED_NAME complete"

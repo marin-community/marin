@@ -27,6 +27,7 @@ import shutil
 from pathlib import Path
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.datasets.openswe import bases, convert, grader_repair
 from experiments.post_training.task_curation.datasets.openswe.fidelity_gate import (
@@ -193,6 +194,38 @@ def shard_population(population: list[OpenSweRow], shard_index: int, shard_count
     return population[shard_index::shard_count]
 
 
+def gap_population(population: list[OpenSweRow], covered: frozenset[str]) -> list[OpenSweRow]:
+    """The population rows no staged shard report covers.
+
+    The strided shard partition realigns when a re-run's population census
+    differs by even one row (the parse-timeout row classifies under CPU
+    contention), so the recovery run qualifies exactly the uncovered rows
+    instead of trusting any shard index.
+    """
+    return [row for row in population if row.instance_id not in covered]
+
+
+def staged_covered_ids(root: str) -> frozenset[str]:
+    """Every instance_id the staged shard reports at ``root`` carry a verdict for.
+
+    The launcher stages each shard through fsutil, whose copy emits literal
+    ``/.``-segment keys; the plain key does not resolve.
+    """
+    covered: set[str] = set()
+    for entry in sorted(str(p).rsplit("/", 1)[-1] for p in StoragePath(f"{root}/shard-*").glob()):
+        if "/" in entry:
+            continue
+        rows_path = StoragePath(f"{root}/{entry}/./rows.jsonl")
+        try:
+            payload = rows_path.read_text()
+        except FileNotFoundError:
+            continue
+        for line in payload.splitlines():
+            if line:
+                covered.add(json.loads(line)["instance_id"])
+    return frozenset(covered)
+
+
 async def run_shard(
     samples: list[OpenSweRow],
     condensed_bases: dict[str, str],
@@ -257,12 +290,22 @@ def main() -> None:
     from shellbox.backends.daytona.connection import DaytonaConnection  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shard-index", required=True, type=int)
-    parser.add_argument("--shard-count", required=True, type=int)
+    parser.add_argument("--shard-index", type=int)
+    parser.add_argument("--shard-count", type=int)
     parser.add_argument("--condensed-bindings", required=True)
     parser.add_argument("--gate-root", required=True, help="The gate root whose exclusions the corpus run carries.")
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Qualify only the population rows no staged shard report covers (the strided-partition "
+        "recovery after a re-run's census realignment); requires --covered-from.",
+    )
+    parser.add_argument(
+        "--covered-from",
+        help="The staged report root whose shard rows count as covered (read with --only-missing).",
+    )
     parser.add_argument(
         "--stub",
         action="store_true",
@@ -273,6 +316,13 @@ def main() -> None:
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if args.only_missing:
+        if not args.covered_from:
+            raise SystemExit("--only-missing requires --covered-from (the staged report root to read)")
+        if args.shard_index is not None or args.shard_count is not None:
+            raise SystemExit("--only-missing replaces the shard split; pass neither --shard-index nor --shard-count")
+    elif args.shard_index is None or args.shard_count is None:
+        raise SystemExit("corpus qualification runs a shard: pass --shard-index and --shard-count")
 
     if args.stub:
         api_key = "stub"
@@ -300,32 +350,48 @@ def main() -> None:
     population, counts = qualification_population(rows, frozenset(evidence.excluded) | evidence.qualified)
     if args.limit is not None:
         population = population[: args.limit]
-    shard = shard_population(population, args.shard_index, args.shard_count)
-    LOGGER.info(
-        "shard %d/%d: %d of %d population rows (scanned %d, sample records %d, converter-unrepairable %d)",
-        args.shard_index,
-        args.shard_count,
-        len(shard),
-        counts["population"],
-        counts["scanned"],
-        counts["sample_records"],
-        counts["converter_unrepairable"],
-    )
-    args.report_dir.mkdir(parents=True, exist_ok=True)
-    (args.report_dir / "sampling.json").write_text(
-        json.dumps(
-            {
-                "shard_index": args.shard_index,
-                "shard_count": args.shard_count,
-                "population": counts["population"],
-                "shard_rows": len(shard),
-                "instance_ids": [row.instance_id for row in shard],
-            },
-            indent=2,
-            sort_keys=True,
+    if args.only_missing:
+        covered = staged_covered_ids(args.covered_from)
+        shard = gap_population(population, covered)
+        LOGGER.info(
+            "gap run: %d of %d population rows uncovered (covered %d; scanned %d, sample records %d, "
+            "converter-unrepairable %d)",
+            len(shard),
+            counts["population"],
+            len(covered),
+            counts["scanned"],
+            counts["sample_records"],
+            counts["converter_unrepairable"],
         )
-        + "\n"
-    )
+        sampling = {
+            "gap": True,
+            "covered_from": args.covered_from,
+            "covered": len(covered),
+            "population": counts["population"],
+            "shard_rows": len(shard),
+            "instance_ids": [row.instance_id for row in shard],
+        }
+    else:
+        shard = shard_population(population, args.shard_index, args.shard_count)
+        LOGGER.info(
+            "shard %d/%d: %d of %d population rows (scanned %d, sample records %d, converter-unrepairable %d)",
+            args.shard_index,
+            args.shard_count,
+            len(shard),
+            counts["population"],
+            counts["scanned"],
+            counts["sample_records"],
+            counts["converter_unrepairable"],
+        )
+        sampling = {
+            "shard_index": args.shard_index,
+            "shard_count": args.shard_count,
+            "population": counts["population"],
+            "shard_rows": len(shard),
+            "instance_ids": [row.instance_id for row in shard],
+        }
+    args.report_dir.mkdir(parents=True, exist_ok=True)
+    (args.report_dir / "sampling.json").write_text(json.dumps(sampling, indent=2, sort_keys=True) + "\n")
     if args.stub:
         factory = StubMachineFactory()
     else:
