@@ -12,6 +12,7 @@ inside the sandbox before any control runs.
 
 import asyncio
 
+import pytest
 from shellbox.machine import ExitReason, Result
 from taskcompendium.grading_environment import GradingEnvironmentMode, assess_grading_environment
 from taskcompendium.harbor.adapter import unsupported_harbor_contract
@@ -36,6 +37,10 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.models import CheckStatus
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.acceptance_controls import (
+    TaskMachineUnavailable,
+    daytona_task_machine,
+)
 from experiments.post_training.task_curation.calibration_inventory import task_blockers
 from experiments.post_training.task_curation.ingest_stages.backend import shared_source_protection_check
 
@@ -115,3 +120,17 @@ def test_protection_probe_fails_typed_on_a_refused_write():
     check = asyncio.run(shared_source_protection_check(machine, CONTRACT))
     assert check.status is CheckStatus.FAIL
     assert "probe exit 13" in check.detail
+
+
+def test_the_task_machine_fails_closed_without_the_daytona_credential(monkeypatch):
+    """A missing DAYTONA_API_KEY is a typed refusal, not a KeyError (the forwarded
+    worker secret is a mounted file, so os.environ alone is not the delivery path)."""
+
+    monkeypatch.setattr("experiments.post_training.task_curation.acceptance_controls.get_secret", lambda name: None)
+
+    async def enter():
+        async with daytona_task_machine(shared_source_task()):
+            pass
+
+    with pytest.raises(TaskMachineUnavailable, match="DAYTONA_API_KEY"):
+        asyncio.run(enter())

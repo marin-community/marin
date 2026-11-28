@@ -30,6 +30,7 @@ from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
+from rigging.secrets import get_secret
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _machine_spec, _prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
@@ -284,17 +285,20 @@ async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) ->
     """
     import os  # noqa: PLC0415
 
-    from rigging.secrets import get_secret  # noqa: PLC0415
     from shellbox.backends.daytona.connection import (  # noqa: PLC0415
         DEFAULT_DAYTONA_API_URL,
         DaytonaConnection,
     )
     from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
-    # The worker receives the credential as a delivered secret file, not an env var.
+    # The key rides as a forwarded worker secret (mounted file) or in the
+    # operating environment; get_secret covers both delivery paths and the
+    # failure is typed so the stage refuses instead of surfacing a KeyError.
     api_key = get_secret("DAYTONA_API_KEY")
     if not api_key:
-        raise RuntimeError("required secret 'DAYTONA_API_KEY' is missing or empty")
+        raise TaskMachineUnavailable(
+            "the DAYTONA_API_KEY secret is not provisioned; the Daytona task machine cannot start"
+        )
     connection = DaytonaConnection(
         api_key=api_key,
         api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
