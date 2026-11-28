@@ -25,6 +25,7 @@ from skyrl_train.group_admission import (
     GroupAdmissionStalledError,
     TrainingGroupInvariantError,
 )
+from skyrl_train.rollout_diagnostics import GroupDisposition, TrajectorySummary, summarize_trajectories
 from skyrl_train.rollout_observability import rollout_wait
 from skyrl_train.rollouts.loader import JudgedGroup
 from skyrl_train.telemetry import GeneratedWork, record_event
@@ -294,6 +295,7 @@ class RolloutVerdict:
     work: GeneratedWork
     row_facts: RowFacts | None = None
     masked_reasons: tuple[tuple[str, int], ...] = ()
+    trajectory_summaries: tuple[TrajectorySummary, ...] = ()
 
     @property
     def trainable(self) -> bool:
@@ -316,16 +318,37 @@ class RolloutContentPolicy:
             )
         batch = group.trajectory_batch
         work = GeneratedWork.from_batch(batch["response_ids"], batch.get("is_last_step"))
-        exceptions = batch.get("exception_types") or []
-        masked = collections.Counter(
-            str(exceptions[index]) if index < len(exceptions) and exceptions[index] else "no_loss_tokens"
-            for index, mask in enumerate(batch["loss_masks"]) if not any(mask)
+        task_input = group.prompt.get("input")
+        source = task_input.metadata.data_source if task_input is not None else None
+        summaries = summarize_trajectories(batch, uid=group.uid, source=source)
+        masked_reasons = tuple(
+            sorted(
+                collections.Counter(
+                    summary.exception_type or "no_loss_tokens" for summary in summaries if not summary.has_loss_tokens
+                ).items()
+            )
         )
-        masked_reasons = tuple(sorted(masked.items()))
         if not decision.accepted:
-            return RolloutVerdict(group.uid, decision.rejections, None, None, work, masked_reasons=masked_reasons)
+            return RolloutVerdict(
+                group.uid,
+                decision.rejections,
+                None,
+                None,
+                work,
+                masked_reasons=masked_reasons,
+                trajectory_summaries=summaries,
+            )
         facts = RowFacts.from_batch(batch)
-        return RolloutVerdict(group.uid, (), self.selection.evaluate(group), facts.rewards, work, facts, masked_reasons)
+        return RolloutVerdict(
+            group.uid,
+            (),
+            self.selection.evaluate(group),
+            facts.rewards,
+            work,
+            facts,
+            masked_reasons,
+            summaries,
+        )
 
 
 class RolloutWriter(Protocol):
@@ -365,18 +388,6 @@ class ReadyRollout:
     verdict: RolloutVerdict
     payload: object | None
     committed_at: float | None
-
-
-@dataclass(frozen=True)
-class GroupDisposition:
-    """How one committed group left the buffer: ``consumed`` by a batch or an admission or selection outcome."""
-
-    uid: str
-    disposition: str
-    tokens: int
-    dwell_seconds: float | None
-    masked_reasons: tuple[tuple[str, int], ...] = ()
-    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -850,7 +861,7 @@ class RolloutBuffer:
                 if self.config.consumed_route_quotas and route_counts != self.config.consumed_route_quotas:
                     raise RuntimeError("Consumed batch does not meet exact route quotas")
                 for rollout in self._admitted[self._policy_step]:
-                    self._dispose(rollout, "consumed")
+                    self._dispose(rollout, "consumed", batch_id=self._policy_step)
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
                 if self.config.consumed_route_quotas:
@@ -936,19 +947,37 @@ class RolloutBuffer:
             self._retries.extend(snapshot.retries)
             self._replacement_slots.update(snapshot.replacement_slots)
 
-    def _reject(self, stats: _SelectionStats, rollout: ReadyRollout, rejection: AdmissionRejection) -> None:
+    def _reject(
+        self, stats: _SelectionStats, rollout: ReadyRollout, rejection: AdmissionRejection, *, batch_id: int
+    ) -> None:
         stats.reject(rejection)
-        self._dispose(rollout, rejection.value)
+        self._dispose(rollout, rejection.value, batch_id=batch_id, primary_rejection=rejection)
         if self.config.full_batch_fill is not None:
             self._replacement_slots[rollout.batch_id].append(RolloutStratum.from_prompt(rollout.prompt))
 
-    def _dispose(self, rollout: ReadyRollout, disposition: str) -> None:
+    def _dispose(
+        self,
+        rollout: ReadyRollout,
+        disposition: str,
+        *,
+        batch_id: int,
+        primary_rejection: AdmissionRejection | None = None,
+    ) -> None:
         dwell = None if rollout.committed_at is None else time.monotonic() - rollout.committed_at
-        task_input = rollout.prompt.get("input")
         self._dispositions.append(
-            GroupDisposition(rollout.verdict.uid, disposition, rollout.verdict.work.generated_token_count, dwell,
-                             rollout.verdict.masked_reasons,
-                             task_input.metadata.data_source if task_input is not None else None)
+            GroupDisposition(
+                uid=rollout.verdict.uid,
+                disposition=disposition,
+                tokens=rollout.verdict.work.generated_token_count,
+                dwell_seconds=dwell,
+                source=rollout.verdict.trajectory_summaries[0].source if rollout.verdict.trajectory_summaries else None,
+                batch_id=batch_id,
+                policy_step=rollout.policy_step,
+                trajectory_count=rollout.verdict.work.sample_count,
+                primary_rejection=primary_rejection,
+                masked_reasons=rollout.verdict.masked_reasons,
+                trajectories=rollout.verdict.trajectory_summaries,
+            )
         )
 
     def _batch_complete(self) -> bool:
@@ -973,15 +1002,15 @@ class RolloutBuffer:
             verdict = rollout.verdict
             batch_id = self._policy.train_batch(rollout, open_batch, self._admitted)
             if batch_id is None:
-                self._reject(self._stats[open_batch], rollout, AdmissionRejection.STALE)
+                self._reject(self._stats[open_batch], rollout, AdmissionRejection.STALE, batch_id=open_batch)
                 self._retries.append(rollout.prompt)
                 continue
             stats = self._stats[batch_id]
             batch = self._admitted[batch_id]
             if verdict.rejections:
-                self._reject(stats, rollout, verdict.rejections[0])
+                self._reject(stats, rollout, verdict.rejections[0], batch_id=batch_id)
             elif any(admitted_rollout.verdict.uid == verdict.uid for admitted_rollout in batch):
-                self._reject(stats, rollout, AdmissionRejection.DUPLICATE_UID)
+                self._reject(stats, rollout, AdmissionRejection.DUPLICATE_UID, batch_id=batch_id)
             else:
                 stats.inspected += 1
                 stats.judged.append(JudgedGroup(verdict.uid, verdict.rewards.optimization))
@@ -989,7 +1018,7 @@ class RolloutBuffer:
                     stats.observe_candidate(verdict.rewards)
                 if verdict.selection is not GroupSelectionResult.KEEP:
                     stats.dynamic_discarded += 1
-                    self._dispose(rollout, verdict.selection.value)
+                    self._dispose(rollout, verdict.selection.value, batch_id=batch_id)
                     continue
                 batch.append(rollout)
                 if batch_id == self._policy_step:
