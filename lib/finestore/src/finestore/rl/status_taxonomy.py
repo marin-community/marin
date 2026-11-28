@@ -142,6 +142,8 @@ class ExclusionReason(StrEnum):
     SNAPSHOT_IDENTITY_MISSING = "snapshot-identity-missing"
     EXECUTION_REQUIREMENT_MISSING = "execution-requirement-missing"
     GRADER_DEFECT = "grader-defect"
+    RECIPE_DRIFT = "recipe-drift"
+    CONSUMER_REJECTED = "consumer-rejected"
     CONTAMINATION_RISK = "contamination-risk"
     DUPLICATE_OF_SOURCE = "duplicate-of-source"
     UNSPECIFIED_LEGACY = "unspecified-legacy"
@@ -241,6 +243,12 @@ REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
     ),
     ExclusionReason.GRADER_MISSING: ReasonRoute(
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.RECIPE_DRIFT: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.CONSUMER_REJECTED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
     ),
     ExclusionReason.GRADER_DEFECT: ReasonRoute(
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
@@ -377,6 +385,16 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Execution requirement missing",
         meaning="No execution-requirement measurement exists for the population.",
         clears="The execution-requirement measurement receipt.",
+    ),
+    ExclusionReason.CONSUMER_REJECTED: ReasonExplanation(
+        label="Consumer rejected",
+        meaning="A current source-specific user ruling excludes the population for its measured consumer failure.",
+        clears="A current population and runtime receipt clearing the recorded failure and the ruling.",
+    ),
+    ExclusionReason.RECIPE_DRIFT: ReasonExplanation(
+        label="Grader recipe drift",
+        meaning="The sealed recipe or its grader dependencies differ from current main.",
+        clears="A re-sealed population using the current recipe and a passing census.",
     ),
     ExclusionReason.GRADER_DEFECT: ReasonExplanation(
         label="Grader defect",
@@ -630,6 +648,9 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
             reason.value: {**item.model_dump(mode="json"), **REASON_ROUTES[reason].model_dump(mode="json")}
             for reason, item in REASON_EXPLANATIONS.items()
         },
+        "pending-reason": {
+            reason.value: item.model_dump(mode="json") for reason, item in PENDING_REASON_EXPLANATIONS.items()
+        },
         "use": {value: item.model_dump(mode="json") for value, item in USE_EXPLANATIONS.items()},
         "method": {method.value: item.model_dump(mode="json") for method, item in METHOD_EXPLANATIONS.items()},
         "backend": {backend.value: item.model_dump(mode="json") for backend, item in BACKEND_EXPLANATIONS.items()},
@@ -670,3 +691,29 @@ class ExclusionClaim(BaseModel):
     @property
     def explanation(self) -> ReasonExplanation:
         return REASON_EXPLANATIONS[self.reason]
+
+
+class PendingReason(StrEnum):
+    EXAMPLES_UNMEASURED = "examples-unmeasured"
+    FILTRATION_INCOMPLETE = "filtration-incomplete"
+
+
+class PendingClaim(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    reason: PendingReason
+    evidence: ExclusionEvidence
+
+
+PENDING_REASON_EXPLANATIONS: dict[PendingReason, ReasonExplanation] = {
+    PendingReason.EXAMPLES_UNMEASURED: ReasonExplanation(
+        label="Examples unmeasured",
+        meaning="Examples is not a measured nonnegative integer for the current population.",
+        clears="Current-pin count evidence measuring Examples as an integer greater than or equal to zero.",
+    ),
+    PendingReason.FILTRATION_INCOMPLETE: ReasonExplanation(
+        label="Filtration incomplete",
+        meaning="The current population has neither completed oracle filtration nor qualified no-oracle retention.",
+        clears="Current-pin qualification producing Complete or No Oracle filtration.",
+    ),
+}

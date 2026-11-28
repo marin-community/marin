@@ -23,6 +23,7 @@ from finestore.rl.status_taxonomy import (
     DataRestriction,
     ExclusionClaim,
     ExclusionReason,
+    PendingClaim,
     PendingStage,
     SourceStatus,
 )
@@ -1234,6 +1235,7 @@ class QualifiedSourceDeclaration(SourceDeclaration):
     quality_result_finalization: QualityResultFinalization | None = None
     quality_result_waiver: ContentEvidenceReference | None = None
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
+    pending_claims: list[PendingClaim] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Typed exclusion reasons with evidence; an Excluded source carries at least one."""
 
     replacement_source_id: str | None = None
