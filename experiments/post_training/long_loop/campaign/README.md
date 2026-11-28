@@ -46,13 +46,14 @@ Existing .540 keeps its running config and uses its final checkpoint at completi
 
 Intermediates use rolling temporary storage: save every five steps, retain the
 latest plus one previous resume fallback, and always save on train end even off
-cadence. After training commits its final HF export, an 08a CPU stage verifies the export, copies and verifies the final
-native checkpoint into permanent storage, then removes the run's temporary
-native checkpoint root. It records kept URIs and deleted bytes in
+cadence. After training commits its final HF export, an 08a CPU stage preserves
+the export at its permanent path and removes the run's temporary native
+checkpoint root. It records the export URI and deleted bytes in
 `storage-receipt.json`. Frozen Micro210 evaluates the final HF export, publishes
-through the existing EvalDash path, and preserves trial archives. This campaign
-keeps the final native checkpoint without a duplicate HF export. Pending
-evaluation inputs remain protected.
+through the existing EvalDash path, and preserves trial archives. Evaluation
+starts after export and does not wait for retention. SkyRL policy inputs use
+`.marinskyrl-model-manifest.json`, including with a serving profile whose SFT
+default is `export-manifest.json`. Pending evaluation inputs remain protected.
 
 The CSV snapshot is configuration metadata copied byte-for-byte from
 `experiments/human/long-loop-data-ablation/mix-candidates/mix_candidates_v{2,3}.csv`.

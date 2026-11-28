@@ -41,7 +41,6 @@ from experiments.post_training.long_loop.round_runner import (
     adopted_round_rl,
     load_round,
 )
-from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 REFERENCE = Path(__file__).with_name("campaign") / "mochi131.yaml"
 DEPLOYED_RL_SPEC = Path(__file__).with_name("specs") / "rl.yaml"
@@ -332,9 +331,6 @@ def campaign_graph(mix: CampaignMix, spec: AdoptedRlRound, *, pool_version: str 
         name=f"{spec.name}/micro210",
         version=spec.version,
         serving_profile=profile,
-        # RL exports carry the native completion manifest, not the SFT-style
-        # export-manifest.json the serving profile defaults to (.532/.534/.715).
-        model_manifest_filename=MODEL_MANIFEST_FILENAME,
     )
     evaluated = preserved_evaluation(evaluation)
     # User order 2026-11-27 13:53/14:01: the Micro210 eval launches when training commits its

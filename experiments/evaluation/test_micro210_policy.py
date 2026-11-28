@@ -16,10 +16,10 @@ import pytest
 import yaml
 from iris.client.client import IrisClient
 from iris.resources.state import JobState
-from marin.execution.artifact import read_record
+from marin.execution.artifact import RECORD_FILENAME, ArtifactRecord, read_record, result_type_name
 from marin.execution.lazy import ArtifactStep, StepContext, lower, run
 from marin.rl.cli import _coordinator_request
-from marin.rl.skyrl import skyrl_execution
+from marin.rl.skyrl import SkyRLPolicyModel, SkyRLRun, skyrl_execution
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import SecretBehavior
 from tokenizers import Tokenizer, models
@@ -30,6 +30,7 @@ from experiments.evaluation.micro210 import (
     PREPARED_INPUTS,
     PREPARED_INPUTS_VERSION,
     ServingProfileName,
+    micro210_artifact_step,
     micro210_step,
     registered_serving_profile,
     route_override,
@@ -421,6 +422,40 @@ def test_canonical_evaluation_graph_lowers_with_its_final_run_binding(profile):
     step = micro210_step(model, name="fixture/final-eval", version="2026.11.18.72", serving_profile=profile)
     plan = lower(step)
     assert "fixture/final-eval@2026.11.18.72" in plan.fingerprint_payload
+
+
+def test_skyrl_policy_evaluation_reads_native_manifest_with_sft_serving_profile(tmp_path):
+    root = tmp_path / "training"
+    policy = root / "policy"
+    policy.mkdir(parents=True)
+    manifest = b'{"global_step":50}'
+    (policy / ".marinskyrl-model-manifest.json").write_bytes(manifest)
+    result = SkyRLRun(
+        path=str(root),
+        hf_model_uri=str(policy),
+        global_step=50,
+        tokenizer_uri="fixture/tokenizer",
+        tokenizer_revision="a" * 40,
+        checkpoint_root=str(root / "checkpoints"),
+        draft_checkpoint_root=None,
+        terminal_manifest_uri=str(root / "terminal.json"),
+        iris_job_id="/fixture/training",
+    )
+    record = ArtifactRecord(result_type=result_type_name(SkyRLRun), result=result.result_payload())
+    (root / RECORD_FILENAME).write_text(record.model_dump_json())
+    training = ArtifactStep.adopt("fixture/training", "2026.11.28", str(root), kind=SkyRLRun)
+    step = micro210_artifact_step(
+        SkyRLPolicyModel(training),
+        name="fixture/rl-eval",
+        version="2026.11.28",
+        serving_profile=registered_serving_profile(ServingProfileName.MOCHI_GB200_V2),
+    )
+    context = StepContext.for_run(
+        str(tmp_path / "evaluation"), str(tmp_path), runtime_args=step.runtime_args, deps=step.deps
+    )
+    config = step.build_config(context)
+    assert config.evaluation.model.uri == str(policy)
+    assert config.evaluation.model.identity == "sha256:" + hashlib.sha256(manifest).hexdigest()
 
 
 def test_frozen_colocated_policy_runs_as_generation_without_changing_protocol(tmp_path, monkeypatch, policy_reference):

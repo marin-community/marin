@@ -26,6 +26,7 @@ from marin.rl.skyrl import (
     ArtifactModel,
     IrisSkyRLExecution,
     SkyRLGenerationPlan,
+    SkyRLPolicyModel,
     SkyRLRetentionPolicy,
     SkyRLRolePlan,
     SkyRLRun,
@@ -417,7 +418,11 @@ def micro210_artifact_step(
 ) -> ArtifactStep[SkyRLRun]:
     """Bind a future committed model to the same frozen evaluator as a static export."""
     if model_manifest_filename is None:
-        model_manifest_filename = serving_profile.model_manifest_filename if serving_profile else MODEL_MANIFEST_FILENAME
+        # Serving profiles can name an SFT manifest; SkyRL policies publish the native format.
+        if isinstance(model, SkyRLPolicyModel) or serving_profile is None:
+            model_manifest_filename = MODEL_MANIFEST_FILENAME
+        else:
+            model_manifest_filename = serving_profile.model_manifest_filename
     if model_manifest_filename not in {MODEL_MANIFEST_FILENAME, "export-manifest.json"}:
         raise ValueError("Micro210 requires a native HF or SFT export completion manifest")
     fingerprint_model = Micro210Model(
