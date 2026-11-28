@@ -7,20 +7,19 @@ from __future__ import annotations
 
 import json
 import os
-import selectors
-import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 import uuid
+from collections import deque
 from collections.abc import Mapping
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, fields, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
-from time import monotonic, sleep
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 import fsspec
 import yaml
@@ -29,11 +28,13 @@ from finestore.rl.run_records import (
     LaunchResult,
     LaunchState,
 )
+from fray.types import GpuConfig
 from iris.cli.connect import connect_controller, rpc_client
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, SCHEDULABLE_RACK_NODES, is_rack_based
 from iris.cluster.types import JobName, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
+from pydantic import BaseModel
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -44,6 +45,14 @@ from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.execution.remote import sanitize_job_name
+from marin.rl.curriculum import (
+    RlCurriculum,
+    SamplingMode,
+    consumed_route_quotas,
+    entry_payload,
+    stage_payload,
+    validation_payload,
+)
 from marin.rl.skyrl_records import (
     EXPORTS_SUBDIRECTORY,
     RESOLVED_LAUNCH_FILENAME,
@@ -58,8 +67,7 @@ _MARINSKYRL_STAGING_ROOT = PurePosixPath("/tmp/marinskyrl")
 _TEMPORARY_OUTPUT_PREFIX = "skyrl"
 _TRACE_JOBS_SUBDIR = "trace_jobs"
 _TRAJECTORIES_SUBDIR = "trajectories"
-_CPU_DIAGNOSTIC_BYTES = 64 * 1024
-_LAUNCHER_CANCEL_GRACE_SECONDS = 10
+_LAUNCHER_DIAGNOSTIC_LINES = 20
 SKYRL_TEMPORARY_STORAGE_TTL_DAYS = 14
 _BEST_CHECKPOINT_CALLBACK = "best_checkpoint"
 SKYRL_PROJECT = Path("vendor/skyrl")
@@ -333,13 +341,28 @@ class SkyRLGenerationPlan(_InferenceGeometry):
         return RLEntrypoint.GENERATE.value
 
     @property
+    def uses_expert_parallel_placement(self) -> bool:
+        """Whether rollout uses cross-host, one-GPU expert-parallel workers."""
+        return (
+            self.inference_engine_tensor_parallel_size == 1
+            and self.inference_engine_pipeline_parallel_size == 1
+            and self.inference_engine_expert_parallel_size
+            == self.inference_engine_data_parallel_size
+            > self.gpus_per_node
+        )
+
+    @property
     def num_nodes(self) -> int:
+        if self.uses_expert_parallel_placement:
+            rollout_gpus = self.num_inference_engines * self.engine_gpus
+            return (rollout_gpus + self.gpus_per_node - 1) // self.gpus_per_node
         return _inference_nodes(self)
 
     def config_values(self) -> dict[str, object]:
         return {
             "trainer.placement.colocate_all": False,
             "trainer.placement.policy_num_gpus_per_node": self.gpus_per_node,
+            "trainer.placement.ref_num_gpus_per_node": self.gpus_per_node,
             **self.inference_config(),
         }
 
@@ -347,7 +370,8 @@ class SkyRLGenerationPlan(_InferenceGeometry):
         _validate_inference_geometry(self)
         if self.num_inference_engines <= 0 or self.n_samples_per_prompt <= 0:
             raise ValueError("SkyRL generation engines and samples per prompt must be positive")
-        _validate_engine_fits_node(self, topology)
+        if not self.uses_expert_parallel_placement:
+            _validate_engine_fits_node(self, topology)
         if topology.num_nodes != self.num_nodes:
             raise ValueError("SkyRL generation topology must allocate exactly the inference engine nodes")
         if self.gpus_per_node != topology.gpus_per_node:
@@ -408,21 +432,27 @@ class SkyRLTopology:
         self.role_plan.validate(self)
 
 
+class SkyRLCheckpointStorage(StrEnum):
+    TEMPORARY = "temporary"
+    PERMANENT = "permanent"
+
+
 @dataclass(frozen=True)
 class SkyRLRetentionPolicy:
-    """Temporary storage lifetime and rolling resume depth for one SkyRL run.
+    """Native checkpoint placement, resume depth, and disposable storage lifetime.
 
     When HF export is requested, a successful run produces a durable canonical
-    export from its terminal checkpoint.
+    export from its selected checkpoint.
     """
 
-    resume_checkpoint_count: int = 2
+    resume_checkpoint_count: int = 2  # -1 defers checkpoint cleanup to a verified archive post-script.
     temporary_storage_ttl_days: int = SKYRL_TEMPORARY_STORAGE_TTL_DAYS
+    native_checkpoint_storage: SkyRLCheckpointStorage = SkyRLCheckpointStorage.TEMPORARY
     checkpoints_in_run_output: bool = False
 
     def __post_init__(self) -> None:
-        if not 1 <= self.resume_checkpoint_count <= 10:
-            raise ValueError("SkyRL resume_checkpoint_count must be between one and ten")
+        if self.resume_checkpoint_count != -1 and not 1 <= self.resume_checkpoint_count <= 10:
+            raise ValueError("SkyRL resume_checkpoint_count must be -1 (keep all) or between one and ten")
         if self.temporary_storage_ttl_days <= 0:
             raise ValueError("SkyRL temporary_storage_ttl_days must be positive")
 
@@ -507,6 +537,14 @@ def _validate_relative_file_path(name: str, value: str) -> None:
     path = PurePosixPath(value)
     if not path.parts or path.is_absolute() or ".." in path.parts:
         raise ValueError(f"TaskTrove {name} must identify a file below the release root: {value!r}")
+
+
+class ArtifactModel(Protocol):
+    """Model identity and dependency resolved when its producer has committed."""
+
+    def deps(self) -> tuple[ArtifactStep, ...]: ...
+
+    def resolve(self, ctx: StepContext) -> ResolvedModelLocator: ...
 
 
 @dataclass(frozen=True)
@@ -642,7 +680,14 @@ type SkyRLDataSource = ArtifactDataSource | TaskTroveDataSource
 
 @dataclass(frozen=True)
 class SkyRLSpec:
-    """Backend-neutral, identity-bearing SkyRL experiment definition."""
+    """Backend-neutral, identity-bearing SkyRL experiment definition.
+
+    ``curriculum`` records the intended task mix: the sampling projection renders into the
+    recipe's ``data.sampling`` subtree at construction (disagreement with declared values is an
+    error), the launch document carries the full curriculum, and the run's artifact record names it.
+    Curricula sample labeled prompt pools, so a curriculum requires ``data.kind=parquet``. The
+    training pool remains a separate input.
+    """
 
     name: str
     version: str
@@ -655,9 +700,20 @@ class SkyRLSpec:
     seed: int
     evaluation_data: tuple[tuple[str, tuple[SkyRLDataSource, ...]], ...] = ()
     starting_checkpoint: ArtifactStep[Artifact] | None = None
+    curriculum: RlCurriculum | None = None
     model_name: str | None = None
 
     def __post_init__(self) -> None:
+        if self.curriculum is not None:
+            object.__setattr__(
+                self,
+                "config_yaml",
+                _apply_curriculum(
+                    self.config_yaml,
+                    self.curriculum,
+                    batch_groups=self.topology.role_plan.train_batch_size,
+                ),
+            )
         _validate_skyrl_recipe(self.config_yaml, self.topology)
         if not self.evaluation_data:
             return
@@ -683,11 +739,15 @@ class IrisSkyRLExecution:
     target_cluster: str | None
     parent_cluster_config: str | None
     coordinator_timeout_hours: int
+    coordinator_name: str | None = None
+    coordinator_gpu: GpuConfig | None = None
     wandb_entity: str | None = None
     job_timeout_seconds: int = 0
     required_env_vars: tuple[str, ...] = ()
+    coordinator_secret_sources: tuple[tuple[str, str], ...] = ()
     container_profile: job_pb2.ContainerProfile | None = None
     role_topology: RoleTopologyMode | None = None
+    excluded_nvlink_domains: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.coordinator_timeout_hours <= 0:
@@ -857,6 +917,7 @@ class SkyRLRunConfig:
     output: SkyRLOutputPaths
     export_hf: bool
     draft_checkpoint_root: str | None
+    curriculum_identity: str | None = None
 
 
 class SkyRLRun(Artifact):
@@ -870,23 +931,39 @@ class SkyRLRun(Artifact):
     draft_checkpoint_root: str | None
     terminal_manifest_uri: str
     iris_job_id: str
+    curriculum: str | None = None
+    """The sampled curriculum's ``name@version:fingerprint`` identity; ``None`` without a curriculum."""
     run_id: str | None = None
     attempt_id: str | None = None
 
 
-def skyrl_project_root() -> Path:
-    """Locate the vendored SkyRL project that supplies the native executable."""
+class _SkyRLTerminalModel(BaseModel):
+    policy_export_uri: str
+    global_step: int
+    tokenizer_uri: str
+    tokenizer_revision: str
+    checkpoint_root: str
+    terminal_manifest_uri: str
+
+
+class _SkyRLLaunchResponse(BaseModel):
+    state: str
+    iris_job_id: str | None = None
+    failure: str | None = None
+    model: _SkyRLTerminalModel | None = None
+    iris_job_state: str | None = None
+    finalization: str | None = None
+    finalization_failure: str | None = None
+
+
+def skyrl_cpu_command(*arguments: str) -> list[str]:
+    """Return argv for SkyRL's frozen CPU environment using its declared Python requirement."""
     workspace_root = find_project_root(Path(__file__))
     if workspace_root is None:
         raise RuntimeError("The MarinSkyRL launcher requires a Marin checkout")
-    return workspace_root / SKYRL_PROJECT
-
-
-def skyrl_cpu_command(*arguments: str, project_root: Path | None = None) -> list[str]:
-    """Return argv for the frozen SkyRL CPU environment."""
-    project_root = project_root or skyrl_project_root()
+    project_root = workspace_root / SKYRL_PROJECT
     uv_version = (project_root / ".uv-version").read_text().strip()
-    python_requirement = (project_root / ".python-version").read_text().strip()
+    python_requirement = tomllib.loads((project_root / "pyproject.toml").read_text())["project"]["requires-python"]
     # Match Iris task setup: older cached managed builds can lack Linux pidfd APIs.
     python_selection = ["--python-preference", "system", "--python", python_requirement, "--no-python-downloads"]
     return [
@@ -914,104 +991,30 @@ def _launcher_command(config_path: str) -> list[str]:
     return skyrl_cpu_command("marinskyrl", "iris", "launch", "--config", config_path)
 
 
-def skyrl_cpu_environment(env_vars: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Remove Python path and virtualenv overrides for SkyRL CPU processes."""
+def _run_launcher(command: list[str], *, env_vars: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run the launcher, forwarding its live logs and keeping a tail to explain a failure."""
+    tail: deque[str] = deque(maxlen=_LAUNCHER_DIAGNOSTIC_LINES)
     environment = {**os.environ, **(env_vars or {})}
     for key in ("PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"):
         environment.pop(key, None)
-    return environment
-
-
-def run_skyrl_cpu(
-    command: list[str],
-    *,
-    env_vars: Mapping[str, str] | None = None,
-    timeout: float | None = None,
-    stream_stderr: bool = False,
-) -> subprocess.CompletedProcess[str]:
-    """Run a SkyRL CPU process in its own group and preserve diagnostic output."""
-    environment = skyrl_cpu_environment(env_vars)
-    deadline = None if timeout is None else monotonic() + timeout
     with (
-        tempfile.TemporaryFile() as stdout,
-        selectors.DefaultSelector() as diagnostics,
+        tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as response,
         subprocess.Popen(
-            command, stdout=stdout, stderr=subprocess.PIPE, env=environment, start_new_session=True
+            command, stdout=response, stderr=subprocess.PIPE, text=True, errors="replace", env=environment
         ) as process,
     ):
-        pipe = process.stderr
-        assert pipe is not None
-        diagnostics.register(pipe, selectors.EVENT_READ)
-        tail = b""
-
-        def read_diagnostics(wait: float) -> bool:
-            nonlocal tail
-            if not diagnostics.get_map():
-                sleep(wait)
-                return False
-            if not diagnostics.select(wait):
-                return False
-            data = os.read(pipe.fileno(), _CPU_DIAGNOSTIC_BYTES)
-            if not data:
-                diagnostics.unregister(pipe)
-                return False
-            tail = (tail + data)[-_CPU_DIAGNOSTIC_BYTES:]
-            if stream_stderr:
-                sys.stderr.write(data.decode(errors="replace"))
-            return True
-
-        def drain_diagnostics() -> None:
-            # A descendant may still hold the pipe open after the launcher exits.
-            drain_until = monotonic() + 0.25
-            while monotonic() < drain_until and read_diagnostics(0):
-                pass
-
         try:
-            while process.poll() is None:
-                remaining = 0.25 if deadline is None else min(0.25, deadline - monotonic())
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, timeout)
-                read_diagnostics(remaining)
-        except BaseException as error:
-            try:
-                if stream_stderr and isinstance(error, KeyboardInterrupt):
-                    # Give the launcher time to cancel its Iris wait.
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGINT)
-                        cleanup = monotonic() + _LAUNCHER_CANCEL_GRACE_SECONDS
-                        while monotonic() < cleanup:
-                            process.poll()
-                            os.killpg(process.pid, 0)
-                            read_diagnostics(0.1)
-            finally:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-            if isinstance(error, subprocess.TimeoutExpired):
-                drain_diagnostics()
-                error.stderr = tail
+            assert process.stderr is not None
+            for line in process.stderr:
+                sys.stderr.write(line)
+                tail.append(line)
+            returncode = process.wait()
+        except BaseException:
+            # Popen.__exit__ waits but never kills, so without this an interrupt orphans the launcher.
+            process.kill()
             raise
-        returncode = process.wait()
-        if returncode:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-        drain_diagnostics()
-        stdout.seek(0)
-        return subprocess.CompletedProcess(
-            command, returncode, stdout.read().decode(errors="replace"), tail.decode(errors="replace")
-        )
-
-
-def prepare_skyrl_cpu_python(timeout: float, *, project_root: Path | None = None) -> Path:
-    """Sync the frozen CPU environment and return its isolated interpreter."""
-    project_root = project_root or skyrl_project_root()
-    interpreter = project_root / ".venv/bin/python"
-    command = skyrl_cpu_command(str(interpreter), "-I", "--version", project_root=project_root)
-    run_skyrl_cpu(command, timeout=timeout).check_returncode()
-    return interpreter
-
-
-def _run_launcher(command: list[str], *, env_vars: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return run_skyrl_cpu(command, env_vars=env_vars, stream_stderr=True)
+        response.seek(0)
+        return subprocess.CompletedProcess(command, returncode, response.read(), "".join(tail))
 
 
 def run_skyrl(
@@ -1038,6 +1041,8 @@ def run_skyrl(
         response = LaunchResult.model_validate_json(completed.stdout)
         if completed.returncode != 0 or response.state != "succeeded":
             failure = response.failure or f"launcher exited {completed.returncode}"
+            if response.finalization_failure:
+                failure += f"; finalization failed: {response.finalization_failure}"
             raise RuntimeError(f"MarinSkyRL attempt {config.attempt_id} failed: {failure}\n{completed.stderr.strip()}")
         if response.iris_job_id is None:
             raise ValueError("successful MarinSkyRL response requires iris_job_id")
@@ -1058,13 +1063,14 @@ def run_skyrl(
             draft_checkpoint_root=config.draft_checkpoint_root,
             terminal_manifest_uri=config.output.terminal_manifest_uri,
             iris_job_id=response.iris_job_id,
+            curriculum=config.curriculum_identity,
             run_id=config.run_id,
             attempt_id=config.attempt_id,
         )
     except Exception:
         _record_skyrl_run(config, "failed", response)
         raise
-    _record_skyrl_run(config, "succeeded", response)
+    _record_skyrl_run(config, response.state, response)
     return result
 
 
@@ -1095,6 +1101,60 @@ def _launch_data_source(source: ResolvedDataSource) -> dict:
     if isinstance(source, ResolvedTaskTroveDataSource):
         value["selection"]["tag_match"] = source.selection.tag_match.value
     return value
+
+
+_CURRICULUM_DATA_KIND = "parquet"
+"""Curricula sample labeled prompt pools, which only the parquet data kind carries."""
+
+
+def _apply_curriculum(config_yaml: str, curriculum: RlCurriculum, *, batch_groups: int) -> str:
+    """Render a curriculum's sampling projection into the recipe, rejecting disagreement.
+
+    The projection's ``data.sampling`` values replace any declared ones; a declared base default
+    (``null`` or an empty container) is not a policy statement and never disagrees. A caller that
+    set a real value must match the curriculum. ``data.kind`` is pinned to ``parquet`` because
+    curricula sample labeled prompt pools. A weighted curriculum is also the authority over the
+    rollout buffer's per-route window quotas: they derive from the curriculum's own mixture at
+    the run's batch size, and a recipe that declared quotas which disagree fails here — no
+    silent override. Ordered curricula carry no mixture and derive no window quotas."""
+    config = _parsed_config(config_yaml)
+    declared_kind = _declared_config_value(config, "data.kind")
+    if declared_kind is not _MISSING_CONFIG_VALUE and declared_kind != _CURRICULUM_DATA_KIND:
+        raise ValueError(
+            f"a curriculum samples labeled prompt pools and requires data.kind={_CURRICULUM_DATA_KIND}, "
+            f"but the recipe declares {declared_kind!r}"
+        )
+    for key, value in curriculum.sampling_config().items():
+        declared = _declared_config_value(config, f"data.sampling.{key}")
+        if declared not in (_MISSING_CONFIG_VALUE, None, [], {}) and declared != value:
+            raise ValueError(f"recipe data.sampling.{key}={declared!r} disagrees with curriculum {curriculum.identity}")
+        _set_config_value(config, f"data.sampling.{key}", value)
+    _set_config_value(config, "data.kind", _CURRICULUM_DATA_KIND)
+    if curriculum.mode is SamplingMode.WEIGHTED:
+        source_routes = _declared_config_value(config, "trainer.rollout_buffer.source_routes")
+        routes = {} if source_routes in (_MISSING_CONFIG_VALUE, None) else dict(source_routes)
+        quotas = consumed_route_quotas(curriculum, routes, batch_groups)
+        declared_quotas = _declared_config_value(config, "trainer.rollout_buffer.consumed_route_quotas")
+        if declared_quotas not in (_MISSING_CONFIG_VALUE, None, {}) and declared_quotas != quotas:
+            raise ValueError(
+                f"trainer.rollout_buffer.consumed_route_quotas={declared_quotas!r} disagrees with the quotas the "
+                f"curriculum {curriculum.identity} derives at {batch_groups} groups: {quotas!r}"
+            )
+        _set_config_value(config, "trainer.rollout_buffer.consumed_route_quotas", quotas)
+    return yaml.safe_dump(config, sort_keys=False)
+
+
+def _launch_curriculum(curriculum: RlCurriculum) -> dict:
+    """The launch document's curriculum section: identity, projection, and per-source provenance."""
+    return {
+        "identity": curriculum.identity,
+        "mode": curriculum.mode.value,
+        "seed": curriculum.seed,
+        "sampling": curriculum.sampling_config(),
+        "sources": [entry_payload(entry) for entry in curriculum.entries],
+        "stages": [stage_payload(stage) for stage in curriculum.stages],
+        "validation": validation_payload(curriculum.validation),
+    }
 
 
 def _launch_config_yaml(
@@ -1140,9 +1200,6 @@ def _launch_config_yaml(
     task_env = recipe.get("extra_env", {})
     if not isinstance(task_env, dict):
         raise ValueError("SkyRL extra_env must be a mapping")
-    task_env = dict(task_env)
-    if execution.cluster == "cw-us-east-02a":
-        task_env.setdefault("NCCL_IB_HCA", "ibp")
     reject_forced_socket_transport(task_env, num_nodes)
     launch = {
         "schema_version": 1,
@@ -1168,6 +1225,7 @@ def _launch_config_yaml(
             "job_name": sanitize_job_name(f"{run_id}-{attempt_id}"),
             "wandb_entity": execution.wandb_entity,
             "role_topology": execution.role_topology.value if execution.role_topology is not None else None,
+            "excluded_nvlink_domains": list(execution.excluded_nvlink_domains),
             "allocation": {
                 "num_nodes": num_nodes,
                 "gpus_per_node": spec.topology.gpus_per_node,
@@ -1204,6 +1262,11 @@ def _launch_config_yaml(
             ),
             "train_data": [_launch_data_source(source) for source in train_data],
             "validation_data": [_launch_data_source(source) for source in validation_data],
+            **(
+                {"curriculum": _launch_curriculum(cast(RlCurriculum, spec.curriculum))}
+                if spec.curriculum is not None
+                else {}
+            ),
         },
         "skyrl": recipe,
     }
@@ -1250,10 +1313,14 @@ def skyrl_step(
                 ttl_days=spec.retention.temporary_storage_ttl_days,
             )
         attempts_root = prefix_join(temporary_root, "attempts")
+        checkpoint_prefix = (
+            ctx.output_path
+            if spec.retention.native_checkpoint_storage == SkyRLCheckpointStorage.PERMANENT
+            or spec.retention.checkpoints_in_run_output
+            else temporary_root
+        )
         output = SkyRLOutputPaths(
-            checkpoint_root=prefix_join(
-                ctx.output_path if spec.retention.checkpoints_in_run_output else temporary_root, "checkpoints"
-            ),
+            checkpoint_root=prefix_join(checkpoint_prefix, "checkpoints"),
             export_root=prefix_join(ctx.output_path, EXPORTS_SUBDIRECTORY),
             attempts_root=attempts_root,
             resolved_config_uri=prefix_join(ctx.output_path, RESOLVED_LAUNCH_FILENAME),
@@ -1315,6 +1382,7 @@ def skyrl_step(
             output=output,
             export_hf=export_hf,
             draft_checkpoint_root=draft_checkpoint_root,
+            curriculum_identity=spec.curriculum.identity if spec.curriculum is not None else None,
         )
 
     step = ArtifactStep(

@@ -4,18 +4,20 @@
 """Host requirements and offline OCI images for Shellbox tests."""
 
 import hashlib
+import io
 import json
+import shutil
 import sys
+import tarfile
 from collections.abc import Callable
 from itertools import count
 from pathlib import Path
 
 import pytest
-from shellbox.image import PreparedImage, RegistryImage
+from shellbox.image import ImageArchitecture, PreparedImage, RegistryImage
 
 HOST_REQUIREMENTS = {
     "requires_host_setsid": "The local Linux guest fake needs the host setsid executable",
-    "requires_linux_procfs": "The reset test reads Linux /proc process records",
     "requires_linux_process_api": "The local process fake needs Linux /proc and waitid with WNOWAIT",
 }
 
@@ -40,10 +42,14 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture
-def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]], PreparedImage]:
+def oci_image(tmp_path: Path) -> Callable[..., PreparedImage]:
     sequence = count()
 
-    def build(layers: tuple[bytes, ...], process: dict[str, object]) -> PreparedImage:
+    def build(
+        layers: tuple[bytes, ...],
+        process: dict[str, object],
+        architecture: ImageArchitecture = ImageArchitecture.AMD64,
+    ) -> PreparedImage:
         layout = tmp_path / f"oci-{next(sequence)}"
         blobs = layout / "blobs/sha256"
         blobs.mkdir(parents=True)
@@ -56,7 +62,7 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         descriptors = tuple(blob(layer, "application/vnd.oci.image.layer.v1.tar") for layer in layers)
         config = {
             "os": "linux",
-            "architecture": "amd64",
+            "architecture": architecture.value,
             "config": process,
             "rootfs": {"type": "layers", "diff_ids": [layer["digest"] for layer in descriptors]},
         }
@@ -68,6 +74,48 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         manifest["annotations"] = {"org.opencontainers.image.ref.name": "image"}
         (layout / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [manifest]}))
         (layout / "oci-layout").write_text(json.dumps({"imageLayoutVersion": "1.0.0"}))
-        return PreparedImage(layout, str(manifest["digest"]), RegistryImage("offline-fixture"))
+        return PreparedImage(layout, str(manifest["digest"]), RegistryImage("offline-fixture"), architecture)
 
     return build
+
+
+@pytest.fixture
+def executable_oci_image(oci_image):
+    busybox = shutil.which("busybox")
+    if busybox is None:
+        pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as output:
+        binary = Path(busybox).read_bytes()
+        entry = tarfile.TarInfo("bin/busybox")
+        entry.mode, entry.size = 0o755, len(binary)
+        output.addfile(entry, io.BytesIO(binary))
+        for applet in (
+            "sh",
+            "sleep",
+            "mkdir",
+            "cat",
+            "tar",
+            "httpd",
+            "wget",
+            "dirname",
+            "basename",
+            "id",
+            "dd",
+        ):
+            entry = tarfile.TarInfo(f"bin/{applet}")
+            entry.type, entry.linkname = tarfile.SYMTYPE, "busybox"
+            output.addfile(entry)
+        entry = tarfile.TarInfo("etc")
+        entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+        output.addfile(entry)
+    return oci_image(
+        (archive.getvalue(),),
+        {
+            "Env": ["PATH=/bin", "IMAGE_VALUE=from-image"],
+            "WorkingDir": "/app",
+            "Entrypoint": ["/bin/sh", "-c"],
+            "Cmd": ['printf "%s" "$IMAGE_VALUE" >index.html; exec httpd -f -p 8123 -h .'],
+            "User": "0:0",
+        },
+    )

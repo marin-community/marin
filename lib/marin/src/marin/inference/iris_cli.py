@@ -81,6 +81,7 @@ from marin.inference.config import (
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
 from marin.inference.model_cache import ModelPreparationError, prepare_hf_models
+from marin.inference.vllm_backend import bound_distributed_streamer_buffers
 from marin.inference.vllm_release import load_vllm_gpu_release
 
 # The GPU serve worker only runs the dashboard/registry glue plus a `vllm serve`
@@ -396,6 +397,19 @@ def _wait_and_report_endpoint(
 @click.option("--endpoint-name", default=None, help="Endpoint name to register (default: /serve/<job-name>).")
 @click.option("--chat-template", default=None, help="Jinja chat template: local file path or http(s) URL.")
 @click.option(
+    "--tokenizer",
+    default=None,
+    help=(
+        "Tokenizer source when the weights location carries none (e.g. object-store exports): "
+        "an HF repo id or local path. Also drives the tool chat template resolution."
+    ),
+)
+@click.option(
+    "--tokenizer-revision",
+    default=None,
+    help="Pin an immutable revision of --tokenizer (an HF commit).",
+)
+@click.option(
     "--max-model-len",
     type=int,
     default=None,
@@ -521,6 +535,8 @@ def main(
     name: str | None,
     endpoint_name: str | None,
     chat_template: str | None,
+    tokenizer: str | None,
+    tokenizer_revision: str | None,
     max_model_len: int | None,
     max_num_batched_tokens: int,
     max_seqs: int,
@@ -614,6 +630,12 @@ def main(
         plan = replace(plan, engine=replace(plan.engine, release=load_vllm_gpu_release(vllm_release)))
 
     geometry = None
+    if plan.gpu_count is not None and isinstance(plan.engine, VllmEngineConfig):
+        try:
+            bounded_args = bound_distributed_streamer_buffers(plan.engine.extra_args)
+        except ValueError as error:
+            raise click.ClickException(str(error)) from error
+        plan = replace(plan, engine=replace(plan.engine, extra_args=bounded_args))
     if data_parallel_size is not None:
         if plan.gpu_count is None or backend != "vllm" or tensor_parallel_size is None:
             raise click.ClickException("native DP geometry requires --gpu, --backend vllm and --tensor-parallel-size")
@@ -676,6 +698,8 @@ def main(
     )
     model_config = ServedModelConfig(
         weights=model,
+        tokenizer=tokenizer,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,

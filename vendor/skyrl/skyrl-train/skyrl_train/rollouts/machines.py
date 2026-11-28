@@ -16,6 +16,7 @@ from shellbox.machine import (
     ProcessMachine,
     ProcessSession,
     Result,
+    UnsupportedMachineSpec,
 )
 
 _PASSTHROUGH_ERRORS = (TypeError, ValueError, AttributeError, LookupError, AssertionError)
@@ -24,7 +25,6 @@ _PASSTHROUGH_ERRORS = (TypeError, ValueError, AttributeError, LookupError, Asser
 class MachineOperation(StrEnum):
     CREATE = "create"
     RUN = "run"
-    OPEN_PROCESS = "open_process"
     UPLOAD = "upload"
     DOWNLOAD = "download"
     CLOSE = "close"
@@ -71,6 +71,16 @@ class _OwnedMachine:
         except Exception as error:
             raise TaskMachineError("Task-machine download failed", MachineOperation.DOWNLOAD) from error
 
+    async def open_process(self, command: Command) -> ProcessSession:
+        if not isinstance(self.machine, ProcessMachine):
+            raise UnsupportedMachineSpec("The task machine does not support persistent process sessions")
+        try:
+            return await self.machine.open_process(command)
+        except _PASSTHROUGH_ERRORS:
+            raise
+        except Exception as error:
+            raise TaskMachineError("Task-machine process session failed", MachineOperation.RUN) from error
+
     def begin_close(self) -> asyncio.Task[None]:
         if self.closing is None:
             self.closing = asyncio.create_task(self.machine.close())
@@ -91,19 +101,6 @@ class _OwnedMachine:
 
     async def close(self) -> None:
         await asyncio.shield(self.begin_close())
-
-
-@dataclass(eq=False)
-class _OwnedProcessMachine(_OwnedMachine):
-    machine: ProcessMachine
-
-    async def open_process(self, command: Command) -> ProcessSession:
-        try:
-            return await self.machine.open_process(command)
-        except _PASSTHROUGH_ERRORS:
-            raise
-        except Exception as error:
-            raise TaskMachineError("Task-machine process startup failed", MachineOperation.OPEN_PROCESS) from error
 
 
 @dataclass
@@ -139,7 +136,7 @@ class OwnedMachineFactory:
                 raise
             except Exception as error:
                 raise TaskMachineError("Task-machine creation failed", MachineOperation.CREATE) from error
-            owned = _OwnedProcessMachine(machine, self) if isinstance(machine, ProcessMachine) else _OwnedMachine(machine, self)
+            owned = _OwnedMachine(machine, self)
             self.machines.add(owned)
             if self.closing:
                 await owned.close()

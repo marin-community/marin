@@ -3,7 +3,6 @@
 
 """Evaluation-only NeMo next actions graded by exact function names and JSON arguments."""
 
-from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.nemo_predicted_action import DATASET, REVISION, import_row
@@ -12,7 +11,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -29,12 +28,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         RlDataSource(
             info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="predicted-action",
-                upstream_name="NeMo conversational tool-use next actions",
-                subset=None,
-                build_path="NeMo",
-                origin=SourceOrigin.NEMOTRON,
+                id="NeMo:predicted-action",
+                title="NeMo conversational tool-use next actions",
+                origin="NeMo",
                 family="function-calling",
                 tags=("eval", "agentic", "single-turn", "license:cc-by-4.0"),
                 task_format=TaskFormat.TASKCOMPENDIUM,

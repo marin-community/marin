@@ -1,46 +1,45 @@
 """Shellbox backends shared by task workers and deployment preflight checks."""
 
-import os
 import shutil
+import tempfile
+from functools import partial
+from pathlib import Path
 
+from daytona import AsyncDaytona, DaytonaConfig
 from omegaconf import DictConfig
-from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
+from rigging.secrets import require_secret
+from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.disk import LocalDiskPool
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineFactory
-from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 
 
-def _daytona_factory(api_key: str, ttl_minutes: int, image_build: DaytonaImageBuild) -> DaytonaMachineFactory:
-    connection = DaytonaConnection(api_key=api_key)
-    return DaytonaMachineFactory(
-        client_factory=connection.client_factory(), ttl_minutes=ttl_minutes, image_build=image_build
-    )
+def registry_authfile(secret: str) -> Path:
+    """Write a registry credential (a Docker config JSON secret) to a private file for LOCAL image pulls."""
+    path = Path(tempfile.mkdtemp(prefix="shellbox-registry-auth-")) / "auth.json"
+    path.write_text(require_secret(secret))
+    path.chmod(0o600)
+    return path
 
 
-def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactory]:
+def task_machine_factories(task_sessions: DictConfig, *, phase: str = "train") -> dict[str, MachineFactory]:
     """Build the configured task backends, probing host capabilities immediately."""
     factories: dict[str, MachineFactory] = {"shellsim": ShellSimMachineFactory()}
     if task_sessions.get("local") is not None:
-        factories[Backend.LOCAL] = LocalMachineFactory()
+        root = task_sessions.local.get("disk_root")
+        auth_secret = task_sessions.local.get("registry_auth_secret")
+        factories[Backend.LOCAL] = LocalMachineFactory(
+            disk_pool=None if root is None else LocalDiskPool(Path(root)),
+            authfile=None if auth_secret is None else registry_authfile(auth_secret),
+        )
     daytona = task_sessions.get("daytona")
     if daytona is not None:
-        api_key = os.environ[daytona.api_key_env]
-        image_build = DaytonaImageBuild(daytona.get("image_build", DaytonaImageBuild.SNAPSHOT))
-        factories[Backend.DAYTONA] = _daytona_factory(api_key, int(daytona.ttl_minutes), image_build)
-        evaluation_key_env = daytona.get("eval_api_key_env")
-        if (
-            evaluation_key_env
-            or daytona.get("eval_image_build") is not None
-            or daytona.get("eval_ttl_minutes") is not None
-        ):
-            factories[DAYTONA_EVAL_BACKEND] = _daytona_factory(
-                os.environ[evaluation_key_env] if evaluation_key_env else api_key,
-                int(daytona.get("eval_ttl_minutes", daytona.ttl_minutes)),
-                DaytonaImageBuild(daytona.get("eval_image_build", image_build)),
-            )
+        factories[Backend.DAYTONA] = DaytonaMachineFactory(
+            client_factory=partial(AsyncDaytona, DaytonaConfig(api_key=require_secret(daytona.get("eval_api_key_env", daytona.api_key_env) if phase == "eval" else daytona.api_key_env))),
+            ttl_minutes=int(daytona.ttl_minutes),
+        )
     if shutil.which("docker") is not None:
         factories[Backend.DOCKER] = DockerMachineFactory()
     return factories

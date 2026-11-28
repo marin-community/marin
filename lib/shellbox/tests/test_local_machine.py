@@ -95,6 +95,7 @@ except RuntimeError:
 release.set()
 print(started)
 """
+
 # The shared native root-delivery grading quiesce (taskcompendium's harbor.root_delivery,
 # whose grading collect runs it first, before restoring private verifier material): kill
 # every process outside the exec's own ancestry, sparing PID 1 and zombies. The grader
@@ -644,6 +645,7 @@ def test_machine_survives_the_root_delivery_quiesce(factory, quiesce):
         async with asyncio.timeout(5):
             while (await machine.run(Command(("test", "-d", f"/proc/{pid}")))).exit_code == 0:
                 await asyncio.sleep(0.05)
+        # Ordinary commands still run: the quiesce did not close the machine.
         assert (await machine.run(Command(("printf", "alive")))).stdout == b"alive"
 
     on_machine(factory, SPEC, scenario)
@@ -1635,36 +1637,6 @@ def test_repeated_download_preserves_existing_host_directory_permissions(
     assert (existing / "state").read_text() == "second"
     assert (downloaded / "new/state").read_text() == "second"
     assert (downloaded / "unrelated").read_text() == "host-owned"
-
-
-@pytest.fixture
-def executable_oci_image(oci_image):
-    busybox = shutil.which("busybox")
-    if busybox is None:
-        pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w") as output:
-        binary = Path(busybox).read_bytes()
-        entry = tarfile.TarInfo("bin/busybox")
-        entry.mode, entry.size = 0o755, len(binary)
-        output.addfile(entry, io.BytesIO(binary))
-        for applet in ("sh", "sleep", "mkdir", "cat", "tar", "httpd", "wget", "dirname", "basename", "id"):
-            entry = tarfile.TarInfo(f"bin/{applet}")
-            entry.type, entry.linkname = tarfile.SYMTYPE, "busybox"
-            output.addfile(entry)
-        entry = tarfile.TarInfo("etc")
-        entry.type, entry.mode = tarfile.DIRTYPE, 0o755
-        output.addfile(entry)
-    return oci_image(
-        (archive.getvalue(),),
-        {
-            "Env": ["IMAGE_VALUE=from-image"],
-            "WorkingDir": "/app",
-            "Entrypoint": ["/bin/sh", "-c"],
-            "Cmd": ['printf "%s" "$IMAGE_VALUE" >index.html; exec httpd -f -p 8123 -h .'],
-            "User": "0:0",
-        },
-    )
 
 
 @pytest.mark.parametrize(

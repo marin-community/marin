@@ -6,7 +6,7 @@ results and `record.json`. Serving workers stop when the launch ends.
 
 Run commands from the repository root. You need Iris access and permission to use
 the selected compute and storage. Daytona runs also need a credential; see
-[Daytona and verifier credentials](../../docs/tutorials/run-lm-evals.md#daytona-and-verifier-credentials).
+[Harbor credentials](../../docs/tutorials/run-lm-evals.md#harbor-credentials).
 
 For Hugging Face checkpoint preparation, cache placement, and failure behavior,
 see [running evaluations](../../docs/tutorials/run-lm-evals.md).
@@ -31,7 +31,7 @@ Choose exactly one model source:
 Pass a suite name or comma-separated evaluation keys to `--evals`. Suites are
 `smoke`, `core`, `nlp`, `chat`, `math`, `code`, `econevals`, `econevals-o3`, `econevals-sampled`,
 `econevals-sampled-o3`, and `agentic`.
-[configs/evaluations.yaml](configs/evaluations.yaml) declares curated suite choices and run overrides. The benchmark catalog supplies ordinary defaults.
+[configs/evalchemy.yaml](configs/evalchemy.yaml) declares curated suite choices and run overrides. The benchmark catalog supplies ordinary defaults.
 
 Use `--evaluation-config` for a suite or campaign document. Repeat it to combine their named benchmark selections; `--evals` selects entries from the combined documents, or all entries run when omitted. Repeat `--harbor-config` to add Harbor jobs. With no selection, the launcher uses `smoke`.
 
@@ -57,7 +57,6 @@ uv run python -m experiments.evaluation.cli launch \
 | `--instances N` | Start N candidate serving instances, each with the selected accelerator shape. Default: 1. |
 | `--max-concurrent N` | Run at most N evaluators at once on shared serving. Default: 1. |
 | `--seed N` | Override the curated run seed. Default: 0, or unseeded on TPU vLLM, which rejects seeded sampling. |
-| `--task-machine-backend daytona\|docker\|local` | Run curated agent benchmarks' task machines on this backend. Default: each selection's `run.task_machine`, else Daytona. |
 | `--version <label>` | Set the cohort label. Labels do not change evaluator settings. |
 | `--records-prefix <URI>` | Choose the root for records and default result paths. |
 | `--run-id <id>` | Set a launch ID that you can reuse to retry failed evaluations. |
@@ -90,9 +89,7 @@ from the task-curation catalog. Named menus select exact protocol variants, incl
 shots and raw/chat transport. Missing corpus dependencies build before inference.
 The artifact graph binds their completed roots into execution; an evaluation launch
 does not publish a catalog snapshot. Catalog publication uses the curation workflow.
-The standalone `task_driver` also accepts already published corpus roots. `trivial_replies` scores replies that
-ignore the task on those roots; see the
-[trivial-reply floor](../../docs/references/evaluation-tasks.md#trivial-reply-floor).
+The standalone `task_driver` also accepts already published corpus roots.
 
 A benchmark owns its pinned population, partitions and supported protocol builders. Shot count is a protocol parameter. Chat and completion formats compile into separate immutable artifacts before inference; callers do not name those artifacts.
 
@@ -112,7 +109,7 @@ evaluations:
     num_fewshot: 5
 ```
 
-`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
+`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `max_tokens`, `seed` and judge deployment bindings. Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
 
 The driver writes raw attempts, samples, selection decisions and evidence. Evaldash
 computes metadata-driven summaries and selects the latest terminal retry for both
@@ -246,11 +243,8 @@ To extend the catalog:
 - Add a curated benchmark by following
   [Add an evaluation benchmark](../../docs/tutorials/add-evaluation.md). It covers
   source pins, prompts, scorers, protocols, catalog registration and validation.
-- Add an agentic benchmark by declaring a `HarborDataset` in
-  [benchmarks/agentic.py](benchmarks/agentic.py), locking its images with
-  `uv run python -m experiments.evaluation.benchmarks.agentic lock <lock>`, and adding
-  a `protocol: terminus-2` entry to [configs/evaluations.yaml](configs/evaluations.yaml).
-  Add keys to a suite when they belong in one.
+- Add Harbor files under `configs/harbor/` and register them with
+  `harbor_definition()`. Add keys to `SUITES` when they belong in a suite.
 
 ## Archive maintenance
 
@@ -277,3 +271,37 @@ for the proposed paired re-score.
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.
 Mini840 keeps its existing judge policy.
+
+### Micro210 spec-complete revision (2026.11.23-together)
+
+The `2026.11.23-together` version rebuilds the frozen `2026.11.20-together` table so every
+script-graded row's TaskSpec is self-contained: the row embeds a vendored grading library
+(`grader_lib/`) extracted from the hash-pinned `runtime-v4` evalchemy wheel, a standalone
+`grade.py` driver that imports only that library, and a verifier package spec with the
+ambient evalchemy and lm_eval wheels removed. Harbor-trial rows already carry their whole
+task package inline. Grading changes shipped in this version:
+
+- TruthfulQA choices are permuted with a recorded per-task seed (the seed namespace is
+  inherited from the staged `2026.11.23-choice-shuffle` build), moving the prompt,
+  verifier labels, likelihood requests, and target index together; the build rejects any
+  lettered-choice benchmark for which one letter is accepted on every unique task.
+- CRUXEval rows grade with main's canonical implementation (#11922/#11928): assertion
+  extraction splits at the first `==` (tuple-safe), decoded turn markers are stripped,
+  and the candidate runs in a forked child instead of the wheel's spawn harness.
+- IFBench rows grade with the vendored checker plus the Kyiv correction (#11926).
+- MBPP+ rows carry a row-data patch (#12159): the embedded test program's `is_floats`
+  recognizes complex numbers and nested numeric structures and the assertion compares
+  them with a structure-aware 1e-6 tolerance, so the `polar_rect` canonical solution
+  passes on Linux (where `abs(complex)` uses libm `hypot`, 1 ULP away from the values the
+  expected data was generated with). Flat-float verdicts are unchanged.
+- Harbor task packages drop the unused `pi-mcp-adapter@7.0.0` pin (#12122): the Pi agent
+  loads the image-provided `pi-mcp-extension` and no Micro210 task configures MCP servers.
+
+Each row records grader provenance in `labels.micro210_grader_provenance` (source wheel
+digests, patches, and the removed ambient packages), and the policy's `grader_embed`
+block carries the same identities. A spec-only build gate grades every row's oracle
+reference and a NoP answer using only the row's TaskSpec contents in an isolated
+container (`scripts/ops/verify_micro210_spec_gate.py`); the policy is only emitted with a
+green gate receipt (`scripts/ops/build_micro210_spec_policy.py`). Task selection and the
+judge are unchanged. Only TruthfulQA, CRUXEval, IFBench, MBPP+ `polar_rect`, and
+BixBench (graded through #12097) can move under this revision.

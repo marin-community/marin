@@ -34,7 +34,6 @@ GrugAttentionImplementation = Literal[
     "gpu_fa4_cute_sm100",  # Native forward, one-block backward; opt-in SM100 D128 GQA.
     "torch_order",  # Torch eager's order: FP32 scores and softmax, normalized weights cast to BF16; materializes S x S.
     "gpu_pallas_triton_flash",  # Pallas-Triton flash kernel with block skipping; for AMD (ROCm) GPUs.
-    "gpu_triton_flash",  # Triton flash kernel with block skipping, through jax_triton; for AMD (ROCm) GPUs.
 ]
 
 ContextAttentionLayout = Literal["zigzag", "contiguous"]
@@ -202,13 +201,11 @@ def token_validity_from_attention_mask(
     return jnp.broadcast_to(valid, (batch_size, sequence_length))
 
 
-def _rotary_cache(
-    seq_len: int, head_dim: int, rope: RotaryConfig, position_ids: jax.Array | None = None
-) -> tuple[jax.Array, jax.Array]:
+def _rotary_cache(seq_len: int, head_dim: int, rope: RotaryConfig) -> tuple[Float[Array, "S D"], Float[Array, "S D"]]:
     half_dim = head_dim // 2
     inv_freq = 1.0 / (rope.theta ** (jnp.arange(0, half_dim, dtype=jnp.float32) / half_dim))
-    positions = jnp.arange(seq_len, dtype=jnp.float32) if position_ids is None else position_ids.astype(jnp.float32)
-    angles = positions[..., None] * inv_freq
+    positions = jnp.arange(seq_len, dtype=jnp.float32)
+    angles = positions[:, None] * inv_freq[None, :]
     cos = jnp.cos(angles)
     sin = jnp.sin(angles)
     return cos, sin
@@ -222,14 +219,10 @@ def apply_rotary_embedding(
     seq_len: int,
     head_dim: int,
     rope: RotaryConfig,
-    position_ids: jax.Array | None = None,
 ) -> tuple[Float[Array, "B S H D"], Float[Array, "B S H D"]]:
-    """Apply RoPE at consecutive or explicit absolute positions [S] / [B, S]."""
-    cos, sin = _rotary_cache(seq_len, head_dim, rope, position_ids)
-    if cos.ndim == 2:
-        cos, sin = cos[None, ...], sin[None, ...]
-    cos = cos[:, :, None, :]
-    sin = sin[:, :, None, :]
+    cos, sin = _rotary_cache(seq_len, head_dim, rope)
+    cos = cos[None, :, None, :]
+    sin = sin[None, :, None, :]
 
     def _apply(x: Float[Array, "B S H D"]) -> Float[Array, "B S H D"]:
         dtype = x.dtype
@@ -255,7 +248,7 @@ def align_kv_heads(x: Float[Array, "B K Hkv D"], *, num_q_heads: int) -> Float[A
 
 def _explicit_mask(
     mask: AttentionMask | Bool[Array, "B Q K"] | Float[Array, "B Q K"] | None,
-    scores: Float[Array, "B ... Q K"],
+    scores: Float[Array, "B H Q K"],
     batch: int,
 ) -> Bool[Array, "B 1 Q K"] | Float[Array, "B 1 Q K"] | None:
     """The mask as a dense [B or 1, 1, Q, K] array broadcast across heads (bool = allowed, float = additive bias)."""
@@ -300,24 +293,18 @@ def _reference_attention_math(
 ) -> Float[Array, "B Q Hq D"]:
     head_dim = q.shape[-1]
     num_q_heads = q.shape[2]
-    num_kv_heads = k.shape[2]
-    if num_q_heads % num_kv_heads != 0 or v.shape[2] != num_kv_heads:
-        raise ValueError("Query heads must form complete groups over matching key/value heads")
-    groups = num_q_heads // num_kv_heads
-    # Keep query groups in the contraction so KV gradients sum before BF16 rounding.
-    q = q.reshape(*q.shape[:2], num_kv_heads, groups, head_dim)
-    scaled_q = q * (1.0 / math.sqrt(head_dim))
-    scores = jnp.einsum("bqhgd,bkhd->bhgqk", scaled_q, k)
+    k = align_kv_heads(k, num_q_heads=num_q_heads)
+    v = align_kv_heads(v, num_q_heads=num_q_heads)
 
-    explicit = _explicit_mask(mask, scores, q.shape[0])
-    if explicit is not None:
-        explicit = explicit[:, :, None, :, :]  # Broadcast across KV heads and query groups.
-    scores = _apply_mask(scores, explicit)
+    scale = 1.0 / math.sqrt(head_dim)
+    scores = jnp.einsum("bqhd,bkhd->bhqk", q * scale, k)
+
+    scores = _apply_mask(scores, _explicit_mask(mask, scores, q.shape[0]))
     if logits_dtype is not None:
         scores = scores.astype(logits_dtype)
     weights = jax.nn.softmax(scores, axis=-1).astype(v.dtype)
-    ctx = jnp.einsum("bhgqk,bkhd->bqhgd", weights, v)
-    return ctx.reshape(*q.shape[:2], num_q_heads, v.shape[-1]).astype(v.dtype)
+    ctx = jnp.einsum("bhqk,bkhd->bqhd", weights, v)
+    return ctx.astype(v.dtype)
 
 
 def reference_attention(
@@ -328,12 +315,14 @@ def reference_attention(
     *,
     logits_dtype: jnp.dtype | None,
 ) -> Float[Array, "B Q Hq D"]:
-    """Scale Q in its dtype, optionally cast scores before softmax, and preserve Q sharding."""
+    """Reference attention whose output sharding follows ``q``."""
     out_sharding = named_sharding_of(q)
     if out_sharding is None:
         return _reference_attention_math(q, k, v, mask, logits_dtype=logits_dtype)
-    # Explicit axes cannot infer every score contraction layout when heads or
-    # head dimensions are sharded. Run under Auto axes and pin the output layout.
+    # jax 0.11.1 explicit-sharding mode cannot infer layouts for the two contractions
+    # (align_kv_heads drops the head-axis sharding, and a sharded head_dim makes the
+    # score contraction ambiguous), so run the math under Auto axes and pin only the
+    # output to q's sharding.
     # pyrefly: ignore[bad-assignment]  # auto_axes's decorator overload erases the wrapped signature
     wrapped: Callable[..., Float[Array, "B Q Hq D"]] = auto_axes(_reference_attention_math, out_sharding=out_sharding)
     return wrapped(q, k, v, mask, logits_dtype=logits_dtype)
@@ -390,10 +379,6 @@ def _tpu_splash_attention(
             "TPU Splash attention does not support fa4_bounds; select a static sliding_window mask."
         )
 
-    # On TPU, keep Splash's backward query scale from folding into the BF16 RoPE multiply.
-    # Changing the rounding order gave ~0.34% relative L2 query gradient error on v4-16.
-    # See https://github.com/dlwh/marin/pull/67 for the paired comparison.
-    q = jax.lax.optimization_barrier(q)
     # Splash attention expects BHSD.
     q_ = jnp.transpose(q, (0, 2, 1, 3))
     k_ = jnp.transpose(k, (0, 2, 1, 3))
@@ -567,12 +552,6 @@ def attention(
         if not isinstance(mask, AttentionMask):
             raise NotImplementedError("gpu_pallas_triton_flash needs an AttentionMask, not a dense mask or None.")
         return pallas_triton_flash_attention(q, k, v, mask)
-    if implementation == "gpu_triton_flash":
-        from levanter.grug.attention._triton_flash import triton_flash_attention  # noqa: PLC0415
-
-        if not isinstance(mask, AttentionMask):
-            raise NotImplementedError("gpu_triton_flash needs an AttentionMask, not a dense mask or None.")
-        return triton_flash_attention(q, k, v, mask)
     if implementation == "tpu_splash":
         if isinstance(mask, jax.Array):
             raise NotImplementedError("Dense masks are not supported for splash attention.")

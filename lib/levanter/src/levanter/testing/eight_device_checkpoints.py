@@ -10,6 +10,7 @@ any interpreter can import them regardless of its working directory.
 """
 
 import contextlib
+import json
 import multiprocessing
 import os
 import pathlib
@@ -17,9 +18,11 @@ import socket
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import draccus
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -27,8 +30,11 @@ import tensorstore as ts
 from jax.experimental import multihost_utils
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
+from rigging.training_journal import TrainingJournal, verify_training_journals
 
 from levanter import tensorstore_serialization
+from levanter.checkpoint import CheckpointerConfig, load_checkpoint_metadata
+from levanter.config import register_codecs
 from levanter.tensorstore_serialization import (
     ReplicaRestoreMode,
     TensorStoreReadConfig,
@@ -46,21 +52,15 @@ DISTRIBUTED_PROCESS_COUNT = 2
 DISTRIBUTED_ARRAY_SIZE = 4096
 _CHUNK_READ_METRIC = "/tensorstore/cache/chunk_cache/reads"
 _LOOPBACK_ADDRESS = "127.0.0.1"
-# Remove inherited proxy settings so children can reach the loopback coordinator.
+# Spawned children reach the loopback coordinator directly, not through a proxy.
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 _PINNED_HOST_MEMORY_KIND = "pinned_host"
 _SHARED_ARRAY_NAMES = ("a", "b", "c")
 _MANIFEST_LOCK = f"manifest.ocdbt{tensorstore_serialization._LOCK_FILE_SUFFIX}"
-# A 4-byte commit that ignores the lock finishes within this. The commit future does not
-# report when TensorStore's own retry has reached the lock file, so this is the deadline
-# for which the commit must still be pending. A hang past it fails the test.
-_LOCK_CONTENTION_DEADLINE_SECONDS = 2.0
-_COMMIT_DEADLINE_SECONDS = 30.0
-# Process 0 writes this host leaf and its half of the shared array, so it spills past the budget.
-# The other process writes only its half, which fits, so the two processes take different paths.
-_UNEVEN_SHARED = 8
-_UNEVEN_HOST = 16
-_UNEVEN_BUDGET = 32
+# Long enough that a save ignoring the lock commits well before the lock is released.
+_HELD_LOCK_SECONDS = 2.0
+# A save that never reaches the lock sweep or never commits fails instead of hanging.
+_SAVE_DEADLINE_SECONDS = 60.0
 # Small enough that every array is worth splitting, so these exercise the split path.
 SPLIT_CONFIG = TensorStoreWriteConfig(min_replica_slice_bytes=1, max_chunk_bytes=4096)
 
@@ -164,6 +164,44 @@ def replica_aware_restore_across_processes() -> None:
     assert sum(result.tensorstore_chunk_reads for result in results) == len(expected)
 
 
+def _async_checkpoint_roundtrip(process_id: int, coordinator: str, checkpoint_path: str) -> np.ndarray:
+    with _distributed_process(process_id, coordinator):
+        register_codecs()
+        config = CheckpointerConfig(
+            base_path=checkpoint_path, append_run_id_to_base_path=False, save_interval=None, keep=None
+        )
+        config = draccus.decode(CheckpointerConfig, json.loads(json.dumps(draccus.encode(config))))
+        journal = TrainingJournal(
+            str(Path(checkpoint_path) / "telemetry"), "async-wire-roundtrip", "sft", f"rank-{jax.process_index()}"
+        )
+        checkpointer = config.create("async-wire-roundtrip", training_journal=journal)
+        mesh = Mesh(np.array(jax.devices()), ("replica",))
+        expected = np.arange(DISTRIBUTED_ARRAY_SIZE, dtype=np.float32)
+        with jax.set_mesh(mesh):
+            source = {"model": jax.device_put(expected, NamedSharding(mesh, P()))}
+            checkpointer.save_checkpoint(source, step=1, destination="step-1", is_temporary=False)
+            checkpointer.wait_until_finished()
+            saved = str(Path(checkpoint_path) / "step-1")
+            metadata = load_checkpoint_metadata(saved)
+            assert metadata["step"] == 1 and metadata["is_temporary"] is False
+            restored = np.asarray(checkpointer.load_checkpoint(source, saved)["model"])
+        journal.log({"checkpoint/restored_values": int(restored.size)}, step=metadata["step"], commit=True)
+        journal.finish(status="completed")
+        return restored
+
+
+def async_checkpoint_roundtrip_across_processes() -> None:
+    with TemporaryDirectory() as tmpdir:
+        results = _run_on_distributed_processes(_async_checkpoint_roundtrip, tmpdir)
+        verify_training_journals(
+            str(Path(tmpdir) / "telemetry"),
+            {f"rank-{rank}" for rank in range(DISTRIBUTED_PROCESS_COUNT)},
+            {"checkpoint_save"},
+        )
+    for result in results:
+        np.testing.assert_array_equal(result, np.arange(DISTRIBUTED_ARRAY_SIZE, dtype=np.float32))
+
+
 def _save_halves(checkpoint_path: str, split: NamedSharding, values: np.ndarray) -> None:
     # Each process holds, and so must write, half of every array.
     source = {
@@ -207,116 +245,48 @@ def resave_after_interrupted_save_across_processes() -> list[np.ndarray]:
         return _run_on_distributed_processes(_resave_after_interrupted_save, f"{tmpdir}/step-10")
 
 
-def _save_and_restore_a_bare_array(process_id: int, coordinator: str, checkpoint_path: str) -> np.ndarray:
+def _save_waits_for_held_lock(process_id: int, coordinator: str, checkpoint_path: str) -> bool | None:
     with _distributed_process(process_id, coordinator):
         mesh = Mesh(np.array(jax.devices()), ("replica",))
         split = NamedSharding(mesh, P("replica"))
         values = np.arange(DISTRIBUTED_ARRAY_SIZE, dtype=np.float32)
-        with jax.set_mesh(mesh):
-            source = jax.make_array_from_callback(values.shape, split, lambda index: values[index])
-            tree_serialize_leaves_tensorstore(checkpoint_path, source)
-            restored = tree_deserialize_leaves_tensorstore(
-                checkpoint_path, jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split)
-            )
-            return np.asarray(multihost_utils.process_allgather(restored, tiled=True))
-
-
-def bare_array_roundtrip_across_processes() -> list[np.ndarray]:
-    """Save a PyTree that is a single array to a local directory from two processes, then restore it."""
-    with TemporaryDirectory() as tmpdir:
-        return _run_on_distributed_processes(_save_and_restore_a_bare_array, f"{tmpdir}/step-10")
-
-
-def _commit_waits_for_held_lock(process_id: int, coordinator: str, checkpoint_path: str) -> bool | None:
-    with _distributed_process(process_id, coordinator):
-        config = TensorStoreWriteConfig()
-        # The context a multi-process save to this path commits under. Every process builds it,
-        # since asking for the process count brings up the backend, which waits for all of them.
-        context = tensorstore_serialization._tensorstore_write_context(
-            config, tensorstore_serialization._file_io_locking(config, checkpoint_path)
-        )
-        if process_id != 0:
-            return None
-        spec = {
-            "driver": "zarr3",
-            "kvstore": {"driver": "ocdbt", "base": f"file://{checkpoint_path}"},
-            "metadata": {"shape": [1], "data_type": "float32"},
-            "create": True,
-        }
-        store = ts.open(spec, context=context).result()
-        store.write(np.zeros(1, np.float32)).result()
-
-        # Another node's commit holds the manifest lock, which this node cannot see as an OS lock.
         lock = pathlib.Path(checkpoint_path, _MANIFEST_LOCK)
-        lock.touch()
-        started = threading.Event()
-        finished = threading.Event()
+        lock_held = threading.Event()
+        sweep = tensorstore_serialization._remove_abandoned_lock_files
 
-        def commit():
-            started.set()
-            store.write(np.ones(1, np.float32)).result()
-            finished.set()
+        def sweep_then_hold_lock(checkpoint_dir: str) -> None:
+            # Another node's commit takes the manifest lock once the save has cleared abandoned
+            # locks, which this node cannot see as an OS lock.
+            sweep(checkpoint_dir)
+            lock.touch()
+            lock_held.set()
 
-        writer = threading.Thread(target=commit)
-        writer.start()
-        if not started.wait(timeout=_COMMIT_DEADLINE_SECONDS):
-            writer.join(timeout=1)
-            return False
-        # Still pending when this returns: the commit did not finish while the lock file existed.
-        # A commit that ignores the lock and is slower than the deadline can still look pending.
-        blocked = not finished.wait(timeout=_LOCK_CONTENTION_DEADLINE_SECONDS)
-        if not blocked or not lock.exists():
-            writer.join()
-            return False
-        lock.unlink()
-        committed = finished.wait(timeout=_COMMIT_DEADLINE_SECONDS)
-        writer.join()
-        return committed
+        with (
+            jax.set_mesh(mesh),
+            mock.patch.object(tensorstore_serialization, "_remove_abandoned_lock_files", sweep_then_hold_lock),
+        ):
+            if process_id != 0:
+                _save_halves(checkpoint_path, split, values)
+                return None
+            saved = threading.Event()
 
+            def save() -> None:
+                _save_halves(checkpoint_path, split, values)
+                saved.set()
 
-def _save_uneven_staged_bytes(
-    process_id: int, coordinator: str, checkpoint_path: str
-) -> tuple[np.ndarray, np.ndarray]:
-    with _distributed_process(process_id, coordinator):
-        mesh = Mesh(np.array(jax.devices()), ("replica",))
-        split = NamedSharding(mesh, P("replica"))
-        values = np.arange(_UNEVEN_SHARED, dtype=np.float32)
-        host = np.arange(_UNEVEN_HOST, dtype=np.float32)
-        source = {
-            "shared": jax.make_array_from_callback(values.shape, split, lambda index: values[index]),
-            "host": host,
-        }
-        with jax.set_mesh(mesh):
-            tree_serialize_leaves_tensorstore(
-                checkpoint_path,
-                source,
-                write_config=TensorStoreWriteConfig(max_staged_host_bytes=_UNEVEN_BUDGET),
-            )
-            restored = tree_deserialize_leaves_tensorstore(
-                checkpoint_path,
-                {
-                    "shared": jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split),
-                    "host": jax.ShapeDtypeStruct(host.shape, host.dtype, sharding=NamedSharding(mesh, P())),
-                },
-            )
-            shared = np.asarray(multihost_utils.process_allgather(restored["shared"], tiled=True))
-            return shared, np.asarray(restored["host"])
+            # A daemon, so a save that hangs fails the deadline below instead of the interpreter's exit.
+            saver = threading.Thread(target=save, daemon=True)
+            saver.start()
+            assert lock_held.wait(timeout=_SAVE_DEADLINE_SECONDS), "the save never swept for abandoned locks"
+            blocked = not saved.wait(timeout=_HELD_LOCK_SECONDS)
+            lock.unlink()
+            return blocked and saved.wait(timeout=_SAVE_DEADLINE_SECONDS)
 
 
-def uneven_staged_bytes_save_across_processes() -> list[tuple[np.ndarray, np.ndarray]]:
-    """Save from two processes whose staged bytes fall on opposite sides of the budget.
-
-    Process 0 writes a host leaf the other process skips, so the two take different commit
-    paths. Both must reach the metadata barrier, or the save hangs.
-    """
+def save_waits_for_held_lock_across_processes() -> bool:
+    """Whether a two-process save to a local path waits for another writer's lock file, then commits."""
     with TemporaryDirectory() as tmpdir:
-        return _run_on_distributed_processes(_save_uneven_staged_bytes, f"{tmpdir}/step")
-
-
-def commit_waits_for_held_lock_across_processes() -> bool:
-    """Whether a multi-process save's commit to a local path waits for another writer's lock file."""
-    with TemporaryDirectory() as tmpdir:
-        results = _run_on_distributed_processes(_commit_waits_for_held_lock, tmpdir)
+        results = _run_on_distributed_processes(_save_waits_for_held_lock, f"{tmpdir}/step-10")
     return results[0]
 
 

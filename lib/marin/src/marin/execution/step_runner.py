@@ -30,6 +30,7 @@ from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.step_status import STATUS_DEP_FAILED, STATUS_FAILED, STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
+from rigging.timing import Duration
 
 from marin.execution.artifact import (
     FINGERPRINT_KEY,
@@ -119,11 +120,8 @@ def step_is_built(step: StepSpec) -> bool:
     same condition the launcher uses to skip a step, evaluated here at scheduling
     time so an already-built node's dependencies are pruned from the schedule
     instead of rebuilt; the launcher re-checks authoritatively before serving the
-    node. A mutable (``dev``) artifact always rebuilds. A read-only input always
-    checks that its source exists. Both are excluded from cache pruning.
+    node. A mutable (``dev``) artifact always rebuilds, so it is never pruned.
     """
-    if step.read_only:
-        return False
     if step.hash_attrs.get(FINGERPRINT_KEY) is not None and is_mutable_version(step.hash_attrs.get(VERSION_KEY, "")):
         return False
     return StatusFile(step.output_path, worker_id="cache-check").status == STATUS_SUCCESS
@@ -360,22 +358,22 @@ class StepRunner:
             logger.info(f"[DRY RUN] Would run {step_name}")
             return None
 
-        if not step.read_only:
-            # Advisory recipe-drift check; mutable (dev) artifacts always rebuild.
-            mutable = check_drift(step)
+        # Advisory recipe-drift check; mutable (dev) artifacts always rebuild.
+        mutable = check_drift(step)
 
-            status = StatusFile(output_path, worker_id="check").status
-            if status == STATUS_SUCCESS and not mutable:
-                logger.info(f"Skip {step_name}: already succeeded")
-                return None
+        # Quick read-only status check to avoid submitting unnecessary jobs
+        status = StatusFile(output_path, worker_id="check").status
+        if status == STATUS_SUCCESS and not mutable:
+            logger.info(f"Skip {step_name}: already succeeded")
+            return None
 
-            if not force_run_failed and status in (STATUS_FAILED, STATUS_DEP_FAILED):
-                raise PreviousTaskFailedError(f"Step {step_name} failed previously. Status: {status}")
+        if not force_run_failed and status in (STATUS_FAILED, STATUS_DEP_FAILED):
+            raise PreviousTaskFailedError(f"Step {step_name} failed previously. Status: {status}")
 
-            _write_executor_info(step)
+        _write_executor_info(step)
 
-            if step.fn is None:
-                raise ValueError(f"Step {step_name} has no callable fn")
+        if step.fn is None:
+            raise ValueError(f"Step {step_name} has no callable fn")
 
         captured_client = fray_client
 
@@ -421,7 +419,7 @@ def _step_record_identity(step: StepSpec) -> StepRecordIdentity:
 
 
 def run_step(step: StepSpec) -> None:
-    """Check a read-only input or execute a step with caching, locking, and artifact saving.
+    """Execute a single step with explicit cache check, locking, heartbeat, and artifact saving.
 
     An inline step that does not write its own record (``writes_record=False``) has its
     return saved via :func:`~marin.execution.artifact.write_step_record` (identity + lineage +
@@ -431,11 +429,6 @@ def run_step(step: StepSpec) -> None:
     """
     output_path = step.output_path
     step_label = step.name_with_hash
-
-    if step.read_only:
-        if not StoragePath(output_path).exists():
-            raise FileNotFoundError(f"{step_label}: no artifact at {output_path}")
-        return
 
     # Advisory recipe-drift check; mutable (dev) artifacts always rebuild.
     mutable = check_drift(step)
@@ -481,6 +474,7 @@ def _submit_iris_job(
     env_vars: dict[str, str] | None = None,
     pip_dependency_groups: list[str] | None = None,
     pip_packages: list[str] | None = None,
+    timeout: Duration | None = None,
 ) -> None:
     """Submit ``raw_fn(output_path)`` as a Fray job and block until completion.
 
@@ -502,6 +496,7 @@ def _submit_iris_job(
         name=job_name,
         entrypoint=Entrypoint.from_callable(_fn_with_artifact_save),
         resources=resources,
+        timeout=timeout,
         environment=create_environment(
             extras=dependency_groups,
             pip_packages=pip_packages,
@@ -522,7 +517,13 @@ def _run_iris_job(step: StepSpec, output_path: str) -> None:
     assert step.resources is not None
     raw_fn = step.fn.fn if isinstance(step.fn, RemoteCallable) else step.fn
     assert raw_fn is not None, f"Step {step.name} has no callable"
-    _submit_iris_job(step, output_path, raw_fn, step.resources)
+    _submit_iris_job(
+        step,
+        output_path,
+        raw_fn,
+        step.resources,
+        timeout=step.fn.timeout if isinstance(step.fn, RemoteCallable) else None,
+    )
 
 
 def _run_remote_step(step: StepSpec, output_path: str) -> None:
@@ -540,4 +541,5 @@ def _run_remote_step(step: StepSpec, output_path: str) -> None:
         env_vars=step.fn.env_vars,
         pip_dependency_groups=step.fn.pip_dependency_groups,
         pip_packages=step.fn.pip_packages,
+        timeout=step.fn.timeout,
     )

@@ -1,3 +1,4 @@
+from rigging.inference_clock import remote_execution_watchdog, wait_execution
 import asyncio
 import contextlib
 import hashlib
@@ -10,15 +11,14 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rigging.task_errors import ErrorCategory, error_category
-from harbor_config.errors import ERROR_CATEGORIES
+from harbor_config.errors import ErrorCategory, error_category
 from harbor_config.models.trial.config import TaskConfig
 from shellbox.machine import CommandOutputLost
 
 from harbor.agents.factory import AgentFactory
-from harbor.environments.setup import run_environment_setup
 from harbor.environments.base import BaseEnvironment, SandboxDiskFullError
 from harbor.environments.factory import EnvironmentFactory
+from harbor.environments.setup import run_environment_setup
 from harbor.host_capabilities import HostCapabilities
 from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import (
@@ -371,7 +371,7 @@ class Trial(ABC):
             self.result.verifier_result = None
             while isinstance(exc, ExceptionGroup) and len(exc.exceptions) == 1:
                 exc = exc.exceptions[0]
-            if error_category(type(exc).__name__, categories=ERROR_CATEGORIES) is not ErrorCategory.INFRASTRUCTURE:
+            if error_category(type(exc).__name__) is not ErrorCategory.INFRASTRUCTURE:
                 failure = RuntimeServiceError("Required trial service failed")
                 failure.__cause__ = exc
                 exc = failure
@@ -433,7 +433,7 @@ class Trial(ABC):
             await self._await_phase(
                 run_environment_setup(self.agent_environment, self.task.config.environment.setup),
                 timeout_sec=self.task.config.environment.setup.timeout_sec,
-                timeout_error=EnvironmentStartTimeoutError("Task initialization timed out"),
+                timeout_error=EnvironmentStartTimeoutError("Public fixture initialization timed out"),
             )
         await self._emit(TrialEvent.ENVIRONMENT_READY)
         with self.agent_environment.with_default_user(self.task.config.agent.user):
@@ -450,7 +450,7 @@ class Trial(ABC):
             self.result.completion = None
             self.result.verifier_result = None
             prior = self.result.exception_info
-            if prior is None or error_category(prior.exception_type, categories=ERROR_CATEGORIES) in (
+            if prior is None or error_category(prior.exception_type) in (
                 ErrorCategory.AGENT,
                 ErrorCategory.PASSTHROUGH,
             ):
@@ -650,7 +650,7 @@ class Trial(ABC):
             # cancel the local poll, not the detached remote process.
             with (
                 self.agent_environment.with_default_user(user),
-                self.agent_environment.with_agent_timeout(timeout_sec),
+                self.agent_environment.with_agent_timeout(remote_execution_watchdog(timeout_sec)),
             ):
                 error = AgentTimeoutError(
                     f"Agent execution timed out after {timeout_sec} seconds"
@@ -719,7 +719,7 @@ class Trial(ABC):
         """Bound a phase while preserving persistence failures and caller cancellation."""
         task = asyncio.ensure_future(awaitable)
         try:
-            done, _ = await asyncio.wait({task}, timeout=timeout_sec)
+            done, _ = await wait_execution(task, timeout_sec)
         except asyncio.CancelledError as cancellation:
             task.cancel()
             self._track_cleanup_task(task)

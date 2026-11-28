@@ -160,9 +160,7 @@ class FixedEndpoint:
 
 
 class _AttemptFailed(Exception):
-    def __init__(
-        self, outcome: AttemptOutcome, detail: str, http_status: int | None = None, retry_after: float = 0.0
-    ) -> None:
+    def __init__(self, outcome: AttemptOutcome, detail: str, http_status: int | None = None, retry_after: float = 0.0):
         super().__init__(f"{outcome}: {detail}")
         self.outcome = outcome
         self.detail = detail
@@ -228,7 +226,7 @@ def _status_failure(response: httpx.Response) -> _AttemptFailed:
 def request_kwargs(
     model: str,
     messages: Sequence[Message],
-    max_tokens: int | None,
+    max_tokens: int,
     policy: LLMPolicy,
     request_fields: Mapping[str, object],
 ) -> dict[str, Any]:
@@ -237,16 +235,12 @@ def request_kwargs(
     Fields listed in ``SDK_REQUEST_FIELDS`` go in as keyword arguments. The rest, vLLM extras such as
     ``continue_final_message`` among them, go in ``extra_body`` for the SDK to merge into the body.
     """
-    if max_tokens is None:
-        request_fields = {
-            key: value for key, value in request_fields.items() if key not in ("max_tokens", "max_completion_tokens")
-        }
     sdk_fields = {key: value for key, value in request_fields.items() if key in SDK_REQUEST_FIELDS}
     extra_fields = {key: value for key, value in request_fields.items() if key not in SDK_REQUEST_FIELDS}
     return {
         "model": model,
         "messages": list(messages),
-        **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+        "max_tokens": max_tokens,
         **policy.sampling_params(),
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -268,9 +262,6 @@ class _LoopPool:
 class GlmClient:
     """Async GLM client. Use as ``async with GlmClient(source, provider) as client``.
 
-    ``limit_output=False`` leaves output capacity to the endpoint, omits both token-limit
-    request fields, and disables the client-side tool-call truncation heuristic.
-
     The client opens one connection pool in each event loop that uses it, and a pickled client holds only
     ``source`` and ``provider``.
 
@@ -281,9 +272,8 @@ class GlmClient:
             pool size and the structured-call repair budget.
     """
 
-    def __init__(self, source: EndpointSource, provider: LLMProviderConfig, limit_output: bool = True) -> None:
+    def __init__(self, source: EndpointSource, provider: LLMProviderConfig):
         self._source = source
-        self._limit_output = limit_output
         self._provider = provider
         self._backoff = ExponentialBackoff(
             initial=provider.backoff_initial, maximum=provider.backoff_maximum, factor=provider.backoff_factor
@@ -293,8 +283,8 @@ class GlmClient:
         self._retired: dict[asyncio.AbstractEventLoop, list[_LoopPool]] = {}
         self._pool_reset_at = -POOL_RESET_INTERVAL
 
-    def __reduce__(self) -> tuple[type[Self], tuple[EndpointSource, LLMProviderConfig, bool]]:
-        return type(self), (self._source, self._provider, self._limit_output)
+    def __reduce__(self) -> tuple[type[Self], tuple[EndpointSource, LLMProviderConfig]]:
+        return type(self), (self._source, self._provider)
 
     @property
     def model(self) -> str:
@@ -498,18 +488,13 @@ class GlmClient:
         attempts: list[Attempt],
     ) -> _Segment:
         """Stream a chat-completions request through ``_retrying``, appending each attempt to ``attempts``."""
-        limit = policy.max_tokens if self._limit_output else None
-        kwargs = request_kwargs(self._provider.model, messages, limit, policy, request_fields)
+        kwargs = request_kwargs(self._provider.model, messages, policy.max_tokens, policy, request_fields)
 
         async def send(events: list[str]) -> _Segment:
             return await self._stream(kwargs, events)
 
-        result = await self._retrying(send, segment, limit or 0, attempts)
-        if (
-            limit is not None
-            and result.finish_reason is FinishReason.TOOL_CALLS
-            and result.usage.completion_tokens >= limit
-        ):
+        result = await self._retrying(send, segment, policy.max_tokens, attempts)
+        if result.finish_reason is FinishReason.TOOL_CALLS and result.usage.completion_tokens >= policy.max_tokens:
             return replace(result, finish_reason=FinishReason.LENGTH)
         return result
 

@@ -6,20 +6,29 @@
 import asyncio
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
+from rigging.inference_clock import InferenceAdmissionTimeout, current_inference_clock, execution_timeout
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS, Harness, HarnessContext, reply_options_match
+from rolloutengine.harness.core import (
+    OUTPUT_LIMIT_OPTION_KEYS,
+    ActorDeadlineOwner,
+    Harness,
+    HarnessContext,
+    reply_options_match,
+)
 from rolloutengine.models import (
     BUDGET_STOP_REASON,
     LENGTH_STOP_REASON,
     MAX_TURNS_STOP_REASON,
+    REPEAT_STALL_STOP_REASON,
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     TRACE_METRIC,
     ContextRecovery,
@@ -49,6 +58,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
+from rolloutengine.repetition import ActionPair, detect_stall
 from rolloutengine.trace import _token_trace
 
 ADVANCE_INCOMPLETE = "advance_incomplete"
@@ -132,20 +142,13 @@ class _Conversation:
 
 @dataclass(frozen=True)
 class _CleanupScope:
-    """``HarnessCleanup`` on exit stacks: each close runs within the cleanup deadline, and failures are recorded.
+    """``HarnessCleanup`` on an exit stack: each close runs within the cleanup deadline, and failures are recorded."""
 
-    ``stopped`` closes when the harness ends, and ``released`` after grading.
-    """
-
-    stopped: AsyncExitStack
-    released: AsyncExitStack
+    stack: AsyncExitStack
     cleanup: _Cleanup
 
     def push(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        self.stopped.push_async_callback(self.cleanup.run, name, close)
-
-    def push_after_grading(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        self.released.push_async_callback(self.cleanup.run, name, close)
+        self.stack.push_async_callback(self.cleanup.run, name, close)
 
 
 @dataclass(frozen=True)
@@ -190,9 +193,17 @@ class _Recorder:
         events: EventSink,
         *,
         context_recovery: ContextRecovery,
+        actor_deadline_owner: ActorDeadlineOwner = ActorDeadlineOwner.ENGINE,
     ):
         self.model = model
-        self.limits = limits
+        # A full external trial owns its actor phase and must still verify after
+        # that phase expires. Only the recorder's duplicate actor clocks are
+        # disabled; the checked spec and engine's attempt clock remain intact.
+        self.limits = (
+            limits.model_copy(update={"model_turn_timeout": None, "tool_turn_timeout": None, "total_turn_timeout": None})
+            if actor_deadline_owner is ActorDeadlineOwner.HARNESS
+            else limits
+        )
         self.mode = mode
         self.events = events
         self.context_recovery = context_recovery
@@ -205,14 +216,14 @@ class _Recorder:
         self.stop_reason = "error"
         self.stopped = False
         self.model_error: Exception | None = None
-        self.no_response_reason = "The attempt ended before the first response"
-        self.context_rejected = False
+        self.no_response_reason: str | None = None
         self.model_call: asyncio.Timeout | None = None
         self.step_observations: tuple[dict[str, Any], ...] = ()
         self.step_data: object = None
         self.step_metrics: dict[str, Any] = {}
         self.turn_ended = 0.0
         self.deadlines: _Deadlines | None = None
+        self.pairs: deque[ActionPair] = deque(maxlen=self.limits.repeat_stall_batches or 0)
 
     @property
     def has_response(self) -> bool:
@@ -235,17 +246,20 @@ class _Recorder:
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
             self._stop_at_limit(self.step_observations, None)
-        if current is None:
-            self.begin_turn_budget()
+        if self.step_observations:
+            self._check_stall(self.step_observations, None)
+        deadlines = self.deadlines
+        assert deadlines is not None
+        if (
+            current is None
+            and deadlines.total.when() is None
+            and self.limits.total_turn_timeout is not None
+            and current_inference_clock() is None
+        ):
+            deadlines.total.reschedule(asyncio.get_running_loop().time() + self.limits.total_turn_timeout)
         conversation = _Conversation(prompt, self.mode)
         request = _Request(self.step_observations, None, conversation, self._waited())
         return await self._send(request, conversation.request((), prompt.token_ids))
-
-    def begin_turn_budget(self) -> None:
-        deadlines = self.deadlines
-        assert deadlines is not None
-        if deadlines.total.when() is None and self.limits.total_turn_timeout is not None:
-            deadlines.total.reschedule(asyncio.get_running_loop().time() + self.limits.total_turn_timeout)
 
     async def reply(
         self,
@@ -268,6 +282,7 @@ class _Recorder:
             or (self.limits.max_turns is not None and self.turns >= self.limits.max_turns)
         ):
             self._stop_at_limit(observations, token_ids)
+        self._check_stall(observations, token_ids)
         served = conversation.trace.prefix
         if token_ids is not None and self.mode == TraceMode.EXACT_TOKENS and token_ids[: len(served)] != served:
             # The harness pinned the wrong tokens, so no model sees this request. As at a limit, the refused
@@ -309,6 +324,15 @@ class _Recorder:
             self.step_data = data
         if metrics:
             self.step_metrics.update(metrics)
+
+    def _check_stall(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> None:
+        if not self.pairs.maxlen:
+            return
+        conversation = self.conversation
+        assert conversation is not None and conversation.pending is not None
+        window = [*self.pairs, ActionPair.of(conversation.pending.turn.message, observations)]
+        if detect_stall(window, self.pairs.maxlen):
+            self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
 
     def _add_to_ended_step(self, data: object, metrics: Mapping[str, Any] | None) -> None:
         def added(step: RolloutStep) -> RolloutStep:
@@ -358,11 +382,15 @@ class _Recorder:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
 
-    def _stop_at_limit(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> NoReturn:
+    def _stop_at_limit(
+        self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None, *, reason: str | None = None
+    ) -> NoReturn:
         """Refuse the request at a limit, and record the observations as the end of the last turn's step."""
         self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
         self._set_tool_deadline(None)
-        if self.stop_reason != LENGTH_STOP_REASON:
+        if reason is not None:
+            self.stop_reason = reason
+        elif self.stop_reason != LENGTH_STOP_REASON:
             self.stop_reason = BUDGET_STOP_REASON if self.budget_reached else MAX_TURNS_STOP_REASON
         self.stopped = True
         raise LimitReached(self.stop_reason)
@@ -374,10 +402,15 @@ class _Recorder:
         task = asyncio.current_task()
         assert task is not None
         cancelling = task.cancelling()
-        call = self.model_call = asyncio.timeout(self.limits.model_turn_timeout)
+        call_context = execution_timeout(
+            self.limits.model_turn_timeout if current_inference_clock() is None else None,
+            first_schedule_budget=self.limits.model_turn_timeout,
+        )
+        call = None
         try:
             try:
-                async with call:
+                async with call_context as call:
+                    self.model_call = call
                     outcome: ModelTurn | Exception = await self.model(model_request)
             except Exception as error:
                 outcome = error
@@ -391,6 +424,9 @@ class _Recorder:
             raise
         finally:
             self.model_call = None
+        assert call is not None
+        if isinstance(outcome, InferenceAdmissionTimeout):
+            self.no_response_reason = str(outcome)
         if call.expired():
             # Also when the transport caught the deadline's cancellation and answered or failed in another way.
             outcome = TimeoutError("The model turn deadline expired")
@@ -401,9 +437,6 @@ class _Recorder:
                 self.context_recovery == ContextRecovery.AFTER_TURN and self.has_response
             ):
                 self.request = None
-                self.context_rejected = True
-                if not self.has_response:
-                    self.no_response_reason = "The model rejected the first request for its context"
                 self._set_tool_deadline(self.limits.tool_turn_timeout)
                 raise ContextWindowExceeded(str(outcome)) from outcome.error
             outcome = outcome.error
@@ -435,6 +468,8 @@ class _Recorder:
         max_total = self.limits.max_total_tokens
         self.budget_reached = max_total is not None and self.spent_tokens + turn.request_tokens >= max_total
         self.stop_reason = turn.stop_reason
+        if turn.stop_reason == TOTAL_TURN_TIMEOUT_STOP_REASON:
+            self.stopped = True
         self.step_observations, self.step_data, self.step_metrics = (), None, {}
         self.events.emit(
             ModelTurnCompleted(
@@ -476,6 +511,8 @@ class _Recorder:
             return
         transition = Transition(done, observations, token_ids, dict(self.step_metrics), self.step_data)
         conversation.complete(transition)
+        if self.pairs.maxlen:
+            self.pairs.append(ActionPair.of(conversation.steps[-1].turn.message, observations))
         self.events.emit(TransitionCompleted(self.turns - 1, done, observations, waited))
 
     def _waited(self) -> float:
@@ -518,6 +555,9 @@ class _Recorder:
         # The metrics of the last step, also when a new conversation failed before its first turn.
         steps = next((record.steps for record in reversed(conversations) if record.steps), ())
         metrics = dict(steps[-1].transition.metrics) if steps else {}
+        clock = current_inference_clock()
+        if clock is not None:
+            metrics.update(clock.metrics())
         if self.mode == TraceMode.MESSAGES:
             metrics[TRACE_METRIC] = TraceMode.MESSAGES.value
         return Rollout(run_id, tuple(conversations), self.stop_reason, metrics, outputs)
@@ -533,10 +573,11 @@ async def _run_harness(
     """
     failure: Exception | None = None
     recorder.turn_ended = time.monotonic()
-    # The recorder arms the total deadline when turns begin and the tool deadline after each turn.
-    total, tool = asyncio.timeout(None), asyncio.timeout(None)
+    # The recorder sets both deadlines: the total one at the first request, the tool one after each turn.
+    total_context = execution_timeout(None, first_schedule_budget=recorder.limits.total_turn_timeout)
+    tool_context = execution_timeout(None)
     try:
-        async with total, tool:
+        async with total_context as total, tool_context as tool:
             recorder.deadlines = _Deadlines(total, tool, attempt_deadline)
             try:
                 await harness.run(context, recorder)
@@ -563,9 +604,8 @@ async def _run_harness(
         recorder.stop_at_turn_deadline()
         return None
     if failure is None or (refused and recorder.stopped):
-        # A limit, or a model that rejected a request for its context, can end the attempt before the first turn.
-        # Otherwise the harness returned too early.
-        if not recorder.has_response and not recorder.stopped and not recorder.context_rejected:
+        # A limit can stop the attempt before the first turn. Without a limit, the harness returned too early.
+        if not recorder.has_response and not recorder.stopped:
             return RolloutOperation.PREPARE, RuntimeError("The harness returned before its first model turn")
         recorder.finish()
         return None
@@ -594,10 +634,8 @@ async def harness_rollout(
     run_id = uuid.uuid4().hex if run_id is None else run_id
     recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery)
     cleanup = _Cleanup(limits.cleanup_timeout)
-    async with AsyncExitStack() as released, AsyncExitStack() as stopped:
-        context = HarnessContext(
-            task, limits, machine, events, _CleanupScope(stopped, released, cleanup), run_id, recorder.begin_turn_budget
-        )
+    async with AsyncExitStack() as resources:
+        context = HarnessContext(task, limits, machine, events, _CleanupScope(resources, cleanup), run_id)
         failure = await _run_harness(harness, context, recorder, attempt_deadline=None)
     rollout = recorder.rollout(run_id, {})
     if cleanup.errors:

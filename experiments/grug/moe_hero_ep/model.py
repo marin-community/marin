@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 from einops import rearrange
 from haliax import Axis
-from haliax.jax_utils import named_call, tree_checkpoint_name
+from haliax.jax_utils import multilevel_scan, named_call, tree_checkpoint_name
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
@@ -118,8 +118,10 @@ def _mesh_axis_size(mesh: jax.sharding.AbstractMesh | None, axis_name: str) -> i
     return int(mesh.shape[axis_name])
 
 
-RematMode = Literal["recompute_all", "save_moe", "offload_carry"]
+RematMode = Literal["recompute_all", "save_moe", "offload_carry", "offload_carry_recompute_moe"]
 OFFLOAD_CARRY_REMAT_MODE: RematMode = "offload_carry"
+OFFLOAD_CARRY_RECOMPUTE_MOE_REMAT_MODE: RematMode = "offload_carry_recompute_moe"
+OFFLOAD_CARRY_REMAT_MODES = (OFFLOAD_CARRY_REMAT_MODE, OFFLOAD_CARRY_RECOMPUTE_MOE_REMAT_MODE)
 
 # The per-layer residual-stream input. Plain remat holds it as the checkpoint argument, which
 # pins about 39 GiB of HBM across the hero's 48 layers.
@@ -365,7 +367,12 @@ class GrugModelConfig:
     backward (lowest memory); "save_moe" keeps the tagged MoE dispatch tensors so
     backward skips re-running expert dispatch and its EP collectives; "offload_carry"
     recomputes everything but stages the layer-input residual on pinned host, which
-    releases its HBM between forward and backward."""
+    releases its HBM between forward and backward, and saves the routed MoE output.
+    "offload_carry_recompute_moe" also recomputes that output instead of keeping it in HBM."""
+    remat_group_size: int | None = None
+    """Checkpoint groups of this many layers, recomputing their inner scan in backward.
+    With host carry offload, only one group's layer residuals need host scratch at a time;
+    the outer group boundaries stay on device. None keeps the single layer scan."""
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     rope_fused: bool = False
     ce_grad_in_forward_token_block_size: int | None = None
@@ -374,6 +381,9 @@ class GrugModelConfig:
     from the forward to the backward. None keeps "xla_fast_bwd"."""
 
     def __post_init__(self) -> None:
+        if self.remat_group_size is not None:
+            if self.remat_group_size <= 0 or self.num_layers % self.remat_group_size:
+                raise ValueError("remat_group_size must be positive and divide num_layers")
         _ = self.inferred_head_dim
         if self.num_heads % self.stored_kv_heads != 0:
             raise ValueError("num_heads must be divisible by the stored KV-head count")
@@ -1426,12 +1436,12 @@ class Transformer(eqx.Module):
 
         if cfg.remat_mode == "save_moe":
             remat_policy = jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
-        elif cfg.remat_mode == OFFLOAD_CARRY_REMAT_MODE:
+        elif cfg.remat_mode in OFFLOAD_CARRY_REMAT_MODES:
             # XLA stacks each offloaded name's scan residuals into one pinned allocation.
             # Adding names is therefore not free. The carry alone fits. The carry plus the
             # attention residuals exceeds the host memory the run has.
             remat_policy = jax.checkpoint_policies.save_and_offload_only_these_names(
-                names_which_can_be_saved=[MOE_OUTPUT_REMAT_NAME],
+                names_which_can_be_saved=([MOE_OUTPUT_REMAT_NAME] if cfg.remat_mode == OFFLOAD_CARRY_REMAT_MODE else []),
                 names_which_can_be_offloaded=[LAYER_CARRY_REMAT_NAME],
                 offload_src="device",
                 offload_dst="pinned_host",
@@ -1478,9 +1488,17 @@ class Transformer(eqx.Module):
                 global_query_scale,
             )
 
-        hidden, stacked_router_stats = jax.lax.scan(
-            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
-        )
+        scan_inputs = (self.stacked_blocks.stacked, mask_schedule)
+        if cfg.remat_group_size is None:
+            hidden, stacked_router_stats = jax.lax.scan(_scan_layers, hidden, xs=scan_inputs)
+        else:
+            hidden, stacked_router_stats = multilevel_scan(
+                _scan_layers,
+                hidden,
+                scan_inputs,
+                outer_size=cfg.num_layers // cfg.remat_group_size,
+                length=cfg.num_layers,
+            )
         # One cross-device reduction for the whole stack of layers, instead of one inside every
         # scan iteration. See `moe_routing_stats_local`.
         reduced_router_stats = reduce_moe_routing_stats(

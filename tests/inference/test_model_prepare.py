@@ -3,7 +3,6 @@
 
 """remote_inference mirrors uncached Hugging Face weights on CPU before reserving accelerators."""
 
-import io
 import os
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
@@ -132,14 +131,13 @@ def _seed(model: str, revision: str, ttl: int = 14) -> StoragePath:
 
 def test_cold_model_is_mirrored_on_cpu_before_the_accelerator_job(serving, monkeypatch):
     config = _config(REVISION)
-    timeout = Duration.from_hours(72)
-    config = replace(config, iris=replace(config.iris, task_timeout=timeout))
+    config = replace(config, iris=replace(config.iris, task_timeout=Duration.from_seconds(259200)))
     with remote_inference(config):
         pass
 
     assert serving.events == ["prepare", "gpu"]
     (request,) = serving.requests
-    assert request.timeout == timeout
+    assert request.timeout == Duration.from_seconds(259200)
     assert isinstance(request.resources.device, CpuConfig)
     assert request.resources.regions == ["us-east1"]
     assert request.resources.target_cluster == "cw-rno2a"
@@ -396,18 +394,19 @@ def test_cli_private_model_uses_explicit_secret_through_preparation(monkeypatch,
         events.append("list")
         return [huggingface_hub.RepoFile(path="config.json", size=2, oid="0" * 40)]
 
-    class Hub:
-        def open(self, path, mode="rb", *, revision, block_size):
-            assert huggingface_hub.get_token() == token
-            assert path == "org/private/config.json" and revision == REVISION
-            events.append("download")
-            if failure == "download":
-                raise OSError("private download access denied")
-            return io.BytesIO(b"{}")
+    def download(repo, filename, *, revision, local_dir):
+        assert huggingface_hub.get_token() == token
+        assert repo == "org/private" and revision == REVISION
+        events.append("download")
+        if failure == "download":
+            raise OSError("private download access denied")
+        path = Path(local_dir) / filename
+        path.write_text("{}")
+        return str(path)
 
     monkeypatch.setattr("levanter.model_cache.model_info", model_info)
     monkeypatch.setattr("levanter.model_cache.list_repo_tree", list_repo_tree)
-    monkeypatch.setattr("levanter.model_cache.HfFileSystem", Hub)
+    monkeypatch.setattr("levanter.model_cache.hf_hub_download", download)
 
     class Job:
         job_id = "/test/private-prepare"

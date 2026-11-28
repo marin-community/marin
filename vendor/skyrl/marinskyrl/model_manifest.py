@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from .model_files import MODEL_MANIFEST_FILENAME
 
 from .hf_model import (
-    TOKENIZER_CONFIG_NAME,
     normalize_fast_tokenizer_metadata,
     validate_hf_model_weights,
     validate_portable_hf_model_files,
@@ -206,7 +205,8 @@ def build_model_manifest(
     )
 
 
-def _ensure_weight_index(snapshot: Path, shards: list[Path]) -> Path:
+def _ensure_weight_index(snapshot: Path) -> None:
+    shards = sorted(snapshot.glob("*.safetensors"))
     shard_headers = {}
     for shard in shards:
         with shard.open("rb") as source:
@@ -220,7 +220,6 @@ def _ensure_weight_index(snapshot: Path, shards: list[Path]) -> Path:
     )
     if not index_path.is_file():
         index_path.write_bytes(index_bytes)
-    return index_path
 
 
 def snapshot_model_manifest(
@@ -229,19 +228,12 @@ def snapshot_model_manifest(
     revision: str | None,
     *,
     tokenizer_mode: Literal["embedded", "policy"] = "embedded",
-    model_files: tuple[str, ...] | None = None,
 ) -> ModelManifest:
-    """Build a manifest for a local snapshot or a selected subset of model files."""
-    if model_files is None or TOKENIZER_CONFIG_NAME in model_files:
-        normalize_fast_tokenizer_metadata(snapshot)
-    if model_files is None:
-        paths = {
-            path for path in snapshot.rglob("*") if path.is_file() and path.relative_to(snapshot).parts[0] != ".cache"
-        }
-    else:
-        paths = {snapshot / validate_model_file_path(name) for name in model_files}
-    shards = sorted(path for path in paths if path.parent == snapshot and path.suffix == ".safetensors")
-    paths.add(_ensure_weight_index(snapshot, shards))
+    normalize_fast_tokenizer_metadata(snapshot)
+    _ensure_weight_index(snapshot)
+    paths = sorted(
+        path for path in snapshot.rglob("*") if path.is_file() and path.relative_to(snapshot).parts[0] != ".cache"
+    )
     names = {path.relative_to(snapshot).as_posix() for path in paths}
     validate_model_file_names(names, str(snapshot), tokenizer_mode)
     files = tuple(
@@ -250,7 +242,7 @@ def snapshot_model_manifest(
             size=path.stat().st_size,
             sha256=sha256_file(path),
         )
-        for path in sorted(paths)
+        for path in paths
     )
     return build_model_manifest(
         files,

@@ -344,6 +344,7 @@ class DirectModelClient:
                 "prompt_token_ids": [prompt_ids],
                 "session_ids": [session_id],
                 "sampling_params": sampling,
+                "priority": request.get("priority", 0),
             }
         )
         if output.get("prompt_ids") != [prompt_ids]:
@@ -395,14 +396,6 @@ class DirectModelClient:
                 if continuation is not None:
                     raise ValueError("An initial assistant prefix cannot reuse a sampled chat continuation")
                 return await self._generate_assistant_prefix(request, messages, row_options, session_id)
-            # Agent relays use the OpenAI client's extra_body convention. The direct client
-            # sends raw vLLM requests and tokenizes that same flattened body.
-            row_options = dict(row_options)
-            extra = row_options.pop("extra_body", {})
-            template = {**row_options.get("chat_template_kwargs", {}), **extra.get("chat_template_kwargs", {})}
-            row_options.update(extra)
-            if template:
-                row_options["chat_template_kwargs"] = template
             chat_options = self._chat_options(row_options)
             tokenize_options = {key: value for key, value in chat_options.items() if key in CHAT_TOKENIZE_FIELDS}
             render_request = {
@@ -428,6 +421,7 @@ class DirectModelClient:
                 **chat_options,
                 "include_stop_str_in_output": True,
             }
+            body["priority"] = request.get("priority", 0)
             body[EXACT_PROMPT_TOKEN_IDS_KEY] = prompt_ids
             if sampling_params.get("stop") is not None:
                 body["stop"] = sampling_params["stop"]
@@ -458,9 +452,9 @@ class DirectModelClient:
             response_ids = choice.get("token_ids")
             if not isinstance(response_ids, list) or not all(isinstance(token, int) for token in response_ids):
                 raise RuntimeError("vLLM chat completion did not return exact token IDs")
+            message = _replace_lone_surrogates(choice["message"])
             tokenizer = self._client.tokenizer
             stop_reason = choice["finish_reason"]
-            message = _replace_lone_surrogates(choice["message"])
             text = _visible_text(tokenizer, response_ids, stop_reason, message.get("content") or "")
             if message.get("content") is not None:
                 message = {**message, "content": text}

@@ -17,8 +17,9 @@ import pytest
 
 pytest.importorskip("daytona")
 
-from daytona import DaytonaNotFoundError, DaytonaTimeoutError
+from daytona import DaytonaNotFoundError
 from shellbox.backends.daytona.machine import DaytonaMachine
+from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import RegistryImage
 from shellbox.machine import Command, MachineSpec
@@ -36,7 +37,6 @@ class SessionAPI:
         self.delete_release = asyncio.Event()
         self.delete_release.set()
         self.corrupt_output = None
-        self.input_failure = None
         self.withheld_tail = 0
         self.leaked_marker = b""
 
@@ -86,8 +86,6 @@ class SessionAPI:
         await process.wait()
 
     async def send_session_command_input(self, name, command, data, request_timeout):
-        if self.input_failure is not None:
-            raise self.input_failure
         process = self.sessions[name]
         process.stdin.write(data.encode("ascii"))
         await process.stdin.drain()
@@ -144,7 +142,7 @@ def session_machine(tmp_path):
     resources = AsyncExitStack()
     resources.push_async_callback(api.close)
     machine = DaytonaMachine(
-        SimpleNamespace(process=api, id="fixture-sandbox"),
+        SimpleNamespace(process=api),
         MachineSpec(RegistryImage("fixture"), workdir=str(tmp_path), env={"TAG": "spec"}),
         resources,
     )
@@ -355,18 +353,44 @@ def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_
     asyncio.run(scenario())
 
 
-@pytest.mark.requires_linux_process_api
-def test_daytona_process_reports_a_provider_timeout_on_input_as_a_lost_connection(session_machine):
+def test_daytona_unframed_startup_failure_preserves_redacted_stderr():
+    secret = "hf_" + "Q" * 32
+
+    class FailedStartup:
+        deleted = False
+
+        async def create_session(self, name, request_timeout):
+            pass
+
+        async def execute_session_command(self, name, request, timeout):
+            return SimpleNamespace(cmd_id="failed-startup")
+
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            await stderr(f"sh: python3: command not found; token={secret}\n")
+
+        async def delete_session(self, name, request_timeout):
+            self.deleted = True
+
     async def scenario():
-        machine, api = session_machine
+        provider = FailedStartup()
+
+        async def failed_cleanup():
+            pass
+
+        session = DaytonaProcessSession(
+            provider,
+            "fixture-startup",
+            stderr_limit=4096,
+            release=lambda session: None,
+            failed_cleanup=failed_cleanup,
+        )
         try:
-            session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
-            api.input_failure = DaytonaTimeoutError("Failed to send session command input")
-            # Callers retry a lost connection; the SDK's own timeout type is not a TimeoutError.
-            with pytest.raises(ConnectionError):
-                await session.write(b"request\n")
-            await session.close()
+            await session.start(("python3", "-c", "pass"), "/", {})
+            with pytest.raises(RuntimeError, match="python3: command not found") as error:
+                await session.read(1)
+            assert secret not in str(error.value)
         finally:
-            await machine.close()
+            await session.close()
+        assert provider.deleted
 
     asyncio.run(scenario())

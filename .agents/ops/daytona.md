@@ -1,7 +1,7 @@
 # Daytona operations for agentic RL
 
-Use this runbook when task attempts fail during sandbox setup, snapshot quota
-prevents a launch, or completed attempts leave provider capacity occupied. Iris
+Use this runbook when Harbor trials fail during sandbox setup, snapshot quota
+prevents a launch, or completed trials leave provider capacity occupied. Iris
 job operations remain in [Iris OPS](../../lib/iris/OPS.md).
 
 ## Credentials and account selection
@@ -9,13 +9,18 @@ job operations remain in [Iris OPS](../../lib/iris/OPS.md).
 Agentic RL uses the dedicated `DAYTONA_RL_API_KEY`. A generic Daytona key can
 authenticate successfully against the wrong account. Do not substitute it for
 the RL key. Resolve the credential through the launcher's supported secret
-indirection and verify that the coordinator and rollout workers receive it.
+indirection and verify that the coordinator and trial workers receive it.
 
-Checkpoint evaluation uses the Daytona **eval** account for declarative image
-builds. The evaluation TaskSpecs select the `daytona-eval` backend and training
-tasks select `daytona`. Keep both credentials separately named through the
-coordinator and task launcher. A `DaytonaValidationError` about declarative
-builds identifies an account or build permission failure.
+Validation that needs declarative image builds uses the Daytona **eval** account,
+not the RL account. Keep the two credentials separately named and select the
+eval credential only in the validation subprocess. For inline Harbor validation,
+set the callback's `daytona_api_key_env: DAYTONA_EVAL_API_KEY` and
+forward it through both the coordinator and task launcher. Do not globally
+replace the RL credential: training containers remain in the RL account.
+`DaytonaValidationError: declarative builds are not allowed` is an account/build
+permission failure, not a model failure or a zero reward. Inline validation accepts
+`image_build: snapshot` and `image_build: declarative`. Select declarative mode for
+per-sandbox image builds in the eval account.
 
 The keys live in Google Secret Manager in project `hai-gcp-models`:
 `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
@@ -32,12 +37,14 @@ export DAYTONA_EVAL_API_KEY="$(gcloud secrets versions access latest \
 : "${DAYTONA_EVAL_API_KEY:?Eval secret resolution failed}"
 ```
 
-The Marin RL coordinator allowlist forwards both names. Under
-`environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`,
-`eval_api_key_env: DAYTONA_EVAL_API_KEY`, and `eval_image_build: declarative`.
-The task launcher reads those fields and rejects missing credentials. These
-paths are relative to `skyrl` in the generated launch config. Shellbox fixes the
-provider endpoint and target for both accounts.
+The Marin RL coordinator allowlist forwards both names. Configure the SkyRL
+task launcher's `terminal_bench_config.harbor` with
+`daytona_api_key_env: DAYTONA_RL_API_KEY` and
+`eval_daytona_api_key_env: DAYTONA_EVAL_API_KEY`; its Daytona credential
+forwarding reads those fields and rejects missing values. In the
+`trainer.callbacks` entry with `type: harbor_evaluation`, set
+`daytona_api_key_env: DAYTONA_EVAL_API_KEY`. These paths are relative to the
+SkyRL training config (`skyrl` in the generated launch config).
 
 With [the explicit coordinator-secret declaration](https://github.com/marin-community/marin/pull/10333),
 also set `IrisSkyRLExecution.required_env_vars` to
@@ -100,13 +107,15 @@ to the SDK's ambient account selection:
 ```bash
 # RL account used by training.
 : "${DAYTONA_RL_API_KEY:?Load the dedicated RL key through the configured secret provider}"
+export DAYTONA_TARGET="<the configured target>"
 
 uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
   --api-key-env DAYTONA_RL_API_KEY inventory
 ```
 
 Pass `--api-key-env DAYTONA_EVAL_API_KEY` to inventory or purge the eval account
-used for validation builds.
+used for validation builds. `--target` overrides `DAYTONA_TARGET`. `--api-url`
+overrides `DAYTONA_API_URL`.
 
 Read the account's current quota and inventory before submission. Snapshot quota
 and live sandbox capacity are separate limits. A successful GPU allocation proves
@@ -117,7 +126,9 @@ remaining capacity. It lists the account's sandboxes (paginated) and reports
 the usage overview with sandbox counts by state. The `/organizations` endpoint
 rejects API-key credentials with 401, so the command resolves the organization
 ID from the inventory; when the org has no sandboxes, it reads snapshots and
-then volumes instead:
+then volumes instead. Provider-owned `general` snapshots are visible across
+accounts and do not identify the authenticated organization; only private
+snapshot rows are used for that fallback:
 
 ```bash
 uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
@@ -174,9 +185,9 @@ the command prints a warning when the profile exceeds one.
    Shellbox spec JSON. Do not hand-write task-level CPU or memory values: the
    snapshot name follows the effective request. For example, `ot-tblite` launches
    at 2 CPU, 8192 MB memory and 8192 MB storage regardless of task-level values.
-   For SkyRL, use the selected TaskRolloutSpecs and the deployment's
-   `environment.task_sessions.task_spec` bindings to determine the effective
-   image and resource requests. Use `--specs -` on the next commands to read stdin.
+   A SkyRL launcher sets the same values under `terminal_bench.harbor` as
+   `override_cpus`, `override_memory_mb` and `override_storage_mb`; use those,
+   not the task's `task.toml`. Use `--specs -` on the next commands to read stdin.
    When the launch overrides the dataset through a runtime overlay file, pass it
    as a second argument (`snapshot-specs <policy> <overlay>`); otherwise the
    stable policy's own task set is emitted.
@@ -275,20 +286,6 @@ snapshot change, run the campaign's end-to-end smoke before scaling collection.
 
 ## Sandbox lifecycle and idle cleanup
 
-Shellbox creates each sandbox with a 15-minute auto-stop and deletion on stop,
-and an open machine renews the sandbox's activity every five minutes. Daytona
-does not count a running command as activity. A sandbox stops only when its
-owning process stops renewing it, and Daytona then deletes it. Many stopped
-`shellbox-` sandboxes that each lived 15 to 20 minutes mean the renewal is
-missing. Long commands then fail mid-trial with `failed to resolve container IP
-... Is the Sandbox started?`. A provider failure on a sandbox that is no longer
-started surfaces as `MachineTerminated`. So does a timed-out command that Shellbox
-cannot stop or clean up, because Shellbox then closes the machine. A lost
-provider connection, or a 502, 503 or 504 from Daytona's proxy for a started
-sandbox, surfaces as `ConnectionError`. A sandbox whose disk is too full to
-start a command surfaces as `MachineDiskFull`. Curated evaluations record these
-errors as retryable infrastructure.
-
 Hard termination can orphan in-flight sandboxes. Reap only sandboxes proven idle
 and covered by cleanup authority. Correlate provider IDs/labels with the owning
 trial and job; a quiet agent can still be waiting for model inference or tool
@@ -313,9 +310,10 @@ or capacity problems; identify the concrete exception before assigning a cause.
 
 ## Evidence and progress
 
-SkyRL writes agentic training attempt receipts under `task-health/` in the run
-export. These record setup and verifier outcomes and bounded diagnostics. The
-standalone Harbor evaluator and older runs store trial artifacts under `trace_jobs/`.
+Resolve the durable `trace_jobs/` location from the launched configuration or run
+metadata. Agentic trials commonly retain their start configuration, final result,
+agent/verifier outputs, exceptions, and timing data. Standard dataset-reward RL
+has no Harbor trial artifacts; missing `trace_jobs/` is expected in that mode.
 
 Inspect actual rewards, verifier results, stop reasons, and exceptions. All-zero
 rewards from the first step can reflect sandbox, data, verifier, or weight-sync
@@ -328,10 +326,10 @@ coexist with a stalled trainer. Require advancing trainer phases/steps and
 durable artifacts for training progress. Report dispatched, completed, scored,
 correct, retained, and accepted-for-training counts separately.
 
-Measure sandbox demand across all concurrent workers and replicas. SkyRL divides
-`trajectory_runner.max_concurrent_training_machine_tasks` among its rollout
-workers. Compare demand with model-serving capacity (`max_num_seqs` times
-inference-engine count), then inspect scheduler queues, KV-cache use, and request flow. Before
+Measure sandbox demand across all concurrent workers and replicas. Per-worker
+`n_concurrent_trials` is not an account-wide concurrency limit. Compare admitted
+trial demand with model-serving capacity (`max_num_seqs` times inference-engine
+count), then inspect scheduler queues, KV-cache use, and request flow. Before
 attributing under-feeding to Daytona, check coordinator CPU/GIL pressure and
 staleness throttling.
 
@@ -344,6 +342,36 @@ Aggregate large trial sets near the running workload and transfer bounded
 summaries. Compare timezone-aware timestamps in UTC. Resolved configurations,
 logs, and trial metadata can contain capability JWTs inside model ingress URLs;
 redact those as well as named API keys before publication.
+
+## Cleanup and verifier failures
+
+Shellbox disables provider idle auto-stop and auto-pause at sandbox creation.
+Daytona's default container auto-stop interval is 15 minutes; guest processes
+do not refresh that timer, so an agent can lose its sandbox during a long
+command. The sandbox TTL and normal teardown still apply. See Daytona's
+[lifecycle documentation](https://www.daytona.io/docs/en/sandboxes/).
+
+An `AddTestsDirError` caused by `Machine is closed` can follow failed agent
+cleanup; it does not establish that the task package lacks tests. Shellbox logs
+`Daytona cleanup request failed` with the control operation, its credential-free
+request, provider exception type, message, HTTP status and error code. Operations
+include `stop_command`, `remove_command_files` and `delete_session`. Inspect the
+trial's `secondary_exception_info` for cancellation-cleanup diagnostics even
+when its primary exception is a later verifier failure. Preserve fail-closed
+cleanup when agent termination cannot be confirmed. A validation error alone
+does not establish that the process was already terminated.
+
+Harbor and the SkyRL task worker exclude tests-upload, verifier-runtime and
+verifier-download failures from whole-trial retries by default. Keep these
+attempts unscored; rerunning the agent discards its completed workspace and can
+repeat a long model episode. An explicit retry configuration can override these
+defaults, so inspect the resolved policy when diagnosing a replay.
+
+For missing structured verdicts, inspect the verifier stdout before assigning a
+task-authoring cause. Equal test and supervisor deadlines can suppress timeout
+verdict publication ([#11240](https://github.com/marin-community/marin/issues/11240)).
+Repair the budget nesting in a new task release and preserve partial output;
+do not alter a running dataset's grading semantics.
 
 ## Making a dataset Daytona-safe
 
@@ -383,10 +411,12 @@ re-measurement; none changes a task's own instruction, files or grader.
 
 Re-measure with the production path, not a reimplementation:
 `experiments/post_training/task_curation/daytona_identity.py` materializes each
-task's environment, builds the `MachineSpec` through Harbor's mapping
-(`harbor.environments.daytona.machine_spec`), names it with
-`shellbox.backends.daytona.machine.snapshot_identity`, and runs
-`daytona_execution_failure` per task. Record the resulting count, the ten-snapshot
+task's environment and builds native-task `MachineSpec` values through Harbor's
+mapping (`harbor.environments.daytona.machine_spec`). Lowered TaskCompendium specs
+use their declared agent and grader environments. Both paths derive names through
+`shellbox.backends.daytona.snapshot.snapshot_request_for_spec(...).name`; lowered
+specs also check the factory's environment capabilities and reject unresolved
+build contexts. Record the resulting count, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

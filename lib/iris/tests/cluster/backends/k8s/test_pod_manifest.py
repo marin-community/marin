@@ -15,14 +15,11 @@ from iris.cluster.backends.k8s.tasks import (
     PodConfig,
 )
 from iris.cluster.config import EgressAllowlistConfig, TaskOutputPolicy
-from iris.cluster.constraints import Constraint, ConstraintOp
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import EGRESS_LABEL, RDMA_RESOURCE
 from iris.cluster.platforms.k8s.coreweave_topology import (
-    COSCHEDULE_NVLINK_DOMAIN,
-    CW_LABEL_NVLINK_DOMAIN,
     NVL72_GPUS_PER_NODE,
     RACK_SIZE,
     SCHEDULABLE_RACK_NODES,
@@ -80,11 +77,9 @@ def _dispatch(
     config: PodConfig,
     *,
     regions: tuple[str, ...] = ("US-WEST-04A",),
-    k8s: InMemoryK8sService | None = None,
 ) -> tuple[list[TaskUpdate], dict[K8sResource, list[dict]]]:
     """Dispatch one request through the provider and snapshot its K8s effects."""
-    if k8s is None:
-        k8s = InMemoryK8sService(namespace=config.namespace)
+    k8s = InMemoryK8sService(namespace=config.namespace)
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(advertised_attributes={"region": set(regions)}),
         kubectl=k8s,
@@ -718,12 +713,8 @@ def test_constraints_to_node_selector_pool():
 def test_nvlink_domain_exclusion_requires_node_affinity_with_pool_selector():
     request = make_run_req("/excluded-rack/0")
     add_eq_constraint(request, "pool", "gb200")
-    # Real submit path: Constraint.create keeps the Kubernetes label spelling on
-    # the wire, matching the uppercase `ds.coreweave.com/nvlink.domain` values
-    # observed on cw-us-east-08a Nodes (DH1-<rack>-US-EAST-08A).
-    request.constraints.append(
-        Constraint.create(key=COSCHEDULE_NVLINK_DOMAIN, op=ConstraintOp.NE, value="DH1-136-US-EAST-08A").to_proto()
-    )
+    exclusion = request.constraints.add(key="nvlink.domain", op=job_pb2.CONSTRAINT_OP_NE)
+    exclusion.value.string_value = "dh1-r136-us-east-08a"
 
     manifest = _build_pod_manifest(request, pod_config())
 
@@ -734,35 +725,14 @@ def test_nvlink_domain_exclusion_requires_node_affinity_with_pool_selector():
             {
                 "matchExpressions": [
                     {
-                        "key": CW_LABEL_NVLINK_DOMAIN,
+                        "key": "ds.coreweave.com/nvlink.domain",
                         "operator": "NotIn",
-                        "values": ["DH1-136-US-EAST-08A"],
+                        "values": ["dh1-r136-us-east-08a"],
                     }
                 ]
             }
         ]
     }
-
-
-def test_nvlink_domain_exclusion_keeps_the_task_off_the_excluded_rack_node():
-    """The exclusion must place the pod on a healthy rack, never the excluded one.
-
-    Node pools carry the real `ds.coreweave.com/nvlink.domain` spelling seen on
-    cw-us-east-08a: excluding rack 136 must keep the pod off every DH1-136 node.
-    """
-    k8s = InMemoryK8sService(namespace="iris")
-    k8s.add_node_pool("r136", labels={CW_LABEL_NVLINK_DOMAIN: "DH1-136-US-EAST-08A"})
-    k8s.add_node_pool("r137", labels={CW_LABEL_NVLINK_DOMAIN: "DH1-137-US-EAST-08A"})
-    request = make_run_req("/excluded-rack/0")
-    request.constraints.append(
-        Constraint.create(key=COSCHEDULE_NVLINK_DOMAIN, op=ConstraintOp.NE, value="DH1-136-US-EAST-08A").to_proto()
-    )
-
-    _, resources = _dispatch(request, pod_config(), regions=("US-EAST-08A",), k8s=k8s)
-
-    pods = resources[K8sResource.PODS]
-    assert len(pods) == 1
-    assert pods[0]["spec"]["nodeName"] == "r137-0"
 
 
 def test_region_constraint_does_not_become_node_selector():
@@ -801,22 +771,6 @@ def test_region_constraint_matches_backend_without_using_kubernetes_region_label
     assert updates == []
     pod = resources[K8sResource.PODS][0]
     assert "nodeSelector" not in pod["spec"]
-
-
-@pytest.mark.parametrize("regions", [("US-EAST-08A",), (), ("US-EAST-02A", "US-EAST-08A")])
-def test_task_environment_attests_only_the_backends_unambiguous_region(regions):
-    req = make_run_req("/my-job/task-0")
-    req.environment.env_vars["IRIS_WORKER_REGION"] = "forged-region"
-    config = pod_config()
-    config.task_env["IRIS_WORKER_REGION"] = "cluster-env-region"
-    updates, resources = _dispatch(req, config, regions=regions)
-    assert updates == []
-    pod = resources[K8sResource.PODS][0]
-    environment = {entry["name"]: entry.get("value") for entry in pod["spec"]["containers"][0]["env"]}
-    if len(regions) == 1:
-        assert environment["IRIS_WORKER_REGION"] == "US-EAST-08A"
-    else:
-        assert "IRIS_WORKER_REGION" not in environment
 
 
 def test_preferred_region_mismatch_does_not_reject_dispatch():

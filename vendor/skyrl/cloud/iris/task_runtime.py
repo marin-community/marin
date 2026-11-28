@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,13 +48,12 @@ from typing import Any, Protocol
 
 import huggingface_hub.constants
 from filelock import FileLock
-from finestore.rl.run_records import RunIndexIdentity
-from iris.cluster.runtime.env import IRIS_NODE_NAME_ENV, IRIS_OUTPUT_DIR_ENV
 from omegaconf import DictConfig, OmegaConf
 from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.timing import RateLimiter
-from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, HuggingFaceModelCache, model_metadata_relative_path
+
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from cloud.iris.artifacts import (
     ArtifactSource,
@@ -102,7 +102,7 @@ from marinskyrl.process_diagnostics import (
 )
 from cloud.iris.paths import resolve_repo_path
 from cloud.iris.ray_ports import RayPort, allocated_ray_port, resolve_ray_ports
-from cloud.iris.role_topology import RoleTopology, audit_role_nodes, node_physical_labels, probe_fabric_info
+from cloud.iris.role_topology import RoleTopology, node_physical_labels, validate_role_nodes
 from cloud.iris.ray_storage import (
     RaySpillBackend,
     RaySpillTarget,
@@ -234,6 +234,40 @@ IGNORED_DRIVER_OUTPUT_MARKERS = (b"[fd-monitor]",)
 
 def _log(msg: str) -> None:
     print(f"[task-runtime] {msg}", flush=True)
+
+
+def stage_task_data(data_json: str, *, role: str) -> None:
+    """Extract HF task datasets to this node's local task directory on every node.
+
+    The controller runs on every node before Ray bootstrap; pods don't share a
+    filesystem, so each pod fetches+extracts the parquet repo to the identical
+    node-local path the rollout workers read. Idempotent (``on_exist=skip``).
+    """
+    try:
+        data = json.loads(data_json)
+    except (ValueError, TypeError):
+        data = [data_json] if data_json else []
+    if not data:
+        return
+
+    # PYTHONPATH includes /app (launcher bootstrap), so cloud.iris is importable.
+    from cloud.iris.rl_data import resolve_rl_train_data
+
+    _log(f"Staging {role} data on this node (rank {_rank()}/{_num_tasks()}): {data}")
+    # This HF *parquet* dataset is NOT pre-cached, so force-clear HF_HUB_OFFLINE /
+    # TRANSFORMERS_OFFLINE for the extraction only (the ranks' env is untouched).
+    # Without this the snapshot_download inside resolve_rl_train_data dies
+    # OfflineModeIsEnabled.
+    saved = {k: os.environ.get(k) for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    for k in saved:
+        os.environ.pop(k, None)
+    try:
+        resolved = resolve_rl_train_data(data, on_exist="skip", verbose=True)
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+    _log(f"{role.capitalize()} data staged to node-local paths: {resolved}")
 
 
 def _write_model_ref(cache_root: Path, revision: str, resolved_revision: str) -> None:
@@ -479,6 +513,44 @@ def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenize
     return PreparedPolicyTokenizer(local_path)
 
 
+def bind_policy_tokenizer_metadata(
+    model: PreparedPolicyModel,
+    tokenizer: PreparedPolicyTokenizer,
+    *,
+    tokenizer_source: str,
+    tokenizer_revision: str | None,
+) -> PreparedPolicyModel:
+    """Bind a declared tokenizer to a model-only export without changing either source.
+
+    Exports with their own tokenizer retain it for an independent vocabulary comparison.
+    A model-only export instead uses its explicitly selected policy tokenizer; the binding
+    records that provenance and occupies a separate immutable metadata namespace.
+    """
+    source = Path(model.local_path)
+    if _tokenizer_metadata_files(source):
+        return model
+    tokenizer_path = Path(tokenizer.local_path)
+    metadata = _require_tokenizer_metadata(tokenizer_path, tokenizer_source)
+    binding = {
+        "model_source": model.source_uri,
+        "model_identity": model.source_identity,
+        "tokenizer_source": tokenizer_source,
+        "tokenizer_revision": tokenizer_revision,
+        "files": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in metadata},
+    }
+    payload = json.dumps(binding, sort_keys=True)
+    identity = model.source_identity + ":tokenizer=" + hashlib.sha256(payload.encode()).hexdigest()
+    target = Path(_metadata_path(model.source_uri, identity))
+    with atomic_directory_update(target, staging_prefix=f".{target.name}.tokenizer-binding-") as staging:
+        # Both paths live under the same node-local metadata root. Hard links also
+        # preserve staged-local weights without copying their potentially large payload.
+        shutil.copytree(source, staging, copy_function=os.link)
+        _copy_tokenizer_metadata(tokenizer_path, staging)
+        (staging / "policy-tokenizer-binding.json").write_text(payload + "\n")
+    _log(f"Bound model-only checkpoint metadata to declared policy tokenizer: {tokenizer_source}")
+    return replace(model, local_path=str(target))
+
+
 def _draft_mirror_manifest(model: HuggingFaceModelCache) -> ModelManifest:
     manifest = load_model_manifest(model.uri)
     if manifest.identity != model.identity or manifest.model_id != model.model_id:
@@ -528,8 +600,24 @@ def prepare_draft_model(
                 source_prefix=cache_source_prefix,
                 tokenizer_mode="policy",
             )
-            return SpeculatorModelConfig(source_uri=source_uri, source_identity=manifest.identity)
-        return SpeculatorModelConfig(source_uri=cached.uri, source_identity=manifest.identity)
+            refreshed = HuggingFaceModelCache(
+                model_id=cached.model_id,
+                revision=cached.revision,
+                uri=source_uri,
+                identity=manifest.identity,
+                resolved_revision=manifest.revision,
+            )
+            # The engine loads the draft from this node's offline HF cache: an
+            # object-store draft source makes vLLM stage config files only, and
+            # the drafter's default loader then finds no weights beside them.
+            return SpeculatorModelConfig(
+                source_uri=str(stage_model(refreshed)),
+                source_identity=manifest.identity,
+            )
+        return SpeculatorModelConfig(
+            source_uri=str(stage_model(cached)),
+            source_identity=manifest.identity,
+        )
     if model.source_kind is SpeculatorModelSourceKind.LOCAL:
         assert model.local_source_path is not None
         filesystem, root = fs_and_path(model.local_source_path)
@@ -549,14 +637,30 @@ def prepare_draft_model(
             source_prefix=cache_source_prefix,
             tokenizer_mode="policy",
         )
-    else:
-        source_uri = model.source_uri
-        manifest = load_model_manifest(source_uri)
-        if model.source_identity != manifest.identity:
-            raise ValueError(
-                f"Draft manifest identity mismatch: requested {model.source_identity}, "
-                f"found {manifest.identity} at {source_uri}"
-            )
+        mirrored = HuggingFaceModelCache(
+            model_id=model.hugging_face_repo_id,
+            revision=model.source_identity,
+            uri=source_uri,
+            identity=manifest.identity,
+            resolved_revision=manifest.revision,
+        )
+        # Stage the mirror into this node's offline HF cache and bind the draft
+        # to the local snapshot: an object-store draft source makes vLLM stage
+        # config files only, and the drafter's default loader then finds no
+        # weights beside them.
+        return SpeculatorModelConfig(
+            source_uri=str(stage_model(mirrored)),
+            source_identity=manifest.identity,
+        )
+    # Artifact drafts keep their object-store source: the EAGLE3 drafter streams
+    # their weights through the Run:ai loader, which reads the staged object URI.
+    source_uri = model.source_uri
+    manifest = load_model_manifest(source_uri)
+    if model.source_identity != manifest.identity:
+        raise ValueError(
+            f"Draft manifest identity mismatch: requested {model.source_identity}, "
+            f"found {manifest.identity} at {source_uri}"
+        )
     return SpeculatorModelConfig(source_uri=source_uri, source_identity=manifest.identity)
 
 
@@ -1276,6 +1380,9 @@ def wait_for_nodes(
     expected_nodes: int,
     timeout: int,
     rewrite_cb=None,
+    *,
+    role_topology: RoleTopology | None = None,
+    gpus_per_node: int = 0,
 ) -> None:
     """Block until the Ray cluster reports ``expected_nodes`` alive nodes.
 
@@ -1307,29 +1414,15 @@ def wait_for_nodes(
                 _log(f"Ray nodes alive: {count}/{expected_nodes}")
                 last_count = count
             if count >= expected_nodes:
+                if role_topology is not None:
+                    rows = validate_role_nodes(alive, topology=role_topology, gpus_per_node=gpus_per_node)
+                    report = json.dumps({"role_topology": "nvlink.domain", "nodes": rows}, sort_keys=True)
+                    (Path(os.environ.get("IRIS_OUTPUT_DIR", "/tmp")) / "role-topology.json").write_text(report + "\n")
+                    _log(f"Verified physical role placement before model actors: {report}")
                 _log(f"All {expected_nodes} Ray node(s) joined. Resources: {ray.cluster_resources()}")
                 return
             time.sleep(STARTUP_POLL_INTERVAL)
         raise TimeoutError(f"Only {last_count}/{expected_nodes} Ray nodes joined within {timeout}s.")
-    finally:
-        ray.shutdown()
-
-
-def verify_role_placement(ray_address: str, topology: RoleTopology, report_directory: Path) -> None:
-    """Audit single-node and multi-node allocations before starting model actors."""
-    # Preserve this module's deferred Ray bootstrap; the audit connects here.
-    import ray  # noqa: PLC0415
-
-    ray.init(address=ray_address, ignore_reinit_error=True)
-    try:
-        nodes = ray.nodes()
-        rows = audit_role_nodes(nodes, topology=topology)
-        report = json.dumps(
-            {"role_topology": RoleTopologyMode.NVLINK_DOMAIN, "nodes": [asdict(row) for row in rows]},
-            sort_keys=True,
-        )
-        (report_directory / "role-topology.json").write_text(report + "\n")
-        _log(f"Verified physical role placement before model actors: {report}")
     finally:
         ray.shutdown()
 
@@ -1353,19 +1446,32 @@ def capture_termination_artifacts(rendezvous_dir: str | None, reason: str) -> No
     """
     if not rendezvous_dir:
         return
+    import subprocess as _sp
+
     task_id = os.environ.get("IRIS_TASK_ID", "unknown").replace("/", "_")
     ts = int(time.time())
-    summary = f"=== TERMINATION ARTIFACT task={task_id} ts={ts} reason={reason} ===\n"
-    try:
-        diagnostics = Path(__file__).with_name("termination_diagnostics.sh")
-        summary += subprocess.run(
-            ["bash", str(diagnostics)], capture_output=True, text=True, errors="replace", timeout=40
-        ).stdout
-    except subprocess.TimeoutExpired as exc:
-        summary += (exc.stdout or b"").decode(errors="replace")
-        summary += "\n<termination diagnostics timed out>\n"
-    except OSError as exc:
-        summary += f"<termination diagnostics failed: {exc}>\n"
+
+    def _run(cmd: str, timeout: int = 7) -> str:
+        try:
+            return _sp.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            return f"<{cmd!r} failed: {exc}>"
+
+    summary = "\n".join(
+        [
+            f"=== TERMINATION ARTIFACT task={task_id} ts={ts} reason={reason} ===",
+            "--- df -h /tmp /dev/shm ---",
+            _run("df -h /tmp /dev/shm 2>&1"),
+            "--- top /tmp disk hogs (ephemeral-storage eviction cause) ---",
+            _run("du -sh /tmp/* /tmp/ray/session*/logs /tmp/ray/session*/*spill* 2>/dev/null | sort -rh | head -25", 9),
+            "--- nvidia-smi (VRAM OOM cause) ---",
+            _run("nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu --format=csv 2>&1"),
+            "--- top RSS procs (host-RAM OOM cause) ---",
+            _run("ps -eo pid,rss,comm --sort=-rss 2>/dev/null | head -12"),
+            "--- dmesg OOM/kill tail ---",
+            _run("dmesg 2>/dev/null | grep -iE 'oom|killed process|out of memory|Xid' | tail -10"),
+        ]
+    )
     try:
         uri = f"{rendezvous_dir.rstrip('/')}/term_artifacts/{task_id}_{ts}.txt"
         fs, path = fs_and_path(uri)
@@ -1974,12 +2080,11 @@ def run_head(
             num_tasks,
             args.cluster_join_timeout,
             rewrite_cb=lambda: write_rendezvous(args.rendezvous_dir, head_ip, ray_port, gang_epoch),
+            role_topology=args.role_topology,
+            gpus_per_node=args.gpus_per_node,
         )
     else:
         _log("Single-node slice: skipping rendezvous and multi-node wait.")
-
-    if args.role_topology is not None:
-        verify_role_placement(ray_address, args.role_topology, Path(os.environ[IRIS_OUTPUT_DIR_ENV]))
 
     with ray_metrics_telemetry(head_ip, allocated_ray_port(RayPort.METRICS), CONTROLLER_ROLE):
         env = training_driver_env(derived_gloo_ifname)
@@ -2146,6 +2251,7 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
     model = config.inputs.model
     skyrl = config.skyrl
     checkpoint_export = config.run.mode == RunMode.CHECKPOINT_EXPORT
+    task_env = {str(key): str(value) for key, value in config.runtime.task_env.items()}
     model_uri = str(model.uri)
     model_identity = str(model.identity)
     train_data = [] if checkpoint_export else _container(config.inputs.train_data)
@@ -2160,10 +2266,11 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
         draft_model = SpeculatorModelConfig.from_mapping(
             _container(draft_mapping), context="generator.speculative_decoding.model"
         )
-    offline = os.environ.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
+    offline = task_env.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
     prestage_model = model_uri if not is_cloud_uri(model_uri) and (model.chat_template or offline) else ""
     return argparse.Namespace(
         role_topology=derive_launch_topology(_container(config)).role_topology,
+        gpus_per_node=int(config.iris.allocation.gpus_per_node),
         ray_labels={},
         ray_spill_dir=validate_ray_spill_dir(str(config.ray.spill_dir)),
         ray_spill_backend=RaySpillBackend(str(config.ray.spill_backend)),
@@ -2174,6 +2281,8 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
         driver_liveness_timeout=int(config.ray.driver_liveness_timeout),
         run_id=str(config.run.id),
         training_type=None if config.runtime.training_type is None else TrainingType(config.runtime.training_type),
+        task_env=task_env,
+        terminal_bench_data=_json_list(skyrl.get("data", {}).get("terminal_bench_data", [])),
         data_sources_json=_json_list(data_sources) if data_sources else "",
         prestage_model=prestage_model,
         model_source_uri=model_uri if is_cloud_uri(model_uri) else "",
@@ -2216,6 +2325,7 @@ def _write_final_config(
     values = TaskLocalSkyRLValues(
         train_data=(),
         validation_data=(),
+        terminal_bench_data=(),
         policy_model_path=policy_model.local_path if policy_model else None,
         draft_model_uri=draft_model.source_uri if draft_model else None,
     )
@@ -2254,13 +2364,17 @@ def _write_final_config(
     destination = _final_config_path(config)
     destination.parent.mkdir(parents=True, exist_ok=True)
     OmegaConf.save(root, destination, resolve=True)
+    # Preserve the exact post-staging bytes consumed below, not only the pre-staging recipe.
+    consumed_uri = prefix_join(str(root.artifacts.attempts_root), f"{root.run.attempt_id}/consumed-config.yaml")
+    consumed_path = StoragePath(consumed_uri)
+    consumed_path.parent.mkdirs()
+    consumed_path.write_bytes(destination.read_bytes())
     return destination
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bootstrap Ray and run one typed MarinSkyRL launch config.")
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--environment-prepared", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -2285,17 +2399,17 @@ def main() -> None:
     cli_args = parse_args()
     config_path = Path(materialize_launch_config(str(cli_args.config)))
     launch_config = load_launch_config(config_path)
-    if not cli_args.environment_prepared:
-        os.environ.update({str(key): str(value) for key, value in launch_config.runtime.task_env.items()})
     args = _runtime_namespace(launch_config)
+    os.environ.update(args.task_env)
     if args.role_topology is not None:
+        fabric = subprocess.run(["nvidia-smi", "-q", "-x"], check=True, capture_output=True, text=True, timeout=30)
         args.ray_labels = {
             **args.role_topology.node_labels(_rank()),
             **node_physical_labels(
                 rank=_rank(),
-                gpus_per_node=int(launch_config.iris.allocation.gpus_per_node),
-                host=os.environ[IRIS_NODE_NAME_ENV],
-                fabric_info=probe_fabric_info(),
+                gpus_per_node=args.gpus_per_node,
+                host=os.environ["IRIS_NODE_NAME"],
+                fabric_xml=fabric.stdout,
             ),
         }
     _print_env_snapshot()
@@ -2309,9 +2423,7 @@ def main() -> None:
     # would otherwise broadcast the head's name to every node.
     derived_gloo_ifname = pin_socket_ifname()
     # Resolve before Ray starts so its actors inherit this task's telemetry settings.
-    index = launch_config.run.get("index")
-    run_id = RunIndexIdentity.model_validate(dict(index)).run_id if index is not None else args.run_id
-    export_telemetry_environment(run_id, args.training_type, launch_config.run.get("model"))
+    export_telemetry_environment(args.run_id, args.training_type, launch_config.run.get("model"))
     # Ensure the NCCL flight-recorder dump dir exists on THIS node BEFORE any torch/NCCL
     # init, so a collective-timeout FR dump actually writes. See ensure_fr_dump_dir.
     ensure_fr_dump_dir()
@@ -2320,13 +2432,24 @@ def main() -> None:
     if debug_artifact_root:
         ensure_debug_artifact_directories(debug_artifact_root)
         initialize_process_diagnostics(f"task-runtime-rank{_rank()}")
-    # Stage datasets on every node before Ray bootstrap because pods have separate filesystems.
+    # Stage task datasets on THIS node before Ray bootstrap (head + every worker).
+    # Without this, only rank-0 has the extracted tasks and the rollout workers die
+    # with FileNotFoundError on task.toml. See stage_task_data docstring.
     if args.data_sources_json:
         materialize_data_sources(args.data_sources_json)
+    if args.terminal_bench_data:
+        stage_task_data(args.terminal_bench_data, role="terminal-bench sidechannel")
     stage_hugging_face_models(launch_config)
     policy_model = prepare_policy_model(args)
-    policy_local_path = policy_model.local_path if policy_model is not None else None
     policy_tokenizer = prepare_policy_tokenizer(args)
+    if policy_model is not None and policy_tokenizer is not None:
+        policy_model = bind_policy_tokenizer_metadata(
+            policy_model,
+            policy_tokenizer,
+            tokenizer_source=args.policy_tokenizer,
+            tokenizer_revision=args.policy_tokenizer_revision,
+        )
+    policy_local_path = policy_model.local_path if policy_model is not None else None
     draft_model = args.draft_model
     if draft_model is not None:
         draft_model = prepare_draft_model(
@@ -2348,8 +2471,7 @@ def main() -> None:
         apply_policy_chat_template(model_path, args.policy_chat_template)
     resolve_ray_ports()
     rank = _rank()
-    trainer = launch_config.skyrl.get("trainer", {})
-    debug_mode = DebugMode(str(trainer.get("debug_mode", DebugMode.LIGHT.value)))
+    debug_mode = DebugMode(str(launch_config.skyrl.get("trainer", {}).get("debug_mode", DebugMode.LIGHT.value)))
     if rank == 0:
         final_config_path = _write_final_config(
             launch_config,

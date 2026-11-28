@@ -13,12 +13,11 @@ import asyncio
 import collections
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import repeat
 from typing import Protocol
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, FullBatchFill
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import (
     AdmissionRejection,
@@ -26,15 +25,15 @@ from skyrl_train.group_admission import (
     GroupAdmissionStalledError,
     TrainingGroupInvariantError,
 )
-from skyrl_train.grader_reporting import GraderStats, GraderSummary
 from skyrl_train.rollout_observability import rollout_wait
 from skyrl_train.rollouts.loader import JudgedGroup
-from skyrl_train.telemetry import GeneratedWork
+from skyrl_train.telemetry import GeneratedWork, record_event
 from skyrl_train.trajectory_runners.trajectory_processing import get_outcome_rewards, get_trajectory_passes
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import NormalizedReward
 from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
 from math import fsum
 import numpy as np
+from loguru import logger
 from skyrl_gym.verification import VerificationStatus
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -59,9 +58,18 @@ class RolloutBufferConfig:
     batch_policy: BatchPolicy
     dynamic_sampling: DynamicSamplingType | None
     max_candidate_groups: int | None
+    consumed_route_quotas: dict[str, int] = field(default_factory=dict)
     groups_per_family: dict[str, int] = field(default_factory=dict)
+    full_batch_fill: FullBatchFill | None = None
 
     def __post_init__(self) -> None:
+        if self.full_batch_fill is not None and (
+            self.batch_policy is not BatchPolicy.FULL_BATCH or self.dynamic_sampling is not None
+        ):
+            raise ValueError("Bounded batch fill requires full_batch without dynamic sampling")
+        if self.consumed_route_quotas:
+            if sum(self.consumed_route_quotas.values()) != self.batch_size or any(value < 1 for value in self.consumed_route_quotas.values()):
+                raise ValueError("Consumed route quotas must be positive and sum to batch_size")
         if self.batch_size < 1:
             raise ValueError(f"rollout batch size must be positive, got {self.batch_size}")
         if self.max_in_flight is not None and self.max_in_flight < 1:
@@ -92,7 +100,29 @@ class RolloutLease:
     lease_id: str
     policy_step: int
     batch_id: int
+    route: str | None = None
     family: str | None = None
+    stratum: RolloutStratum | None = None
+
+
+@dataclass(frozen=True)
+class RolloutStratum:
+    """A sampled curriculum slot; replacements must keep all three labels."""
+
+    source: str
+    route: str | None
+    family: str | None
+
+    @classmethod
+    def from_prompt(cls, prompt: dict) -> RolloutStratum:
+        source = prompt["input"].metadata.data_source
+        if not source:
+            raise ValueError("Bounded batch fill requires source provenance on every prompt")
+        return cls(source, prompt.get("group_route"), prompt.get(FAMILY_COLUMN))
+
+
+class BatchFillDeadlineExceeded(GroupAdmissionStalledError):
+    """A full curriculum-preserving batch was unavailable by its absolute deadline."""
 
 
 @dataclass(frozen=True)
@@ -263,7 +293,7 @@ class RolloutVerdict:
     rewards: GroupRewards | None
     work: GeneratedWork
     row_facts: RowFacts | None = None
-    grader_stats: GraderStats | None = None
+    masked_reasons: tuple[tuple[str, int], ...] = ()
 
     @property
     def trainable(self) -> bool:
@@ -276,7 +306,6 @@ class RolloutContentPolicy:
 
     admission: GroupAdmissionPolicy
     selection: GroupSelectionPolicy
-    report_graders: bool = False
 
     def verdict(self, group: RolloutGroup) -> RolloutVerdict:
         """Judge one group, raising when it violates the run's structural contract."""
@@ -287,15 +316,16 @@ class RolloutContentPolicy:
             )
         batch = group.trajectory_batch
         work = GeneratedWork.from_batch(batch["response_ids"], batch.get("is_last_step"))
-        grader_stats = None
-        if self.report_graders:
-            metadata = group.prompt["input"].metadata
-            grader_stats = GraderStats()
-            grader_stats.add(batch, repeat(metadata, len(batch["rewards"])))
+        exceptions = batch.get("exception_types") or []
+        masked = collections.Counter(
+            str(exceptions[index]) if index < len(exceptions) and exceptions[index] else "no_loss_tokens"
+            for index, mask in enumerate(batch["loss_masks"]) if not any(mask)
+        )
+        masked_reasons = tuple(sorted(masked.items()))
         if not decision.accepted:
-            return RolloutVerdict(group.uid, decision.rejections, None, None, work, grader_stats=grader_stats)
+            return RolloutVerdict(group.uid, decision.rejections, None, None, work, masked_reasons=masked_reasons)
         facts = RowFacts.from_batch(batch)
-        return RolloutVerdict(group.uid, (), self.selection.evaluate(group), facts.rewards, work, facts, grader_stats)
+        return RolloutVerdict(group.uid, (), self.selection.evaluate(group), facts.rewards, work, facts, masked_reasons)
 
 
 class RolloutWriter(Protocol):
@@ -345,6 +375,8 @@ class GroupDisposition:
     disposition: str
     tokens: int
     dwell_seconds: float | None
+    masked_reasons: tuple[tuple[str, int], ...] = ()
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -354,6 +386,8 @@ class BufferSnapshot:
     ready: list[ReadyRollout]
     retries: list[dict]
     leases: frozenset[str]
+    replacement_slots: dict[int, list[RolloutStratum]] = field(default_factory=dict)
+    batch_policy: BatchPolicy = BatchPolicy.FULL_BATCH
 
 
 @dataclass(frozen=True)
@@ -467,10 +501,10 @@ class AsyncRolloutPolicy(Protocol):
         """
         ...
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
+    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: Mapping[int, Sequence[ReadyRollout]]) -> int | None:
         """The batch a committed group joins, or None when it is too stale to join any.
 
-        ``open_batch`` is the earliest batch still taking groups and ``admitted`` counts each batch's admitted groups.
+        ``open_batch`` is the earliest batch still taking groups and ``admitted`` holds each batch's selected groups.
         """
         ...
 
@@ -493,7 +527,7 @@ class FullBatchRolloutPolicy:
                 return batch_id
         return None
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
+    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: Mapping[int, Sequence[ReadyRollout]]) -> int | None:
         if rollout.batch_id < open_batch:
             # Only a checkpoint written under the rolling policy holds such a group.
             raise ValueError(
@@ -507,7 +541,8 @@ class FullBatchRolloutPolicy:
 class RollingBatchPolicy:
     """Train groups in the order they commit.
 
-    A batch never waits for a slow group: it takes the first groups to commit after the previous batch filled. Groups
+    A batch takes the first groups to commit, within each route when consumed quotas are configured. Every route
+    still needs enough completed groups to fill its quota, but no particular lease owns a batch slot. Groups
     that generate quickly therefore train sooner and at lower staleness than slow ones, and a group that would train
     more than ``max_staleness_steps`` after its lease's policy step is discarded and its prompt returned to the prompt
     loader, which regenerates it up to ``max_stale_retries`` times in a row. A prompt whose rollouts outlast that
@@ -524,9 +559,16 @@ class RollingBatchPolicy:
         # The batch the group joins if groups commit in lease order.
         return step + untrained // self.config.batch_size
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
+    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: Mapping[int, Sequence[ReadyRollout]]) -> int | None:
         batch_id = open_batch
-        while admitted[batch_id] >= self.config.batch_size:
+        quotas = self.config.consumed_route_quotas
+        route = rollout.prompt.get("group_route")
+        capacity = quotas[route] if quotas else self.config.batch_size
+        while True:
+            batch = admitted.get(batch_id, ())
+            occupied = sum(group.prompt.get("group_route") == route for group in batch) if quotas else len(batch)
+            if occupied < capacity:
+                break
             batch_id += 1
         if batch_id - rollout.policy_step > self.config.max_staleness_steps:
             return None
@@ -552,12 +594,18 @@ class RolloutBuffer:
     sampling decides the rest. Groups admitted to a later batch wait for its step.
     """
 
-    def __init__(self, config: RolloutBufferConfig):
+    def __init__(self, config: RolloutBufferConfig, *, clock: Callable[[], float] = time.monotonic):
         self.config = config
+        self._clock = clock
+        self._fill_started: float | None = None
+        self._replacement_slots: collections.defaultdict[int, list[RolloutStratum]] = collections.defaultdict(list)
         self._policy = async_rollout_policy(config)
         self._policy_step = 0
+        self._route_order = collections.deque(config.consumed_route_quotas)
         self._family_order = collections.deque(config.groups_per_family)
         self._leases: dict[str, RolloutLease] = {}
+        self._leasing_paused = False
+        self._aborted_leases: set[str] = set()
         # Committed groups not yet assigned to a batch; only groups restored before the first publish wait here.
         self._ready: list[ReadyRollout] = []
         self._admitted: collections.defaultdict[int, list[ReadyRollout]] = collections.defaultdict(list)
@@ -565,12 +613,14 @@ class RolloutBuffer:
         self._batch_taken = False
         self._retries: list[dict] = []
         self._generated: list[tuple[int, GeneratedWork]] = []
-        self._grader_stats = GraderStats()
         self._dispositions: list[GroupDisposition] = []
         self._stats: collections.defaultdict[int, _SelectionStats] = collections.defaultdict(_SelectionStats)
         self._changed = asyncio.Condition()
+        self._logged_admission_gate: str | None = None
 
     def _lease_batch(self) -> int | None:
+        if self._leasing_paused:
+            return None
         if self._policy_step == 0:
             return None
         if self.config.max_in_flight is not None and len(self._leases) >= self.config.max_in_flight:
@@ -583,12 +633,62 @@ class RolloutBuffer:
     async def acquire_lease(self) -> RolloutLease:
         """Wait for generation capacity and lease it at the current policy step."""
         async with self._changed:
-            while (batch_id := self._lease_batch()) is None:
-                await self._changed.wait()
+            await self._changed.wait_for(self._lease_available)
+            batch_id = self._lease_batch()
+            assert batch_id is not None
+            if self._replacement_slots[batch_id]:
+                stratum = self._replacement_slots[batch_id].pop(0)
+                lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, stratum.route, stratum.family, stratum)
+                self._leases[lease.lease_id] = lease
+                return lease
+            route = None
+            if self.config.consumed_route_quotas:
+                rolling = self.config.batch_policy is BatchPolicy.ROLLING
+                occupied = collections.Counter(
+                    lease.route for lease in self._leases.values() if rolling or lease.batch_id == batch_id
+                )
+                occupied.update(
+                    rollout.prompt["group_route"] for rollout in self._ready if rolling or rollout.batch_id == batch_id
+                )
+                occupied.update(
+                    rollout.prompt["group_route"] for step, groups in self._admitted.items()
+                    if rolling or step == batch_id for rollout in groups
+                )
+                windows = self.config.max_staleness_steps + 1 if rolling else 1
+                # Rotate even when a route repeatedly fails, so it cannot monopolize leases.
+                route = next(
+                    (name for name in self._route_order if occupied[name] < windows * self.config.consumed_route_quotas[name]),
+                    None,
+                )
+                if route is None:
+                    raise RuntimeError("No route slot remains in an unfilled batch")
+                while self._route_order[0] != route:
+                    self._route_order.rotate(-1)
+                self._route_order.rotate(-1)
             family = self._lease_family(batch_id) if self.config.groups_per_family else None
-            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family)
+            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, route, family)
             self._leases[lease.lease_id] = lease
             return lease
+
+    def _lease_available(self) -> bool:
+        batch_id = self._lease_batch()
+        gate = None
+        if batch_id is None:
+            if self._policy_step == 0:
+                gate = "policy_not_published"
+            elif self.config.max_in_flight is not None and len(self._leases) >= self.config.max_in_flight:
+                gate = "max_in_flight"
+            else:
+                gate = "batch_lookahead"
+        if gate != self._logged_admission_gate:
+            logger.bind(admission_gate=gate, policy_step=self._policy_step, leased_groups=len(self._leases)).info(
+                "rollout_admission_gate gate={} policy_step={} leased_groups={}",
+                gate,
+                self._policy_step,
+                len(self._leases),
+            )
+            self._logged_admission_gate = gate
+        return batch_id is not None
 
     def _lease_family(self, batch_id: int) -> str:
         occupied = collections.Counter(
@@ -606,20 +706,59 @@ class RolloutBuffer:
     async def commit(self, lease_id: str, prompt: dict, verdict: RolloutVerdict, payload: PayloadReference) -> None:
         """Record a written group and release its lease."""
         async with self._changed:
+            if lease_id in self._aborted_leases:
+                return
             lease = self._leases[lease_id]
+            if self.config.full_batch_fill is not None and RolloutStratum.from_prompt(prompt) != lease.stratum:
+                raise ValueError("Committed prompt does not match its curriculum stratum")
+            if lease.route is not None and prompt.get("group_route") != lease.route:
+                raise ValueError("Committed prompt does not match its consumed-route lease")
             if lease.family is not None and prompt.get(FAMILY_COLUMN) != lease.family:
                 raise ValueError("Committed prompt family does not match its rollout lease")
             del self._leases[lease_id]
             self._generated.append((lease.policy_step, verdict.work))
-            if verdict.grader_stats is not None:
-                self._grader_stats.merge(verdict.grader_stats)
-                verdict = replace(verdict, grader_stats=None)
             self._ready.append(
                 ReadyRollout(
                     lease_id, lease.policy_step, lease.batch_id, prompt, verdict, payload.value, time.monotonic()
                 )
             )
             self._select()
+            self._changed.notify_all()
+
+    async def bind_prompt(self, lease_id: str, prompt: dict) -> RolloutLease | None:
+        """Pin the source drawn for a slot before generation can become a straggler."""
+        async with self._changed:
+            if lease_id in self._aborted_leases:
+                return None
+            lease = self._leases[lease_id]
+            stratum = RolloutStratum.from_prompt(prompt)
+            if lease.stratum is not None and lease.stratum != stratum:
+                raise ValueError("Replacement prompt does not match its curriculum stratum")
+            if lease.route != stratum.route or lease.family != stratum.family:
+                raise ValueError("Bound prompt does not match its route/family lease")
+            lease = replace(lease, stratum=stratum)
+            self._leases[lease_id] = lease
+            self._exchange_stragglers()
+            self._changed.notify_all()
+            return self._leases[lease_id]
+
+    async def abort_leases(self) -> tuple[str, ...]:
+        """Revoke all uncommitted leases and reject their late results until cleanup finishes."""
+        async with self._changed:
+            self._leasing_paused = True
+            leases = tuple(self._leases)
+            if self.config.full_batch_fill is not None:
+                for lease in self._leases.values():
+                    if lease.stratum is not None:
+                        self._replacement_slots[lease.batch_id].append(lease.stratum)
+            self._aborted_leases.update(leases)
+            self._leases.clear()
+            self._changed.notify_all()
+            return leases
+
+    async def resume_leasing(self) -> None:
+        async with self._changed:
+            self._leasing_paused = False
             self._changed.notify_all()
 
     async def publish(self, policy_step: int) -> None:
@@ -630,7 +769,9 @@ class RolloutBuffer:
             if self._policy_step and not self._batch_taken:
                 raise RuntimeError("cannot publish a new policy step before taking the current batch")
             self._admitted.pop(self._policy_step, None)
+            self._replacement_slots.pop(self._policy_step, None)
             self._policy_step = policy_step
+            self._fill_started = None
             self._unreported = list(self._admitted[policy_step])
             self._batch_taken = False
             self._select()
@@ -666,29 +807,54 @@ class RolloutBuffer:
         async with self._changed:
             if self._batch_taken:
                 raise RuntimeError("the current batch was already taken; publish the next policy step first")
-            try:
-                await asyncio.wait_for(
-                    self._changed.wait_for(
-                        lambda: self._unreported
-                        or self._retries
-                        or self._dispositions
-                        or self._batch_complete()
-                        or self._over_budget_batch() is not None
-                    ),
-                    timeout,
-                )
-            except TimeoutError as error:
-                raise GroupAdmissionStalledError(
-                    f"no rollout group admitted for {timeout:.0f}s: policy_step={self._policy_step} "
-                    f"admitted={len(self._admitted[self._policy_step])}/{self.config.batch_size} "
-                    f"leases={len(self._leases)} rejections={dict(self._stats[self._policy_step].rejections)}"
-                ) from error
+            if self._fill_started is None:
+                self._fill_started = self._clock()
+            progress_deadline = self._clock() + timeout
+            while True:
+                self._exchange_stragglers()
+                fill = self.config.full_batch_fill
+                elapsed = self._clock() - self._fill_started
+                if fill is not None and elapsed >= fill.timeout and not self._batch_complete():
+                    deficit = self.config.batch_size - len(self._admitted[self._policy_step])
+                    record_event("rollout_batch_fill_deadline", {
+                        "batch_id": self._policy_step, "elapsed_seconds": elapsed, "missing_groups": deficit,
+                        "pending_strata": [str(lease.stratum) for lease in self._leases.values()
+                                           if lease.batch_id == self._policy_step],
+                    })
+                    raise BatchFillDeadlineExceeded(
+                        f"batch {self._policy_step} fill exceeded {fill.timeout}s: missing_groups={deficit}; "
+                        "no full curriculum-preserving batch available"
+                    )
+                if (self._unreported or self._retries or self._dispositions or self._batch_complete()
+                        or self._over_budget_batch() is not None):
+                    break
+                remaining = progress_deadline - self._clock()
+                if remaining <= 0:
+                    raise GroupAdmissionStalledError(
+                        f"no rollout group admitted for {timeout:.0f}s: policy_step={self._policy_step} "
+                        f"admitted={len(self._admitted[self._policy_step])}/{self.config.batch_size} "
+                        f"leases={len(self._leases)} rejections={dict(self._stats[self._policy_step].rejections)}"
+                    )
+                if fill is not None:
+                    remaining = min(remaining, fill.timeout - elapsed)
+                    if elapsed < fill.straggler_timeout:
+                        remaining = min(remaining, fill.straggler_timeout - elapsed)
+                try:
+                    await asyncio.wait_for(self._changed.wait(), remaining)
+                except TimeoutError:
+                    # Re-evaluate both absolute deadlines, including when no group commits.
+                    continue
             selection = None
             if self._batch_complete():
+                route_counts = collections.Counter(rollout.prompt.get("group_route") for rollout in self._admitted[self._policy_step])
+                if self.config.consumed_route_quotas and route_counts != self.config.consumed_route_quotas:
+                    raise RuntimeError("Consumed batch does not meet exact route quotas")
                 for rollout in self._admitted[self._policy_step]:
                     self._dispose(rollout, "consumed")
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
+                if self.config.consumed_route_quotas:
+                    metrics.update({f"async/consumed_route/{name}": float(count) for name, count in route_counts.items()})
                 if self.config.groups_per_family:
                     counts = collections.Counter(
                         group.prompt[FAMILY_COLUMN] for group in self._admitted[self._policy_step]
@@ -730,10 +896,6 @@ class RolloutBuffer:
             self._changed.notify_all()
             return admission
 
-    def grader_summary(self) -> GraderSummary:
-        """Report all completed groups, including groups rejected for training."""
-        return self._grader_stats.summary()
-
     def snapshot(self) -> BufferSnapshot:
         """Copy committed groups not yet in a taken batch, and prompts awaiting regeneration."""
         admitted = [
@@ -742,13 +904,25 @@ class RolloutBuffer:
             if not (self._batch_taken and batch_id == self._policy_step)
             for rollout in groups
         ]
+        slots = {batch: list(slots) for batch, slots in self._replacement_slots.items() if slots}
+        if self.config.full_batch_fill is not None:
+            for lease in self._leases.values():
+                if lease.stratum is not None:
+                    slots.setdefault(lease.batch_id, []).append(lease.stratum)
         return BufferSnapshot(
-            ready=[*admitted, *self._ready], retries=list(self._retries), leases=frozenset(self._leases)
+            ready=[*admitted, *self._ready], retries=list(self._retries), leases=frozenset(self._leases),
+            replacement_slots=slots, batch_policy=self.config.batch_policy,
         )
 
     async def restore(self, snapshot: BufferSnapshot) -> None:
         """Load a checkpoint's groups into an unpublished, empty buffer."""
         async with self._changed:
+            if snapshot.batch_policy is not self.config.batch_policy:
+                raise ValueError(
+                    f"Cannot resume {self.config.batch_policy} batch policy from {snapshot.batch_policy} checkpoint"
+                )
+            if snapshot.replacement_slots and self.config.full_batch_fill is None:
+                raise ValueError("Checkpoint has pinned replacement slots; restore with full_batch_fill enabled")
             if self._policy_step or self._leases or self._ready or self._retries or any(self._admitted.values()):
                 raise RuntimeError("a rollout buffer can only be restored before training starts")
             if self.config.groups_per_family:
@@ -760,15 +934,21 @@ class RolloutBuffer:
                     raise ValueError(f"Checkpoint rollout groups do not fit {GROUPS_PER_FAMILY_KEY}")
             self._ready.extend(snapshot.ready)
             self._retries.extend(snapshot.retries)
+            self._replacement_slots.update(snapshot.replacement_slots)
 
     def _reject(self, stats: _SelectionStats, rollout: ReadyRollout, rejection: AdmissionRejection) -> None:
         stats.reject(rejection)
         self._dispose(rollout, rejection.value)
+        if self.config.full_batch_fill is not None:
+            self._replacement_slots[rollout.batch_id].append(RolloutStratum.from_prompt(rollout.prompt))
 
     def _dispose(self, rollout: ReadyRollout, disposition: str) -> None:
         dwell = None if rollout.committed_at is None else time.monotonic() - rollout.committed_at
+        task_input = rollout.prompt.get("input")
         self._dispositions.append(
-            GroupDisposition(rollout.verdict.uid, disposition, rollout.verdict.work.generated_token_count, dwell)
+            GroupDisposition(rollout.verdict.uid, disposition, rollout.verdict.work.generated_token_count, dwell,
+                             rollout.verdict.masked_reasons,
+                             task_input.metadata.data_source if task_input is not None else None)
         )
 
     def _batch_complete(self) -> bool:
@@ -789,10 +969,9 @@ class RolloutBuffer:
         if self._policy_step == 0:
             return
         open_batch = self._policy_step + int(self._batch_taken)
-        admitted = collections.Counter({batch_id: len(groups) for batch_id, groups in self._admitted.items()})
         for rollout in self._ready:
             verdict = rollout.verdict
-            batch_id = self._policy.train_batch(rollout, open_batch, admitted)
+            batch_id = self._policy.train_batch(rollout, open_batch, self._admitted)
             if batch_id is None:
                 self._reject(self._stats[open_batch], rollout, AdmissionRejection.STALE)
                 self._retries.append(rollout.prompt)
@@ -813,7 +992,44 @@ class RolloutBuffer:
                     self._dispose(rollout, verdict.selection.value)
                     continue
                 batch.append(rollout)
-                admitted[batch_id] += 1
                 if batch_id == self._policy_step:
                     self._unreported.append(rollout)
         self._ready = []
+        self._exchange_stragglers()
+
+    def _exchange_stragglers(self) -> None:
+        """Exchange slots, never discard a slow prompt or borrow from a different stratum."""
+        fill = self.config.full_batch_fill
+        if fill is None or self._fill_started is None or self._batch_taken:
+            return
+        if self._clock() - self._fill_started < fill.straggler_timeout:
+            return
+        current = self._admitted[self._policy_step]
+        for lease_id, lease in list(self._leases.items()):
+            if lease.batch_id != self._policy_step or lease.stratum is None:
+                continue
+            for donor_batch in sorted(self._admitted):
+                if not self._policy_step < donor_batch <= lease.policy_step + self.config.max_staleness_steps:
+                    continue
+                donor = next((group for group in self._admitted[donor_batch]
+                              if RolloutStratum.from_prompt(group.prompt) == lease.stratum
+                              and self._policy_step - group.policy_step <= self.config.max_staleness_steps), None)
+                if donor is None:
+                    continue
+                self._admitted[donor_batch].remove(donor)
+                promoted = replace(donor, batch_id=self._policy_step)
+                current.append(promoted)
+                self._unreported.append(promoted)
+                self._leases[lease_id] = replace(lease, batch_id=donor_batch)
+                old_stats, new_stats = self._stats[donor_batch], self._stats[self._policy_step]
+                old_stats.inspected -= 1
+                judged = next(group for group in old_stats.judged if group.uid == donor.verdict.uid)
+                old_stats.judged.remove(judged)
+                new_stats.inspected += 1
+                new_stats.judged.append(judged)
+                record_event("rollout_batch_straggler_exchange", {
+                    "batch_id": self._policy_step, "donor_batch_id": donor_batch,
+                    "pending_lease_id": lease_id, "promoted_uid": donor.verdict.uid,
+                    "source": lease.stratum.source, "route": lease.stratum.route, "family": lease.stratum.family,
+                })
+                break

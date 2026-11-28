@@ -27,16 +27,12 @@ result = await engine.run_task(spec, model)
   providers; `AgentHarness` runs an agent that owns its prompts and tool loop, for example an installed agent
   behind an HTTP proxy; `StepHarness` runs an `Episode` that returns the first prompt and handles each turn.
   Without interactive tools, `ShellHarness` answers an ordinary conversation and finishes after one response.
-  `rolloutengine.agents.terminus` runs Harbor's Terminus-2 agent as an `AgentHarness`.
-  `rolloutengine.agents.pi` runs Harbor's installed Pi agent in the task machine, with its model requests
-  relayed to the harness.
   `AssistantPrefixHarness` continues the final assistant text once. Select it explicitly for unfinished assistant
   messages; it can advertise final tool schemas but cannot execute tools.
 - `harness_rollout` runs one harness on one task with one model, without grading. `task_machine` starts the
   task machine for it.
 - The engine owns the machines, the attempt deadline, grading, cleanup, and progress events for an optional
-  observer, `RolloutEngine(..., observer=...)`. `rolloutengine.finelog_observer.FinelogObserver` writes the
-  events to Finelog tables.
+  observer, `RolloutEngine(..., observer=...)`.
 
 `TraceMode.EXACT_TOKENS`, the default, enforces the exact-token contract. `TraceMode.MESSAGES` accepts chat
 endpoints that re-tokenize each request and records an all-zero loss mask. Never train on those rollouts:
@@ -55,3 +51,44 @@ From the Marin repository root:
 ```bash
 uv run --package marin-rolloutengine --frozen --group test pytest -c lib/rolloutengine/pyproject.toml lib/rolloutengine/tests -q
 ```
+
+## Inference admission and execution clocks
+
+SkyRL task workers bind a scoped `InferenceClock` to each trial. The model transport
+returns a request-correlated engine `SCHEDULED` or first-token notice over the same
+cancellable Ray stream as the result. Submission alone does not start execution.
+The recorder's total-turn and model-turn budgets begin at that notice; the attempt
+clock still bounds setup before the first request and starts its execution budget
+afresh at the first admission. Later queue waits pause remaining execution budgets.
+Harbor's attempt and agent-phase deadlines use the same clock. Installed-agent HTTP
+callbacks restore the registering trial's clock; proxy and client transport
+watchdogs and bearer lifetimes include the bounded queue allowance. Detached agent
+commands retain a hard setup + queue + execution safety watchdog, while their
+local active agent budget stays unchanged.
+
+A full external trial can own its actor phase with
+`RolloutEngine(..., actor_deadline_owners={name: ActorDeadlineOwner.HARNESS})`.
+The task's declared limits still validate and reach the harness unchanged. Only
+the recorder's duplicate actor timers are disabled; the engine's attempt deadline,
+token/turn limits and cleanup remain in force. SkyRL uses this binding for original
+Harbor trials so their verifier can finish after the agent deadline expires.
+Harbor receives the original package environment; its recording engine does not
+allocate another machine for the same image.
+
+`trajectory_runner.inference_queue_timeout` bounds cumulative admission wait
+separately (2280 seconds by default). A never-scheduled request becomes an
+`InferenceAdmissionTimeout`, not a total-turn timeout or a scored zero. The rollout
+reports `timing/inference_queue_wait` separately from `timing/inference_generation`,
+plus scheduled-request and queue-timeout counts. Engine `request_timing` logs retain
+`QUEUED`/`SCHEDULED`/first-token evidence. Missing traces are not evidence that no
+engine work occurred.
+
+Verifier-unavailable rows have zero token-loss masks and are excluded from RLOO-N
+baselines, with zero advantage. Any stored reward zero is an archive placeholder.
+The 1770-second active partial-output cutoff also starts after scheduling; it does
+not consume queue wait. Adopt these controls only with a fresh run version.
+
+Micro210 infrastructure recoveries select original row indices and carry a
+`_source_uid` column through filtering, so native trial identities and their frozen
+per-row settings survive subsetting. Merge only originally unavailable identities;
+keep every original graded outcome unchanged and the assigned cohort fixed.

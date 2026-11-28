@@ -4,6 +4,7 @@
 # NOTE: Do not explicitly import wandb/other trackers here, as this will cause the tests to trivially pass.
 import dataclasses
 import logging
+import json
 import re
 import subprocess
 import warnings
@@ -13,6 +14,7 @@ import draccus
 import pytest
 import yaml
 from rigging.provenance import LAUNCH_PROVENANCE_ENV, Provenance
+from rigging.training_journal import TrainingJournal, verify_training_journals
 
 import levanter.tracker
 import levanter.tracker.tracker_fns as tracker_fns
@@ -24,6 +26,7 @@ from levanter.tracker.wandb import (
     WandbConfig,
     WandbTracker,
     _truncate_wandb_artifact_name,
+    truncate_wandb_run_name,
 )
 
 
@@ -143,6 +146,7 @@ def test_wandb_tracker_skips_artifacts_larger_than_20_mb_without_raising(tmp_pat
 
     with caplog.at_level(logging.WARNING):
         WandbTracker(FakeRun()).log_artifact(artifact_path)
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
 
     # The skip is exactly one warning, not a raise and not an error traceback.
     assert len(caplog.records) == 1
@@ -345,3 +349,39 @@ def test_wandb_tracker_materializes_before_dynamic_stale_step_check(monkeypatch)
     tracker.log({"metric": 2.0}, step=10)
 
     assert converted == [2.0]
+
+
+def test_truncate_wandb_run_name_preserves_scientific_notation_lr_suffix():
+    name = "dpo/new_dpo_v2_bloom_speceval_v2_marin_instruct_beta0.1_lr7.5e-7_seed2"
+
+    truncated = truncate_wandb_run_name(name)
+
+    assert len(truncated) <= 64
+    assert truncated.endswith("lr7.5e-7_seed2")
+    assert "_-7_seed2" not in truncated
+
+
+def test_truncate_wandb_run_name_logs_warning(caplog):
+    name = "dpo/new_dpo_v2_bloom_speceval_v2_marin_instruct_beta0.1_lr7.5e-7_seed2"
+
+    with caplog.at_level(logging.WARNING):
+        truncate_wandb_run_name(name)
+
+    assert any(record.levelno >= logging.WARNING for record in caplog.records)
+
+
+def test_producer_histories_remain_owned_by_their_trackers(tmp_path):
+    first = TrainingJournal(str(tmp_path / "first"), "first", "fixture", "rank-0")
+    second = TrainingJournal(str(tmp_path / "second"), "second", "fixture", "rank-0")
+    left = CompositeTracker([NoopTracker()], training_journal=first)
+    right = CompositeTracker([NoopTracker()], training_journal=second)
+    with first.events.span("work"), second.events.span("work"):
+        left.log({"loss": 1.0}, step=0)
+        right.log({"loss": 2.0}, step=0)
+        left.log({"loss": 0.5}, step=1)
+    left.finish()
+    right.finish()
+    for journal, values in ((first, [1.0, 0.5]), (second, [2.0])):
+        verify_training_journals(str(journal.destination.parent.parent), {"rank-0"}, {"work"})
+        rows = [json.loads(line) for line in (journal.destination / "history.jsonl").read_text().splitlines()]
+        assert [row["metrics"]["loss"] for row in rows] == values

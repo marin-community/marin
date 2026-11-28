@@ -21,6 +21,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
+from skyrl_gym.envs.nemotron_ultra.math_with_judge import SYMBOLIC_CONCURRENCY
 from transformers import AutoTokenizer
 from skyrl_train.config.utils import model_expert_count
 from collections import defaultdict, deque
@@ -30,6 +31,7 @@ from skyrl_train.dataset import PromptDataset
 from skyrl_train.utils.tracking import Tracking
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.buffer import RolloutGroup
+from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
 from skyrl_train.trajectory_selection import trajectory_selector_from_config
 from skyrl_train.trajectory_runners.base import (
@@ -131,7 +133,6 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
 )
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
-from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
 from skyrl_train.callbacks.builtin import DefaultCallbackHandler, RefModelUpdateCallback
@@ -236,9 +237,6 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
     )
 
 
-EVALUATION_TIMER_KEY = "eval"
-
-
 class RayPPOTrainer:
     """The rollout-buffer training loop.
 
@@ -251,7 +249,10 @@ class RayPPOTrainer:
 
     # Set at startup when generator.weight_sync_transport is expert_block.
     _expert_block_sync: ExpertBlockSync | None = None
+    _pending_evaluation: asyncio.Task[None] | None = None
+    _deferred_policy_publish: int | None = None
     _policy_version_step: int | None = None
+    first_optimizer_step_time: float | None = None
 
     _training_metrics_enabled: bool = False
     _rollout_spans_enabled: bool = False
@@ -314,10 +315,10 @@ class RayPPOTrainer:
         self.all_metrics = {}
         self.all_timings = {}
         self.all_startup_timings = {}
-        self.evaluation_wall_time = 0.0
         self._checkpoint_save_failures = 0.0
         self._ftpo_stopped = False
         self._shutdown_complete = False
+        self._exit_watchdog: threading.Timer | None = None
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
         self.loaded_checkpoint_path: str | None = None
@@ -326,6 +327,7 @@ class RayPPOTrainer:
         self._last_evaluated_step: int | None = None
         self._inference_policy_step: int | None = None
         self._pending_checkpoint_upload: tuple[asyncio.Task[tuple[float, float]], TrainerState] | None = None
+        self._pending_checkpoint_save: asyncio.Task[None] | None = None
         raw_speculative_decoding = cfg.generator.get("speculative_decoding")
         if raw_speculative_decoding is not None:
             raw_speculative_decoding = OmegaConf.to_container(raw_speculative_decoding, resolve=True)
@@ -439,6 +441,7 @@ class RayPPOTrainer:
         profile: EvaluationProfile | None = None,
         val_set_name: str | None = None,
         evaluation_pool: EvaluationPool | None = None,
+        global_step: int | None = None,
     ) -> Dict[str, float]:
         """Evaluate the current policy with a named dataset and sampling profile."""
         profile = profile or EvaluationProfile()
@@ -453,7 +456,7 @@ class RayPPOTrainer:
                 eval_dataloader=dataloader,
                 trajectory_runner=self.eval_trajectory_runner,
                 cfg=cfg,
-                global_step=self.global_step,
+                global_step=self.global_step if global_step is None else global_step,
                 tokenizer=self.tokenizer,
                 trajectory_sink=self.eval_trajectory_sink,
                 val_set_name=val_set_name,
@@ -538,7 +541,16 @@ class RayPPOTrainer:
         """
         # Teacher cleanup can block or resist cancellation. Arm the process guard
         # before any teardown awaits, including executor shutdown after asyncio.run.
-        self._start_exit_watchdog()
+        if self._exit_watchdog is None:
+            self._exit_watchdog = self._start_exit_watchdog()
+        if self._pending_evaluation is not None:
+            self._pending_evaluation.cancel()
+            await self._guarded_async(
+                asyncio.gather(self._pending_evaluation, return_exceptions=True),
+                timeout=60,
+                label="Priority evaluation shutdown",
+            )
+            self._pending_evaluation = None
         if self._expert_block_sync is not None:
             await self._guarded_async(
                 self._expert_block_sync.close(),
@@ -584,16 +596,20 @@ class RayPPOTrainer:
         if getattr(self, "_shutdown_complete", False):
             return
         try:
+            await self.context.close()
             await self._drain_checkpoint_upload()
         finally:
-            try:
-                await self._guarded_async(self.context.close(), timeout=30, label="Rollout context shutdown")
-            finally:
-                await self._teardown()
-                self._shutdown_complete = True
+            await self._teardown()
+            self._shutdown_complete = True
+
+    def finish_shutdown(self) -> None:
+        """Disarm the process guard after the caller joins the event-loop executor."""
+        if self._exit_watchdog is not None:
+            self._exit_watchdog.cancel()
+            self._exit_watchdog = None
 
     @staticmethod
-    def _start_exit_watchdog(timeout: int = 120) -> None:
+    def _start_exit_watchdog(timeout: int = 300) -> threading.Timer:
         """Start a daemon thread that force-exits the process after *timeout* seconds."""
 
         def _force_exit():
@@ -605,6 +621,7 @@ class RayPPOTrainer:
         t = threading.Timer(timeout, _force_exit)
         t.daemon = True
         t.start()
+        return t
 
     async def train(self):
         """Run the rollout-buffer training loop, then release every resource it started."""
@@ -662,6 +679,7 @@ class RayPPOTrainer:
 
     async def _finalize_training(self, *, completed_step: int, epoch: int) -> None:
         """Run train-end callbacks, evaluation, and saves at the last completed optimizer step."""
+        await self._join_priority_evaluation()
         await self._drain_checkpoint_upload()
         self.global_step = completed_step
         final_state = self._create_trainer_state(epoch=epoch)
@@ -676,7 +694,8 @@ class RayPPOTrainer:
                 and self.eval_dataset is not None
                 and self._last_evaluated_step != self.global_step
             ):
-                await self._evaluate_and_log(final_state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=True)
+                with Timer("eval", self.all_timings):
+                    await self._evaluate_and_log(final_state, commit=True)
                 self._control.should_evaluate = False
         finally:
             if self.colocate_all:
@@ -779,17 +798,34 @@ class RayPPOTrainer:
         self._control.reset()
         self._control = await self.callback_handler.call_event_async("on_step_end", state, self._control, trainer=self)
 
+        evaluate = self._control.should_evaluate and self.eval_dataset is not None
         if self._control.should_save:
             if step_wall is not None:
                 step_wall.start("checkpoint_work")
-            await self._save_intermediate_checkpoint(state)
+            if evaluate and not self.colocate_all:
+                # Evaluation uses the already synced rollout engines. Policy
+                # workers can save those frozen weights until the next step.
+                self._pending_checkpoint_save = asyncio.create_task(self._save_intermediate_checkpoint(state))
+            else:
+                await self._save_intermediate_checkpoint(state)
             self._control.should_save = False
 
-        if self._control.should_evaluate and self.eval_dataset is not None:
-            if step_wall is not None:
-                step_wall.start("evaluation")
-            await self._evaluate_and_log(state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=False)
-            self._control.should_evaluate = False
+        try:
+            if evaluate:
+                if step_wall is not None:
+                    step_wall.start("evaluation")
+                if self.cfg.trainer.rollout_buffer.eval_drain == "priority":
+                    if self._pending_evaluation is not None:
+                        raise RuntimeError("Previous priority evaluation must finish before starting another")
+                    self._pending_evaluation = asyncio.create_task(self._run_priority_evaluation(state))
+                else:
+                    with Timer("eval", self.all_timings):
+                        await self._evaluate_and_log(state, commit=False)
+                self._control.should_evaluate = False
+        finally:
+            # Also join on evaluation failure/cancellation: a policy mutation
+            # or shutdown must not race the worker-side checkpoint snapshot.
+            await self._join_checkpoint_save()
 
         if self._control.should_save_hf_model:
             if step_wall is not None:
@@ -805,6 +841,18 @@ class RayPPOTrainer:
 
         if step_wall is not None:
             step_wall.start("step_end_bookkeeping")
+
+    async def _join_checkpoint_save(self) -> None:
+        task = self._pending_checkpoint_save
+        if task is None:
+            return
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+        finally:
+            self._pending_checkpoint_save = None
 
     async def _start_draft_trainer(self) -> None:
         """Start the independent one-GPU draft trainer when online updates are enabled."""
@@ -1092,6 +1140,7 @@ class RayPPOTrainer:
         memory the policy model releases. Separate engines keep serving rollouts, so they pause for the sync
         and their requests in flight resume on the new weights.
         """
+        await self._join_priority_evaluation()
         if not self._inference_engines_configured():
             return
         if self.cfg.trainer.algorithm.policy_loss_type == PolicyLossType.DPO and reason not in (
@@ -1201,6 +1250,8 @@ class RayPPOTrainer:
         summary: BatchSummary,
         duration_seconds: float,
     ) -> None:
+        if self.first_optimizer_step_time is None:
+            self.first_optimizer_step_time = time.monotonic()
         self.all_metrics.update(summary.stop_metrics)
         if self._training_metrics_enabled:
             record_consumed_work(summary.work, step=self.global_step)
@@ -1223,11 +1274,7 @@ class RayPPOTrainer:
 
     async def _train_loop(self):
         profile = self.cfg.trainer.policy.megatron_config.get("memory_profile", {})
-        profiling = self.cfg.trainer.strategy == "megatron" and profile.get("enabled", False)
-        if profiling and self.colocate_all:
-            # Sizing snapshots and steps the resident policy, so backload the colocated offload first.
-            self.policy_model.backload_to_gpu()
-        if profiling:
+        if self.cfg.trainer.strategy == "megatron" and profile.get("enabled", False):
             with Timer("trainer_memory_profile", self.all_startup_timings):
                 reports = await asyncio.to_thread(
                     ray.get,
@@ -1404,6 +1451,51 @@ class RayPPOTrainer:
             },
             attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
         )
+        workers = self.cfg.trajectory_runner.rollout_workers
+        sessions = self.cfg.environment.task_sessions
+        harbor_trials = OmegaConf.select(self.cfg, "terminal_bench_config.harbor.n_concurrent_trials")
+        record_event(
+            "rollout_concurrency_configuration",
+            {
+                "max_in_flight_groups": buffer.max_in_flight,
+                "effective_in_flight_groups": buffer.max_concurrent_rollouts,
+                "lookahead_groups": buffer.max_untrained_groups,
+                "max_staleness_steps": buffer.max_staleness_steps,
+                "batch_policy": buffer.batch_policy.value,
+                "batch_straggler_timeout_seconds": (
+                    None if buffer.full_batch_fill is None else buffer.full_batch_fill.straggler_timeout
+                ),
+                "batch_fill_timeout_seconds": None if buffer.full_batch_fill is None else buffer.full_batch_fill.timeout,
+                "consumed_route_quotas": json.dumps(buffer.consumed_route_quotas, sort_keys=True),
+                "eval_drain": self.cfg.trainer.rollout_buffer.eval_drain,
+                "samples_per_group": self.cfg.generator.n_samples_per_prompt,
+                "trajectory_bound_per_worker": (
+                    math.ceil(buffer.max_concurrent_rollouts / workers.num_workers)
+                    * self.cfg.generator.n_samples_per_prompt
+                ),
+                "rollout_workers": workers.num_workers,
+                "worker_cpus": workers.cpus_per_worker,
+                "tasks_per_worker": self.cfg.trajectory_runner.max_concurrent_tasks,
+                "executor_threads_per_worker": workers.executor_threads,
+                "verifier_threads_per_worker": sessions.max_verifier_workers,
+                "worker_progress_timeout_seconds": workers.progress_timeout_seconds,
+                "task_attempt_timeout_seconds": sessions.task_spec.session.attempt_timeout,
+                "harbor_trials": harbor_trials,
+                "harbor_trials_per_worker": None if harbor_trials is None else harbor_trials // workers.num_workers,
+                "genrm_comparisons_per_group": sessions.nemotron_ultra.genrm.max_concurrent_comparisons,
+                "symbolic_math_slots_per_process": SYMBOLIC_CONCURRENCY,
+                "teacher_enabled": self.distillation_plan is not None,
+                "teacher_queued_per_endpoint": self.cfg.trainer.teacher_scoring.max_queued_per_teacher,
+                "teacher_workers_per_endpoint": self.cfg.trainer.teacher_scoring.workers_per_teacher,
+                "max_num_seqs": self.cfg.generator.max_num_seqs,
+                "gpu_memory_utilization": self.cfg.generator.gpu_memory_utilization,
+                "max_num_batched_tokens": self.cfg.generator.max_num_batched_tokens,
+                "inference_dp": self.cfg.generator.inference_engine_data_parallel_size,
+                "inference_tp": self.cfg.generator.inference_engine_tensor_parallel_size,
+                "inference_ep": self.cfg.generator.inference_engine_expert_parallel_size,
+            },
+            attributes={"role": TRAINER_ROLE, "step": str(self.global_step)},
+        )
 
     def _update_step_performance_metrics(
         self, summary: BatchSummary, *, core_seconds: float, cycle_started: float
@@ -1428,11 +1520,17 @@ class RayPPOTrainer:
 
     async def _publish(self, step: int) -> None:
         """Open rollout leases for training step ``step``, whose policy weights the engines now hold."""
+        if self._pending_evaluation is not None and not self._pending_evaluation.done():
+            self._deferred_policy_publish = step
+            return
+        await self._join_priority_evaluation()
         await self._begin_speculator_capture(step)
         await self.context.publish(step)
 
     @asynccontextmanager
     async def _admission_window(self, step_wall: StepWallTime):
+        # Evaluation must finish its deferred buffer publish before the next batch is admitted.
+        await self._join_priority_evaluation()
         step_wall.start("group_admission")
         logger.info(
             "Rollout batch started: step={} required_groups={}", self.global_step, self.context.config.batch_size
@@ -1467,6 +1565,9 @@ class RayPPOTrainer:
                 on_admitted=self._submit_admitted_groups_for_teacher_scoring,
             )
             self.all_metrics.update(metadata.metrics)
+        self._control = await self.callback_handler.call_event_async(
+            "on_step_begin", self._create_trainer_state(epoch), self._control, trainer=self
+        )
         if self.colocate_all:
             # Colocation runs at staleness 0, where no rollout is in flight once the batch is complete.
             if self._expert_block_sync is not None:
@@ -1510,6 +1611,9 @@ class RayPPOTrainer:
             metadata = await context.next_batch_metadata(stall_timeout=stall_timeout)
             reader = context.reader(metadata, stall_timeout=stall_timeout)
             self.all_metrics.update(metadata.metrics)
+        self._control = await self.callback_handler.call_event_async(
+            "on_step_begin", self._create_trainer_state(epoch), self._control, trainer=self
+        )
         step_wall.start("batch_assembly")
         plan, metrics = plan_worker_batch(
             self.cfg,
@@ -1639,53 +1743,84 @@ class RayPPOTrainer:
             with Timer("update_ref_with_policy", self.all_timings):
                 await asyncio.to_thread(self.update_ref_with_policy)
 
-    @asynccontextmanager
-    async def _evaluation_session(self):
-        started = time.perf_counter()
+    async def _join_priority_evaluation(self) -> None:
+        pending = self._pending_evaluation
+        if pending is None:
+            return
+        # This fence precedes even pause_generation: evaluation owns step-N serving weights
+        # while the independent trainer may already have optimized step N+1.
         try:
-            with Timer("eval_drain", self.all_timings if self.global_step else None):
+            with Timer("eval_sync_wait", self.all_timings):
+                await pending
+        finally:
+            self._pending_evaluation = None
+
+    async def _run_priority_evaluation(self, state: TrainerState) -> None:
+        timings = {}
+        with Timer("eval", timings):
+            await self._evaluate_and_log(state, commit=False, timings=timings)
+        publish_step_timings(timings, state.global_step)
+        logger.info(
+            "Priority evaluation completed: step={} duration_seconds={:.3f}", state.global_step, timings["eval"]
+        )
+        # A new buffer policy label must not become visible during the frozen session.
+        if self._deferred_policy_publish is not None:
+            step, self._deferred_policy_publish = self._deferred_policy_publish, None
+            await self._begin_speculator_capture(step)
+            await self.context.publish(step)
+
+    @asynccontextmanager
+    async def _evaluation_session(self, *, step: int | None = None, timings: dict | None = None):
+        step = self.global_step if step is None else step
+        priority = self.cfg.trainer.rollout_buffer.eval_drain == "priority"
+        try:
+            drain_timings = timings if timings is not None else self.all_timings if step else None
+            with Timer("eval_drain", drain_timings):
                 await self.context.pause_and_drain()
             async with evaluation_session(
-                self.eval_trajectory_runner, self.cfg, self.global_step, self.eval_trajectory_sink
+                self.eval_trajectory_runner, self.cfg, step, self.eval_trajectory_sink
             ) as pool:
-                if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
+                if priority:
+                    if self._inference_policy_step != step:
+                        raise RuntimeError(
+                            f"Priority evaluation needs serving policy {step}, got {self._inference_policy_step}"
+                        )
+                elif self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
         finally:
-            self.context.resume()
-        if self.cfg.trainer.get("dump_grader_report", False):
-            write_grader_report(
-                str(self.cfg.trainer.grader_report_dir),
-                str(self.global_step),
-                {"evaluation_duration_seconds": time.perf_counter() - started},
-            )
+            if not priority:
+                await self.context.resume()
 
-    async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
-        with timer:
-            async with self._evaluation_session() as pool:
-                async with asyncio.TaskGroup() as tasks:
-                    native = tasks.create_task(self.eval(evaluation_pool=pool))
-                    additional = [
-                        tasks.create_task(
-                            self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
-                        )
-                        for callback in self.callback_handler.callbacks
-                    ]
-                eval_metrics = native.result()
-                for task in additional:
-                    eval_metrics.update(task.result())
-            self._control = await self.callback_handler.call_event_async(
-                "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-            )
-            self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
-            self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
-            self._last_evaluated_step = self.global_step
-        self.evaluation_wall_time += timer.duration
+    async def _evaluate_and_log(self, state: TrainerState, *, commit: bool, timings: dict | None = None) -> None:
+        async with self._evaluation_session(step=state.global_step, timings=timings) as pool:
+            async with asyncio.TaskGroup() as tasks:
+                options = (
+                    {"global_step": state.global_step}
+                    if self.cfg.trainer.rollout_buffer.eval_drain == "priority"
+                    else {}
+                )
+                native = tasks.create_task(self.eval(evaluation_pool=pool, **options))
+                additional = [
+                    tasks.create_task(
+                        self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
+                    )
+                    for callback in self.callback_handler.callbacks
+                ]
+            eval_metrics = native.result()
+            for task in additional:
+                eval_metrics.update(task.result())
+        self._control = await self.callback_handler.call_event_async(
+            "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+        )
+        self._log_metrics_stdout(eval_metrics, step=state.global_step, kind="eval")
+        self.tracker.log(eval_metrics, step=state.global_step, commit=commit)
+        self._last_evaluated_step = state.global_step
 
     async def _run_pretraining_evaluation(self, state: TrainerState) -> None:
         # Pre-step evaluation must not be mixed into the first optimizer step's inclusive timers.
-        pretrain_eval_timer = Timer("eval_before_train")
-        await self._evaluate_and_log(state, pretrain_eval_timer, commit=self.cfg.trainer.tracker_commit_each_step)
+        with Timer("eval_before_train") as pretrain_eval_timer:
+            await self._evaluate_and_log(state, commit=self.cfg.trainer.tracker_commit_each_step)
         startup_eval = {"startup/eval_before_train": pretrain_eval_timer.duration}
         self._log_metrics_stdout(startup_eval, step=self.global_step, kind="startup")
         self.tracker.log(startup_eval, step=self.global_step, commit=False)
@@ -1720,6 +1855,17 @@ class RayPPOTrainer:
         # Batch replay runs this prefix outside an optimizer step, without a step wall clock.
         if step_wall is not None:
             step_wall.start("advantages")
+        if self.cfg.trainer.dump_training_order:
+            order = {
+                "global_step": self.global_step,
+                "uids": to_jsonable(training_input.metadata["uids"]),
+                "trajectory_ids": to_jsonable(training_input.metadata["trajectory_ids"]),
+                "pad_size": training_input.metadata.get("pad_size", 0),
+                "order_semantics": "assembled learner batch before optimizer update; confirm completion against step metrics",
+            }
+            root = join_resource_path(self.cfg.trainer.export_path, "training_order")
+            io.makedirs(root, exist_ok=True)
+            io.write_bytes_atomic(join_resource_path(root, f"step-{self.global_step}.json"), json.dumps(order).encode())
         with Timer("compute_advantages_and_returns", self.all_timings):
             training_input = self.compute_advantages(training_input)
             training_input = self.finalize_advantages_for_training(training_input)
@@ -2319,18 +2465,19 @@ class RayPPOTrainer:
                         training_input.get("ftpo_repair_mask"),
                     )
                 )
-        if self.cfg.trainer.step_wise_training:
+        if self.cfg.trainer.step_wise_training or self.cfg.trainer.dump_training_order:
             assert "trajectory_ids" in trajectory_batch, (
                 "Expected `trajectory_ids` in trajectory batch for step wise training"
             )
             training_input.metadata["trajectory_ids"] = [
                 trajectory_id.to_string() for trajectory_id in trajectory_batch["trajectory_ids"]
             ]
-            training_input.metadata["avg_response_length"] = sum(
-                len(sample_response_ids)
-                for sample_response_ids, is_last_step in zip(response_ids, trajectory_batch["is_last_step"])
-                if is_last_step
-            ) / len(response_ids)
+            if self.cfg.trainer.step_wise_training:
+                training_input.metadata["avg_response_length"] = sum(
+                    len(sample_response_ids)
+                    for sample_response_ids, is_last_step in zip(response_ids, trajectory_batch["is_last_step"])
+                    if is_last_step
+                ) / len(response_ids)
         elif ftpo is not None:
             training_input.metadata["avg_response_length"] = sum(map(len, response_ids)) / len(response_ids)
 
@@ -2780,11 +2927,17 @@ class RayPPOTrainer:
         actor_info: ActorInfo = model.actor_infos[rank]
         return actor_info.rank
 
-    async def save_checkpoints(self) -> None:
-        """Ensure a complete checkpoint is published for the current step."""
+    async def save_checkpoints(self, *, step: int | None = None) -> None:
+        """Commit the requested policy checkpoint, reusing a completed cadence save."""
+        step = self.global_step if step is None else step
+        await self._join_checkpoint_save()
         await self._drain_checkpoint_upload()
-        if self._last_saved_step == self.global_step:
+        # Evaluation's best-checkpoint callback can follow a cadence save whose
+        # commit marker was still uploading when evaluation began.
+        if self._last_saved_step == step:
             return
+        if step != self.global_step:
+            raise ValueError(f"Evaluated step {step} must have a saved checkpoint before training advances")
         snapshot = await asyncio.to_thread(self._snapshot_checkpoint, await self._rollout_state())
         upload_duration, cleanup_duration = await self._finish_checkpoint_upload(snapshot)
         self.all_timings["checkpoint_upload"] = self.all_timings.get("checkpoint_upload", 0.0) + upload_duration

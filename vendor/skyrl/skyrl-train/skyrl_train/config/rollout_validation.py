@@ -1,7 +1,9 @@
 """Validate launch requirements for the shared task rollout engine."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
+import math
 
 from omegaconf import DictConfig, OmegaConf
 
@@ -10,7 +12,6 @@ from marinskyrl.runtime_options import WeightSyncTransport
 
 GROUPS_PER_FAMILY_KEY = "trainer.rollout_buffer.groups_per_family"
 FAMILY_COLUMN = "family"
-SPARE_PROMPTS_PER_POOL = 1
 
 
 class BatchPolicy(StrEnum):
@@ -23,6 +24,34 @@ class BatchPolicy(StrEnum):
 class EntrypointOperation(StrEnum):
     TRAIN = "train"
     GENERATE = "generate"
+
+
+@dataclass(frozen=True)
+class FullBatchFill:
+    """Seconds from batch admission to reserve exchange and to terminal failure."""
+
+    straggler_timeout: float
+    timeout: float
+
+    def __post_init__(self) -> None:
+        if not (
+            math.isfinite(self.timeout)
+            and math.isfinite(self.straggler_timeout)
+            and 0 < self.straggler_timeout < self.timeout
+        ):
+            raise ValueError("full_batch_fill requires finite 0 < straggler_timeout < timeout")
+
+
+def full_batch_fill_from_config(cfg: DictConfig) -> FullBatchFill | None:
+    """Resolve opt-in batch deadlines without changing existing recipes."""
+    raw = OmegaConf.select(cfg, "trainer.rollout_buffer.full_batch_fill")
+    if raw is None:
+        return None
+    if cfg.trainer.rollout_buffer.batch_policy != BatchPolicy.FULL_BATCH:
+        raise ValueError("full_batch_fill requires batch_policy=full_batch")
+    if cfg.trainer.algorithm.dynamic_sampling.type is not None:
+        raise ValueError("full_batch_fill requires dynamic sampling disabled")
+    return FullBatchFill(**dict(raw))
 
 
 def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
@@ -48,16 +77,14 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
 
 
 def minimum_family_pool_sizes(groups_per_family: Mapping[str, int], max_staleness_steps: int) -> dict[str, int]:
-    """Return the minimum distinct prompt count for each family, including one spare."""
-    return {
-        family: (max_staleness_steps + 1) * count + SPARE_PROMPTS_PER_POOL for family, count in groups_per_family.items()
-    }
+    """Return the number of distinct prompts each family needs across its open batches."""
+    return {family: (max_staleness_steps + 1) * count for family, count in groups_per_family.items()}
 
 
 def validate_family_pools(
     groups_per_family: Mapping[str, int], family_counts: Mapping[str | None, int], max_staleness_steps: int
 ) -> None:
-    """Check that every family can fill its open batches and keep one spare."""
+    """Check that every family can supply its full window of distinct groups."""
     if family_counts.get(None, 0) or family_counts.get("", 0):
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a family on every training row")
     if family_counts.keys() != groups_per_family.keys():
@@ -68,10 +95,7 @@ def validate_family_pools(
     for family, needed in minimum_family_pool_sizes(groups_per_family, max_staleness_steps).items():
         available = family_counts[family]
         if available < needed:
-            raise ValueError(
-                f"{GROUPS_PER_FAMILY_KEY} requires {needed} distinct prompts for family {family!r} "
-                f"to fill its open batches and keep one spare, found {available}"
-            )
+            raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires {needed} rows for family {family!r}, found {available}")
 
 
 def validate_rollout_launch(
@@ -79,6 +103,7 @@ def validate_rollout_launch(
     operation: EntrypointOperation = EntrypointOperation.TRAIN,
 ) -> None:
     """Validate exact-token transport and training-only distillation requirements."""
+    full_batch_fill_from_config(cfg)
     if cfg.generator.backend != "vllm":
         raise ValueError("Task rollouts require generator.backend=vllm for exact structured-chat transport")
     if (

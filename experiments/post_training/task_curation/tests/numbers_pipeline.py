@@ -8,7 +8,6 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from rigging.filesystem.storage_path import StoragePath
@@ -17,7 +16,7 @@ from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, SourceReference
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceReference
 
 NUMBERS_DATASET = SourceReference("local-numbers", "pinned", "https://example.org/numbers")
 
@@ -105,11 +104,9 @@ def numbers_pipeline(source: RlDataSource[NumbersConfig], options: PipelineOptio
 def number_source(path: Path, name: str = "numbers") -> RlDataSource[NumbersConfig]:
     return RlDataSource(
         info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset=name,
-            upstream_name=name,
-            build_path="test",
-            origin=SourceOrigin.MARIN,
+            id=f"fixture:{name}",
+            title=name,
+            origin="fixture",
         ),
         config=NumbersConfig(name, path),
         pipeline=numbers_pipeline,

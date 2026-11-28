@@ -9,7 +9,6 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import run
 from taskcompendium.models import (
     AnswerType,
@@ -17,7 +16,6 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
-    GraderMachine,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -33,7 +31,7 @@ from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.driver import _write_corpus
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
 IMAGE = "ubuntu:24.04@sha256:" + "a" * 64
 
@@ -48,9 +46,7 @@ def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, .
     )
     grader = ScriptGrader(
         argv=("true",),
-        placement=GraderMachine(
-            environment=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=image)
-        ),
+        environment=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=image),
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
     )
     spec = TaskSpec(
@@ -111,13 +107,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
     source = RlDataSource(
         config=_cohort(2),
         pipeline=prebuilt.import_prebuilt,
-        info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset="static",
-            upstream_name="static",
-            build_path="test",
-            origin=SourceOrigin.MARIN,
-        ),
+        info=SourceInfo(id="fixture", title="fixture", origin="fixture"),
     )
     artifact = run(prebuilt.import_prebuilt(source, PipelineOptions(mode, CampaignRuntime())))[0]
     destination = Path(artifact.path)

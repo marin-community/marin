@@ -5,6 +5,12 @@ It stops inference when the batch ends. The candidate is the model under evaluat
 An optional judge model is shared across the batch.
 Iris runs the evaluator worker. Shellbox runs task commands and graders.
 
+Task packages can set `[agent.env]` in `task.toml` for agent-only process
+variables. Trial `agent.env` values override matching task keys. These values
+apply to agent setup and execution, including its child commands, but not to
+the task verifier. Use this scope for an agent's HOME, virtualenv and PATH;
+`[environment.env]` and Dockerfile `ENV` also affect the verifier.
+
 Harbor supports `local` (bubblewrap, the default), `daytona`, `qemu` and `shellsim`.
 See [Running Evaluations with Marin](tutorials/run-lm-evals.md) to choose a model and suite.
 Preflight checks the policy and model settings before allocating evaluation resources.
@@ -21,10 +27,22 @@ Before launching:
 
 ## Run a benchmark
 
-The catalog's agentic keys, such as `tb2`, `swebench`, `gaia`, `bfcl`, `aider`,
-`medagentbench` and `aime-harbor`, run as curated TaskSpec corpora through
-RolloutEngine, not through Harbor; see [evaluation tasks](references/evaluation-tasks.md).
-A Harbor policy runs only through `--harbor-config`:
+Choose a model and eval from `experiments/evaluation/models.py` and
+`experiments/evaluation/evals.py`:
+
+```bash
+uv run python -m experiments.evaluation.cli launch \
+  --model qwen3-8b --evals tb2-lite --dry-run
+
+uv run python -m experiments.evaluation.cli launch \
+  --model qwen3-8b --evals tb2-lite
+```
+
+`tb2-lite` runs two Terminal-Bench tasks in Daytona. `--evals agentic` selects the
+standard Harbor suite. `--limit N` caps tasks. Policy trial repetitions still apply.
+`--no-wait` returns after submission.
+
+Use `--harbor-config` for a policy outside the catalog:
 
 ```bash
 uv run python -m experiments.evaluation.cli launch \
@@ -33,8 +51,7 @@ uv run python -m experiments.evaluation.cli launch \
   --limit 2 --dry-run
 ```
 
-Remove `--dry-run` to submit. Repeat `--harbor-config` to add policies. `--limit N`
-caps tasks; policy trial repetitions still apply. `--no-wait` returns after submission.
+Remove `--dry-run` to submit. Repeat `--harbor-config` to add policies.
 You can also select catalog entries with `--evals` in the same command.
 
 To serve a judge in the same batch:
@@ -104,9 +121,16 @@ environment:
     image_build: declarative
 ```
 
-The host entry point reads `DAYTONA_API_KEY` once. The API URL and target region are
-constants (`https://app.daytona.io/api` and `us`). Missing credentials fail before
-allocation. SDK `.env` files, JWT credentials and other connection overrides are not read.
+Set the target before launching:
+
+```bash
+export DAYTONA_TARGET=us
+```
+
+The host entry point reads `DAYTONA_API_KEY`, `DAYTONA_API_URL` and `DAYTONA_TARGET`
+once. The API URL defaults to `https://app.daytona.io/api`. Missing credentials or target
+fail before allocation. SDK `.env` files, JWT credentials and other connection overrides
+are not read.
 
 The launcher does not change a policy's provider. Remove unsupported settings from the
 policy and prepare any missing task images before launching. Harbor rejects `--no-delete` and

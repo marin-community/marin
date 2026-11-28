@@ -18,8 +18,6 @@ from iris.cluster.types import JobName
 from omegaconf import OmegaConf
 from safetensors.numpy import save
 
-from skyrl_train.hf_export_schema import ExportFailed
-
 from cloud.iris import export_hf_checkpoint, hf_model_cache, launch, task_runtime
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
 from cloud.iris.task_runtime import prepare_draft_model
@@ -148,7 +146,6 @@ class LocalLaunchBackend:
     outcome: LaunchOutcome = LaunchOutcome("/user/training", "succeeded", 0)
     checkpoint_marker: str | None = "3\n"
     export_step: int = 3
-    export_fails: bool = False
 
     def validate(self, _config_path: Path) -> None:
         raise AssertionError("this lifecycle test submits training")
@@ -171,8 +168,6 @@ class LocalLaunchBackend:
         return supervise_iris_job(SimpleNamespace(job_id=self.outcome.job_id, wait=lambda **_kwargs: status))
 
     def export_terminal_policy(self, config_path: Path) -> None:
-        if self.export_fails:
-            raise ExportFailed("Hub job did not finish")
         config = yaml.safe_load(config_path.read_text())
         checkpoint_root = config["artifacts"]["checkpoint_root"]
         assert (Path(checkpoint_root) / CHECKPOINT_MARKER_FILENAME).read_text().strip() == "3"
@@ -184,19 +179,54 @@ class LocalLaunchBackend:
             (root / name).write_text("{}")
 
 
+@pytest.mark.parametrize("state", ["succeeded", "failed", "killed", "worker_failed", "unschedulable"])
+@pytest.mark.parametrize("committed", [True, False])
+def test_any_terminal_exports_committed_best_and_preserves_rl_outcome(tmp_path, state, committed):
+    path = _config_path(tmp_path)
+    config = yaml.safe_load(path.read_text())
+    config["run"]["finalization"] = "any_terminal"
+    config["skyrl"]["trainer"]["hf_export_checkpoint"] = "best"
+    config["artifacts"] = {name: str(tmp_path / name) for name in config["artifacts"]}
+    path.write_text(yaml.safe_dump(config))
+    reason = None if state == "succeeded" else "GroupAdmissionStalledError: no admitted groups"
+
+    class TerminalBackend(LocalLaunchBackend):
+        def launch(self, config_path):
+            super().launch(config_path)
+            if committed:
+                (tmp_path / "checkpoint_root/best_checkpoint.json").write_text(
+                    json.dumps({"model_format": "native", "step": 3})
+                )
+            return LaunchOutcome("/user/training", state, 0 if state == "succeeded" else 1, reason)
+
+    backend = TerminalBackend()
+    result = execute_launch(path, backend=backend)
+    terminal = json.loads((tmp_path / "terminal_manifest_uri").read_text())["result"]
+    assert terminal["iris_job_state"] == state
+    assert terminal["failure"] == reason
+    assert terminal["state"] == ("succeeded" if state == "succeeded" else "failed")
+    if committed:
+        assert backend.export_jobs == [str(tmp_path / "export_root/global_step_3/policy")]
+        assert result.model is not None and result.model.global_step == 3
+        assert terminal["finalization"] == "completed"
+    else:
+        assert backend.export_jobs == []
+        assert result.model is None
+        assert terminal["finalization"] == "skipped_no_checkpoint"
+
+
 @pytest.mark.parametrize(
-    "export_hf,outcome,own_tokenizer,export_fails",
+    "export_hf,outcome,own_tokenizer",
     [
-        (None, LaunchOutcome("/user/training", "succeeded", 0), False, False),
-        (True, LaunchOutcome("/user/training", "succeeded", 0), False, False),
-        (True, LaunchOutcome("/user/training", "succeeded", 0), True, False),
-        (None, LaunchOutcome("/user/training", "failed", 1), False, False),
-        (True, LaunchOutcome("/user/training", "succeeded", 0), False, True),
+        (None, LaunchOutcome("/user/training", "succeeded", 0), False),
+        (True, LaunchOutcome("/user/training", "succeeded", 0), False),
+        (True, LaunchOutcome("/user/training", "succeeded", 0), True),
+        (None, LaunchOutcome("/user/training", "failed", 1), False),
     ],
-    ids=["default-native", "explicit-hf", "embedded-tokenizer-hf", "failed-native", "failed-hub"],
+    ids=["default-native", "explicit-hf", "embedded-tokenizer-hf", "failed-native"],
 )
 def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
-    tmp_path: Path, export_hf: bool | None, outcome, own_tokenizer: bool, export_fails: bool
+    tmp_path: Path, export_hf: bool | None, outcome, own_tokenizer: bool
 ):
     path = _config_path(tmp_path)
     config = yaml.safe_load(path.read_text())
@@ -208,7 +238,7 @@ def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
         config["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     config["skyrl"]["trainer"].update(max_steps=3, eval_interval=3, ckpt_interval=3)
     path.write_text(yaml.safe_dump(config))
-    backend = LocalLaunchBackend(outcome=outcome, export_fails=export_fails)
+    backend = LocalLaunchBackend(outcome=outcome)
 
     result = execute_launch(path, backend=backend)
     saved = read_attempt(str(tmp_path / "exports"), "attempt-1")
@@ -224,11 +254,6 @@ def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
         assert attempt["result"]["failure"] == "Iris job reached failed"
         assert not (tmp_path / "terminal.json").exists()
         assert backend.export_jobs == []
-        return
-    if export_fails:
-        assert result.state is LaunchState.FAILED and attempt["result"]["state"] == "failed"
-        assert attempt["result"]["failure"] == "Terminal policy export failed: Hub job did not finish"
-        assert not (tmp_path / "terminal.json").exists()
         return
     assert result.state is LaunchState.SUCCEEDED
     terminal = json.loads((tmp_path / "terminal.json").read_text())

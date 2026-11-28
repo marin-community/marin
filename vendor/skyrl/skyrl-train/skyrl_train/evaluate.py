@@ -1,4 +1,5 @@
 import asyncio
+import time
 from contextlib import asynccontextmanager, nullcontext
 import torch
 from skyrl_train.utils.progress import tqdm
@@ -14,9 +15,9 @@ from finestore.rl.strata import TaskEvaluationIdentity
 from skyrl_train.task_inputs import TrajectoryMetadata
 from skyrl_train.trajectory_runners.types import TaskRequestBatch
 
+from skyrl_train.telemetry import record_event
 from skyrl_train.utils import Timer
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.grader_reporting import GraderStats, write_grader_report
 from skyrl_train.metric_names import EVAL_OUTCOME_METRIC_PREFIX, GENERATE_OUTCOME_METRIC_PREFIX
 from skyrl_train.io import io
 from marinskyrl.resource_locator import join_resource_path
@@ -61,6 +62,10 @@ class _EvaluationRollouts:
     ordinals: List[int]
     example_prompt: ConversationType
     example_batch: TrajectoryBatch
+
+    @property
+    def env_classes(self) -> List[str]:
+        return [row.metric_class for row in self.metadata]
 
     @property
     def data_sources(self) -> List[str | None]:
@@ -138,6 +143,8 @@ async def _collect_evaluation_rollouts(
     pool: EvaluationPool,
 ) -> _EvaluationRollouts:
     """Collect every selected row and repetition within the shared evaluation pool."""
+    wave_started = time.time_ns() // 1_000_000
+    wave_clock = time.monotonic()
     trajectory_batches: List[TrajectoryBatch] = []
     last_request = None
     last_batch = None
@@ -167,7 +174,28 @@ async def _collect_evaluation_rollouts(
                 ),
             )
             source = "native" if val_set_name is None else f"native/{val_set_name}"
-            batch = await pool.run(source, lambda: trajectory_runner.run(request))
+            submitted = time.time_ns() // 1_000_000
+            submitted_clock = time.monotonic()
+
+            async def run_measured():
+                started = time.time_ns() // 1_000_000
+                clock = time.monotonic()
+                succeeded = False
+                try:
+                    batch = await trajectory_runner.run(request)
+                    succeeded = True
+                    return batch
+                finally:
+                    record_event("evaluation_task", {
+                        "benchmark": request.metadata[0].data_source,
+                        "task_id": uids[0], "repetition": repetition, "optimizer_step": global_step,
+                        "wave": val_set_name or "eval_only", "submitted_unix_ms": submitted,
+                        "started_unix_ms": started, "finished_unix_ms": time.time_ns() // 1_000_000,
+                        "pool_wait_seconds": clock - submitted_clock,
+                        "duration_seconds": time.monotonic() - clock, "succeeded": succeeded,
+                    })
+
+            batch = await pool.run(source, run_measured)
             trajectory_batches.append(batch)
             last_request, last_batch = request, batch
 
@@ -179,6 +207,11 @@ async def _collect_evaluation_rollouts(
                 for row in rows:
                     tasks.create_task(collect(row, repetition))
     finally:
+        record_event("evaluation_wave", {
+            "wave": val_set_name or "eval_only", "optimizer_step": global_step,
+            "started_unix_ms": wave_started, "finished_unix_ms": time.time_ns() // 1_000_000,
+            "duration_seconds": time.monotonic() - wave_clock, "completed": len(trajectory_batches),
+        })
         if pbar is not None:
             pbar.close()
 
@@ -221,13 +254,19 @@ def _calculate_eval_metrics(
 ) -> Dict[str, float]:
     metrics = calculate_per_dataset_metrics(batch, uids, data_sources, samples_per_prompt)
     overall_avg_score, overall_pass_at_n = get_metrics_from_trajectory_batch(batch, uids)
+    raw_batch = {key: value for key, value in batch.items() if key != "exclude_from_baseline"}
+    _, raw_pass_at_n = get_metrics_from_trajectory_batch(raw_batch, uids, scored_only=False)
     metrics.update(
         {
             "eval/all/num_attempted": float(len(batch["response_ids"])),
-            "eval/all/avg_score": overall_avg_score,
-            f"eval/all/pass_at_{samples_per_prompt}": overall_pass_at_n,
         }
     )
+    if overall_avg_score is not None:
+        metrics["eval/all/avg_score"] = overall_avg_score
+    if overall_pass_at_n is not None:
+        metrics[f"eval/all/pass_at_{samples_per_prompt}"] = overall_pass_at_n
+    if raw_pass_at_n is not None:
+        metrics[f"eval/all/raw_verifier_pass_at_{samples_per_prompt}"] = raw_pass_at_n
     verifier_scores = normalized_verifier_scores(batch)
     if verifier_scores is not None:
         coverage, average = verifier_score_summary(verifier_scores)
@@ -348,21 +387,7 @@ def _dump_eval_results(
     tokenizer: AutoTokenizer,
     rollouts: _EvaluationRollouts,
     metrics: Dict[str, float],
-    *,
-    val_set_name: str | None,
 ) -> None:
-    if cfg.trainer.get("dump_grader_report", False):
-        stats = GraderStats()
-        stats.add(rollouts.batch, rollouts.metadata)
-        summary = stats.summary()
-        key = "eval_only" if global_step is None else str(global_step)
-        if val_set_name is not None:
-            key = f"{val_set_name}/{key}"
-        write_grader_report(
-            str(cfg.trainer.grader_report_dir),
-            key,
-            {"evaluation": summary["subsets"], "evaluation_tasks": summary["tasks"]},
-        )
     if not cfg.trainer.dump_eval_results:
         return
     with Timer("dump_eval_results"):
@@ -374,7 +399,8 @@ def _dump_eval_results(
             data_save_dir,
             tokenizer,
             rollouts.batch,
-            rollouts.metadata,
+            rollouts.data_sources,
+            rollouts.env_classes,
             metrics,
             rollouts.uids,
             attempt_id=str(cfg.runtime.attempt_id),
@@ -441,7 +467,7 @@ async def evaluate(
             cfg.generator.eval_n_samples_per_prompt,
         )
         _persist_evaluation(cfg, global_step, val_set_name, rollouts, records_export_root)
-        _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics, val_set_name=val_set_name)
+        _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
 
         return eval_metrics
     finally:
@@ -516,6 +542,6 @@ async def evaluate_step_wise(
         final_rollouts.batch, final_rollouts.uids, final_rollouts.data_sources, cfg.generator.eval_n_samples_per_prompt
     )
     _persist_evaluation(cfg, global_step, val_set_name, final_rollouts, records_export_root)
-    _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics, val_set_name=val_set_name)
+    _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
 
     return eval_metrics

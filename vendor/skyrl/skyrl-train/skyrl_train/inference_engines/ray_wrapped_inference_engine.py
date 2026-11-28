@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable, Collection
 from dataclasses import asdict
+from contextlib import nullcontext
 from enum import StrEnum
 import os
 import time
@@ -11,9 +12,13 @@ from loguru import logger
 from packaging import version
 from ray.actor import ActorHandle, ActorMethod
 from ray.util.placement_group import PlacementGroupSchedulingStrategy, placement_group, remove_placement_group
+from rigging.inference_clock import current_inference_clock
+from rolloutengine.models import TOTAL_TURN_TIMEOUT_STOP_REASON
+from skyrl_train.inference_engines.request_deadline import finish_partial_on_timeout, partial_response_timeout
+from skyrl_train.inference_engines.request_timing import RequestScheduled, RequestCompleted
+from uuid import uuid4
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 from transformers import AutoConfig, PretrainedConfig
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 
 from marinskyrl.inference_placement import COLOCATED_EXPERT_BLOCK_GPU_COUNT, InferenceReplicaPlacement
 from marinskyrl.inference_startup_diagnostics import capture_startup_timeout
@@ -21,6 +26,7 @@ from skyrl_train.inference_engines.base import (
     InferenceEngineInterface,
     InferenceEngineInput,
     InferenceEngineOutput,
+    request_id_for_session,
     NamedWeightsUpdateRequest,
 )
 from skyrl_train.config.weight_sync_pause import (
@@ -35,6 +41,7 @@ from skyrl_train.inference_engines.utils import (
     get_pg_bundle_node_ips,
     reserve_rendezvous_ports,
 )
+from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 from skyrl_train.models.grug_moe import GRUG_MOE_ARCHITECTURE, GRUG_MOE_MODEL_TYPE
 from skyrl_train.env_vars import (
     DEFAULT_RUNAI_STREAMER_LOG_TO_STDERR,
@@ -61,6 +68,7 @@ from skyrl_train.inference_engines.placement import (
 )
 
 MODEL_METADATA_PATH_KEY = "_marinskyrl_metadata_path"
+ENGINE_STARTUP_POLL_SECONDS = 30.0
 
 # ---------------------------------------------------------------------------
 # #232 FIX B — NCCL flight-recorder observability env -> vLLM engine workers.
@@ -281,8 +289,9 @@ def _build_inference_engine_runtime_env(
     return {"env_vars": env_vars}
 
 
-async def _await_actor_task(actor_task: Any) -> Any:
+async def _await_actor_task(actor_task: ray.ObjectRef) -> Any:
     """Await a Ray actor task and cancel the remote work if the caller leaves."""
+    # Ray methods return unrelated wire payloads: generations, text and token IDs.
     try:
         return await actor_task
     except asyncio.CancelledError:
@@ -358,8 +367,65 @@ class RayWrappedInferenceEngine(InferenceEngineInterface):
         return ray.get(self.inference_engine_actor.dp_size.remote())
 
     async def generate(self, input_batch: InferenceEngineInput) -> InferenceEngineOutput:
+        if current_inference_clock() is not None:
+            if len(input_batch["prompt_token_ids"]) != 1:
+                raise ValueError("Trial admission requires one inference request")
+            sessions = input_batch.get("session_ids")
+            request_id = request_id_for_session(sessions[0]) if sessions else uuid4().hex
+            tracked = {**input_batch, "request_ids": [request_id]}
+            output, deadline_finished = await self._scheduled_call(
+                self.inference_engine_actor.generate_with_scheduling, tracked, request_id
+            )
+            if deadline_finished:
+                output["stop_reasons"] = [
+                    TOTAL_TURN_TIMEOUT_STOP_REASON if reason == "abort" else reason for reason in output["stop_reasons"]
+                ]
+            return output
         actor_task = await _submit_actor_task(self.inference_engine_actor.generate, input_batch=input_batch)
         return await _await_actor_task(actor_task)
+
+    async def _scheduled_call(self, method: ActorMethod, payload: dict, request_id: str):
+        clock = current_inference_clock()
+        assert clock is not None
+        stream = None
+        generation_started = None
+        try:
+            admission = nullcontext() if clock.waiting else clock.queue()
+            async with admission:
+                stream = await _submit_actor_task(method, payload)
+                ref = await anext(stream)
+                first = await ref
+                if isinstance(first, RequestCompleted):
+                    if (
+                        "error" in first.value
+                        or first.value.get("stop_reasons") == ["abort"]
+                        or (first.value.get("choices") and first.value["choices"][0]["finish_reason"] == "abort")
+                    ):
+                        return first.value, False
+                    raise RuntimeError("Completed inference did not report engine-slot ownership")
+                assert isinstance(first, RequestScheduled)
+                clock.scheduled()
+            generation_started = time.monotonic()
+
+            async def collect():
+                ref = await anext(stream)
+                return await ref
+
+            async def finish_partial():
+                actor_task = await _submit_actor_task(
+                    self.inference_engine_actor.abort_active_partial_request, request_id
+                )
+                return await _await_actor_task(actor_task)
+
+            timeout = partial_response_timeout(clock.execution_remaining())
+            result, deadline_finished = await finish_partial_on_timeout(collect(), timeout, finish_partial)
+            assert isinstance(result, RequestCompleted)
+            return result.value, deadline_finished
+        finally:
+            if generation_started is not None:
+                clock.generation += time.monotonic() - generation_started
+            if stream is not None:
+                ray.cancel(stream)
 
     async def wake_up(self, *args: Any, **kwargs: Any):
         return await self.inference_engine_actor.wake_up.remote(*args, **kwargs)
@@ -393,6 +459,17 @@ class RayWrappedInferenceEngine(InferenceEngineInterface):
         return await self.inference_engine_actor.reset_prefix_cache.remote()
 
     async def chat_completion(self, request_payload: Dict[str, Any]) -> Dict[str, Any]:
+        if current_inference_clock() is not None:
+            output, deadline_finished = await self._scheduled_call(
+                self.inference_engine_actor.chat_completion_with_scheduling,
+                request_payload,
+                request_payload["headers"]["x-request-id"],
+            )
+            if deadline_finished:
+                for choice in output["choices"]:
+                    if choice["finish_reason"] == "abort":
+                        choice["finish_reason"] = TOTAL_TURN_TIMEOUT_STOP_REASON
+            return output
         actor_task = await _submit_actor_task(self.inference_engine_actor.chat_completion, request_payload)
         return await _await_actor_task(actor_task)
 
@@ -475,10 +552,10 @@ def create_ray_wrapped_inference_engines_with_retry(
 ) -> List[InferenceEngineInterface]:
     """Retry a failed remote vLLM actor gang within one startup deadline.
 
-    An EngineCore rendezvous collision or transient S3 read failure can reach
-    the parent as an ``ActorDiedError`` after the subprocess has exited. A
-    data-parallel pool must restart as a gang: retrying one rank would leave it
-    on a different coordinator generation.
+    RunAI's S3 streamer reports a transient object-store read failure only after
+    the EngineCore processes have exited, so the parent sees an ``ActorDiedError``
+    without the underlying status code. A data-parallel pool must restart as a
+    gang: retrying one rank would leave it on a different coordinator generation.
     """
     started = time.monotonic()
 
@@ -800,6 +877,14 @@ def create_ray_wrapped_inference_engines(
             placement_mode=placement_mode,
             colocated_engine_bundles=colocated_engine_bundles,
         )
+        if verify_workers:
+            logger.info(
+                "Starting inference replica {}: actor indices {} through {}, expected hosts {}",
+                i,
+                i * data_parallel_size,
+                (i + 1) * data_parallel_size - 1,
+                [node_hosts[node] for node in bundle_nodes[i]],
+            )
         if data_parallel_size > 1 and not cross_node_ep:
             _validate_node_local_dp_ranks(i, engine_pg, dp_rank_bundle_indices)
 
@@ -1049,17 +1134,28 @@ def wait_for_inference_engine_startup(
     """Wait for every startup reply, killing the actors on failure unless the caller owns teardown."""
     deadline = time.monotonic() + timeout_seconds
     pending = list(startup_refs)
+    logger.info("Waiting for {} inference engine startup replies (budget {} seconds)", len(pending), timeout_seconds)
     try:
         while pending:
             ready, pending = ray.wait(
                 pending,
                 num_returns=1,
-                timeout=max(0.0, deadline - time.monotonic()),
+                timeout=max(0.0, min(ENGINE_STARTUP_POLL_SECONDS, deadline - time.monotonic())),
                 fetch_local=False,
             )
             if not ready:
                 pending_set = set(pending)
                 pending_indices = [index for index, ref in enumerate(startup_refs) if ref in pending_set]
+                remaining = deadline - time.monotonic()
+                logger.info(
+                    "Inference engine startup: {}/{} ready; pending actor indices {}; {} seconds remaining",
+                    len(startup_refs) - len(pending),
+                    len(startup_refs),
+                    pending_indices,
+                    max(0.0, remaining),
+                )
+                if remaining > 0:
+                    continue
                 capture_startup_timeout()
                 raise TimeoutError(
                     f"inference engine startup timed out after {timeout_seconds:g} seconds; "

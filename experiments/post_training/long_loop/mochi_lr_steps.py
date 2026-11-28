@@ -1,0 +1,176 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run the Mochi LR/step-count subset of #12103 from the recorded .715 control."""
+
+import copy
+import dataclasses
+import json
+import os
+from enum import StrEnum
+from functools import partial
+from pathlib import Path
+
+import click
+from fray.types import ResourceConfig
+from marin.execution.build_context import resolve_version
+from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config
+from marin.execution.remote import remote
+from marin.rl.cli import rl_build_options
+from marin.rl.skyrl import SkyRLCheckpointStorage
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.secrets import require_secret
+from rigging.timing import Duration
+from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL
+
+from experiments.post_training.long_loop.campaign import CAMPAIGN_SECRET_NAMES
+from experiments.post_training.long_loop.campaign_daytona import (
+    PURGE_RUNTIME_ARG,
+    CampaignSnapshotPurge,
+    purge_before_campaign_submission,
+)
+from experiments.post_training.long_loop.launch_validation import validate_before_allocation, validate_launch
+from experiments.post_training.long_loop.mochi_lr_data import prepare_validation_pool
+from experiments.post_training.long_loop.round_runner import (
+    AdoptedRlRound,
+    adopted_rl_evaluation,
+    adopted_round_rl,
+    load_round,
+)
+
+CONTROL = Path(__file__).with_name("lr_steps") / "control715.yaml"
+CONTROL_POOL_SHA256 = "52ce81fbcc804e7a9a027bc8d5985b566ca550b431370d231f121c9f08d4cdea"
+
+
+class Arm(StrEnum):
+    STEPS = "lr-s-150"
+    LR3 = "lr-3e-5"
+    LR10 = "lr-1e-4"
+
+
+def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
+    """Preserve the control recipe except the arm and the shared validation/save protocol."""
+    control = load_round(CONTROL)
+    if not isinstance(control, AdoptedRlRound):
+        raise TypeError("The .715 control must be an adopted RL round")
+    recipe = copy.deepcopy(control.rl.recipe)
+    trainer = recipe["trainer"]
+    optimizer = trainer["policy"]["optimizer_config"]
+    optimizer["lr"] = {Arm.STEPS: 1e-5, Arm.LR3: 3e-5, Arm.LR10: 1e-4}[arm]
+    trainer["callbacks"] = [
+        {**callback, "save_steps": 50} if callback["type"] == "hf_model_save" else callback
+        for callback in trainer["callbacks"]
+    ] + [
+        {"type": "evaluation", "eval_steps": 50, "eval_on_train_end": True, "eval_before_train": False},
+        {
+            "type": "best_checkpoint",
+            "initial_model_uri": "model-input",
+            "ema_window": 1,
+            "evaluation_interval": 50,
+        },
+    ]
+    trainer.update(eval_interval=50, hf_export_checkpoint="best")
+    if arm is Arm.STEPS:
+        trainer["checkpoint_keep_every"] = 50
+    name = f"mochi-lr-steps/{arm.value}"
+    return dataclasses.replace(
+        control,
+        name=name,
+        slug=f"mochi-{arm.value}",
+        version=version,
+        evaluation_checkpoints="best_and_final",
+        rl=dataclasses.replace(
+            control.rl,
+            recipe=recipe,
+            max_steps=150 if arm is Arm.STEPS else 50,
+            retained_checkpoints=1,
+            native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
+            pools={"uri": pool_uri},
+            execution={
+                **control.rl.execution,
+                "coordinator_name": f"mochi-{arm.value}-{version}",
+                "coordinator_secret_sources": tuple((name, f"env:{name}") for name in CAMPAIGN_SECRET_NAMES),
+            },
+        ),
+    )
+
+
+def validation_pool(version: str) -> ArtifactStep:
+    """Prepare the one shared cohort in the control's storage region."""
+    control = load_round(CONTROL)
+    if not isinstance(control, AdoptedRlRound):
+        raise TypeError("The .715 control must be an adopted RL round")
+    return apply(
+        "mochi-lr-steps/validation-pool",
+        remote(
+            prepare_validation_pool,
+            resources=ResourceConfig.with_cpu(cpu=8, ram="32GB", disk="64GB"),
+            timeout=Duration.from_hours(2),
+        ),
+        version=version,
+        source=control.rl.pools["uri"],
+        source_manifest_sha256=CONTROL_POOL_SHA256,
+        output=OUT,
+    )
+
+
+def arm_graph(spec: AdoptedRlRound) -> tuple[ArtifactStep, ArtifactStep]:
+    """Verify data and real-agent admission regionally before native training allocation."""
+    training = adopted_round_rl(spec, verify_pool_at_runtime=True)
+    original_run = training.run
+
+    def run(config):
+        validate_before_allocation(
+            config.launch_config_yaml,
+            secrets={name: require_secret(name) for name in CAMPAIGN_SECRET_NAMES},
+            check_task_inputs=True,
+            check_vocabulary=True,
+        )
+        return original_run(config)
+
+    training = dataclasses.replace(training, run=run)
+    return training, adopted_rl_evaluation(spec, training)
+
+
+@click.command()
+@click.option("--arm", type=click.Choice(list(Arm)), required=True)
+@click.option("--validation-pool", "pool_uri", required=True)
+@click.option("--validation-output", type=click.Path(path_type=Path), required=True)
+@click.option("--snapshot-reference-registry", multiple=True)
+@click.option("--daytona-target", envvar="DAYTONA_TARGET", default="us")
+@partial(rl_build_options, before_submit=purge_before_campaign_submission)
+def main(
+    arm: str,
+    pool_uri: str,
+    validation_output: Path,
+    snapshot_reference_registry: tuple[str, ...],
+    daytona_target: str,
+) -> ArtifactStep:
+    """Validate and run an arm with canonical native training and frozen best/final evaluation."""
+    configure_coreweave_s3()
+    version = resolve_version(f"mochi-lr-steps/{arm}", None)
+    spec = arm_round(Arm(arm), version, pool_uri)
+    os.environ.update(MARIN_PREFIX=spec.storage.output_prefix, MARIN_TEMP_PREFIX=spec.storage.temporary_prefix)
+    training, terminal = arm_graph(spec)
+    rendered = materialized_config(training, spec.storage.output_prefix)
+    validation_output.mkdir(parents=True, exist_ok=True)
+    receipt = validate_launch(rendered.launch_config_yaml, validation_output / "native-controls")
+    (validation_output / "plan.json").write_text(
+        json.dumps({"round": dataclasses.asdict(spec), "native_validation": receipt}, indent=2)
+    )
+    return dataclasses.replace(
+        terminal,
+        runtime_args={
+            **terminal.runtime_args,
+            PURGE_RUNTIME_ARG: CampaignSnapshotPurge(
+                registry_uris=snapshot_reference_registry,
+                target=daytona_target,
+                api_url=DEFAULT_DAYTONA_API_URL,
+                receipt_path=str(validation_output / "snapshot-purge.json"),
+            ),
+        },
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -55,11 +55,11 @@ EXCLUDE_PATTERNS = [
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
     # Benchmark prompts retain source whitespace byte for byte.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/assets/crux_*.txt",
-    "lib/rolloutengine/src/rolloutengine/agents/terminus/templates/*.txt",
     # Upstream scorers are vendored byte for byte; see each family's scorers/VENDORED.md.
     "experiments/post_training/task_curation/datasets/*/scorers/**",
-    # Harbor package fixtures retain their source bytes, which a dataset's package edits must match.
-    "experiments/evaluation/fixtures/harbor/**",
+    # The embedded Micro210 grader library is vendored from the pinned runtime-v4 wheel;
+    # bundled NLTK tokenizer data is binary.
+    "experiments/evaluation/micro210_grader/**",
     ".git/**",
     ".github/**",
     "tests/snapshots/**",

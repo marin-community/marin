@@ -17,6 +17,18 @@ class Stateful(Protocol):
     def load_state_dict(self, state: dict) -> Any: ...
 
 
+def sizing_replay_routes(
+    batch_size: int, response_tokens: int, layers: int, experts: int, topk: int
+) -> torch.Tensor:
+    """Build valid, balanced synthetic routes without sentinel or duplicate experts."""
+    if topk > experts:
+        raise ValueError("Synthetic replay topk exceeds the number of experts")
+    token = torch.arange(response_tokens).view(1, -1, 1, 1)
+    layer = torch.arange(layers).view(1, 1, -1, 1)
+    choice = torch.arange(topk).view(1, 1, 1, -1)
+    return ((token + layer + choice) % experts).expand(batch_size, -1, -1, -1).to(torch.int16).contiguous()
+
+
 def _cpu_snapshot(state: dict) -> dict:
     return tree_map(lambda value: value.detach().cpu().clone() if isinstance(value, torch.Tensor) else copy.deepcopy(value), state)
 
@@ -57,7 +69,7 @@ def warm_state_profile(
     step: Callable[[int], None],
     measure: Callable[[int, Callable[[], None], bool], dict],
 ) -> list[dict]:
-    """Initialize the optimizer once, then measure an optimizer-inclusive step for each token count."""
+    """Initialize Adam once, then measure an optimizer-inclusive step for each token count."""
     if not valid_token_counts:
         raise ValueError("Trainer memory profile requires at least one token count")
     smallest = min(valid_token_counts)

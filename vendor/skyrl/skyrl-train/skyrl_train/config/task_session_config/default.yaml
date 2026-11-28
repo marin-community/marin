@@ -1,10 +1,9 @@
 # @package environment.task_sessions
+retrieval_service: null # Run-owned endpoint for the pinned OpenResearcher index.
 local: null # Explicitly enable with {} on Linux hosts with working bubblewrap.
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
-# Set api_key_env and ttl_minutes for Daytona tasks. Evaluation can set eval_api_key_env,
-# eval_ttl_minutes, and eval_image_build to use separate credentials and provisioning.
-daytona: null
+daytona: null # Set api_key_env and ttl_minutes for tasks with the daytona backend.
 
 session:
   max_turns: ${generator.max_turns}
@@ -25,6 +24,18 @@ task_spec:
   harness_by_dataset: {}
   max_turns_by_dataset: {}
   task_machine_by_dataset: {}
+  # Machines for tasks that declare environment_requirements.required_backend.
+  task_machine_by_backend:
+    local:
+      backend: local
+      cpus: 1
+      memory_mb: 8192
+      storage_mb: null
+      gpus: 0
+      network: deny
+      user: null
+      startup_timeout: 600
+      cleanup_timeout: 60
   session:
     max_turns: 1
     max_total_tokens: null

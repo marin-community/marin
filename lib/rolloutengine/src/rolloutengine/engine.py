@@ -6,24 +6,23 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
-from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
-from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
+from rigging.inference_clock import execution_timeout
+from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.models import AnswerType
 from taskcompendium.runtime.output_capture import captured_output_files
-from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
 from rolloutengine.grading import _grade_rollout
-from rolloutengine.harness.core import Harness, HarnessContext
+from rolloutengine.harness.core import ActorDeadlineOwner, Harness, HarnessContext
 from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
     GRADING_SECONDS_METRIC,
-    SETUP_COMPLETED_METRIC,
     SETUP_SECONDS_METRIC,
     AttemptEnded,
     AttemptStarted,
@@ -72,8 +71,7 @@ class _Attempt:
     events: _EventDelivery
     grade: GradeResult
     outputs: dict[str, bytes]
-    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
-    setup_seconds: float | None = None
+    setup_seconds: float = 0.0
     grading_seconds: float | None = None
 
 
@@ -84,6 +82,10 @@ class RolloutEngine:
     ``TaskRolloutSpec.harness``; each run supplies the model under rollout. The harness runs the turns, and
     the engine grades the rollout with the task's grader. An optional observer receives progress events
     while each attempt runs.
+
+    ``actor_deadline_owners`` delegates named harnesses' actor timers to an external
+    trial runner. Declared limits still validate and reach the harness unchanged;
+    the engine retains the full-attempt deadline, token/turn limits and cleanup.
     """
 
     def __init__(
@@ -92,10 +94,12 @@ class RolloutEngine:
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
+        actor_deadline_owners: Mapping[str, ActorDeadlineOwner] | None = None,
     ):
         self.machine_factories = machine_factories
         self.harnesses = harnesses
         self.observer = observer
+        self.actor_deadline_owners = dict(actor_deadline_owners or {})
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Reject a spec before any machine starts: unknown factories or harness, or unsupported requirements."""
@@ -104,23 +108,14 @@ class RolloutEngine:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
         self.harnesses[spec.harness].check(spec.task, spec.limits)
 
-    async def run_task(
-        self,
-        spec: TaskRolloutSpec,
-        model: Model,
-        *,
-        run_id: str | None = None,
-        verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
-    ) -> GradedRollout:
+    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
 
         The events of the attempt and ``Rollout.run_id`` carry ``run_id``, a new random ID unless the caller gives
-        one. A spec runs many attempts, so the ID is an argument of the attempt, not a field of the spec. A given ID
-        must be new for each call, a retry included, because ``(run_id, index)`` identifies an event. Queued
+        one. A spec runs many attempts, so the ID is an argument of the attempt, not a field of the spec. Queued
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
-        ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]
@@ -130,31 +125,36 @@ class RolloutEngine:
             spec,
             harness,
             run_id,
-            _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
+            _Recorder(
+                model,
+                spec.limits,
+                spec.trace,
+                events,
+                context_recovery=harness.context_recovery,
+                actor_deadline_owner=self.actor_deadline_owners.get(spec.harness, ActorDeadlineOwner.ENGINE),
+            ),
             _Cleanup(spec.limits.cleanup_timeout),
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
-            verifier,
         )
         started = time.monotonic()
         try:
-            events.emit(AttemptStarted(spec.harness, spec.trace, spec.task.source.dataset))
+            events.emit(AttemptStarted())
             failure = await self._attempt(attempt)
             duration = time.monotonic() - started
-            turns, total_tokens = attempt.recorder.turns, attempt.recorder.spent_tokens
             if failure is None:
-                events.emit(AttemptEnded(attempt.recorder.stop_reason, None, None, duration, turns, total_tokens))
+                events.emit(AttemptEnded(attempt.recorder.stop_reason, None, None, duration))
             else:
-                events.emit(AttemptEnded(None, failure[0], repr(failure[1]), duration, turns, total_tokens))
+                events.emit(AttemptEnded(None, failure[0], repr(failure[1]), duration))
             delivery = await events.close(spec.limits.cleanup_timeout)
         finally:
             events.cancel()
         rollout = attempt.recorder.rollout(run_id, attempt.outputs)
         metrics = {**rollout.metrics, **delivery}
-        if spec.task_machine is not None:
-            metrics[SETUP_COMPLETED_METRIC] = float(attempt.setup_seconds is not None)
         grade = attempt.grade
+        if attempt.recorder.no_response_reason is not None:
+            grade = GradeResult(Outcome.UNAVAILABLE, None, attempt.recorder.no_response_reason)
         if attempt.cleanup.errors:
             cleanup_errors = [asdict(error) for error in attempt.cleanup.errors]
             grade = replace(grade, diagnostics={**grade.diagnostics, "cleanup_errors": cleanup_errors})
@@ -165,7 +165,7 @@ class RolloutEngine:
             and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         ):
             metrics[GRADING_SECONDS_METRIC] = attempt.grading_seconds - grade.verifier_setup_seconds
-            metrics[SETUP_SECONDS_METRIC] = (attempt.setup_seconds or 0.0) + grade.verifier_setup_seconds
+            metrics[SETUP_SECONDS_METRIC] = attempt.setup_seconds + grade.verifier_setup_seconds
         rollout = replace(rollout, metrics=metrics)
         if failure is None:
             return GradedRollout(rollout, grade)
@@ -175,13 +175,13 @@ class RolloutEngine:
 
     async def _attempt(self, attempt: _Attempt) -> tuple[RolloutOperation, BaseException] | None:
         """Run the attempt under its deadline and release its resources; return the failure, if any."""
-        deadline = asyncio.timeout(attempt.spec.limits.attempt_timeout)
+        deadline = execution_timeout(attempt.spec.limits.attempt_timeout)
         async with AsyncExitStack() as resources:
             try:
-                async with deadline:
-                    await self._run(attempt, resources, deadline)
+                async with deadline as active_deadline:
+                    await self._run(attempt, resources, active_deadline)
             except TimeoutError as error:
-                if not deadline.expired():
+                if not active_deadline.expired():
                     raise
                 return RolloutOperation.ATTEMPT, error
             except _Interrupted as interrupted:
@@ -207,22 +207,20 @@ class RolloutEngine:
         if machine is not None:
             attempt.setup_seconds = time.monotonic() - started
             events.emit(MachineReady(attempt.setup_seconds))
-        released = AsyncExitStack()
-        await resources.enter_async_context(released)
-        stopped = AsyncExitStack()
-        await resources.enter_async_context(stopped)
-        cleanup = _CleanupScope(stopped, released, attempt.cleanup)
-        recorder = attempt.recorder
-        context = HarnessContext(task, spec.limits, machine, events, cleanup, attempt.run_id, recorder.begin_turn_budget)
-        failure = await _run_harness(attempt.harness, context, recorder, attempt_deadline=deadline)
-        # Stop the agent before it can race output capture or grading. Services it left on the task machine
-        # stay available to the grader until the machine is released.
-        await stopped.aclose()
-        if failure is None and not recorder.has_response and task.answer_type in CONVERSATION_ANSWERS:
-            attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, recorder.no_response_reason)
-        # A model failure leaves the completed turns intact, so the engine grades them. An attempt that ended
-        # before the first response, at a limit or with an agent that gave up, leaves its answer on the machine.
-        elif failure is None or (failure[0] == RolloutOperation.MODEL and recorder.has_response):
+        # The harness's resources close after grading, before the machines.
+        cleanup = _CleanupScope(resources, attempt.cleanup)
+        context = HarnessContext(task, spec.limits, machine, events, cleanup, attempt.run_id)
+        failure = await _run_harness(attempt.harness, context, attempt.recorder, attempt_deadline=deadline)
+        # An agent timeout still leaves a final workspace state to verify.
+        workspace_timeout = (
+            task.answer_type == AnswerType.WORKSPACE_STATE
+            and failure is not None
+            and failure[0] == RolloutOperation.ADVANCE
+            and isinstance(failure[1], TimeoutError)
+        )
+        if attempt.recorder.has_response and (
+            workspace_timeout or failure is None or failure[0] == RolloutOperation.MODEL
+        ):
             try:
                 await self._grade(attempt, machine, resources)
             except _Interrupted as interrupted:
@@ -236,11 +234,8 @@ class RolloutEngine:
     async def _grade(self, attempt: _Attempt, machine: Machine | None, resources: AsyncExitStack) -> None:
         spec, recorder = attempt.spec, attempt.recorder
         messages = recorder.graded_messages()
-        if messages is None:
-            # The attempt ended before the first response, so the grader sees an empty reply to the task.
-            messages = (*conversation_messages(spec.task.context.events), {"role": "assistant", "content": ""})
+        assert messages is not None
         started = time.monotonic()
-        failure = None
         try:
             async with asyncio.timeout(spec.limits.verifier_timeout):
                 attempt.outputs = await _captured_outputs(spec, machine)
@@ -253,33 +248,14 @@ class RolloutEngine:
                     attempt.cleanup,
                     resources,
                     stop_reason=recorder.stop_reason,
-                    verifier=attempt.verifier,
                 )
         except TimeoutError as error:
             attempt.grade = GradeResult(
                 Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.TIMEOUT
             )
             raise _Interrupted(RolloutOperation.GRADE) from error
-        except asyncio.CancelledError:
-            # If the attempt deadline fired during grading, the caller receives this observation.
-            failure = GradingFailure.TIMEOUT
-            raise
         except Exception as error:
-            failure = GradingFailure.EXECUTION
             raise _Interrupted(RolloutOperation.GRADE) from error
-        else:
-            attempt.grade = grade
-        finally:
-            duration = time.monotonic() - started
-            attempt.grading_seconds = duration
-            if not isinstance(spec.task.grader, NoGrader):
-                grade = attempt.grade
-                diagnostics = {**grade.diagnostics, GRADING_DURATION_SECONDS: duration}
-                failure = failure or grade.failure
-                if failure is not None:
-                    diagnostics[GRADING_FAILURE] = failure.value
-                elif grade.status in {Outcome.INFRA_ERROR, Outcome.INVALID_TASK}:
-                    diagnostics[GRADING_FAILURE] = grade.status.value
-                attempt.grade = replace(grade, diagnostics=diagnostics)
-        grade = attempt.grade
-        attempt.events.emit(Graded(grade.status, grade.reward, grade.error, grade.failure, duration))
+        attempt.grade = grade
+        attempt.grading_seconds = time.monotonic() - started
+        attempt.events.emit(Graded(grade.status, grade.reward, grade.error, grade.failure, attempt.grading_seconds))

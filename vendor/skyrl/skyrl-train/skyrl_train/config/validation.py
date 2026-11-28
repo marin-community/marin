@@ -6,7 +6,6 @@ from omegaconf import DictConfig
 from marinskyrl.inference_placement import validate_expert_block_transport
 from marinskyrl.runtime_options import R3Transport, reference_model_required
 from skyrl_train.config.placement_geometry import num_rollout_gpus, validate_colocated_engine_geometry
-from skyrl_train.config.utils import generation_context_limit
 
 
 def validate_batch_invariant_config(cfg: DictConfig) -> None:
@@ -63,10 +62,6 @@ def validate_megatron_config(cfg: DictConfig):
             raise ValueError("Synthetic trainer sizing currently requires regular PPO")
         if not 0 <= profile.minimum_headroom_fraction < 1:
             raise ValueError("memory_profile.minimum_headroom_fraction must be in [0,1)")
-        if generation_context_limit(cfg.generator) > profile.max_sequence_length:
-            raise ValueError("Trainer sizing maximum is below the trained sequence bound trainer.algorithm.max_seq_len")
-        if policy.megatron_config.get("moe_router_replay", False):
-            raise ValueError("Synthetic trainer sizing requires native routing without rollout router replay")
         maximum = profile.max_sequence_length
         if maximum is None or maximum <= 0:
             raise ValueError("Trainer sizing requires an explicit positive memory_profile.max_sequence_length")
@@ -117,6 +112,11 @@ def _iter_config_kwargs(node):
 
 
 def validate_training_settings(cfg: DictConfig) -> None:
+    if cfg.trainer.rollout_buffer.eval_drain == "priority":
+        if cfg.trainer.placement.colocate_all or cfg.generator.backend != "vllm":
+            raise ValueError("eval_drain=priority requires separate vLLM rollout engines")
+        if cfg.generator.engine_init_kwargs.get("scheduling_policy") != "priority":
+            raise ValueError("eval_drain=priority requires generator.engine_init_kwargs.scheduling_policy=priority")
     if cfg.trainer.strategy != "megatron":
         raise ValueError(f"Unsupported training strategy: {cfg.trainer.strategy}")
     runtime_values = {

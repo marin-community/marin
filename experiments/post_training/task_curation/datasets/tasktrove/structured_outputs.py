@@ -5,7 +5,6 @@
 
 import json
 
-from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.json_schema import required_object_conflicts
@@ -14,7 +13,6 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
-    GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -32,7 +30,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.struc
     convert_nemotron_structured_outputs,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 CONFIG = "laion__nemotron-gym-structured-outputs-v4"
 FILE_DELIVERY = (
@@ -95,7 +93,7 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
     package = verifyit_package(
         converted.spec,
         tuple(inline_resource(path.removeprefix("tests/"), data) for path, data in converted.data_files.items()),
-        placement=GraderMachine(environment=required_grader_environment(context)),
+        environment=required_grader_environment(context),
     )
     task = TaskSpec(
         id=row.id,
@@ -116,12 +114,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-structured-outputs-v4",
-                upstream_name="laion/nemotron-gym-structured-outputs-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
+                id="Task Trove:laion__nemotron-gym-structured-outputs-v4",
+                title="laion/nemotron-gym-structured-outputs-v4",
+                origin="Task Trove",
                 family="instruction-following",
                 tags=("agentic", "multi-turn"),
                 count=53870,

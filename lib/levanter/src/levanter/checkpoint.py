@@ -35,12 +35,13 @@ from jax.experimental.array_serialization.serialization import GlobalAsyncCheckp
 from jaxtyping import PyTree
 
 from rigging import telemetry
+from rigging.training_journal import TrainingJournal, phase
 from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rigging.fsutil.deletion import delete_prefix
 
 from levanter._debug_logging import flush_debug_output
 from levanter.tensorstore_serialization import (
+    LocalCommitStatus,
     TensorStoreReadConfig,
     TensorStoreWriteConfig,
     tree_deserialize_leaves_tensorstore,
@@ -50,8 +51,7 @@ from levanter.utils.types import FilterSpec
 
 logger = logging.getLogger(__name__)
 
-CHECKPOINT_METADATA_FILENAME = "metadata.json"
-_OBJECT_STORE_SCHEMES = frozenset({"s3", "s3a", "gs", "gcs"})
+DEFAULT_ASYNC_TIMEOUT_SECONDS = 30 * 60
 
 _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_SNAPSHOT)
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
@@ -75,6 +75,36 @@ def _current_process_rss_bytes() -> int | None:
         return None
 
     return rss * 1024
+
+
+CheckpointDebugStateProvider = Callable[[], Mapping[str, Any]]
+_DEBUG_CHECKPOINTER_STATE_PROVIDERS: dict[str, CheckpointDebugStateProvider] = {}
+_DEBUG_CHECKPOINTER_STATE_PROVIDER_LOCK = threading.Lock()
+
+
+def register_debug_checkpointer_state_provider(name: str, provider: CheckpointDebugStateProvider) -> None:
+    """Register a debug state provider that contributes extra checkpoint diagnostics."""
+    with _DEBUG_CHECKPOINTER_STATE_PROVIDER_LOCK:
+        _DEBUG_CHECKPOINTER_STATE_PROVIDERS[name] = provider
+
+
+def unregister_debug_checkpointer_state_provider(name: str) -> None:
+    """Unregister a previously registered checkpoint debug state provider."""
+    with _DEBUG_CHECKPOINTER_STATE_PROVIDER_LOCK:
+        _DEBUG_CHECKPOINTER_STATE_PROVIDERS.pop(name, None)
+
+
+def _collect_debug_checkpointer_state() -> dict[str, Any]:
+    with _DEBUG_CHECKPOINTER_STATE_PROVIDER_LOCK:
+        providers = list(_DEBUG_CHECKPOINTER_STATE_PROVIDERS.items())
+
+    snapshots: dict[str, Any] = {}
+    for name, provider in providers:
+        try:
+            snapshots[name] = dict(provider())
+        except Exception as exc:
+            snapshots[name] = {"provider_error": f"{type(exc).__name__}: {exc}"}
+    return snapshots
 
 
 def _manager_debug_state(manager: GlobalAsyncCheckpointManager | None) -> dict[str, Any]:
@@ -218,6 +248,9 @@ class _CheckpointProgressLogger:
         manager_state = _manager_debug_state(self.manager)
         if manager_state:
             state["manager"] = manager_state
+        extra_state = _collect_debug_checkpointer_state()
+        if extra_state:
+            state["providers"] = extra_state
         if rss_bytes is not None:
             self._publish("checkpoint_process_peak_rss_bytes", rss_bytes, event=event, phase=self.phase)
 
@@ -461,6 +494,8 @@ class Checkpointer:
         debug: CheckpointDebugConfig | None = None,
         write_config: TensorStoreWriteConfig | None = None,
         metadata: Mapping[str, Any] | None = None,
+        async_timeout_seconds: int = DEFAULT_ASYNC_TIMEOUT_SECONDS,
+        training_journal: TrainingJournal | None = None,
     ):
         """
         Class for managing checkpoints. Saves checkpoints according to two policies: time and step.
@@ -486,6 +521,7 @@ class Checkpointer:
                 checkpoints still clean up temporary checkpoints because they supersede them for recovery.
             write_config: how a save divides work across the processes holding the state
             metadata: application metadata committed with every checkpoint this checkpointer saves
+            async_timeout_seconds: deadline for asynchronous checkpoint writes and coordination
         """
         _check_application_metadata(metadata)
         if keep_last_temporary_checkpoints < 0:
@@ -500,10 +536,12 @@ class Checkpointer:
         self._last_save_time = self._dt_now_injection()
         self._last_save_step: int | None = None
         self._last_save_permanent = False
+        self._last_save_path: str | None = None
         self.keep_last_temporary_checkpoints = keep_last_temporary_checkpoints
         self.debug = debug or CheckpointDebugConfig()
         self.write_config = write_config or TensorStoreWriteConfig()
         self.metadata = metadata
+        self.training_journal = training_journal
         self._temporary_checkpoints = []
         self._checkpoint_request_lock = threading.Lock()
         self._requested_retention: CheckpointRetention | None = None
@@ -522,7 +560,7 @@ class Checkpointer:
                 raise ValueError("Step policies must be sorted by 'until' value")
 
         # The default of 5 minutes is too short even for modestly sized models for some reason
-        self._manager = GlobalAsyncCheckpointManager(timeout_secs=60 * 30)
+        self._manager = GlobalAsyncCheckpointManager(timeout_secs=async_timeout_seconds)
 
         if jax.process_index() == 0:
             self._async_checkpoint_remover_queue: queue.Queue[str] = queue.Queue(maxsize=-1)
@@ -730,6 +768,11 @@ class Checkpointer:
             return None
         return current_policy.every
 
+    @property
+    def last_saved_checkpoint_path(self) -> str | None:
+        """Path of the most recent checkpoint this checkpointer saved, under the root it was routed to."""
+        return self._last_save_path
+
     def wait_until_finished(self):
         self._manager.wait_until_finished()
         if jax.process_index() == 0:
@@ -749,34 +792,13 @@ class Checkpointer:
             self._async_checkpoint_remover_queue.put(checkpoint)
 
     def _do_rm_checkpoint(self, cp_path):
-        cp_url = str(cp_path)
         # have to strip protocol from path because fsspec filesystems don't like them
         fs, plain_path = _get_fs_and_plain_path(cp_path)
-        metadata_path = os.path.join(plain_path, CHECKPOINT_METADATA_FILENAME)
 
         try:
             logger.info(f"Deleting old checkpoint from {cp_path}")
             time_in = time.time()
-            # Remove and verify absence of metadata.json first so discovery skips this prefix
-            # if recursive payload removal is interrupted or fails midway.
-            if fs.exists(metadata_path):
-                try:
-                    fs.rm(metadata_path)
-                except FileNotFoundError:
-                    pass
-                if fs.exists(metadata_path):
-                    raise RuntimeError(f"Checkpoint metadata marker still exists after removal: {metadata_path}")
-            if StoragePath(cp_url).scheme in _OBJECT_STORE_SCHEMES:
-                try:
-                    delete_prefix(cp_url)
-                except FileNotFoundError:
-                    pass
-                fs.invalidate_cache(plain_path)
-            elif fs.exists(plain_path):
-                try:
-                    fs.rm(plain_path, recursive=True)
-                except FileNotFoundError:
-                    pass
+            fs.rm(plain_path, recursive=True)
             time_out = time.time()
             logger.info(f"Deleted old checkpoint from {cp_path} in {time_out - time_in:.2f} seconds")
         except Exception:  # pylint: disable=broad-except
@@ -806,9 +828,11 @@ class Checkpointer:
             debug=self.debug,
             write_config=self.write_config,
             metadata=self.metadata,
+            training_journal=self.training_journal,
         )
         self._last_save_step = step
         self._last_save_permanent = not is_temporary
+        self._last_save_path = path
         self._last_save_time = self._dt_now_injection()
 
     def _async_checkpoint_remover(self):
@@ -830,6 +854,7 @@ def save_checkpoint(
     debug: CheckpointDebugConfig | None = None,
     write_config: TensorStoreWriteConfig | None = None,
     metadata: Mapping[str, Any] | None = None,
+    training_journal: TrainingJournal | None = None,
 ):
     """
     Save a checkpoint to a given path using TensorStore with OCDBT.
@@ -875,6 +900,9 @@ def save_checkpoint(
     if progress_logger is not None:
         progress_logger.set_phase("filesystem_ready")
 
+    save_span = phase(training_journal, "checkpoint_save", step=step)
+    save_span.__enter__()
+
     def my_callback():
         if progress_logger is not None:
             progress_logger.set_phase("metadata_write")
@@ -885,9 +913,12 @@ def save_checkpoint(
 
             if commit_callback is not None:
                 commit_callback()
-        except Exception:
+        except BaseException as error:
             status = "failed"
+            save_span.__exit__(type(error), error, error.__traceback__)
             raise
+        else:
+            save_span.__exit__(None, None, None)
         finally:
             if progress_logger is not None:
                 progress_logger.finish(status)
@@ -899,9 +930,15 @@ def save_checkpoint(
             progress_logger.publish_staged_host_bytes(staged_host_bytes)
             progress_logger.set_phase("async_commit_in_flight")
 
-    def on_local_commit(status: str) -> None:
-        if progress_logger is not None and jax.process_index() != 0:
-            progress_logger.finish_local(status)
+    def on_local_commit(status: LocalCommitStatus) -> None:
+        if jax.process_index() != 0:
+            if status == LocalCommitStatus.COMPLETED:
+                save_span.__exit__(None, None, None)
+            else:
+                error = RuntimeError("Local checkpoint commit failed")
+                save_span.__exit__(type(error), error, None)
+            if progress_logger is not None:
+                progress_logger.finish_local(status)
 
     try:
         if progress_logger is not None:
@@ -920,7 +957,8 @@ def save_checkpoint(
             debug_log_flush=flush_debug_output if checkpoint_debug.flush_logs else None,
             write_config=write_config,
         )
-    except Exception:
+    except Exception as error:
+        save_span.__exit__(type(error), error, error.__traceback__)
         if progress_logger is not None:
             if jax.process_index() == 0:
                 progress_logger.finish("failed")
@@ -944,7 +982,7 @@ def _save_metadata(checkpoint_path, step, is_temporary, extra_metadata=None):
         "is_temporary": is_temporary,
     }
     if jax.process_index() == 0:
-        metadata_path = StoragePath(prefix_join(checkpoint_path, CHECKPOINT_METADATA_FILENAME))
+        metadata_path = StoragePath(prefix_join(checkpoint_path, "metadata.json"))
         if metadata_path.is_remote:
             # Object-store writers publish the completed object when they close. A sibling rename
             # would copy and then delete its temporary source, which protected checkpoint prefixes
@@ -1127,7 +1165,7 @@ def load_checkpoint_metadata(checkpoint_path, fs=None) -> dict[str, Any]:
     """Read a concrete checkpoint's ``metadata.json``: step, timestamp, retention, and application metadata."""
     if fs is None:
         fs, _, _ = fsspec.get_fs_token_paths(str(checkpoint_path))
-    with fs.open(os.path.join(checkpoint_path, CHECKPOINT_METADATA_FILENAME)) as metadata_in:
+    with fs.open(os.path.join(checkpoint_path, "metadata.json")) as metadata_in:
         metadata = json.load(metadata_in)
     return metadata
 
@@ -1251,7 +1289,7 @@ def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSyst
     base_path_protocol = urllib.parse.urlparse(str(checkpoint_path)).scheme
 
     def is_checkpoint_dir(path: str):
-        return fs.exists(os.path.join(path, CHECKPOINT_METADATA_FILENAME))
+        return fs.exists(os.path.join(path, "metadata.json"))
 
     def maybe_unstrip_protocol(path: str):
         if base_path_protocol != "" and urllib.parse.urlparse(path).scheme == "":
@@ -1279,6 +1317,7 @@ def _get_fs_and_plain_path(path, fs=None):
 @dataclass
 class CheckpointerConfig:
     base_path: str = "checkpoints/"
+    async_timeout_seconds: int = DEFAULT_ASYNC_TIMEOUT_SECONDS
     temporary_base_path: Optional[str] = None
     """Separate base path for temporary (time-policy) checkpoints. When set, temporary checkpoints
     are written here instead of base_path, allowing use of region-local storage with lifecycle TTL."""
@@ -1317,7 +1356,9 @@ class CheckpointerConfig:
             return os.path.expanduser(os.path.join(self.temporary_base_path, run_id))
         return os.path.expanduser(self.temporary_base_path)
 
-    def create(self, run_id, *, metadata: Mapping[str, Any] | None = None) -> Checkpointer:
+    def create(
+        self, run_id, *, metadata: Mapping[str, Any] | None = None, training_journal: TrainingJournal | None = None
+    ) -> Checkpointer:
         """Build the run's checkpointer; ``metadata`` is committed with every checkpoint it saves."""
         keeps = [CheckpointInterval(**k) for k in self.keep or []]
         return Checkpointer(
@@ -1330,6 +1371,8 @@ class CheckpointerConfig:
             debug=self.debug,
             write_config=self.write,
             metadata=metadata,
+            async_timeout_seconds=self.async_timeout_seconds,
+            training_journal=training_journal,
         )
 
     def __post_init__(self):
@@ -1369,7 +1412,7 @@ def is_checkpoint_path(path: str) -> bool:
         # Sometimes we have incomplete checkpoints due to preemption or other issues.
         # try to find a metadata file in the path
         fs, plain_path = _get_fs_and_plain_path(path)
-        metadata_path = os.path.join(plain_path, CHECKPOINT_METADATA_FILENAME)
+        metadata_path = os.path.join(plain_path, "metadata.json")
         if fs.exists(metadata_path):
             return True
         # if we don't find a metadata file, we can check if the path has any checkpoint subdirectories

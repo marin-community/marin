@@ -10,6 +10,7 @@ The harness does not grade: the engine grades the rollout with the task's grader
 
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Protocol
 
 from shellbox.machine import Machine
@@ -20,6 +21,13 @@ from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
 
+class ActorDeadlineOwner(StrEnum):
+    """Who enforces the actor phase within the engine's attempt watchdog."""
+
+    ENGINE = "engine"
+    HARNESS = "harness"
+
+
 def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bool:
     """Check whether the model options can belong to the same conversation."""
     return {key: value for key, value in previous.items() if key not in OUTPUT_LIMIT_OPTION_KEYS} == {
@@ -28,20 +36,13 @@ def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bo
 
 
 class HarnessCleanup(Protocol):
-    """The attempt's cleanup scope: it stops the agent before grading and releases what grading may use after it.
-
-    Each close runs within ``RolloutLimits.cleanup_timeout``. A failure does not change the recorded turns or the
-    grade. ``Rollout.metrics`` counts it, and ``run_task`` also adds it to the grade diagnostics.
-    """
+    """The attempt's cleanup scope: it closes resources after the record is committed and graded."""
 
     def push(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        """Run ``close`` when the harness ends, before grading; for example, to stop the agent."""
-        ...
+        """Run ``close`` when the attempt ends, within ``RolloutLimits.cleanup_timeout``.
 
-    def push_after_grading(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        """Run ``close`` after grading, before the machines close.
-
-        This is for state that a grader may check, such as the terminal in which the agent left a service running.
+        A failure does not change the recorded turns or the grade. ``Rollout.metrics`` counts it, and
+        ``run_task`` also adds it to the grade diagnostics.
         """
         ...
 
@@ -62,8 +63,6 @@ class HarnessContext:
     events: EventSink
     cleanup: HarnessCleanup
     run_id: str
-    begin_turn_budget: Callable[[], None]
-    """Start the total turn deadline after explicit agent setup. By default the first model request starts it."""
 
 
 class ModelSession(Protocol):

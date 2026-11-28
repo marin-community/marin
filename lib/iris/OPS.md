@@ -58,13 +58,6 @@ A controller restart deploys the current working tree, including uncommitted
 files, and leaves workers running. A full `iris cluster restart` destroys
 workers and jobs; never run it without express approval.
 
-For GCE controller rollouts, the operator needs the `marinInfra` project role
-alongside `marindev`, Token Creator on `iris-controller`, and Service Account
-User on the default Compute service account attached to the hub VM. The
-`marinInfra` role covers VM metadata writes, administrator OS Login, and IAP
-tunnels. Image pushes use GHCR credentials with `write:packages`; GCP IAM does
-not grant GHCR access. See [image deployment](docs/image-push.md#authentication).
-
 ```bash
 uv run --package marin-iris --extra controller iris \
   --cluster=<name> cluster controller restart
@@ -192,6 +185,7 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
 - `--gpu` requests hardware; `--extra gpu` selects Python dependencies.
 - Select accelerators with `--gpu`/`--tpu`; use region/zone only for placement.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
+- Use repeatable `--exclude-nvlink-domain <domain>` on `job run` to exclude faulty GPU racks. It emits the same hard `nvlink.domain NE` placement constraint as SkyRL's `excluded_nvlink_domains`.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
 - Supply credentials through [secret delivery](docs/secrets.md). CoreWeave tasks

@@ -49,10 +49,11 @@ from rigging.config_discovery import find_project_root, resolve_cluster_config
 from rigging.filesystem.cluster_config import get_bucket_location
 from rigging.timing import Duration
 
-from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
+from cloud.iris.artifacts import terminal_checkpoint_step
+from cloud.iris.launch_config import FinalizationMode, RunMode, SubmissionMode, load_launch_config, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
-from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
+from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_script
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, policy_export_path, selected_export_checkpoint
 from marinskyrl.resource_locator import ModelLocatorError
@@ -65,7 +66,6 @@ from skyrl_train.hf_export_schema import (
     DEFAULT_HF_EXPORT_TIMEOUT,
     DEFAULT_HF_HUB_REVISION,
     DEFAULT_HF_UPLOAD_MODE,
-    ExportFailed,
     HFExportRequest,
     HFExportStatus,
     HFUploadMode,
@@ -139,6 +139,7 @@ def checkpoint_export_launch_config(
     strategy = str(config.skyrl.trainer.strategy)
     config.run.mode = RunMode.CHECKPOINT_EXPORT.value
     config.run.export_hf = False
+    config.run.finalization = FinalizationMode.SUCCESS.value
     config.run.submission = SubmissionMode.DETACH.value if spec.no_wait else SubmissionMode.WAIT.value
     config.run.attempt_id = f"{config.run.attempt_id}-export-{request.step}"
     config.runtime.entrypoint = CHECKPOINT_EXPORT_ENTRYPOINT
@@ -262,6 +263,7 @@ def argument_parser() -> argparse.ArgumentParser:
         help="the complete resolved launch document for the training run",
     )
     ap.add_argument("--recover-best", action="store_true", help="export the best checkpoint using only --launch-config")
+    ap.add_argument("--recover-final", action="store_true", help="export the final checkpoint using only --launch-config")
     ap.add_argument("--model_path", help="base model path, as at training time")
     ap.add_argument("--model-source-uri", help="object-store model source for a task-local --model_path")
     ap.add_argument("--model-source-identity", help="immutable identity for --model-source-uri")
@@ -437,7 +439,7 @@ def _run_hub_upload(spec: ExportJobSpec) -> None:
             entrypoint=Entrypoint.from_callable(publish_verified_hf_export, spec.request, SCRATCH_CACHE_PATH),
             task_image=IRIS_TASK_IMAGE,
             resources=ResourceSpec(cpu=4, memory="8GB", disk=disk_bytes),
-            environment=EnvironmentSpec(setup_scripts=[task_setup_command(RuntimeProfile.HUB_PUBLISH)]),
+            environment=EnvironmentSpec(setup_scripts=[task_setup_script(RuntimeProfile.HUB_PUBLISH)]),
             constraints=constraints,
             max_retries_failure=1,
             max_task_failures=1,
@@ -451,7 +453,7 @@ def _run_hub_upload(spec: ExportJobSpec) -> None:
             job.cancel()
             raise
         if status.state is not JobState.SUCCEEDED:
-            raise ExportFailed(f"Hub publication job {job.job_id} ended in {status.state.name}")
+            raise subprocess.CalledProcessError(1, ["publish-hf", str(spec.request.hf_hub_repo_id)])
 
 
 def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
@@ -468,14 +470,14 @@ def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
         if not completed:
             _run_export(spec, command)
         if not _has_completed_hf_model_export(export_path):
-            raise ExportFailed(f"Export job returned without a completed HF model at {export_path}")
+            raise RuntimeError(f"Export job returned without a completed HF model at {export_path}")
         if request.hf_hub_repo_id is not None:
             _run_hub_upload(spec)
     except BaseException as error:
         exit_code = error.returncode if isinstance(error, subprocess.CalledProcessError) else 1
         _write_hf_export_request(request.with_status(HFExportStatus.PENDING, last_exit_code=exit_code))
         if isinstance(error, ConnectError):
-            raise ExportFailed(f"Could not connect to Iris for checkpoint export at step {request.step}") from error
+            raise subprocess.CalledProcessError(exit_code, ["publish-hf", str(request.hf_hub_repo_id)]) from error
         raise
     _write_hf_export_request(request.with_status(HFExportStatus.COMPLETE, last_exit_code=0))
 
@@ -530,8 +532,6 @@ def export_terminal_policy(
     dry_run: bool = False,
 ) -> None:
     """Derive and run the terminal policy export from one training launch document."""
-    from cloud.iris.artifacts import terminal_checkpoint_step  # noqa: PLC0415 - artifact IO belongs to execution
-
     training_config = load_launch_config(training_config_path)
     checkpoint_root = str(training_config.artifacts.checkpoint_root)
     selected = selected_export_checkpoint(
@@ -568,9 +568,31 @@ def export_terminal_policy(
     submit_requested_export(resolved_spec, command)
 
 
+def export_final_policy(training_config_path: Path, *, dry_run: bool = False) -> None:
+    """Export the committed final native state using the original training geometry."""
+    training_config = load_launch_config(training_config_path)
+    checkpoint_root = str(training_config.artifacts.checkpoint_root)
+    step = terminal_checkpoint_step(checkpoint_root)
+    checkpoint_path = join_resource_path(checkpoint_root, f"{GLOBAL_STEP_PREFIX}{step}")
+    if not (StoragePath(checkpoint_path) / TRAINER_STATE_FILENAME).exists():
+        raise ValueError(f"Final native checkpoint is not committed: {checkpoint_path}")
+    request = _read_hf_export_request(checkpoint_path) or _training_export_request(training_config, step)
+    spec = _with_checkpoint_export_config(training_config_path, _export_job_spec(training_config, request))
+    command = build_command(spec)
+    if dry_run:
+        _print_export_command(spec, command)
+        return
+    submit_requested_export(spec, command)
+
+
 def main() -> None:
     parser = argument_parser()
     args = parser.parse_args()
+    if args.recover_best and args.recover_final:
+        parser.error("--recover-best and --recover-final are mutually exclusive")
+    if args.recover_final:
+        export_final_policy(Path(args.launch_config), dry_run=args.dry_run)
+        return
     if args.recover_best:
         export_terminal_policy(Path(args.launch_config), recover_best=True, dry_run=args.dry_run)
         return

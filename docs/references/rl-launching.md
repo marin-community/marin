@@ -46,6 +46,13 @@ inside Iris, where `--run` executes the artifact graph. This preserves one const
 validation path. The submitter forwards `DAYTONA_API_KEY`, `DAYTONA_RL_API_KEY`,
 `DAYTONA_EVAL_API_KEY`, and `TOGETHER_API_KEY` when present in its environment.
 The RL and eval keys let rollout and evaluation use separate Daytona credentials.
+Each execution declares its required names in `required_env_vars`. The launcher
+checks the union across the graph before submission and reports all absent or
+empty names in one error, without their values. Long-loop RL recipes require
+`DAYTONA_RL_API_KEY`, `DAYTONA_EVAL_API_KEY`, `DAYTONA_TARGET`, `MARIN_PREFIX`,
+`MARIN_TEMP_PREFIX`, `HF_TOKEN`, and their declared judge key, such as `TOGETHER_API_KEY`.
+The US Daytona recipe uses `DAYTONA_TARGET=us`; resolve its separate RL and EVAL
+keys through the [Daytona credential procedure](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md).
 Iris forwards available HF/W&B/CoreWeave credentials and the current application-secret
 bundle as read-only files; ordinary child jobs inherit that bundle by default.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
@@ -58,23 +65,9 @@ MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_trai
   --preset train-long --sft mixture-262k-32node --version 2026.11.19.1 --plan
 ```
 
-The Mochi RL presets default to the verified CoreWeave copy of the production Mochi SFT
-step-400407 export. Its SkyRL model manifest binds the weights to the SFT run's tokenizer.
-Use the `train-long` preset to plan the standard one-rack loop with the default initializer.
-
-```bash
-uv run python -m experiments.post_training.mochi_rl \
-  --preset train-long --version YYYY.MM.DD --plan
-```
-
-The one-rack presets use the pinned two-layer DSpark draft with four proposals when
-the resolved initializer matches step 400407. Selecting a different task mix with
-`--tasks` keeps that default. Three-rack presets use plain decoding pending
-measurements with their 262k context and FlashInfer serving configuration.
-
-Use `--init NAME@VERSION`
-to start from another published model or select an SFT preset with `--sft`.
-Mochi writes artifacts under the cluster's
+The Mochi RL presets default to the completed production Mochi SFT export. The export
+supplies its own tokenizer. Use `--init NAME@VERSION` to start from another published model,
+or select an SFT preset with `--sft`. Mochi writes artifacts under the cluster's
 `tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to use a durable prefix.
 
 ```bash
@@ -97,30 +90,27 @@ Use the run's resolved launch document to export its best committed native
 checkpoint, including after an early stop.
 
 ```bash
-uv run --isolated --frozen --project vendor/skyrl --extra cpu python -m cloud.iris.export_hf_checkpoint \
+uv run --project vendor/skyrl --extra cpu python -m cloud.iris.export_hf_checkpoint \
   --launch-config ./training-launch.yaml --recover-best
 ```
-
-The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and GPU torch
-builds do not run on macOS; export and training jobs run on Iris.
 
 ## One Hydra launch document
 
 Marin and MarinSkyRL share one `SkyRLLaunchConfig` YAML document. There is no parallel request
 envelope and no internal command-line rendering layer.
 
-SkyRL runs prepared TaskSpecs through RolloutEngine and Shellbox. It supplies the serving engine's
-sampled token IDs and log probabilities to the same session for shell, Pi, and Terminus-2 tasks.
-The launch recipe binds agent settings, machine resources, and separately scoped training and
-checkpoint evaluation Daytona credentials. See [task rollouts](task-rollouts.md) for execution
-and backend limits.
+The nested runtime uses the checkout's RolloutEngine for task execution and model requests.
+Harbor tasks use Shellbox. This runtime does not support Harbor agent harnesses such as OpenCode and Terminus.
+See [task rollouts](task-rollouts.md) for task execution and backend limits.
 
-The launcher runs the vendored uv version through `uv tool run`, then starts
-SkyRL's frozen CPU environment with `uv run --project vendor/skyrl`. Both uv
-selections prefer a compatible system interpreter over cached managed builds,
-matching Iris task setup. SkyRL has its own lock and is excluded from Marin's
-workspace. The child discards the parent's Python environment selection. SkyRL
-installs the Marin libraries from editable paths in the checkout.
+The launcher runs SkyRL's frozen CPU environment in a child process through
+the vendored uv version. Both uv selections prefer a compatible system interpreter
+over cached managed builds, matching Iris task setup. SkyRL has its own lock and
+is excluded from Marin's workspace. The child discards the parent's Python
+environment selection. The Linux worker-construction preflight opens and closes
+a pidfd before building Shellbox machines and records its interpreter and base
+prefix in the validation receipt. SkyRL installs Marin libraries and Harbor from
+editable paths in the checkout.
 Marin calls SkyRL through the executable.
 
 Iris submits the Marin repository through its standard workspace bundle.
@@ -166,21 +156,6 @@ submission; warm drafts read it without a cache lock. If any listed draft file o
 the completion marker is missing, node preparation repairs the mirror through
 the existing Hub cache path. Local and object-store inputs keep their loading paths.
 
-Coordinated vLLM data-parallel startup uses `trainer.model_load_retry` for both
-staged local weights and S3 streaming. An actor startup failure recreates the
-whole engine gang with fresh rendezvous ports, within the existing
-`generator.engine_init_timeout_seconds` deadline.
-
-DP rendezvous ports are bound and held on the engine's target node, excluding
-that node's `/proc/sys/net/ipv4/ip_local_port_range`, kernel-reserved service
-ports, and Iris's default named-port range. Kernel reservations also cover
-deployment-specific named-port ranges published by Iris's worker bootstrap.
-The same reserved RPC and process-group port vector is passed explicitly to
-every rank. Rank zero releases the sockets immediately before vLLM binds them;
-excluding the kernel's ephemeral range prevents outbound connections from
-taking those ports during the handoff. The former fixed 20000–29999 pool
-overlapped Iris's widened ephemeral range.
-
 `prepare` only validates the config. Submitting Hub models requires Iris job
 context; run the [experiment entry point](#experiment-entry-point) with `--run`
 to start its CPU coordinator. A local launcher fails before downloading weights.
@@ -207,12 +182,6 @@ This shape keeps validation mechanical. Adding a launch setting means adding one
 reading it where the behavior lives; it does not require adding matching CLI flags, argv builders, and
 forwarding tests at every process boundary.
 
-Iris invokes SkyRL's checked-in task setup script with the selected runtime
-profile. The GPU node entry point loads the runtime and runs the transport probe
-before starting the controller. The controller prepares Ray spill storage. Training
-and generation include the vLLM transport check. Checkpoint export runs the
-PyTorch transport check with its export profile.
-
 ## Publish a checkpoint export
 
 The checkpoint-export GPU job stops after writing and verifying the object-store
@@ -233,7 +202,7 @@ with the original checkpoint directory, resolved training configuration, and
 export placement in these variables:
 
 ```bash
-uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
+uv run --directory vendor/skyrl --frozen --extra cpu --no-group dev \
   python -m cloud.iris.export_hf_checkpoint \
   --request "$CHECKPOINT_PATH" --launch-config "$LAUNCH_CONFIG" \
   --cluster "$CLUSTER" --gpu-variant "$GPU_VARIANT"
@@ -311,14 +280,20 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
-A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
-prompt for each group slot in the window and one spare after dataset preparation.
+Adopted long-loop RL rounds also stage model metadata and the pinned tokenizer
+during their CPU no-run preflight, then run the training driver's vocabulary
+check. A model-only export uses its explicitly declared policy tokenizer in a
+separate local metadata view; the binding records the model identity, tokenizer
+revision and file hashes. Embedded checkpoint tokenizers remain independent
+and must match the selected tokenizer's token-to-ID mapping. This check reads
+metadata without downloading weight shards or modifying the published export.
+Its result is recorded as `vocabulary_check` in the native preflight receipt.
 
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
 `trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.
-Apply the prompt minimum to each family using its group count per batch. A rejected group releases
-a slot in its own family.
+Each family needs its group count times `max_staleness_steps + 1` usable rows so that every batch in
+the rollout window can use distinct prompts. A rejected group releases a slot in its own family.
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
@@ -327,7 +302,9 @@ family’s order. Omit the family counts to use the configured prompt order, inc
 Identity-bearing inputs belong in `SkyRLSpec`: model and tokenizer,
 data artifacts, a starting native checkpoint, topology, seed, retention, and the rendered config. Cluster routing,
 host resources, priority, and retry policy belong in `IrisSkyRLExecution`; changing placement must
-not fork artifact identity.
+not fork artifact identity. A versioned task mix (`RlCurriculum`) also belongs in `SkyRLSpec`; it
+renders the trainer's sampling settings and is named in the run record. See
+[RL curricula](rl-curricula.md).
 
 The `records` tracker requires a fresh attempt ID and `iris.max_retries=0`.
 Its Iris jobs also use zero preemption retries. After a preemption, start a fresh
@@ -347,15 +324,6 @@ Use artifact dependencies for model and data handoffs. A raw checkpoint path hid
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
 not repeat a source bucket prefix.
-
-For a single immutable Parquet task selection, the SkyRL driver caches validated rows and prompt
-lengths for 14 days in the checkpoint storage backend's temporary bucket. The key includes the
-selection's Parquet and manifest bytes, the loaded fast tokenizer and template, task runtime settings,
-and the installed preparation code. Each launch applies its own prompt limit to the cached lengths.
-A cache miss validates the selection, writes batches of prepared rows and lengths to driver-local disk,
-and publishes the Parquet object when complete. A hit decodes the object in batches to driver-local
-disk. The driver memory-maps the prepared rows during training, so its local disk needs space for
-the uncompressed dataset as well as the staged Parquet file.
 
 Shared W&B trackers bound final SDK uploads to 30 seconds per process. The
 training entrypoint first waits up to 30 seconds for remote node loggers, then
@@ -397,21 +365,97 @@ vLLM applies these sampling values to requests that omit them. SkyRL rollouts
 send explicit sampling parameters, and behavior-logprob training sets
 `generation_config: vllm` so the checkpoint's defaults never reach rollouts.
 
+With `SkyRLSpec`, configuration rendering binds the `best_checkpoint` callback's
+`initial_model_uri` to the resolved model input before artifact fingerprinting.
+Standalone recipes must set this URI explicitly.
+
 The `best_checkpoint` callback accepts a `selection_metric` whose values must be
 finite normalized scores in [0, 1], with larger values preferred. Set
 `save_after_fraction` to delay trained-checkpoint selection until that fraction
-of the total steps has elapsed. Step-zero evaluation still records the initial
-model as a candidate without saving weights; if it remains best, load the
+of the total steps has elapsed. With the default one-observation window,
+step-zero evaluation records the initial model as a candidate without saving
+weights; if it remains best, load the
 `model_uri` recorded in `best_checkpoint.json`. Optional `preservation_max_drop`
 entries map metric names to allowed absolute drops from their step-zero values;
 all gates must pass before a candidate can replace the best checkpoint. The
-step-zero evaluation must meet the configured coverage and eligibility checks
-when preservation gates are set; otherwise the callback fails immediately. The
+candidate must attempt `expected_tasks`, score at least `minimum_scored_tasks`,
+and pass `eval/selection_eligible`. With preservation gates, an ineligible
+step-zero evaluation fails immediately. The
 baseline and selection policy are recorded in `best_checkpoint.json` and the
 baseline is restored on resume. Keep metric definitions and the selection policy
 unchanged on resume.
 
-The temporary checkpoint root is derived from the RL artifact name and version.
+For selection over several evaluations, set `ema_window` and
+`evaluation_interval` on `best_checkpoint`. A window of five with interval two
+combines `selection_metric` at the five scheduled optimizer steps ending at the
+current step. The newest observation has weight one; each older observation's
+weight is multiplied by `1 - 2 / (5 + 1)`. Divide the weighted sum by the sum of
+the weights. A missing observation leaves the window ineligible. Preservation
+gates still use the current evaluation. The callback records observation history
+and selection settings; changing the window or interval on resume fails.
+
+For asynchronous mixtures, `trainer.rollout_buffer.consumed_route_quotas` sets
+the number of prompt groups from each route in every consumed batch.
+`source_routes` maps each input's `data_source` to a route. Quotas require
+`batch_policy: full_batch` and must sum to the training batch size in prompt
+groups. Rejected groups are replaced within their route. Generation slots
+rotate between routes so one repeatedly failing route cannot occupy every slot.
+
+`trainer.rollout_buffer.full_batch_fill` is an opt-in bound for `full_batch`
+with dynamic sampling disabled. For example:
+
+```yaml
+full_batch_fill:
+  straggler_timeout: 600
+  timeout: 900
+```
+
+Both clocks start when the learner begins admitting a batch, after any
+evaluation/publish fence. Rejected groups retain their original source,
+route and family slot; a replacement cannot silently draw from another source
+in the same route. At `straggler_timeout`, an already valid lookahead group
+can exchange slots with a pending group of exactly the same source, route and
+family. The pending prompt keeps generating for the donor's later batch;
+neither prompt is dropped or scored again. Both directions of the exchange
+must fit the policy-staleness window. The source allocation drawn for each
+batch and its route/family counts therefore remain unchanged, although the
+within-source prompt order and staleness can change. Existing admission
+rejection still excludes unusable groups; this does not eliminate that
+within-source selection bias.
+
+At `timeout`, admission fails with `BatchFillDeadlineExceeded` if a full valid
+batch is unavailable. The absolute clock covers admission callbacks and payload
+fetches and does not reset on partial progress, rejection or replacement.
+Failure never trains an underfilled batch or relaxes quotas. A deadline bounds
+waiting, not the existence of usable data: without a matching ready reserve,
+it can stop the run instead of producing an update. These settings do not
+shorten trajectory budgets, change timeout verifier scoring, add generation
+slots or change any existing recipe when left null. Pending source slots
+survive checkpoint/restart; a new process starts a new admission clock.
+
+The startup concurrency event records both limits. Native
+`rollout_batch_straggler_exchange` events record the batch pair, promoted UID,
+pending lease and stratum. `rollout_batch_fill_deadline` records an exhausted
+batch and its pending strata. Require source provenance on every input, use a
+fresh artifact version, and review these events and actual fill times before
+claiming a performance improvement.
+
+The `wall_time_budget` callback stops after a completed update when `seconds`
+have elapsed since this process's first optimizer completion. Startup is
+excluded; subsequent evaluation and checkpoint work counts toward the budget.
+Set `groups_per_step` to the prompt-group batch size. The callback writes
+`training-budget.json` under the export root. Its `drain_margin` records the
+planned allowance in seconds for finalization; it does not enforce a deadline.
+Normal trainer finalization drains work after the stop. A fresh
+process starts a fresh clock, including when it restores a checkpoint.
+
+Native checkpoints default to lifecycle-managed TTL storage derived from the RL artifact name and version.
+Set `SkyRLRetentionPolicy.native_checkpoint_storage` to
+`SkyRLCheckpointStorage.PERMANENT` to write native checkpoints under
+`<artifact_output>/checkpoints`, as the SFT checkpointer does. Attempts, traces and
+Ray logs keep their temporary storage lifetime. The launch document and terminal
+run record use the same checkpoint root, including for native recovery and draft
+checkpoints.
 After runtime changes, use a fresh RL artifact version. Reusing the old
 version with `resume_mode=latest` can load private Torch or distributed state serialized by the old
 runtime. Reuse a version across runtime changes only after establishing checkpoint compatibility or
@@ -449,6 +493,59 @@ A checkpoint already at or beyond the target completes without another update.
 Set `reset_global_step_on_resume=true` to count a new stage from zero instead;
 this leaves the restored optimizer and scheduler state intact.
 
+### Frozen Micro210 evaluation
+
+`python -m experiments.evaluation.micro210` builds the canonical Micro210
+evaluation graph. Supply `--model-uri`, the SHA256 of its
+`.marinskyrl-model-manifest.json` through `--model-manifest-sha256`, a tokenizer
+repository and full commit through `--tokenizer-uri` and `--tokenizer-revision`,
+and the run identity through `--name` and `--version`. The command prints the
+graph by default; `--run` submits it through Iris.
+
+The protocol lives in durable object storage. The code pins its URI, revision,
+SHA256 and byte size, and verifies those bytes before reading the policy.
+The model binding cannot set sampling, sandbox resources, harness deadlines or
+the judge. Arbitrary task-subset overrides remain forbidden. The graph checks the prepared task bytes and model
+manifest before GPU allocation, then writes `canonical-evaluation.json` with the
+protocol hash beside the run outputs. Sandbox resources come from each task.
+The bound tokenizer must map the frozen stop IDs to `<|end_of_text|>` and
+`<|eot_id|>`; an incompatible tokenizer fails before allocation. Retained
+trajectories use the supplied run identity.
+
+Use repeated `--benchmark <name>` options for a diagnostic or correction subset.
+The standard graph resolves this allow-list against the content-pinned prepared
+rows and keeps their order, repetitions, prompts and task settings unchanged.
+Unknown benchmark names fail before GPU allocation. `canonical-evaluation.json`
+records the original row indices and both input hashes beside the unchanged
+policy hash. Omitting the option evaluates the full suite. A subset result is
+not a full-suite result; label its coverage when reporting it.
+
+Mochi exports use the adopted rounds in
+`experiments/post_training/long_loop/rounds/mochi-{base,sft}-eval.yaml` through
+`experiments.post_training.long_loop.round_runner`. Its serving section declares
+InfiniBand transport, `NCCL_IB_HCA=ibp`, and a 4-MiB NCCL buffer. The historical
+256-KiB qualification predates the NVLSTree corruption finding in #11649.
+
+Preflight the exact command from a clean checkout before adding `--run`:
+
+```bash
+uv run python -m experiments.post_training.long_loop.round_runner \
+  --round experiments/post_training/long_loop/rounds/mochi-sft-eval.yaml \
+  --through eval --version <fresh-version> \
+  --source-revision "$(git rev-parse HEAD)" --validation-output /tmp/mochi-eval
+```
+
+The policy and prepared-task references use CoreWeave S3 so regional tasks can
+read the pinned bytes. Verify admission from an Iris CPU task in the evaluation
+region as well as locally; Mac GCS credentials do not establish remote access.
+
+Inspect `launch.yaml`, `compiled.yaml`, and the required/allocated GPU counts in
+`graph.json`. Preflight rejects local model rank counts larger than the physical
+allocation. Runtime verifies the API judge's authenticated model catalog before
+allocating rollout GPUs. Historical gate-2 evaluations using the earlier frozen
+MiniMax policy are preserved at `benfeuer/mochi-micro210-gate2-frozen`;
+its commit `da0663fbea` includes the self-hosted judge launch and receipt checks.
+
 ## Pre-launch review
 
 Before submitting a large run:
@@ -476,9 +573,60 @@ data-dependent numerical failures in runtime diagnosis rather than guessing at t
 For live submission, monitoring, or recovery, follow the `launch-rl` and `use-iris` skills and
 `lib/iris/OPS.md`. Do not restart a cluster or resubmit a failed run without explicit authority.
 
+If a long-loop coordinator fails after its RL and evaluation children succeed,
+recover the reporting tail with `experiments.post_training.long_loop.postprocess`.
+Its hash-pinned plan records the fresh `version`, `postprocessing_revision`,
+original `resolved_spec` URI and SHA-256, completed `artifacts` by stage,
+`artifact_record_sha256` pins, `additional_evidence`, `sft_geometry`, and any
+explicit `accepted_unscored_attempts`. Omit `recovery` when the native evaluation
+is already complete. The graph adopts the producers and runs reporting,
+SFT accounting and archiving on CPUs:
+
+```bash
+uv run python -m experiments.post_training.long_loop.postprocess \
+  --plan-uri <immutable-plan-uri> --plan-sha256 <sha256> --version <fresh-version>
+# After inspecting the plan, repeat with --run to submit.
+```
+
+Canonical reporting verifies the prepared Parquet hash, derives cohort identities
+from its rows, and reads only the completed evaluation attempt. It does not rely
+on the older `selection.json` preparation file or its historical attempt count.
+An explicitly recorded unscored attempt remains unscored and blocks native
+checkpoint cleanup; preserving it does not certify full evaluation coverage.
+To continue after a successful report, include its `report` and `eval_inputs`
+artifacts in the plan. Accounting replays only the consumed data and trainer
+configuration, without loading model or optimizer plugins. Supply its `pack`,
+`measured_step_seconds`, and `timing_source` through `accounting_settings` when
+the original archive settings omit them; pin the native timing evidence in
+`additional_evidence`.
+The recovery plan may override `task_timeouts.accounting` and
+`task_timeouts.archive` in seconds without changing the adopted producers.
+Accounting saves an immutable sample prefix and `.pin.json` every 4,096 samples
+under `progress/`. After an interruption, supply the latest complete pin's JSON
+contents as `accounting_resume`; replay verifies both the consumed configuration and native
+checkpoint before continuing after that prefix.
+After accounting succeeds, adopt its `sft_data_accounting` artifact to retry only
+the archive. When population reports were published separately from accounting,
+set `archive.sft_data_accounting.population_evidence` in the resolved recovery
+specification to filename/source/SHA-256 pins. The archive verifies these pins,
+requires the same population/padding/decision evidence, and records the supplement
+without changing the accounting producer.
+If a completed producer lacks native phase spans, record their exact names by
+stage in `archive.accepted_missing_native_phases`. The archive still verifies
+history hashes, producer identities and all existing spans, requires the declared
+gap to match the journal, and records incomplete timing coverage as a cleanup
+blocker. This preserves partial evidence without certifying complete phase timing.
+
 For the current curation, training and evaluation recipe, see the
 [Snowball RL experiments](../recipes/rl-experiments.md) and the
 [selection handoff](task-curation.md#train-on-a-snowball-selection).
+
+### Cluster network selection
+
+On `cw-us-east-02a`, the SkyRL launcher defaults `NCCL_IB_HCA` to `ibp` so RDMA
+uses the InfiniBand ports instead of the hosts' additional `mlx5_*` Ethernet
+ports. An explicit runtime setting takes precedence. The interconnect gate uses
+the same environment as the launched workers and must pass before they start.
 
 ### NCCL SIMPLE buffers
 

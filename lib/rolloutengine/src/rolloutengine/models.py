@@ -18,14 +18,20 @@ from verifyit.reasoning_markup import ReasoningViolation
 
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
-SETUP_COMPLETED_METRIC = "setup_completed"
-TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
-TASK_ROLLOUT_COLUMN = "task_rollout_spec"
+TASK_TIMING_KEYS = (
+    GRADING_SECONDS_METRIC,
+    SETUP_SECONDS_METRIC,
+    "timing/inference_queue_wait",
+    "timing/inference_generation",
+    "inference/queue_timeouts",
+    "inference/scheduled_requests",
+)
 
 LENGTH_STOP_REASON = "length"
 MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
 BUDGET_STOP_REASON = "budget_reached"
+REPEAT_STALL_STOP_REASON = "repeat_stall"
 
 
 @dataclass(frozen=True)
@@ -224,10 +230,7 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn.
-
-    Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
-    """
+    """The verdict of the task's grader on the last conversation that has a model turn. Unavailable if none has."""
 
 
 class RolloutOperation(StrEnum):
@@ -327,15 +330,6 @@ class RolloutEventType(StrEnum):
 
 @dataclass(frozen=True)
 class AttemptStarted:
-    """The attempt passed validation: the spec's harness and trace mode, and the dataset of the task's source.
-
-    ``trace`` tells a reader whether the token counts in the attempt's events are checked. Under
-    ``TraceMode.MESSAGES`` they are the endpoint's report.
-    """
-
-    harness: str
-    trace: "TraceMode"
-    dataset: str
     type: RolloutEventType = field(default=RolloutEventType.ATTEMPT_STARTED, init=False)
 
 
@@ -418,16 +412,13 @@ class Graded:
 class AttemptEnded:
     """The attempt returned with ``stop_reason``, or was interrupted during ``operation`` by ``error``.
 
-    ``duration`` covers the whole attempt, including resource cleanup. ``turns`` counts the model turns and
-    ``total_tokens`` the tokens that the model requests spent, so this event summarizes the attempt.
+    ``duration`` covers the whole attempt, including resource cleanup.
     """
 
     stop_reason: str | None
     operation: RolloutOperation | None
     error: str | None
     duration: float
-    turns: int
-    total_tokens: int
     type: RolloutEventType = field(default=RolloutEventType.ATTEMPT_ENDED, init=False)
 
 
@@ -445,19 +436,10 @@ RolloutEventPayload = (
 
 @dataclass(frozen=True)
 class RolloutEvent:
-    """One event of the attempt that ``RolloutEngine.run_task`` started with ``run_id`` for task ``task_id``.
-
-    ``index`` is the event's position in the attempt, counted when the engine emits it, so a missing index
-    is an event that the observer did not receive. ``(run_id, index)`` identifies the event, because each
-    ``run_task`` call has its own ``run_id``. The last events of an attempt can be lost without a gap,
-    so the events are complete when ``AttemptEnded`` is among them and every lower index is present.
-    ``emitted_at`` is the wall-clock time of the emit in seconds since the epoch, because delivery is later.
-    """
+    """One event of the attempt that ``RolloutEngine.run_task`` started with ``run_id`` for task ``task_id``."""
 
     run_id: str
     task_id: str
-    index: int
-    emitted_at: float
     payload: RolloutEventPayload
 
 
@@ -520,6 +502,8 @@ class RolloutLimits(BaseModel):
 
     max_turns: int | None = Field(gt=0)
     max_total_tokens: int | None = Field(gt=0)
+    repeat_stall_batches: int | None = Field(default=None, gt=0)
+    """Stop identical completed action/observation batches; None disables it. Grading still runs."""
     model_turn_timeout: float | None = Field(gt=0)
     tool_turn_timeout: float | None = Field(gt=0)
     total_turn_timeout: float | None = Field(gt=0)

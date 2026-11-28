@@ -86,6 +86,17 @@ set, creates missing snapshots and reclaims stale ones. See the
 [Daytona operations runbook](../../.agents/ops/daytona.md#snapshot-preflight-and-reclamation)
 for the account-wide one-hour purge policy.
 
+
+For the dedicated [Daytona Eval account](../../.agents/ops/daytona.md#credentials-and-account-selection), select
+`provisioning: declarative` in Harbor's environment kwargs. Harbor creates a
+sandbox directly from the task's registry image or Dockerfile with
+`CreateSandboxFromImageParams`, without creating or leasing named snapshots.
+`DaytonaMachineFactory` remains snapshot-backed;
+`DaytonaDeclarativeMachineFactory` uses the same command and cleanup behavior.
+SkyRL exposes this choice as `terminal_bench.harbor.daytona_provisioning`. The
+long-loop Micro210 recipe selects `declarative` with `DAYTONA_EVAL_API_KEY`;
+training keeps its existing snapshot policy.
+
 Use `GvisorMachineFactory()` in place of `DockerMachineFactory()` for a local
 Docker daemon with `runsc` registered. Use `IrisMachineFactory(cluster="cw-rno2a")`
 for the existing Iris command and file-transfer backend. Host-side Terminus-2
@@ -279,8 +290,7 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
+For Daytona, set `DAYTONA_API_KEY` and `DAYTONA_API_URL`. `DAYTONA_TARGET` is optional.
 Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
@@ -334,6 +344,30 @@ driver that supports `--storage-opt size`, and GPU allocation requires a GPU
 runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
+
+LOCAL can enforce declared storage inside the existing privileged worker with
+`LocalMachineFactory(disk_pool=LocalDiskPool(Path("/cache/shellbox-disks")))`.
+Import `LocalDiskPool` from `shellbox.backends.local.disk`. Construction probes
+ext4 loop mounts, OverlayFS, ENOSPC and cleanup on that host; ordinary factories
+continue rejecting `storage_mb`. The exact-size filesystem charges writable
+image layers, scratch, workdirs, `/dev/shm` and command spools, while shared
+read-only image layers remain outside it. The worker requires Linux root in a
+privileged pod, `/dev/loop-control`, available loop devices, `mkfs.ext4`, `mount`,
+`umount`, `losetup`, `findmnt` and `umoci`. The disk root must be root-owned mode
+0700 in a private or slave mount namespace; missing capabilities fail before
+sandbox acquisition. Run `lib/shellbox/tests/test_local_disk.py` explicitly with
+`-m manual` in that worker to verify overflow, neighbor isolation and cleanup.
+Async callers can await `verified_local_disk_pool(root)` from the same module;
+it runs the probe off the event loop and reuses the pool within a worker process
+and mount namespace. Harbor uses this path before acquiring LOCAL sandboxes.
+Guardians allocate devices explicitly with `losetup --find --show --nooverlap`,
+serializing pools in one device namespace through `/dev/loop-control`. The kernel
+can select a loop number absent from a container's `/dev`; guardians expose that
+block node using its sysfs major/minor identity and reject conflicting paths.
+Mounted devices are
+marked autoclear and released on final unmount. Startup recovery detaches only
+devices associated with released allocations under the pool root; it preserves
+live leases. Allocation errors include the Iris node name when available.
 
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and

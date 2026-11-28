@@ -131,8 +131,8 @@ class PromptLoader:
     A prompt whose last ``max_unusable_groups`` groups were all unusable, for example because its grader failed on
     every sample, is quarantined: the loader does not offer it for the next ``QUARANTINE_STEPS`` training steps, then
     offers it again with a fresh count. The same rejections follow an infrastructure failure, so a prompt must be
-    able to return. Quarantine keeps enough eligible prompts to fill the open batches and one spare in each pool.
-    Retry counts and quarantine restart empty when a run resumes.
+    able to return. Quarantine keeps enough prompts for one batch, or enough in each family for every open batch
+    when batches specify groups per family. Retry counts and quarantine restart empty when a run resumes.
 
     The sequence never ends; the trainer decides when to stop.
     """
@@ -143,11 +143,12 @@ class PromptLoader:
         order: PromptOrder,
         *,
         batch_size: int,
-        minimum_pool_size: int,
         max_stale_retries: int,
         max_unusable_groups: int,
+        routes: Mapping[str, str] | None = None,
         families: Mapping[str, str] | None = None,
         family_minimums: Mapping[str, int] | None = None,
+        sources: Mapping[str, str] | None = None,
     ):
         if max_stale_retries < 0:
             raise ValueError(f"max_stale_retries must be non-negative, got {max_stale_retries}")
@@ -155,13 +156,15 @@ class PromptLoader:
             raise ValueError(f"max_unusable_groups must be positive, got {max_unusable_groups}")
         self._uid_rows = {dataset.uid(index): index for index in reversed(range(len(dataset)))}
         self._uid_count = len(self._uid_rows)
-        if self._uid_count < minimum_pool_size:
+        if self._uid_count < batch_size:
             raise ValueError(
-                f"the training dataset has {self._uid_count} distinct prompts and needs {minimum_pool_size} "
-                "to fill the open batches and keep one spare"
+                f"the training dataset has {self._uid_count} distinct prompt uids, fewer than one batch of "
+                f"{batch_size}; a batch trains each uid at most once"
             )
         self._dataset = dataset
+        self._routes = dict(routes or {})
         self._families = dict(families or {})
+        self._sources = dict(sources or {})
         self._family_minimums = dict(family_minimums or {})
         self._order = order
         self._family_rows: dict[str, list[int]] = collections.defaultdict(list)
@@ -172,7 +175,7 @@ class PromptLoader:
             if not isinstance(order, SeededPasses):
                 raise ValueError("family prompt pools require seeded passes")
             self._family_orders = {family: order.for_pool(len(rows)) for family, rows in self._family_rows.items()}
-        self._minimum_pool_size = minimum_pool_size
+        self._batch_size = batch_size
         self._draw_limit = 2 * batch_size
         self._max_stale_retries = max_stale_retries
         self._max_unusable_groups = max_unusable_groups
@@ -185,22 +188,28 @@ class PromptLoader:
         self._retries_exhausted = 0
         self._scan_start = 0
 
-    def next_prompt(self, live: Collection[str], family: str | None = None) -> dict | None:
-        """Offer a prompt in the requested family whose uid is neither live nor quarantined.
+    def next_prompt(
+        self, live: Collection[str], route: str | None = None, family: str | None = None, source: str | None = None
+    ) -> dict | None:
+        """Offer a non-live, non-quarantined prompt in the requested route, family and source, or None.
 
         Prompts awaiting regeneration come first. A family lease advances only that family's seeded pass. Without
         a family lease, two batches' worth of draws precede a scan that can pick a row the order weights at zero.
         """
 
         def eligible(uid: str) -> bool:
-            return self._available(uid, live) and (family is None or self._families.get(uid) == family)
+            return self._available(uid, live) and (
+                (route is None or self._routes.get(uid) == route)
+                and (family is None or self._families.get(uid) == family)
+                and (source is None or self._sources.get(uid) == source)
+            )
 
         for position, prompt in enumerate(self._retries):
             if eligible(prompt["uid"]):
                 del self._retries[position]
                 return self._label_family(prompt)
         if family is not None:
-            return self._next_family_prompt(live, family)
+            return self._next_family_prompt(live, family, route, source)
         # Every usable dataset uid is live, so drawing would only advance the order. A quarantined uid is never live.
         if len(live) + len(self._quarantined) >= self._uid_count:
             return None
@@ -216,19 +225,25 @@ class PromptLoader:
                 return self._offer(index)
         return None
 
-    def _next_family_prompt(self, live: Collection[str], family: str) -> dict | None:
+    def _next_family_prompt(
+        self, live: Collection[str], family: str, route: str | None, source: str | None
+    ) -> dict | None:
         rows = self._family_rows.get(family)
         if not rows:
             return None
-        if len(live) + len(self._quarantined) >= len(rows) and all(
-            not self._available(self._dataset.uid(index), live) for index in rows
-        ):
+
+        def row_eligible(index: int) -> bool:
+            uid = self._dataset.uid(index)
+            return (self._available(uid, live) and (route is None or self._routes.get(uid) == route)
+                    and (source is None or self._sources.get(uid) == source))
+
+        if len(live) + len(self._quarantined) >= len(rows) and all(not row_eligible(index) for index in rows):
             return None
         order = self._family_orders[family]
         # At most the tail of the current pass and one complete pass can contain an available row.
         for _ in range(2 * len(rows) - 1):
             index = rows[order.next_index()]
-            if self._available(self._dataset.uid(index), live):
+            if row_eligible(index):
                 return self._offer(index)
         return None
 
@@ -240,6 +255,10 @@ class PromptLoader:
             self._retries_exhausted += 1
             return
         self._stale_retries[uid] = count + 1
+        self.requeue(prompt)
+
+    def requeue(self, prompt: dict) -> None:
+        """Return an aborted prompt to the queue without spending a staleness retry."""
         self._retries.append(prompt)
 
     def record_disposition(self, uid: str, disposition: str) -> None:
@@ -257,18 +276,16 @@ class PromptLoader:
         family = self._families.get(uid)
         if family is not None and family in self._family_minimums:
             minimum = self._family_minimums[family]
-            eligible = len(self._family_rows[family]) - sum(
-                self._families.get(uid) == family for uid in self._quarantined
-            )
+            usable = len(self._family_rows[family]) - sum(self._families.get(uid) == family for uid in self._quarantined)
             scope = f" in family {family!r}"
         else:
-            minimum = self._minimum_pool_size
-            eligible = self._uid_count - len(self._quarantined)
+            minimum = self._batch_size
+            usable = self._uid_count - len(self._quarantined)
             scope = ""
-        if eligible <= minimum:
+        if usable <= minimum:
             logger.warning(
                 "Prompt {} produced {} unusable groups in a row (last: {}) and stays in rotation: "
-                "requires {} eligible prompts{}",
+                "requires {} usable prompts{}",
                 self._log_name(uid),
                 count,
                 disposition,
@@ -278,13 +295,12 @@ class PromptLoader:
             return
         self._quarantined[uid] = self._step + QUARANTINE_STEPS
         logger.warning(
-            "Quarantined prompt {} for {} steps after {} unusable groups in a row (last: {}). "
-            "{} eligible prompts remain{}",
+            "Quarantined prompt {} for {} steps after {} unusable groups in a row (last: {}); {} usable prompts remain{}",
             self._log_name(uid),
             QUARANTINE_STEPS,
             count,
             disposition,
-            eligible - 1,
+            usable - 1,
             scope,
         )
 
@@ -328,6 +344,8 @@ class PromptLoader:
     def _offer(self, index: int) -> dict:
         (prompt,) = self._dataset.collate_fn([self._dataset[index]])
         self._stale_retries.pop(prompt["uid"], None)
+        if self._routes:
+            prompt["group_route"] = self._routes[prompt["uid"]]
         return self._label_family(prompt)
 
     def _label_family(self, prompt: dict) -> dict:

@@ -159,7 +159,7 @@ class MegatronModelWrapper:
         return targets.transpose(0, 1).reshape(-1)
 
     def _output_statistics(self, *, hidden_states, output_layer, output_weight, context, config, scale_logits, **_):
-        """Return per-token log probabilities and entropy in place of full vocabulary logits."""
+        """Consume the MCore output hook before full vocabulary logits exist."""
         sequences, attention_mask, packed_seq_params, temperature = context
         if config.tensor_model_parallel_size != 1 or config.sequence_parallel:
             raise ValueError("Chunked output projection currently requires TP1 without sequence parallelism")
@@ -191,7 +191,8 @@ class MegatronModelWrapper:
         return statistics.reshape(*hidden_states.shape[:-1], 2).transpose(0, 1).contiguous()
 
     def _unpack_statistics(self, statistics, attention_mask, packed_seq_params):
-        logprobs, entropy = statistics.unbind(-1)
+        # Splitting interleaved channels yields stride-2 views; CP collectives require contiguous tensors.
+        logprobs, entropy = (channel.contiguous() for channel in statistics.unbind(-1))
         if packed_seq_params is not None:
             logprobs = unpack_packed_token_values(logprobs, packed_seq_params, attention_mask)
             entropy = unpack_packed_token_values(entropy, packed_seq_params, attention_mask)

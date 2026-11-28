@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from rigging.task_errors import RetrySettings
+from harbor.models.job.config import RetryConfig
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor.trial.hooks import TrialEvent, TrialHookEvent
@@ -47,13 +47,35 @@ def queue(hooks):
     """Create a TrialQueue instance."""
     return TrialQueue(
         n_concurrent=2,
-        retry_config=RetrySettings(),
+        retry_config=RetryConfig(),
         hooks=hooks,
     )
 
 
 class TestTrialQueue:
     """Tests for TrialQueue."""
+
+    @pytest.mark.unit
+    def test_initialization(self, hooks):
+        """Test TrialQueue initialization."""
+        queue = TrialQueue(
+            n_concurrent=3,
+            retry_config=RetryConfig(max_retries=5),
+            hooks=hooks,
+        )
+
+        assert queue._n_concurrent == 3
+        assert queue._retry_config.max_retries == 5
+        assert queue._semaphore._value == 3
+
+    @pytest.mark.unit
+    def test_initialization_with_defaults(self):
+        """Test TrialQueue initialization with public API defaults."""
+        queue = TrialQueue(n_concurrent=3)
+
+        assert queue._n_concurrent == 3
+        assert queue._retry_config == RetryConfig()
+        assert queue._hooks == {event: [] for event in TrialEvent}
 
     @pytest.mark.unit
     async def test_submit_single_trial(self, queue, trial_config, trial_result):

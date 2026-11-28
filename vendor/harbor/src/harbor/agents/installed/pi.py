@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
 from upath import UPath
 
 from harbor.agents.installed.base import (
@@ -320,8 +321,8 @@ export default function (pi) {
         model_info: dict[str, Any] | None = None,
         thinking_format: str | None = None,
         http_idle_timeout: float | None = None,
-        mcp_excluded_tools: Sequence[str] = (),
         mcp_adapter_version: str | None = None,
+        mcp_excluded_tools: Sequence[str] = (),
         **kwargs,
     ) -> None:
         if api_base is not None and (not isinstance(api_base, str) or not api_base):
@@ -361,8 +362,8 @@ export default function (pi) {
         )
         self._thinking_format = thinking_format
         self._http_idle_timeout = http_idle_timeout
-        self._mcp_excluded_tools = tuple(mcp_excluded_tools)
         self._mcp_adapter_version = mcp_adapter_version
+        self._mcp_excluded_tools = tuple(mcp_excluded_tools)
         model_info = model_info or {}
         self._configure_compaction = (
             api_base is not None
@@ -389,6 +390,11 @@ export default function (pi) {
             )
 
         super().__init__(*args, **kwargs)
+        if self._mcp_adapter_version is not None:
+            try:
+                Version(self._mcp_adapter_version)
+            except InvalidVersion as exc:
+                raise ValueError("mcp_adapter_version must be an exact package version") from exc
 
     @classmethod
     def _resolve_model_limit(
@@ -504,6 +510,10 @@ export default function (pi) {
     async def install(self, environment: BaseEnvironment) -> None:
         """Check the Pi runtime supplied by the environment image."""
         if self.mcp_servers and self._mcp_adapter_version is not None:
+            # The revised adapter-pin contract (#12122): the agent loads the
+            # image-provided pi-mcp-extension, so a pi-mcp-adapter pin cannot be honored
+            # when the task actually configures MCP servers; without servers the pin is
+            # accepted and ignored.
             raise RuntimeError(
                 f"Pi cannot honor pi-mcp-adapter version {self._mcp_adapter_version} with MCP servers: "
                 "this agent loads the image-provided pi-mcp-extension"

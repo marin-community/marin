@@ -10,11 +10,12 @@ validation and scoring.
 
 import json
 import math
+from dataclasses import replace
 
 from openai import APIError
 from verifyit.candidate import Candidate, grade_candidate, grade_ejection_candidate
 from verifyit.grade import GradingInfraError, InvalidTask, Reward, Status, empty_output_policy
-from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
+from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate, substituted_judge_spec
 from verifyit.reasoning_markup import COMPLETED_STOP_REASON, ReasoningReply
 from verifyit.spec import (
     EmptyOutputPolicy,
@@ -108,23 +109,7 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
         if attempt.state is None:
             raise SubmissionFailure("State submission requires captured state")
         return attempt.state
-    if task.answer_type == AnswerType.FILE and len(task.output_paths) == 1:
-        return file_submission(task.output_paths[0], attempt)
     raise TypeError(f"A {task.answer_type} answer is not extracted from the attempt")
-
-
-def file_submission(path: str, attempt: GradingAttempt) -> TextSubmission:
-    """The text of the one captured answer file.
-
-    Raises ``SubmissionFailure`` when the agent left no file there or the file is not UTF-8 text.
-    """
-    content = attempt.files.get(path)
-    if content is None:
-        raise SubmissionFailure(f"No answer file at {path}")
-    try:
-        return TextSubmission(content.decode())
-    except UnicodeDecodeError as error:
-        raise SubmissionFailure(f"The answer file at {path} is not UTF-8 text") from error
 
 
 def terminal_grade(verifier: Spec, submission: Submission) -> GradeResult | None:
@@ -159,7 +144,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
 
 def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
-    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
+    if not isinstance(task.answer_format, PlainText):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
         return False
@@ -177,8 +162,8 @@ def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec
 def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
     """Extract the task's submission and score it with its in-process verifyit mode."""
     grader = task.grader
-    if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
-        raise TypeError(f"In-process grading requires a verifyit grader without a placement, not {grader.kind}")
+    if not isinstance(grader, VerifyitGrader) or grader.environment is not None:
+        raise TypeError(f"In-process grading requires a verifyit grader without an environment, not {grader.kind}")
     verifier = verifyit_spec(grader)
     if task.answer_type in CONVERSATION_ANSWERS:
         require_submission_compatibility(task)
@@ -210,8 +195,7 @@ def grade_remote_judge_answer(
     verifier = verifyit_spec(grader)
     if not isinstance(verifier, JudgeSpec):
         raise TypeError(f"Remote judge grading requires a judge verifier, not {grader.mode}")
-    if task.answer_type in CONVERSATION_ANSWERS:
-        require_submission_compatibility(task)
+    require_submission_compatibility(task)
     try:
         submission = answer_submission(task, attempt)
     except SubmissionFailure as error:
@@ -237,6 +221,7 @@ def grade_remote_judge_answer(
     if judge.context and judge.context not in resources:
         return GradeResult(Outcome.INVALID_TASK, None, f"judge context {judge.context!r} is not in task resources")
     context = resources.get(judge.context, b"").decode(errors="replace")
+    verifier, protocol = substituted_judge_spec(verifier, connection)
     try:
         verdict = grade_judge_candidate(verifier, candidate, connection=connection, runtime=None, context=context)
     except InvalidTask as error:
@@ -247,4 +232,11 @@ def grade_remote_judge_answer(
         return GradeResult(Outcome.INFRA_ERROR, None, str(error), detail={"provider_error": error.body})
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))
-    return grade_result(verifier, verdict)
+    result = grade_result(verifier, verdict)
+    if protocol is None:
+        return result
+    return replace(
+        result,
+        detail={**(result.detail or {}), "judge_protocol": protocol},
+        diagnostics={**result.diagnostics, "judge_protocol": protocol},
+    )

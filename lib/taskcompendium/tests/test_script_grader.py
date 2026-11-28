@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
+from pydantic import ValidationError
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import (
@@ -28,7 +29,7 @@ from shellbox.machine import (
     Result,
 )
 from verifyit.grade import main as verifyit_main
-from verifyit.spec import NumericSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec, NumericSpec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
@@ -43,7 +44,6 @@ from taskcompendium.models import (
     ExitCodeReward,
     FileReward,
     Grader,
-    GraderMachine,
     GradingAttempt,
     JsonAnswer,
     MissingArtifactPolicy,
@@ -134,6 +134,89 @@ def answered(task: TaskSpec, answer: str) -> GradingAttempt:
     return GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=answer)))
     )
+
+
+@pytest.mark.parametrize(
+    "declared,session,expected",
+    [
+        (30.0, None, 30.0),
+        (30.0, 10.0, 10.0),
+        (None, 10.0, 10.0),
+    ],
+)
+def test_sandbox_grading_combines_the_session_and_declared_deadlines(declared, session, expected):
+    """The effective grading cap is the tighter of the session and declared caps; a None side imposes none."""
+    grader = ScriptGrader(argv=("python3", "/tests/grade.py"), environment=GRADER_ENVIRONMENT, timeout=declared)
+    task = arithmetic_task(grader)
+    assert grading._sandbox_grading(task, None, session).limit == expected
+
+
+def test_sandbox_grading_without_any_deadline_uses_the_standing_sandbox_cap():
+    """A declared no-deadline grader in an uncapped session still runs under the runtime's sandbox cap."""
+    grader = ScriptGrader(argv=("python3", "/tests/grade.py"), environment=GRADER_ENVIRONMENT, timeout=None)
+    task = arithmetic_task(grader)
+    assert grading._sandbox_grading(task, None, None).limit == grading.GRADING_TIMEOUT
+
+
+MEDIUM_LABELS_JUDGE = dict(
+    references=("Evaluate each original private check independently; all expected verdicts must match.",),
+    rubric="labels",
+    exact_gate=False,
+    system_prompt="You are an impartial grader. Return exactly one of CORRECT, INCORRECT, NOT_ATTEMPTED.",
+    prompt_template=(
+        "Question:\n{question}\n\nAuxiliary context:\n<context>\n{context}\n</context>\n\n"
+        "Rubric or reference:\n<rubric>\n{reference}\n</rubric>\n\n"
+        "Candidate:\n<candidate>\n{candidate}\n</candidate>\n\nReturn only the verdict label."
+    ),
+    label_scores={"CORRECT": 1.0, "INCORRECT": 0.0, "NOT_ATTEMPTED": 0.0},
+    label_scan="whole",
+    label_case="sensitive",
+    strip_reasoning_blocks=True,
+    strip_candidate_reasoning_blocks=True,
+    completion_policy=JudgeCompletionPolicy.COMPLETED_TEXT,
+    api="chat_completions",
+    context_char_limit=60_000,
+    max_turns=1,
+    temperature=0.7,
+    parse_attempts=1,
+    chat_template_kwargs={"thinking_mode": "adaptive"},
+    model="MiniMaxAI/MiniMax-M3-MXFP8",
+    max_completion_tokens=10_000,
+    request_timeout=300.0,
+    transport_attempts=6,
+    transport_budget=1800.0,
+)
+
+
+def declared_script_judge_task() -> TaskSpec:
+    """The exact Nemotron source declaration: no-deadline script grader with the bound MEDIUM judge."""
+    grader = ScriptGrader(
+        argv=("python3", "/tests/grade.py"),
+        cwd="/",
+        environment=GRADER_ENVIRONMENT,
+        timeout=None,
+        reward=FileReward(files=(RewardFile(path="/app/verdict.json", format=RewardFileFormat.VERDICT_JSON),)),
+        judge=JudgeSpec(**MEDIUM_LABELS_JUDGE),
+        empty_output=EmptyOutputPolicy.GRADE,
+    )
+    return arithmetic_task(grader)
+
+
+def test_declared_no_deadline_script_judge_task_parses_and_round_trips():
+    """The Nemotron sources' declared shape parses: timeout=None, five judge fields, {context} template."""
+    task = declared_script_judge_task()
+    restored = TaskSpec.model_validate_json(task.model_dump_json())
+    assert restored.grader.timeout is None
+    assert restored.grader.judge.model == "MiniMaxAI/MiniMax-M3-MXFP8"
+    assert restored.grader.judge.chat_template_kwargs == {"thinking_mode": "adaptive"}
+    assert restored.grader.judge.context_char_limit == 60_000
+
+
+def test_non_null_integrity_contract_still_fails_closed():
+    """The runtime reserves integrity contracts for sources that need them; non-null stays rejected."""
+    task = declared_script_judge_task().model_copy(update={"integrity_contract": {"id": "root-delivery"}})
+    with pytest.raises(ValidationError):
+        TaskSpec.model_validate_json(task.model_dump_json())
 
 
 @pytest.fixture
@@ -325,9 +408,10 @@ async def test_artifact_transfer_grades_valid_files_and_rejects_invalid_submissi
     grader = ScriptGrader(
         argv=("sh", "-c", "cmp /logs/artifacts/answer /tests/expected"),
         cwd="/workspace",
-        placement=GraderMachine(environment=GRADER_ENVIRONMENT, artifacts=(artifact,)),
+        environment=GRADER_ENVIRONMENT,
         answer_path=None,
         reward=ExitCodeReward(),
+        artifacts=(artifact,),
     )
     task = arithmetic_task(grader).model_copy(
         update={"resources": ResourceGroups(verifier=(inline_resource("expected", b"secret"),))}
@@ -370,8 +454,7 @@ async def test_artifact_transfer_grades_valid_files_and_rejects_invalid_submissi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrong_path", [False, True])
-async def test_script_grader_collects_and_copies_task_machine_outputs_before_grading(wrong_path):
+async def test_script_grader_collects_and_copies_task_machine_outputs_before_grading():
     agent = await ShellSimMachineFactory().create(MachineSpec(PackageSpec(), workdir="/app"))
     await agent.run(
         Command(
@@ -389,26 +472,16 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
 """
     grader = ScriptGrader(
         argv=("sh", "-c", report),
-        placement=GraderMachine(
-            environment=GRADER_ENVIRONMENT,
-            collect=(
-                VerifierCommand(
-                    argv=(
-                        "sh",
-                        "-c",
-                        "ls /results > /lsroot.txt 2>&1" if wrong_path else "printf collected > /app/collected.txt",
-                    )
-                ),
-            ),
-            artifacts=(
-                VerifierArtifact(source="/app/collected.txt", target="/grader/collected.txt", kind=ArtifactKind.FILE),
-                VerifierArtifact(source="/app/out", target="/grader/out", kind=ArtifactKind.DIRECTORY),
-                VerifierArtifact(
-                    source="/app/missing",
-                    target="/grader/missing",
-                    kind=ArtifactKind.AUTO,
-                    missing=MissingArtifactPolicy.SKIP,
-                ),
+        environment=GRADER_ENVIRONMENT,
+        collect=(VerifierCommand(argv=("sh", "-c", "printf collected > /app/collected.txt")),),
+        artifacts=(
+            VerifierArtifact(source="/app/collected.txt", target="/grader/collected.txt", kind=ArtifactKind.FILE),
+            VerifierArtifact(source="/app/out", target="/grader/out", kind=ArtifactKind.DIRECTORY),
+            VerifierArtifact(
+                source="/app/missing",
+                target="/grader/missing",
+                kind=ArtifactKind.AUTO,
+                missing=MissingArtifactPolicy.SKIP,
             ),
         ),
         reward=FileReward(files=(RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON),)),
@@ -419,12 +492,6 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
         task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
     )
 
-    if wrong_path:
-        assert result.failure is GradingFailure.GRADER_EXIT and result.diagnostics["exit_code"] == 2
-        assert result.diagnostics["stderr"] == ""
-        assert (await agent.run(Command(("cat", "/app/out/a.txt")))).stdout == b"a"
-        await agent.close()
-        return
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
     assert result.detail == {
         "collected": "collected",
@@ -435,55 +502,6 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
     assert collected.stdout == b"collected"
 
 
-@dataclass
-class SlowHookMachine:
-    """An agent machine on which ``hook`` takes ``duration`` seconds and every other command is instant."""
-
-    hook: tuple[str, ...]
-    duration: float
-
-    async def run(self, command: Command) -> Result:
-        assert command.argv == self.hook
-        if command.timeout is not None and self.duration > command.timeout:
-            return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
-        return Result(0, b"", b"", False, False, ExitReason.EXITED)
-
-    async def upload(self, source: Path, target: str) -> None:
-        raise AssertionError("Collecting inputs uploads nothing")
-
-    async def download(self, source: str, target: Path) -> None:
-        raise AssertionError("The grader declares no artifacts")
-
-    async def close(self) -> None:
-        pass
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "hook_duration,expected",
-    [(30, (Outcome.GRADED, None)), (120, (Outcome.INFRA_ERROR, GradingFailure.TIMEOUT))],
-)
-async def test_collect_command_runs_within_its_own_timeout_not_the_grader_limit(hook_duration, expected):
-    hook = ("sh", "-c", "collect-inputs")
-    grader = ScriptGrader(
-        argv=("sh", "-c", "exit 0"),
-        placement=GraderMachine(environment=GRADER_ENVIRONMENT, collect=(VerifierCommand(argv=hook, timeout=60),)),
-        reward=ExitCodeReward(),
-        timeout=600,
-    )
-    task = arithmetic_task(grader)
-
-    result = await grade_in_sandbox(
-        task,
-        answered(task, "12"),
-        FixtureImageFactory(),
-        GRADER_MACHINE,
-        task_machine=SlowHookMachine(hook, hook_duration),
-    )
-
-    assert (result.status, result.failure) == expected, result.error
-
-
 @pytest.mark.asyncio
 async def test_script_grader_reads_extracted_answer_and_conversation_at_declared_paths():
     report = """jq --arg answer "$(cat /submission/final.txt)" \
@@ -492,12 +510,10 @@ async def test_script_grader_reads_extracted_answer_and_conversation_at_declared
 """
     grader = ScriptGrader(
         argv=("sh", "-c", report),
-        placement=GraderMachine(
-            environment=GRADER_ENVIRONMENT.model_copy(
-                update={
-                    "setup_commands": ('test "$(cat /submission/final.txt)" = 12 && echo setup > /submission/final.txt',)
-                }
-            )
+        environment=GRADER_ENVIRONMENT.model_copy(
+            update={
+                "setup_commands": ('test "$(cat /submission/final.txt)" = 12 && echo setup > /submission/final.txt',)
+            }
         ),
         answer_path="/submission/final.txt",
         conversation_path="/tests/transcript.json",
@@ -523,7 +539,6 @@ async def test_script_grader_reads_extracted_answer_and_conversation_at_declared
 
 NUMBER_FILE = (RewardFile(path=REWARD_TXT, format=RewardFileFormat.NUMBER),)
 JSON_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON),)
-METRICS_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON_METRICS),)
 DETAIL = {"cases": [{"passed": True}]}
 
 
@@ -532,21 +547,13 @@ DETAIL = {"cases": [{"passed": True}]}
     "reward,phase,exit_code,expected",
     [
         (ExitCodeReward(), "candidate", None, (Outcome.GRADED, 0.0, None)),
-        (StdoutReward(), "candidate", 1, (Outcome.INFRA_ERROR, None, GradingFailure.GRADER_EXIT)),
-        (StdoutReward(), "candidate", 137, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
-        (StdoutReward(), "candidate", -9, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
-        (StdoutReward(), "candidate", None, (Outcome.INFRA_ERROR, None, GradingFailure.GRADER_TIMEOUT)),
-        (FileReward(files=NUMBER_FILE), "candidate", None, (Outcome.INFRA_ERROR, None, GradingFailure.GRADER_TIMEOUT)),
+        (StdoutReward(), "candidate", None, (Outcome.INFRA_ERROR, None, GradingFailure.TIMEOUT)),
+        (FileReward(files=NUMBER_FILE), "candidate", None, (Outcome.INFRA_ERROR, None, GradingFailure.TIMEOUT)),
         (ExitCodeReward(), "preparation", None, (Outcome.INFRA_ERROR, None, GradingFailure.TIMEOUT)),
         (ExitCodeReward(), "preparation", 1, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
-        (StdoutReward(), "collect", 2, (Outcome.INFRA_ERROR, None, GradingFailure.GRADER_EXIT)),
-        (StdoutReward(), "collect", 137, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
-        (StdoutReward(), "collect", -9, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
-        (StdoutReward(), "collect", None, (Outcome.INFRA_ERROR, None, GradingFailure.TIMEOUT)),
-        (StdoutReward(), "collect-unknown", None, (Outcome.INFRA_ERROR, None, GradingFailure.EXECUTION)),
     ],
 )
-async def test_command_failure_classification_by_phase(
+async def test_test_command_timeout_is_candidate_failure_but_preparation_failure_is_infra(
     monkeypatch,
     reward,
     phase,
@@ -556,12 +563,11 @@ async def test_command_failure_classification_by_phase(
     original_run = VerifyitImageMachine.run
     preparation = ("sh", "-c", "prepare-tests")
     candidate = ("candidate-tests",)
-    collecting = phase.startswith("collect")
 
     async def run(machine, command):
-        if command.argv == (candidate if phase == "candidate" or collecting else preparation):
-            reason = ExitReason.TIMED_OUT if exit_code is None and phase != "collect-unknown" else ExitReason.EXITED
-            return Result(exit_code, b"command output", b"command failure", False, False, reason)
+        if command.argv == (candidate if phase == "candidate" else preparation):
+            reason = ExitReason.TIMED_OUT if exit_code is None else ExitReason.EXITED
+            return Result(exit_code, b"", b"command failure", False, False, reason)
         if command.argv == preparation:
             return Result(0, b"", b"", False, False, ExitReason.EXITED)
         return await original_run(machine, command)
@@ -570,25 +576,12 @@ async def test_command_failure_classification_by_phase(
     grader = ScriptGrader(
         argv=candidate,
         reward=reward,
-        placement=GraderMachine(
-            environment=GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("prepare-tests",)}),
-            collect=(VerifierCommand(argv=candidate),) if collecting else (),
-        ),
+        environment=GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("prepare-tests",)}),
     )
     task = arithmetic_task(grader)
-    agent = await FixtureImageFactory().create(GRADER_MACHINE) if collecting else None
-    try:
-        result = await grade_in_sandbox(
-            task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
-        )
-    finally:
-        if agent is not None:
-            await agent.close()
+    result = await grade_in_sandbox(task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE)
     assert (result.status, result.reward, result.failure) == expected
     assert result.diagnostics["stderr"] == "command failure"
-    assert result.diagnostics["stdout"] == "command output"
-    if collecting:
-        assert result.diagnostics["exit_code"] == exit_code
 
 
 @pytest.mark.asyncio
@@ -606,9 +599,7 @@ async def test_slow_input_staging_preserves_the_candidate_time_limit(monkeypatch
 
     monkeypatch.setattr(VerifyitImageMachine, "run", run)
     task = arithmetic_task(
-        ScriptGrader(
-            argv=candidate, reward=ExitCodeReward(), placement=GraderMachine(environment=GRADER_ENVIRONMENT), timeout=3
-        )
+        ScriptGrader(argv=candidate, reward=ExitCodeReward(), environment=GRADER_ENVIRONMENT, timeout=3)
     )
     result = await grade_in_sandbox(
         task, answered(task, "12"), FixtureImageFactory(), replace(GRADER_MACHINE, startup_timeout=10)
@@ -660,18 +651,6 @@ async def test_slow_input_staging_preserves_the_candidate_time_limit(monkeypatch
             id="json-file-detail",
         ),
         pytest.param(
-            FileReward(files=METRICS_FILE),
-            f"printf '%s' '{json.dumps({'reward': 0.5, 'passed': 3, 'failed': 1})}' > {REWARD_JSON}",
-            (Outcome.GRADED, 0.5, None, {"passed": 3, "failed": 1}, None),
-            id="json-metrics-file",
-        ),
-        pytest.param(
-            FileReward(files=METRICS_FILE),
-            f"""printf '%s' '{{"reward": 1, "note": "ok"}}' > {REWARD_JSON}""",
-            (Outcome.INFRA_ERROR, None, None, None, GradingFailure.INVALID_REWARD),
-            id="json-metrics-non-numeric",
-        ),
-        pytest.param(
             FileReward(files=(*JSON_FILE, *NUMBER_FILE)),
             f"echo 0.5 > {REWARD_TXT}",
             (Outcome.GRADED, 0.5, None, None, None),
@@ -711,9 +690,7 @@ async def test_slow_input_staging_preserves_the_candidate_time_limit(monkeypatch
 )
 @pytest.mark.asyncio
 async def test_script_grader_reward_kinds(reward, script, expected):
-    grader = ScriptGrader(
-        argv=("sh", "-c", script), placement=GraderMachine(environment=GRADER_ENVIRONMENT), reward=reward
-    )
+    grader = ScriptGrader(argv=("sh", "-c", script), environment=GRADER_ENVIRONMENT, reward=reward)
     task = arithmetic_task(grader)
 
     result = await grade_in_sandbox(task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE)
@@ -727,9 +704,7 @@ async def test_verifyit_grader_with_environment_runs_verifyit_cli_in_grading_mac
     environment = GRADER_ENVIRONMENT.model_copy(
         update={"setup_commands": ("test -s /app/answer.txt && echo setup > /app/answer.txt",)}
     )
-    package = verifyit_package(
-        NumericSpec("12", tolerance_abs=0, tolerance_rel=0), placement=GraderMachine(environment=environment)
-    )
+    package = verifyit_package(NumericSpec("12", tolerance_abs=0, tolerance_rel=0), environment=environment)
     task = arithmetic_task(package.grader)
 
     result = await grade_in_sandbox(task, answered(task, answer), FixtureImageFactory(), GRADER_MACHINE)

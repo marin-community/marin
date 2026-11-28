@@ -4,18 +4,33 @@
 import dataclasses
 import json
 import math
+import time
+from datetime import timedelta
+from types import SimpleNamespace
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jmp
+import levanter.training_budget as training_budget
+import marin.training.levanter as training_runtime
 import numpy as np
 import optax
 import pytest
-from jax.sharding import AxisType, Mesh, reshard
+from fray.types import ResourceConfig
+from jax.sharding import AxisType, Mesh, NamedSharding, reshard
+from jax.sharding import PartitionSpec as P
+from levanter.checkpoint import CheckpointerConfig, load_checkpoint_metadata, save_checkpoint
+from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import GrugLmExample
+from levanter.distributed import DistributedConfig
+from levanter.optim.config import AdamConfig
+from levanter.schedule import BatchSchedule
 from levanter.testing.devices import use_test_devices
+from levanter.tracker import NoopConfig, NoopTracker, current_tracker
+from levanter.trainer import TrainerConfig
+from levanter.training_budget import TrainingBudgetConfig
 
 from experiments.grug.moe_hero_ep import model
 from experiments.grug.moe_hero_ep.expert_placement import (
@@ -34,11 +49,20 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
 )
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.grug.moe_hero_ep.train import (
+    GradientAccumulatorMemory,
+    GrugRunConfig,
+    GrugTrainerConfig,
     RouterBiasMode,
     SpecialTokenInit,
+    TrainingDataMode,
+    _loss_and_grads,
     _make_train_step,
     _place_restored_experts,
+    _run_grug_local,
+    build_train_loader,
+    grug_trainer_mesh_config,
     initial_state,
+    initialize_hero_sft_weights,
     permute_experts,
     reseed_special_token_columns,
     scale_special_token_updates,
@@ -142,6 +166,160 @@ def test_special_token_updates_scale_only_the_listed_rows():
     np.testing.assert_array_equal(embed_scale, expected)
     np.testing.assert_array_equal(head_scale, expected)
     np.testing.assert_array_equal(np.asarray(scaled.stacked_blocks.stacked.mlp.router_bias), 1.0)
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("devices", [1, 4])
+@pytest.mark.timeout(120)
+def test_176_sequence_update_matches_six_padded_microbatches_with_one_clip_and_update(devices):
+    with use_test_devices(devices) as selected:
+        mesh = Mesh(
+            np.asarray(selected).reshape(1, devices, 1, 1, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        with jax.set_mesh(mesh):
+            optimizer = optax.sgd(1e-2, momentum=0.9)
+            state = initial_state(_tiny_config(), optimizer=optimizer, mp=_FP32, key=jax.random.key(12), ema_beta=None)
+            params = state.params
+            tokens = jnp.arange(176 * 8, dtype=jnp.int32).reshape(176, 8) % 64
+            weights = (jnp.arange(176 * 8).reshape(176, 8) % 3 != 0).astype(jnp.float32)
+            weights = weights.at[:, -1].set(0)
+            batch = GrugLmExample(tokens=tokens, loss_weight=weights)
+            padded = GrugLmExample(
+                tokens=jnp.pad(tokens, ((0, 16), (0, 0)), constant_values=63),
+                # Nonzero garbage in padding must never contribute to the update.
+                loss_weight=jnp.pad(weights, ((0, 16), (0, 0)), constant_values=1),
+            )
+            batch = jax.tree.map(lambda x: jax.device_put(x, NamedSharding(mesh, P("data", None))), batch)
+            padded = jax.tree.map(lambda x: jax.device_put(x, NamedSharding(mesh, P("data", None))), padded)
+            (loss, _), grads = _loss_and_grads(params, batch, _FP32, 1e-4)
+            clipped, _ = optax.clip_by_global_norm(0.01).update(grads, optax.EmptyState())
+            updates, expected_opt_state = optimizer.update(clipped, state.opt_state, params)
+            expected_params = optax.apply_updates(params, updates)
+            step = _make_train_step(
+                optimizer,
+                _FP32,
+                z_loss_weight=1e-4,
+                ema_beta=None,
+                max_grad_norm=0.01,
+                router_bias_mode=RouterBiasMode.FROZEN,
+                microbatch_size=32,
+                logical_batch_size=176,
+            )
+            state, metrics, _ = step(state, padded)
+            assert int(state.step) == 1
+            assert float(metrics["train/grad_clipped"]) == 1.0
+            np.testing.assert_allclose(np.asarray(metrics["train/loss"]), np.asarray(loss), rtol=2e-6, atol=1e-6)
+            for expected, actual in zip(jax.tree.leaves(expected_params), jax.tree.leaves(state.params), strict=True):
+                np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=2e-4, atol=2e-6)
+
+            for expected, actual in zip(
+                jax.tree.leaves(expected_opt_state), jax.tree.leaves(state.opt_state), strict=True
+            ):
+                np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=2e-4, atol=2e-6)
+
+
+@pytest.mark.timeout(120)
+def test_hero_budget_stops_between_updates_and_commits_permanent_checkpoint(tmp_path, monkeypatch):
+    # CPU devices expose no allocator statistics; emulate that hardware I/O boundary.
+    monkeypatch.setattr(
+        type(jax.local_devices()[0]),
+        "memory_stats",
+        lambda _: {
+            "peak_bytes_in_use": 0,
+            "bytes_in_use": 0,
+            "bytes_limit": 1,
+        },
+    )
+    started = time.time()
+    clock = iter([0.0, 0.0, 1000.0])
+    monkeypatch.setattr(training_budget, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(training_budget, "time", lambda: started)
+    context = SimpleNamespace(
+        job_id="cpu-clock-test",
+        client=SimpleNamespace(
+            list_tasks=lambda _: [SimpleNamespace(started_at=SimpleNamespace(epoch_seconds=lambda: started))]
+        ),
+    )
+    monkeypatch.setattr(training_runtime, "iris_ctx", lambda: context)
+    checkpoint = tmp_path / "checkpoints"
+    trainer = TrainerConfig(
+        id="hero-clock-test",
+        train_batch_size=1,
+        num_train_steps=10,
+        mp=_FP32,
+        tracker=NoopConfig(),
+        require_accelerator=False,
+        mesh=grug_trainer_mesh_config(1),
+        distributed=DistributedConfig(initialize_jax_distributed=False),
+        log_jaxprs=False,
+        log_xla_hlo=False,
+        load_checkpoint=False,
+        log_dir=tmp_path / "logs",
+        native_telemetry_root=str(tmp_path / "telemetry"),
+        checkpointer=CheckpointerConfig(
+            base_path=str(checkpoint),
+            temporary_base_path=str(tmp_path / "resume"),
+            append_run_id_to_base_path=False,
+            save_interval=timedelta(hours=2),
+            keep=None,
+        ),
+        training_budget=TrainingBudgetConfig(timedelta(seconds=100), timedelta(seconds=20), timedelta(seconds=20)),
+    )
+    with current_tracker(NoopTracker()):
+        _run_grug_local(
+            GrugRunConfig(
+                model=_tiny_config(),
+                data=LmDataConfig(tokenizer="gpt2", components={}),
+                resources=ResourceConfig(),
+                optimizer=AdamConfig(learning_rate=1e-3, warmup=0),
+                eval=None,
+                trainer=GrugTrainerConfig(
+                    trainer=trainer,
+                    save_checkpoints=True,
+                    training_data_mode=TrainingDataMode.SYNTHETIC,
+                    replica_axis_size=1,
+                ),
+            )
+        )
+    receipt = json.loads((tmp_path / "telemetry" / "completion.json").read_text())
+    assert receipt["stop_reason"] == "time_bound"
+    assert receipt["restored_step"] == 0 and receipt["final_step"] == 1
+    metadata = load_checkpoint_metadata(receipt["checkpoint"])
+    assert metadata["step"] == 1 and not metadata["is_temporary"]
+    assert receipt["finalized_epoch_seconds"] <= receipt["deadline_epoch_seconds"]
+
+
+@pytest.mark.multidevice
+def test_hero_loader_padding_does_not_consume_the_next_logical_batch():
+    with use_test_devices(32) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(2, 1, 16, 1, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        dataset = ListAsyncDataset(
+            [
+                GrugLmExample(tokens=np.full(8, index, dtype=np.int32), loss_weight=np.ones(8, dtype=np.float32))
+                for index in range(352)
+            ]
+        )
+        loader = build_train_loader(
+            dataset,
+            batch_schedule=BatchSchedule(176),
+            mesh=mesh,
+            allow_nondivisible_batch_size=True,
+        )
+        with jax.set_mesh(mesh):
+            iterator = loader.iter_from_step(0)
+            for ordinal in range(2):
+                batch = next(iterator)
+                assert batch.tokens.shape == (192, 8)
+                np.testing.assert_array_equal(
+                    np.asarray(batch.tokens)[:176, 0], np.arange(ordinal * 176, (ordinal + 1) * 176)
+                )
+                np.testing.assert_array_equal(np.asarray(batch.loss_weight)[176:], 0)
 
 
 def test_reseed_copies_anchor_columns_and_zeros_only_their_moments():
@@ -264,6 +442,118 @@ def _assert_trees_close(a, b):
         )
 
 
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("precision", [_FP32, jmp.get_policy("params=float32,compute=bfloat16,output=bfloat16")])
+def test_recomputing_moe_output_preserves_accumulated_updates(precision):
+    with use_test_devices(4) as devices:
+        mesh = _expert_sharded_mesh(devices)
+        with jax.set_mesh(mesh):
+            optimizer = _optimizer()
+            configs = [dataclasses.replace(_tiny_config(), remat_mode=mode) for mode in model.OFFLOAD_CARRY_REMAT_MODES]
+            tokens = jnp.asarray(np.random.default_rng(2).integers(0, 64, size=(8, 8), dtype=np.int32))
+            batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((8, 8), jnp.float32).at[:, -1].set(0.0))
+            step = _make_train_step(
+                optimizer,
+                precision,
+                z_loss_weight=1e-4,
+                ema_beta=None,
+                max_grad_norm=1.0,
+                offload_opt_state=True,
+                router_bias_mode=RouterBiasMode.FROZEN,
+                microbatch_size=4,
+                logical_batch_size=8,
+            )
+            states = [_trained_state(config, optimizer, mesh) for config in configs]
+            for _ in range(4):
+                results = [step(state, batch) for state in states]
+                states = [result[0] for result in results]
+                for left, right in zip(jax.tree.leaves(states[0]), jax.tree.leaves(states[1]), strict=True):
+                    np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+                np.testing.assert_array_equal(
+                    np.asarray(results[0][1]["train/loss"]), np.asarray(results[1][1]["train/loss"])
+                )
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("precision", [_FP32, jmp.get_policy("params=float32,compute=bfloat16,output=bfloat16")])
+def test_host_gradient_accumulator_preserves_padded_updates(precision):
+    with use_test_devices(4) as devices:
+        mesh = _expert_sharded_mesh(devices)
+        with jax.set_mesh(mesh):
+            optimizer = _optimizer()
+            config = dataclasses.replace(_tiny_config(), remat_mode=model.OFFLOAD_CARRY_RECOMPUTE_MOE_REMAT_MODE)
+            tokens = jnp.asarray(np.random.default_rng(3).integers(0, 64, size=(12, 8), dtype=np.int32))
+            batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((12, 8), jnp.float32).at[:, -1].set(0.0))
+            steps = [
+                _make_train_step(
+                    optimizer,
+                    precision,
+                    z_loss_weight=1e-4,
+                    ema_beta=None,
+                    max_grad_norm=1.0,
+                    offload_opt_state=True,
+                    router_bias_mode=RouterBiasMode.FROZEN,
+                    microbatch_size=4,
+                    logical_batch_size=10,
+                    gradient_accumulator_memory=memory,
+                )
+                for memory in GradientAccumulatorMemory
+            ]
+            states = [_trained_state(config, optimizer, mesh) for _ in steps]
+            for _ in range(4):
+                results = [step(state, batch) for step, state in zip(steps, states, strict=True)]
+                states = [result[0] for result in results]
+                for left, right in zip(jax.tree.leaves(states[0]), jax.tree.leaves(states[1]), strict=True):
+                    np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+                np.testing.assert_array_equal(
+                    np.asarray(results[0][1]["train/loss"]), np.asarray(results[1][1]["train/loss"])
+                )
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("precision", [_FP32, jmp.get_policy("params=float32,compute=bfloat16,output=bfloat16")])
+def test_grouped_remat_preserves_padded_host_accumulated_updates(precision):
+    with use_test_devices(4) as devices:
+        mesh = _expert_sharded_mesh(devices)
+        with jax.set_mesh(mesh):
+            optimizer = _optimizer()
+            configs = [
+                dataclasses.replace(
+                    _tiny_config(),
+                    num_layers=6,
+                    remat_mode=model.OFFLOAD_CARRY_RECOMPUTE_MOE_REMAT_MODE,
+                    remat_group_size=group_size,
+                )
+                for group_size in (None, 2)
+            ]
+            tokens = jnp.asarray(np.random.default_rng(4).integers(0, 64, size=(12, 8), dtype=np.int32))
+            batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((12, 8), jnp.float32).at[:, -1].set(0.0))
+            step = _make_train_step(
+                optimizer,
+                precision,
+                z_loss_weight=1e-4,
+                ema_beta=None,
+                max_grad_norm=1.0,
+                offload_opt_state=True,
+                router_bias_mode=RouterBiasMode.FROZEN,
+                microbatch_size=4,
+                logical_batch_size=10,
+                gradient_accumulator_memory=GradientAccumulatorMemory.PINNED_HOST,
+            )
+            states = [_trained_state(config, optimizer, mesh) for config in configs]
+            for _ in range(4):
+                results = [step(state, batch) for state in states]
+                states = [result[0] for result in results]
+                for left, right in zip(jax.tree.leaves(states[0]), jax.tree.leaves(states[1]), strict=True):
+                    np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+                np.testing.assert_array_equal(
+                    np.asarray(results[0][1]["train/loss"]), np.asarray(results[1][1]["train/loss"])
+                )
+
+
 def _expert_sharded_mesh(devices):
     return Mesh(
         np.asarray(devices).reshape(1, 2, 2, 1, 1),
@@ -273,8 +563,6 @@ def _expert_sharded_mesh(devices):
 
 
 @pytest.mark.multidevice
-# Compiling the expert-parallel training step can exceed 60 seconds on CI workers.
-@pytest.mark.timeout(120)
 def test_expert_placement_commutes_with_a_training_step():
     # Placing then stepping equals stepping then placing only if every expert-indexed parameter and
     # optimizer moment moved together; a missed leaf pairs an expert with another expert's state.
@@ -429,3 +717,29 @@ def test_restore_places_only_the_source_and_trusts_only_a_matching_record(tmp_pa
             _place_restored_experts(state, placement, loaded_checkpoint=other_save)
         with pytest.raises(ValueError, match="this run uses no expert placement"):
             _place_restored_experts(state, None, loaded_checkpoint=placed_save)
+
+
+def test_initialize_hero_sft_weights_keeps_fresh_optimizer(tmp_path):
+    config = _tiny_config()
+    mesh = _one_device_mesh()
+    checkpoint = str(tmp_path / "step-393491")
+    placement = dataclasses.replace(_placement([[2, 0, 3, 1], [1, 3, 0, 2]]), source_checkpoint=checkpoint)
+    pretrained = _trained_state(config, _optimizer(), mesh)
+    bank_config = GrugMoeMuonHConfig(muonh_param_ndims=(2, 3), use_syrk=False)
+    with jax.set_mesh(mesh):
+        save_checkpoint(pretrained, step=393491, checkpoint_path=checkpoint, is_temporary=False)
+        fresh = initial_state(config, optimizer=bank_config.build(20), mp=_FP32, key=jax.random.key(8), ema_beta=None)
+        initialized = initialize_hero_sft_weights(fresh, checkpoint, mesh=mesh, placement=placement)
+
+    order = np.asarray(placement.order)
+    layers = np.arange(config.num_layers)[:, None]
+
+    def bank(params):
+        return params.stacked_blocks.stacked.mlp.expert_mlp.w_gate
+
+    np.testing.assert_array_equal(bank(initialized.params), np.asarray(bank(pretrained.params))[layers, order])
+    np.testing.assert_array_equal(initialized.pending_qb_betas, np.asarray(pretrained.pending_qb_betas)[layers, order])
+    np.testing.assert_array_equal(initialized.params.output_proj, pretrained.params.output_proj)
+    assert int(initialized.step) == 0
+    _assert_trees_close(initialized.opt_state, fresh.opt_state)
+    assert bank(bank_config.create_mask(initialized.params)) == "adam"

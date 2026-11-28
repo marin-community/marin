@@ -47,6 +47,37 @@ The attention, shared-expert, language-model-head, and optimizer states use the 
 Bounded diagnostics write metrics only by default. `--save-checkpoints` writes checkpoints below
 `--checkpoint-path` and resumes from the newest complete checkpoint.
 
+For a native SFT memory gate, run `uv run python -m
+experiments.grug.moe_hero_ep.launch_diagnostics --native-config <resolved.json>
+--native-config-sha256 <sha256> --run-id <fresh-name> --num-steps <absolute-stop-step>
+--version <version> --run`. Set the absolute stop step to the initializer's step plus two.
+The diagnostic uses the pinned model, data cursor, optimizer schedule, batch accumulation and fleet unchanged.
+Only the fresh tracker identity, one-to-three-update stop, disabled eval/checkpoint writes and
+memory instrumentation differ. The diagnostic restores only the recorded initializer, writes
+to its own artifact output and prints compiled memory analysis before executing the first step.
+Set runtime allocator/NCCL variables on the coordinator; the standard Grug dispatcher forwards
+them to the GPU gang. A successful restore alone does not qualify a memory configuration.
+
+`model.remat_mode: offload_carry_recompute_moe` retains the layer-input host offload but
+recomputes the routed MoE output during backward instead of saving it on device. At the
+262K/CP4 hero shape the saved output spans 18 GiB per GPU across 48 layers; the compiled
+peak reduction can differ because other buffers can overlap it. The default remains
+`offload_carry`. Both modes require the same forced collective-overlap limit of one.
+
+`trainer.gradient_accumulator_memory: pinned_host` stores the running gradient sum on
+host between microbatches. Each addition and the optimizer update still execute on GPU
+in the same order and dtype. The default `device` placement is unchanged. At the hero
+shape this carry is about 35.09 GiB per rank; host transfers and compiler scheduling
+determine the actual device-memory saving and step cost. Qualify both before adoption.
+
+`model.remat_group_size: 8` adds nested checkpoints around groups of eight layers,
+using the existing multilevel scan. Backward recomputes each group's forward before
+its inner backward. With host carry offload this limits the saved layer residuals
+to one group, while retaining group boundaries on device. At 48 layers this targets
+6 GiB of host layer residuals instead of 36 GiB, plus about 4.5 GiB of device group
+boundaries. These are tensor-size estimates; compiled liveness, allocator coexistence
+and a finite full-update memory gate determine fit. The default is no grouping.
+
 ## Inference export
 
 Use [CPU export](#cpu-export) for current Hero OCDBT checkpoints. Every export writes

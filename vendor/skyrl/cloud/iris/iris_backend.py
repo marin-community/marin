@@ -22,19 +22,20 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 import yaml
 from iris.client.client import Job
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.constraints import Constraint, infer_preemptible_constraint
+from iris.cluster.constraints import Constraint, ConstraintOp, infer_preemptible_constraint
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
 from iris.cluster.types import CoschedulingConfig, ResourceSpec, gpu_device
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
+from rigging.secrets import get_secret, list_secret_names, looks_like_credential, require_secret
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -42,15 +43,19 @@ from cloud.iris.export_hf_checkpoint import export_terminal_policy
 from cloud.iris.submission import submission_client
 from cloud.iris.ray_storage import (
     RaySpillBackend,
+    resolve_ray_spill_target,
 )
 from cloud.iris.rl_config_translation import (
     RL_CONFIG_PAYLOAD_ENV,
     RL_CONFIG_TASK_DIR,
 )
+from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
+from skyrlrecipe import RLEntrypoint
 from marinskyrl.resource_locator import (
     is_cloud_uri,
     join_resource_path,
 )
+from skyrl_train.rollouts.harbor_settings import EnvironmentType
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import (
@@ -64,10 +69,17 @@ from marinskyrl.environment_contract import (
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
+    MARINSKYRL_ACTIVATION_FILE,
     MARINSKYRL_TASK_ROOT,
     RuntimeProfile,
-    task_setup_command,
+    local_disk_setup_script,
+    task_setup_script,
 )
+
+DAYTONA_RL_SECRET_PROJECT = "hai-gcp-models"
+DAYTONA_RL_SECRET_NAME = "DAYTONA_RL_API_KEY"
+DAYTONA_RL_SECRET_VERSION = "1"
+
 
 AUTOMATIC_RESOURCE_REQUEST = "auto"
 MEMORY_RESOURCE = "memory"
@@ -220,8 +232,13 @@ def _gpu_constraints(
     resources: job_pb2.ResourceSpecProto,
     *,
     replicas: int,
+    excluded_nvlink_domains: tuple[str, ...],
 ) -> list[Constraint]:
     constraints = []
+    constraints.extend(
+        Constraint.create(key="nvlink.domain", op=ConstraintOp.NE, value=domain)
+        for domain in excluded_nvlink_domains
+    )
     inferred = infer_preemptible_constraint(resources, replicas, constraints)
     if inferred is not None:
         constraints.append(inferred)
@@ -273,6 +290,7 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
         gpus_per_node=int(allocation["gpus_per_node"]),
         gpu_variant=allocation["gpu_variant"],
         role_topology=derive_launch_topology(raw).role_topology,
+        excluded_nvlink_domains=tuple(iris["excluded_nvlink_domains"]),
         cpu=float(allocation["cpu"]),
         memory=allocation["memory"],
         disk=allocation["disk"],
@@ -310,10 +328,15 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
 
 
 def _forwarded_environment(names: tuple[str, ...]) -> dict[str, str]:
-    missing = [name for name in names if name not in os.environ]
+    mounted = set(list_secret_names())
+    values = {
+        name: require_secret(name) if name in mounted or looks_like_credential(name) else os.environ.get(name)
+        for name in names
+    }
+    missing = [name for name, value in values.items() if value is None]
     if missing:
         raise ValueError(f"Missing forwarded environment variables: {', '.join(missing)}")
-    return {name: os.environ[name] for name in names}
+    return {name: value for name, value in values.items() if value is not None}
 
 
 class IrisBackend:
@@ -544,6 +567,11 @@ def resolve_node_resource_requests(
     return resolved
 
 
+RL_PYTHON = "python"
+SKYRL_HOME = MARINSKYRL_TASK_ROOT
+APP_DIR = "/app"
+
+
 @dataclass(frozen=True)
 class BundledLaunchConfig:
     """Task path and environment payload for one resolved launch config."""
@@ -569,6 +597,66 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise SystemExit(f"--cluster-config {cluster_config!r} must contain a YAML mapping.")
     return loaded
+
+
+def _daytona_rl_api_key_from_secret_manager() -> Optional[str]:
+    """The pinned RL Daytona key from Secret Manager, or ``None`` if gcloud is
+    missing/denied or the secret is empty. Never logged."""
+    command = [
+        "gcloud",
+        "secrets",
+        "versions",
+        "access",
+        DAYTONA_RL_SECRET_VERSION,
+        f"--secret={DAYTONA_RL_SECRET_NAME}",
+        f"--project={DAYTONA_RL_SECRET_PROJECT}",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def _resolve_daytona_rl_api_key() -> str:
+    """Resolve the named RL-org Daytona key, falling back to Secret Manager.
+
+    Keep its RL-specific name at the launch boundary, then expose the resolved value as
+    ``DAYTONA_API_KEY`` because that is the name expected by Daytona and Harbor.
+    """
+    env_key = get_secret(DAYTONA_RL_SECRET_NAME)
+    if env_key:
+        print(
+            f"[rl-iris] Daytona: using {DAYTONA_RL_SECRET_NAME} from its configured named secret.",
+            flush=True,
+        )
+        return env_key
+    value = _daytona_rl_api_key_from_secret_manager()
+    if value:
+        print(
+            "[rl-iris] Daytona: agentic run uses canonical Google Secret Manager "
+            f"{DAYTONA_RL_SECRET_NAME} version {DAYTONA_RL_SECRET_VERSION}.",
+            flush=True,
+        )
+        return value
+    raise SystemExit(
+        "[rl-iris] no Daytona RL key available: provide DAYTONA_RL_API_KEY via --secrets-env "
+        "or authenticate gcloud for the Marin project, then retry."
+    )
+
+
+def _rl_config_uses_daytona(config: DictConfig) -> bool:
+    """Return whether the configured task backend requires Daytona credentials."""
+    uses_harbor = str(config.runtime.entrypoint) in {
+        RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH],
+        RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH_GENERATE],
+    } or bool(config.skyrl.get("data", {}).get("terminal_bench_data"))
+    backend = OmegaConf.select(
+        config,
+        "skyrl.terminal_bench_config.harbor.environment_type",
+        default=EnvironmentType.DAYTONA.value,
+    )
+    return uses_harbor and backend == EnvironmentType.DAYTONA.value
 
 
 def build_debug_launch_env(args: SimpleNamespace) -> dict[str, str]:
@@ -607,13 +695,15 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             v = int(v)
         out[str(k)] = str(v)
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in ("remote_judge.api_key_env", "daytona.api_key_env", "daytona.eval_api_key_env"):
-            key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
-            if key_env is not None:
-                value = os.environ.get(key_env)
-                if not value:
-                    raise ValueError(f"Missing credential environment variable: {key_env}")
-                out[key_env] = value
+        for backend in ("remote_judge", "daytona"):
+            settings = OmegaConf.select(config, f"skyrl.environment.task_sessions.{backend}", default={}) or {}
+            for field in ("api_key_env", "eval_api_key_env"):
+                if (key_env := settings.get(field)) is not None:
+                    out[key_env] = require_secret(key_env)
+        for callback in OmegaConf.select(config, "skyrl.trainer.callbacks", default=[]) or []:
+            if callback.get("type") == "harbor_evaluation":
+                key_env = callback["daytona_api_key_env"]
+                out[key_env] = require_secret(key_env)
     return out
 
 
@@ -641,20 +731,58 @@ def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
     return os.path.join(grandparent, job_name, os.path.basename(prefix))
 
 
+def _build_task_shell(
+    args: SimpleNamespace,
+    controller_cmd: list[str],
+    pythonpath: str,
+) -> list[str]:
+    """Wrap the node controller with per-pod storage setup."""
+    ctrl = shlex.join(controller_cmd)
+    # Run outside task_runtime so every pod establishes Ray's filesystem contract
+    # before importing or starting any MarinSkyRL controller code. The controller
+    # repeats this check immediately before `ray start` as defense in depth.
+    spill_preflight = resolve_ray_spill_target(
+        args.rendezvous_dir, args.ray_spill_backend, args.ray_spill_dir
+    ).shell_preflight()
+    disk_root = OmegaConf.select(args.config, "skyrl.environment.task_sessions.local.disk_root")
+    local_disk_setup = (
+        shlex.join(["bash", "-c", local_disk_setup_script(str(disk_root))]) + "; "
+        if disk_root is not None and not _is_checkpoint_export(args) else ""
+    )
+    gate_report_prefix = f"{args.rendezvous_dir.rstrip('/')}/interconnect-gate"
+    # The frozen export runtime uses PyTorch NCCL and has no vLLM.
+    pynccl_check = "" if _is_checkpoint_export(args) else " --pynccl-init"
+    transport_gate = (
+        f"{RL_PYTHON} {APP_DIR}/experiments/post_training/nccl_transport_probe.py"
+        f" --mode gate --gate-coverage all-gpus{pynccl_check}"
+        f" --gate-report-prefix {shlex.quote(gate_report_prefix)}; "
+    )
+    bash = (
+        f"set -e; {spill_preflight}cd {SKYRL_HOME}; "
+        f"export SKYRL_HOME={shlex.quote(SKYRL_HOME)}; "
+        f"source {shlex.quote(MARINSKYRL_ACTIVATION_FILE)}; "
+        f"export PYTHONPATH={shlex.quote(pythonpath)}:${{PYTHONPATH:-}}; "
+        f"export VLLM_USE_V1=1; "
+        f"{local_disk_setup}"
+        f"{transport_gate}"
+        f"exec {ctrl}"
+    )
+    return ["bash", "-c", bash]
+
+
 def build_config_task_command(args: SimpleNamespace) -> list[str]:
     """Build the replica-controller command for the resolved launch config."""
     launch_config = args.launch_config_bundle
     if not isinstance(launch_config, BundledLaunchConfig):
         raise RuntimeError("resolved launch config payload is missing")
-    single_domain = args.role_topology is not None and args.role_topology.locality.group_sizes == (args.num_nodes,)
-    return [
-        "bash",
-        f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",
+    controller_cmd = [
+        RL_PYTHON,
+        "cloud/iris/task_runtime.py",
+        "--config",
         launch_config.task_path,
-        f"{args.rendezvous_dir.rstrip('/')}/interconnect-gate",
-        *(["--pynccl-init"] if args.runtime_profile is RuntimeProfile.MEGATRON else []),
-        *(["--gate-single-nvlink-domain"] if single_domain else []),
     ]
+    pythonpath = f"{APP_DIR}:{SKYRL_HOME}:{SKYRL_HOME}/skyrl-train"
+    return _build_task_shell(args, controller_cmd, pythonpath)
 
 
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
@@ -671,7 +799,11 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if not args.job_name:
         args.job_name = f"rl-iris-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    config_extra_env = config_task_environment(args.config)
+    if not _is_checkpoint_export(args) and _rl_config_uses_daytona(args.config):
+        daytona_api_key = _resolve_daytona_rl_api_key()
+        os.environ[DAYTONA_RL_SECRET_NAME] = daytona_api_key
+        os.environ["DAYTONA_API_KEY"] = daytona_api_key
+
     command = build_config_task_command(args)
 
     # Per-task resources: one whole selected GPU node per task.
@@ -759,6 +891,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     constraints = _gpu_constraints(
         resources_proto,
         replicas=replicas,
+        excluded_nvlink_domains=args.excluded_nvlink_domains,
     )
 
     priority_band = job_pb2.PriorityBand.Value(f"PRIORITY_BAND_{args.priority.upper()}")
@@ -768,6 +901,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     env_vars: dict[str, str] = {}
     # Forward runtime.task_env; launcher-owned rendezvous and secret values below
     # win on collision.
+    config_extra_env = config_task_environment(args.config)
     if config_extra_env:
         env_vars.update(config_extra_env)
         print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env))}", flush=True)
@@ -787,8 +921,11 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     # virtual ifaces, so NCCL AND Ray's raylet/GCS mis-detect the bootstrap interface and the
     # multi-node gang SILENTLY never forms (keep-6 2026-07-19: 6 arms idle-heartbeated 3.4h at
     # zero progress before this was diagnosed). Pin the bootstrap socket to the host ethernet PF
-    # via the exclude pattern (value = cw-rno2a.yaml:128). No-op on cw-us-east-02a (auto-detect
-    # already lands on the PF). Add a cluster row here rather than editing every RL config.
+    # via the exclude pattern (value = cw-rno2a.yaml:128). On cw-us-east-02a, bootstrap
+    # already selects the PF, but NCCL also selects mlx5_* Ethernet HCAs alongside the
+    # ibp* InfiniBand HCAs. Restrict the RDMA path to ibp*: mixed auto-selection causes
+    # completion-queue retries on the Ethernet ports in multi-node jobs.
+    # Add a cluster row here rather than editing every RL config.
     # Do NOT add GLOO_SOCKET_IFNAME here with this value. Gloo does not accept
     # NCCL's `^exclude` syntax — it wants a literal interface name and fails with
     # `Unable to find address for: ^ibs` at engine init. Gloo picking loopback on
@@ -797,6 +934,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     _CLUSTER_ENV_DEFAULTS: dict[str, dict[str, str]] = {
         "cw-rno2a": {"NCCL_SOCKET_IFNAME": "^ibs,ibp,lo,docker,veth,cilium,lxc"},
     }
+    if args.cluster == "cw-us-east-02a":
+        cluster_config = _load_cluster_config(str(workspace / "lib/iris/config/cw-us-east-02a.yaml"))
+        _CLUSTER_ENV_DEFAULTS[args.cluster] = {"NCCL_IB_HCA": cluster_config["defaults"]["task_env"]["NCCL_IB_HCA"]}
     for _k, _v in _CLUSTER_ENV_DEFAULTS.get(args.cluster, {}).items():
         if _k not in env_vars:
             env_vars[_k] = _v
@@ -820,17 +960,28 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     # authentication. Iris bundles HF/W&B credentials as files; these provider
     # clients still consume explicitly forwarded environment values.
     for k in (
+        "DAYTONA_API_KEY",
+        "DAYTONA_JWT_TOKEN",
+        "DAYTONA_ORGANIZATION_ID",
+        "DAYTONA_API_URL",
+        "DAYTONA_TARGET",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "GOOGLE_API_KEY",
         "GEMINI_API_KEY",
         "TOGETHER_API_KEY",
     ):
-        v = os.environ.get(k)
+        v = get_secret(k)
         if v:
             env_vars[k] = v
     env_vars.update(_forwarded_environment(forward_env))
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    if not _is_checkpoint_export(args) and _rl_config_uses_daytona(args.config):
+        for field in ("daytona_api_key_env", "eval_daytona_api_key_env"):
+            name = OmegaConf.select(args.config, f"skyrl.terminal_bench_config.harbor.{field}")
+            if name is not None:
+                env_vars[name] = require_secret(name)
+
     with submission_client(
         args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace
     ) as (client, cluster_pin):
@@ -846,7 +997,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             environment=EnvironmentSpec(
                 env_vars=env_vars,
                 extras=["gpu"],
-                setup_scripts=[task_setup_command(args.runtime_profile)],
+                setup_scripts=[task_setup_script(args.runtime_profile)],
             ),
             constraints=constraints or None,
             coscheduling=coscheduling,

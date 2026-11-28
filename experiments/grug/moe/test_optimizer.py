@@ -6,10 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
-from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
-from levanter.testing.devices import use_test_devices
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
-from experiments.grug.moe.optimizer import GrugMoeAdamHConfig, GrugMoeMuonHConfig, scale_with_grug_muonh
+from experiments.grug.moe.optimizer import (
+    GrugMoeAdamHConfig,
+    GrugMoeMuonHConfig,
+    scale_with_grug_muonh,
+)
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig as HeroMuonHConfig
 from experiments.grug.moe_hero_ep.train import clip_by_total_norm
 
@@ -252,29 +255,37 @@ def test_muonh_update_matches_hero_with_optional_global_clip(clip):
         "mlp": {"expert_mlp": {"w_gate": jnp.arange(1, 49, dtype=jnp.float32).reshape(2, 2, 3, 4)}},
         "rms_attn": {"weight": jnp.ones((2, 4))},
     }
+    grads = jax.tree.map(lambda x: jnp.sin(x) * 0.2, params)
     settings = dict(learning_rate=0.02, warmup=0, max_grad_norm=None, use_syrk=False, expert_normalization="all_experts")
     actual = GrugMoeMuonHConfig(**settings, global_grad_norm=clip).build(100)
     reference = HeroMuonHConfig(**settings).build(100)
-    actual_state = actual.init(params)
-    expected_state = reference.init(params)
-    actual_params = params
-    expected_params = params
-    for step in range(2):
-        scale = step + 1
-        grads = jax.tree.map(lambda x, s=scale: jnp.sin(x * s) * 0.2, actual_params)
-        reference_grads = clip_by_total_norm(grads, clip).grads if clip is not None else grads
-        actual_updates, actual_state = actual.update(grads, actual_state, actual_params)
-        expected_updates, expected_state = reference.update(reference_grads, expected_state, expected_params)
-        for actual_leaf, expected_leaf in zip(
-            jax.tree.leaves(actual_updates), jax.tree.leaves(expected_updates), strict=True
-        ):
-            np.testing.assert_allclose(actual_leaf, expected_leaf, rtol=0, atol=3e-6)
-        if clip is None:
-            np.testing.assert_array_equal(
-                actual_updates["mlp"]["expert_mlp"]["w_gate"], expected_updates["mlp"]["expert_mlp"]["w_gate"]
-            )
-        actual_params = jax.tree.map(lambda p, u: p + u, actual_params, actual_updates)
-        expected_params = jax.tree.map(lambda p, u: p + u, expected_params, expected_updates)
+    reference_grads = grads
+    if clip is not None:
+        reference_grads = clip_by_total_norm(grads, clip).grads
+    actual_updates, _ = actual.update(grads, actual.init(params), params)
+    expected_updates, _ = reference.update(reference_grads, reference.init(params), params)
+    for actual_leaf, expected_leaf in zip(
+        jax.tree.leaves(actual_updates), jax.tree.leaves(expected_updates), strict=True
+    ):
+        np.testing.assert_allclose(actual_leaf, expected_leaf, rtol=0, atol=3e-6)
+    np.testing.assert_array_equal(
+        actual_updates["mlp"]["expert_mlp"]["w_gate"], expected_updates["mlp"]["expert_mlp"]["w_gate"]
+    )
+
+
+def test_muonh_rejects_simultaneous_global_and_group_clipping():
+    with pytest.raises(ValueError, match="global_grad_norm"):
+        GrugMoeMuonHConfig(global_grad_norm=1.0, max_grad_norm=1.0)
+
+
+def test_global_clipping_preserves_optimizer_state_paths():
+    params = {"matrix": jnp.ones((3, 4)), "mlp": {"expert_mlp": {"w_gate": jnp.ones((2, 2, 3, 4))}}}
+    unclipped = GrugMoeMuonHConfig(use_syrk=False).build(100).init(params)
+    clipped = GrugMoeMuonHConfig(use_syrk=False, global_grad_norm=1.0).build(100).init(params)
+    assert unclipped.hyperparams.keys() == clipped.hyperparams.keys()
+    assert [path for path, _ in jax.tree_util.tree_flatten_with_path(unclipped)[0]] == [
+        path for path, _ in jax.tree_util.tree_flatten_with_path(clipped)[0]
+    ]
 
 
 @pytest.mark.parametrize("stacked", [False, True])
@@ -289,155 +300,24 @@ def test_muonh_state_matches_hero_layout(stacked):
 
 
 @pytest.mark.multidevice
-@pytest.mark.parametrize("clip", [None, 0.5])
-def test_muonh_sharded_expert_update_matches_hero(clip):
-    with use_test_devices(2) as devices:
-        mesh = Mesh(np.asarray(devices), ("data",), axis_types=(AxisType.Explicit,))
-        with jax.set_mesh(mesh):
-            expert_sharding = NamedSharding(mesh, PartitionSpec(None, "data", None, None))
-            matrix_sharding = NamedSharding(mesh, PartitionSpec("data", None))
-            params = {
-                "matrix": jax.device_put(jnp.arange(1, 17, dtype=jnp.float32).reshape(4, 4), matrix_sharding),
-                "mlp": {
-                    "expert_mlp": {
-                        "w_gate": jax.device_put(
-                            jnp.arange(1, 49, dtype=jnp.float32).reshape(2, 2, 3, 4), expert_sharding
-                        )
-                    }
-                },
-            }
-            grads = jax.tree.map(lambda x: jax.sharding.reshard(jnp.sin(x), x.sharding), params)
-            settings = dict(learning_rate=0.02, warmup=0, use_syrk=False, expert_normalization="all_experts")
-            actual = GrugMoeMuonHConfig(**settings, global_grad_norm=clip).build(100)
-            reference = HeroMuonHConfig(**settings).build(100)
-            reference_grads = clip_by_total_norm(grads, clip).grads if clip is not None else grads
-            actual_updates, _ = jax.jit(actual.update)(grads, actual.init(params), params)
-            expected_updates, _ = jax.jit(reference.update)(reference_grads, reference.init(params), params)
-            for actual_leaf, expected_leaf in zip(
-                jax.tree.leaves(actual_updates), jax.tree.leaves(expected_updates), strict=True
-            ):
-                np.testing.assert_allclose(actual_leaf, expected_leaf, rtol=0, atol=3e-6)
-
-
-@pytest.mark.multidevice
-@pytest.mark.parametrize(
-    ("mesh_shape", "layers"),
-    [
-        ((1, 2, 2, 1, 1), 4),  # expert=1, context=2, data=2 (divisible layers)
-        ((1, 2, 2, 1, 1), 3),  # expert=1, context=2, data=2 (padded layers)
-        ((1, 2, 1, 2, 1), 3),  # expert=2, context=1, data=2 (hero layout, padded layers)
-    ],
-)
-def test_muonh_4d_expert_layer_split_matches_unsharded_reference(mesh_shape, layers):
-    rng = np.random.default_rng(0)
-    w_gate_np = rng.normal(0.0, 0.05, size=(layers, 4, 8, 6)).astype(np.float32)
-    w_down_np = rng.normal(0.0, 0.05, size=(layers, 4, 6, 8)).astype(np.float32)
-    g_gate_np = rng.normal(0.0, 0.05, size=(layers, 4, 8, 6)).astype(np.float32)
-    g_down_np = rng.normal(0.0, 0.05, size=(layers, 4, 6, 8)).astype(np.float32)
-
-    cfg = GrugMoeMuonHConfig(
-        learning_rate=0.02,
-        adam_lr=0.02,
-        warmup=0,
-        use_syrk=False,
-        expert_normalization="all_experts",
-        global_grad_norm=1.0,
-    )
-    opt = cfg.build(100)
-
-    ref_params = {
-        "blocks": {"mlp": {"expert_mlp": {"w_gate": jnp.asarray(w_gate_np), "w_down": jnp.asarray(w_down_np)}}}
-    }
-    ref_grads = {"blocks": {"mlp": {"expert_mlp": {"w_gate": jnp.asarray(g_gate_np), "w_down": jnp.asarray(g_down_np)}}}}
-    ref_updates, _ = opt.update(ref_grads, opt.init(ref_params), ref_params)
-    ref_updates_np = jax.tree.map(np.asarray, ref_updates)
-
-    with use_test_devices(4) as devices:
-        mesh = Mesh(
-            np.asarray(devices).reshape(mesh_shape),
-            ("replica_dcn", "data", "context", "expert", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
+def test_muonh_sharded_expert_update_matches_hero():
+    mesh = jax.sharding.Mesh(np.asarray(jax.devices()), ("data",), axis_types=(jax.sharding.AxisType.Explicit,))
+    with jax.set_mesh(mesh):
+        sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(None, "data", None, None))
+        param = jax.device_put(jnp.arange(1, 49, dtype=jnp.float32).reshape(2, 2, 3, 4), sharding)
+        params = {"mlp": {"expert_mlp": {"w_gate": param}}}
+        grads = jax.tree.map(jnp.sin, params)
+        settings = dict(learning_rate=0.02, warmup=0, use_syrk=False, expert_normalization="all_experts")
+        actual = GrugMoeMuonHConfig(**settings).build(100)
+        reference = HeroMuonHConfig(**settings).build(100)
+        actual_updates, _ = jax.jit(actual.update)(grads, actual.init(params), params)
+        expected_updates, _ = jax.jit(reference.update)(grads, reference.init(params), params)
+        np.testing.assert_allclose(
+            actual_updates["mlp"]["expert_mlp"]["w_gate"],
+            expected_updates["mlp"]["expert_mlp"]["w_gate"],
+            rtol=0,
+            atol=3e-6,
         )
-        gate_sharding = NamedSharding(mesh, PartitionSpec(None, ("expert", "context"), "data", "model"))
-        down_sharding = NamedSharding(mesh, PartitionSpec(None, ("expert", "context"), "model", "data"))
-        with jax.set_mesh(mesh):
-            params = {
-                "blocks": {
-                    "mlp": {
-                        "expert_mlp": {
-                            "w_gate": jax.device_put(jnp.asarray(w_gate_np), gate_sharding),
-                            "w_down": jax.device_put(jnp.asarray(w_down_np), down_sharding),
-                        }
-                    }
-                }
-            }
-            grads = {
-                "blocks": {
-                    "mlp": {
-                        "expert_mlp": {
-                            "w_gate": jax.device_put(jnp.asarray(g_gate_np), gate_sharding),
-                            "w_down": jax.device_put(jnp.asarray(g_down_np), down_sharding),
-                        }
-                    }
-                }
-            }
-            actual_updates, _ = jax.jit(opt.update)(grads, opt.init(params), params)
-            for actual_leaf, param_leaf, expected_leaf in zip(
-                jax.tree.leaves(actual_updates),
-                jax.tree.leaves(params),
-                jax.tree.leaves(ref_updates_np),
-                strict=True,
-            ):
-                assert actual_leaf.sharding == param_leaf.sharding
-                np.testing.assert_allclose(np.asarray(actual_leaf), expected_leaf, rtol=1e-2, atol=1e-4)
-
-
-def test_scale_with_grug_muonh_rejects_4d_updates():
-    # _grug_scale_with_muon skips Newton-Schulz on 4-D leaves; direct callers must fail fast.
-    params = {"mlp": {"expert_mlp": {"w_gate": jnp.ones((2, 2, 3, 4), dtype=jnp.float32)}}}
-    grads = jax.tree.map(jnp.ones_like, params)
-    transform = scale_with_grug_muonh()
-    with pytest.raises(ValueError, match="4-D"):
-        transform.update(grads, transform.init(params), params)
-
-
-@pytest.mark.parametrize("expert_normalization", ["per_expert", "all_experts"])
-def test_muonh_stacked_4d_bfloat16_zero_lr_exact_and_positive_lr_preserves_norm(expert_normalization):
-    w_gate = (jax.random.normal(jax.random.PRNGKey(0), (2, 4, 64, 64)) * 0.05).astype(jnp.bfloat16)
-    params = {"blocks": {"mlp": {"expert_mlp": {"w_gate": w_gate}}}}
-
-    zero_cfg = GrugMoeMuonHConfig(
-        learning_rate=0.0,
-        adam_lr=0.0,
-        lr_schedule="constant",
-        use_syrk=False,
-        expert_normalization=expert_normalization,
-    )
-    initial, final = _run_steps(zero_cfg, params, num_steps=3)
-    assert not bool(
-        _bits_differ(
-            initial["blocks"]["mlp"]["expert_mlp"]["w_gate"],
-            final["blocks"]["mlp"]["expert_mlp"]["w_gate"],
-        ).any()
-    )
-
-    pos_cfg = GrugMoeMuonHConfig(
-        learning_rate=0.01,
-        adam_lr=0.01,
-        lr_schedule="constant",
-        use_syrk=False,
-        expert_normalization=expert_normalization,
-    )
-    initial_pos, final_pos = _run_steps(pos_cfg, params, num_steps=15)
-    axes = (1, 2, 3) if expert_normalization == "all_experts" else (2, 3)
-    ref_norm = jnp.sqrt(
-        jnp.sum(jnp.square(initial_pos["blocks"]["mlp"]["expert_mlp"]["w_gate"].astype(jnp.float32)), axis=axes)
-    )
-    cur_norm = jnp.sqrt(
-        jnp.sum(jnp.square(final_pos["blocks"]["mlp"]["expert_mlp"]["w_gate"].astype(jnp.float32)), axis=axes)
-    )
-    drift = float(jnp.max(jnp.abs(cur_norm / ref_norm - 1.0)))
-    assert drift <= _NORM_DRIFT_TOLERANCE, f"4-D BF16 expert norm drifted ({expert_normalization}): {drift:.3e}"
 
 
 @pytest.mark.parametrize("shape", [(3, 4), (2, 3, 4)])

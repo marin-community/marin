@@ -27,7 +27,7 @@ from rigging.filesystem.storage_path import prefix_join
 from skyrl_train.batch_invariant import BATCH_INVARIANT_NCCL_ENV
 from skyrl_train.io import io
 from skyrl_train.telemetry import record_event
-from skyrl_train.trainer_memory_profile import preserve_training_state, warm_state_profile
+from skyrl_train.trainer_memory_profile import preserve_training_state, sizing_replay_routes, warm_state_profile
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train.distributed.megatron.megatron_strategy import MegatronStrategy
 from skyrl_train.distributed.megatron.megatron_utils import (
@@ -84,12 +84,6 @@ from skyrl_train.training_batch import TrainingInputBatch
 class _MegatronInitMode(StrEnum):
     TRAINING = "training"
     CHECKPOINT_EXPORT = "checkpoint-export"
-
-
-# Outcome labels shared by the sizing report, its headroom gate and the receipt consumers.
-SIZING_PASSED = "passed"
-SIZING_OOM = "oom"
-SIZING_INSUFFICIENT_HEADROOM = "insufficient_headroom"
 
 
 class MegatronWorker:
@@ -621,14 +615,11 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         )
 
     def profile_train_memory(self) -> dict:
-        """Exercise the configured optimizer warm at capacity before initial weight publication/rollouts."""
+        """Exercise warm Adam at configured capacity before initial weight publication/rollouts."""
         config = self.cfg.trainer.policy.megatron_config.memory_profile
         maximum = config.max_sequence_length
         if maximum > self.strategy.hf_config.max_position_embeddings:
             raise ValueError("Trainer sizing maximum exceeds the model's max_position_embeddings")
-        trained = self.cfg.trainer.algorithm.get("max_seq_len")
-        if trained is not None and trained > maximum:
-            raise ValueError("Trainer sizing maximum is below the trained sequence bound trainer.algorithm.max_seq_len")
         token_counts = sorted(set([*config.valid_token_counts, maximum]))
         device = torch.cuda.current_device()
         rng_state = MegatronStrategy.get_rng_state()
@@ -639,7 +630,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         destination = prefix_join(self.cfg.trainer.export_path, f"trainer-sizing/rank-{self._rank}.json")
 
         def publish():
-            report = {"rank": self._rank, "max_seq_len": maximum, "measurements": reports}
+            report = {
+                "rank": self._rank,
+                "max_seq_len": maximum,
+                "routing": "synthetic_balanced_replay" if self.model.router_replay is not None else "native_topk",
+                "measurements": reports,
+            }
             io.write_bytes_atomic(destination, (json.dumps(report, sort_keys=True) + "\n").encode())
             return report
 
@@ -654,6 +650,14 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             old = torch.full(action_shape, -math.log(self.strategy.hf_config.vocab_size), device=device)
             advantages = torch.ones(action_shape, device=device)
             advantages[:, 1::2] = -1
+            replay = self.model.router_replay
+            routes = None
+            if replay is not None:
+                assert replay.num_moe_layers_total is not None and replay.topk is not None
+                routes = sizing_replay_routes(
+                    batch_size, tokens - 1, replay.num_moe_layers_total,
+                    get_model_config(self.actor_module[0]).num_moe_experts, replay.topk,
+                ).to(device)
             micro = MegatronPolicyMicroBatch(
                 sequences=sequences,
                 attention_mask=attention,
@@ -665,6 +669,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 loss_mask=torch.ones(action_shape, device=device),
                 rollout_action_logprobs=old.clone(),
                 response_span_tags=torch.zeros(action_shape, dtype=torch.int8, device=device),
+                rollout_routed_experts=routes,
             )
             self.model.train()
             self.optimizer.zero_grad()
@@ -689,11 +694,11 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             external_before = max(0, total - free_before - torch.cuda.memory_reserved(device))
             torch.cuda.reset_peak_memory_stats(device)
             started = time.monotonic()
-            outcome = SIZING_PASSED
+            outcome = "passed"
             try:
                 run()
             except torch.OutOfMemoryError:
-                outcome = SIZING_OOM
+                outcome = "oom"
                 raise
             finally:
                 free_after, _ = torch.cuda.mem_get_info(device)
@@ -713,13 +718,13 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                     "minimum_headroom_fraction": config.minimum_headroom_fraction,
                     "outcome": outcome,
                 }
-                if outcome == SIZING_PASSED and headroom < total * config.minimum_headroom_fraction:
-                    report["outcome"] = SIZING_INSUFFICIENT_HEADROOM
+                if outcome == "passed" and headroom < total * config.minimum_headroom_fraction:
+                    report["outcome"] = "insufficient_headroom"
                 reports.append(report)
                 record_event("trainer_memory_profile", report, attributes={"rank": str(self._rank)})
                 publish()
                 logger.info("Trainer sizing rank={} {}", self._rank, report)
-            if report["outcome"] != SIZING_PASSED:
+            if report["outcome"] != "passed":
                 raise RuntimeError(f"Trainer sizing failed before rollouts: rank={self._rank} {report}")
             return report
 
@@ -739,7 +744,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 optimizer_parameters=master_shards,
                 cuda_devices=[device],
             ):
-                warm_state_profile(token_counts, step=step, measure=measure)
+                reports = warm_state_profile(token_counts, step=step, measure=measure)
         finally:
             for module, was_training in modes:
                 module.training = was_training

@@ -46,7 +46,7 @@ class RuntimeLogCollectionError(RuntimeError):
 
 
 class EnvironmentSetupError(RuntimeError):
-    """Task-declared initialization failed before actor access."""
+    """Declared public-fixture initialization failed before agent access."""
 
 
 class EnvironmentStopError(RuntimeError):

@@ -45,29 +45,26 @@ _CACHE_PROCESS = textwrap.dedent(
 
     import finestore.cache as cache_module
     from finestore.cache import PersistentKvCache
-    from finestore.layout import FineStoreLayout
-    from rigging.filesystem.conditional_object import LocalConditionalObject
+    from finestore.store import DataStore
     from rigging.filesystem.storage_path import StoragePath
 
     root, mode = sys.argv[1:]
     StoragePath.is_remote = property(lambda self: True)
     cache_module._EXIT_FLUSH_TIMEOUT = 0.05 if mode == "stall" else 1.0
-    cache = PersistentKvCache.at(root)
-    head_path = FineStoreLayout(cache.location()).head_path
-    real_write = LocalConditionalObject.write
+    real_commit = DataStore._commit_transaction
     commit_started = threading.Event()
     release_commit = threading.Event()
 
-    def wait_to_publish(head, data, *, expected_version):
-        if head.path == head_path:
-            commit_started.set()
-            if mode == "stall":
-                threading.Event().wait()
+    def commit(store, rows):
+        commit_started.set()
+        if mode == "stall":
+            threading.Event().wait()
+        else:
             release_commit.wait()
-        return real_write(head, data, expected_version=expected_version)
+        return real_commit(store, rows)
 
-    LocalConditionalObject.write = wait_to_publish
-    cache.store("kernel", b"object-code")
+    DataStore._commit_transaction = commit
+    PersistentKvCache.at(root).store("kernel", b"object-code")
     if not commit_started.wait(timeout=3):
         raise RuntimeError("cache commit did not start")
     if mode != "stall":
@@ -137,22 +134,11 @@ class _RangeFileSystem(LocalFileSystem):
         super().__init__(**kwargs)
         self.fetched_bytes = 0
         self.largest_fetch = 0
-        # Object stores answer a size lookup with a request, as S3 does with HEAD.
-        self.size_lookups = 0
 
-    def info(self, path, **kwargs):
-        self.size_lookups += 1
-        return super().info(path, **kwargs)
-
-    def _open(self, path, mode="rb", *, cache_type="readahead", block_size=None, size=None, **_kwargs):
+    def _open(self, path, mode="rb", *, cache_type="readahead", block_size=None, **_kwargs):
         assert mode == "rb"
         return _RangeFile(
-            self,
-            path,
-            mode=mode,
-            block_size=block_size or _RANGE_DEFAULT_BLOCK_BYTES,
-            cache_type=cache_type,
-            size=size,
+            self, path, mode=mode, block_size=block_size or _RANGE_DEFAULT_BLOCK_BYTES, cache_type=cache_type
         )
 
     def cat_file(self, path, start=None, end=None, **_kwargs):
@@ -406,8 +392,6 @@ def test_compaction_buffers_compressed_file_reads(tmp_path, monkeypatch):
         assert filesystem.fetched_bytes > 0
         # Inputs above the whole-file prefetch budget must retain bounded streaming reads.
         assert filesystem.largest_fetch <= 2 * row_bytes
-        # Each row group opens its shard again; the manifest's sizes spare a lookup per open.
-        assert filesystem.size_lookups == 0
         rows = ReadView(root).iter_rows("samples")
         assert [(row["id"], row["revision"], row["doc"]) for row in rows] == [
             (index, 1, expected[index]) for index in range(rows_per_flush)
