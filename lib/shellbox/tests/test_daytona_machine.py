@@ -1377,6 +1377,15 @@ def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) ->
             ConnectionError,
         ),
         (
+            _toolbox_response_error(
+                HTTPStatus.BAD_REQUEST,
+                "application/json",
+                '{"message": "Failed to execute command: bad request: failed to inspect sandbox container 2d12ee12: '
+                'failed to inspect sandbox container 2d12ee12: Error response from daemon: open /var/lib/docker"}',
+            ),
+            ConnectionError,
+        ),
+        (
             _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", '{"message": "invalid request"}'),
             DaytonaValidationError,
         ),
@@ -1385,7 +1394,15 @@ def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) ->
             DaytonaNotFoundError,
         ),
     ],
-    ids=["web-page", "unauthenticated", "foreign-not-found", "missing-container-ip", "invalid-request", "missing-path"],
+    ids=[
+        "web-page",
+        "unauthenticated",
+        "foreign-not-found",
+        "missing-container-ip",
+        "docker-daemon-fault",
+        "invalid-request",
+        "missing-path",
+    ],
 )
 def test_daytona_started_sandbox_reports_failures_other_than_a_rejected_request_as_unreachable(provider_error, expected):
     class Toolbox:
@@ -1581,7 +1598,7 @@ def test_daytona_completion_between_probe_and_stop_preserves_the_machine(tmp_pat
 
 
 @pytest.mark.parametrize("primary_failure", [False, True])
-@pytest.mark.parametrize("cleanup_failure", ["timeout", "exit"])
+@pytest.mark.parametrize("cleanup_failure", ["timeout", "exit", "docker-daemon-fault"])
 @pytest.mark.parametrize("deletion_failure", [False, True])
 @pytest.mark.requires_host_setsid
 def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error(
@@ -1597,6 +1614,13 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
             if "rm -rf /tmp/.shellbox-" in command:
                 if cleanup_failure == "timeout":
                     raise TimeoutError("Provider cleanup timed out")
+                if cleanup_failure == "docker-daemon-fault":
+                    raise _toolbox_response_error(
+                        HTTPStatus.BAD_REQUEST,
+                        "application/json",
+                        '{"message": "bad request: failed to inspect sandbox container 2d12ee12: '
+                        'Error response from daemon: open /var/lib/docker"}',
+                    )
                 return SimpleNamespace(exit_code=1, result="Cannot remove command files")
             return await super().exec(command, **kwargs)
 
@@ -1606,7 +1630,7 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
         machine = await DaytonaMachineFactory(lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
-        error_type = OSError if primary_failure else RuntimeError
+        error_type = OSError if primary_failure else MachineTerminated
         with pytest.raises(error_type) as caught:
             await machine.run(Command(("printf", "candidate-fail")))
         if primary_failure:

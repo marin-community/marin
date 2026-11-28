@@ -86,6 +86,9 @@ CLIPPED_OUTPUT_SUFFIX = ".limited"
 PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
 MISSING_CONTAINER_IP_MESSAGE = "no IP address found"
+# Daytona's runner answers 400 with these when its Docker daemon cannot inspect a started sandbox's container.
+CONTAINER_INSPECT_FAILURE_MESSAGE = "failed to inspect sandbox container"
+DOCKER_DAEMON_ERROR_MESSAGE = "Error response from daemon"
 # The exit trap records the command's status, so a request that lost its connection can still read it.
 RUN_COMMAND = (
     'pidfile=$1; completed=$2; shift 2; echo $$ > "$pidfile"; '
@@ -270,10 +273,19 @@ def _toolbox_rejection(error: DaytonaError) -> bool:
     # The SDK reports a failed file transfer's HTTP response without its status code.
     if not isinstance(error, DaytonaValidationError | DaytonaNotFoundError) or error.status_code is None:
         return False
-    # Daytona's proxy answers 400 when it cannot resolve a started sandbox's container IP.
-    if MISSING_CONTAINER_IP_MESSAGE in str(error):
+    if _runner_fault(error):
         return False
     return _json_error_response(error)
+
+
+def _runner_fault(error: DaytonaError) -> bool:
+    """Whether Daytona reported its own runner failing to reach a started sandbox's container, such as an
+    unresolved container IP or a Docker daemon error, as a refused request."""
+    message = str(error)
+    return any(
+        marker in message
+        for marker in (MISSING_CONTAINER_IP_MESSAGE, CONTAINER_INSPECT_FAILURE_MESSAGE, DOCKER_DAEMON_ERROR_MESSAGE)
+    )
 
 
 class DaytonaOutputUnavailable(ConnectionError):
