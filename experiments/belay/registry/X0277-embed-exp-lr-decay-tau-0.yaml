@@ -1,0 +1,12 @@
+id: X0277
+slug: embed-exp-lr-decay-tau-0
+name: Embed exp LR decay tau 0.2 on row-AdamH
+category: Optimizers
+summary: 🤖 Posted on behalf of @armorfaye.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7245443815
+  author: armorfaye
+  approved_by: armorfaye (trusted)
