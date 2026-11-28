@@ -143,20 +143,20 @@ in #91 are held with the requested pause note. The qualified mix032/.730 pool
 is retained; its RL root was never submitted. No pool was deleted.
 
 The new subset of marin #12103 holds .715's recorded round fixed. .715's
-initializer is the exp3-v5-bankadam HF export at step2100, not the hero400407
-export. Its source is8a9c698f6326db7c2799bad221a5c1768cd1e2b0; its recorded plan
-SHA256 is1d8751db06e67eecb72d2b98c70f57fb6bf152219e5693e5b62332b8c7ee2d3f.
+initializer is the exp3-v5-bankadam HF export at step 2100, not the hero 400407
+export. Its source is 8a9c698f6326db7c2799bad221a5c1768cd1e2b0; its recorded plan
+SHA256 is 1d8751db06e67eecb72d2b98c70f57fb6bf152219e5693e5b62332b8c7ee2d3f.
 The immutable .709 training pool manifest is pinned at
 52ce81fbcc804e7a9a027bc8d5985b566ca550b431370d231f121c9f08d4cdea.
 
-Arm S uses MuonH1e-5 for150updates; L3 uses3e-5 for50; L10 uses1e-4 for50.
-Adam remains exactly2.307692307692308e-6 in all arms, with constant schedule,
-clip0.5, staleness3, and64prompts×8samples. Native parameter-group construction
+Arm S uses MuonH 1e-5 for 150 updates; L3 uses 3e-5 for 50; L10 uses 1e-4 for 50.
+Adam remains exactly 2.307692307692308e-6 in all arms, with constant schedule,
+clip 0.5, staleness 3, and 64 prompts × 8 samples. Native parameter-group construction
 uses an explicit Adam max_lr override; no coupling was found. This subset
 intentionally fixes Adam rather than maintaining the wider issue's LR ratio.
 
-Validation ruling: sample200rows uniformly without replacement across the full
-.715 pool using its recorded curriculum seed20261020, record membership in
+Validation ruling: sample 200 rows uniformly without replacement across the full
+.715 pool using its recorded curriculum seed 20261020, record membership in
 curriculum metadata, and leave every selected row in training. All arms reuse
 one frozen cohort. .715 has no validation curve: control comparisons use train
 reward and Micro210, while validation compares the new arms. The cohort
@@ -172,9 +172,9 @@ No new arm or cohort job has been submitted at this entry.
 
 The existing five-update checkpoint cadence is retained. Validation runs at
 50/100/150, with raw-score best selection and the existing coverage eligibility
-rule. S's50/100 checkpoints are protected for required evaluations; best and
+rule. S's 50/100 checkpoints are protected for required evaluations; best and
 final native inputs remain for read-only drift measurement. Frozen Micro210
-runs on S50 (control replicate), S150 and distinct best, and each LR arm's
+runs on S step 50 (control replicate), S step 150 and distinct best, and each LR arm's
 final/distinct best. Training/inference mismatch KL must not be called KL to
 the initializer; the latter is unavailable when not logged.
 
@@ -183,15 +183,30 @@ root: /benfeuer/mochi-lr-validation-2026.11.28.731. Both were sent to the
 coordinator before submission. Publication, regional cohort qualification,
 native validation and the protected snapshot purge still precede allocation.
 L3 then L10 take freed slots as .726/.728 finish. Drift jobs use the maintained
-update-magnitude branch at or after99d4565c24, in-region on interactive CPUs,
+update-magnitude branch at or after 99d4565c24, in-region on interactive CPUs,
 and report stage and per-update relative movement. No local poller, scheduler
 or automation is installed.
 
 
 Archive maintenance: the existing research branch's source had diverged from
-the actual long-loop runtime at more than100 merge-conflict paths. This merge
+the actual long-loop runtime at more than 100 merge-conflict paths. This merge
 preserves both published histories and every logbook entry, while aligning the
 entire source snapshot to the exact experiment source fe2be0a02e. It avoids
 constructing an untested mixture of trainer/optimizer/runtime versions.
 Inherited CI workflows remain removed. Previous source snapshots remain
 reachable through the first-parent archive history.
+
+
+### 2026-11-28 14:47 EST — Validation classified before allocation
+
+The broad affected runner selected 174 files and reached 1,380 passes and
+14 skips before its existing 600-second session limit. Seven failures all
+reproduced on clean parent827878353a: a stale native CPU-evaluation fixture,
+two preset hash expectations, Mac-incompatible local runtime/grader checks,
+and two existing SFT launcher expectations. Eight optional-native collection
+errors resolve with the proper SkyRL import paths, Hydra and Ray dependencies
+(190 tests collected). This is incomplete broad coverage, not a broad pass.
+The four new cohort/control tests and lint/type checks pass. No assertions,
+markers or timeouts were relaxed. Source landing runs the focused tests again;
+actual regional cohort qualification and native launch validation remain
+required before any new GPU allocation.
