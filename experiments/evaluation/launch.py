@@ -72,6 +72,7 @@ from marin.evaluation.serving_config import resolved_serve_config
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
+from marin.inference.config import uses_native_vllm_group
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
@@ -424,8 +425,6 @@ def build_evaluation_batch(
         raise ValueError("max_concurrent must be at least 1")
     if spec.instances < 1:
         raise ValueError("instances must be at least 1")
-    if spec.instances > 1 and spec.model.serve.pipeline_parallel_size > 1:
-        raise ValueError("pipeline parallelism requires one serving instance")
     model = spec.model
     requested_definitions = _evaluation_definitions(spec)
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
@@ -439,6 +438,8 @@ def build_evaluation_batch(
         model = pinned_model(model)
     source_model_config = ModelConfigRef.model_validate(asdict(model))
     accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
+    if spec.instances > 1 and uses_native_vllm_group(accelerator.geometry):
+        raise ValueError("a server spanning several Iris tasks requires one serving instance")
     if spec.federated_cluster is not None:
         if accelerator.platform is not Platform.GPU:
             raise ValueError("--federated_cluster requires a GPU accelerator")
