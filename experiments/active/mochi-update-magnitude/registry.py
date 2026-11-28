@@ -213,6 +213,25 @@ RL_123_22 = _rl_ckpt(
     "track1 run from SFT 400407; max_grad_norm 0.0",
 )
 
+LR_S_FINAL = _rl_ckpt(
+    "lr-s-150-final",
+    f"{LOOP}/mochi-lr-steps/lr-s-150/2026.11.28.731/checkpoints/global_step_150/policy",
+    150,
+    "LR/step-count pivot; exact .715 initializer and training population; MuonH 1e-5",
+)
+LR_L3_FINAL = _rl_ckpt(
+    "lr-3e-5-final",
+    f"{LOOP}/mochi-lr-steps/lr-3e-5/2026.11.28.732/checkpoints/global_step_50/policy",
+    50,
+    "LR/step-count pivot; exact .715 initializer and training population; MuonH 3e-5",
+)
+LR_L10_FINAL = _rl_ckpt(
+    "lr-1e-4-final",
+    f"{LOOP}/mochi-lr-steps/lr-1e-4/2026.11.28.733/checkpoints/global_step_50/policy",
+    50,
+    "LR/step-count pivot; exact .715 initializer and training population; MuonH 1e-4",
+)
+
 CHECKPOINTS: dict[str, Checkpoint] = {
     c.id: c
     for c in (
@@ -231,6 +250,9 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         RL_403_2,
         RL_123_9,
         RL_123_22,
+        LR_S_FINAL,
+        LR_L3_FINAL,
+        LR_L10_FINAL,
     )
 }
 
@@ -240,6 +262,34 @@ CONFIG_131 = "131: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.5"
 CONFIG_131_NOCLIP = "131-noclip: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.0"
 
 PAIRS: list[Pair] = [
+    # Final-checkpoint drift for the controlled LR/step-count arms.
+    Pair(
+        "lr-s-150",
+        SFT_EXP3_EXPORT.id,
+        LR_S_FINAL.id,
+        150,
+        "rl",
+        "715 control: MuonH 1e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / 150 updates",
+        "initializer export to final native; wait for committed final checkpoint before measuring",
+    ),
+    Pair(
+        "lr-3e-5",
+        SFT_EXP3_EXPORT.id,
+        LR_L3_FINAL.id,
+        50,
+        "rl",
+        "715 control: MuonH 3e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / 50 updates",
+        "initializer export to final native; planned version .732 must match the accepted arm",
+    ),
+    Pair(
+        "lr-1e-4",
+        SFT_EXP3_EXPORT.id,
+        LR_L10_FINAL.id,
+        50,
+        "rl",
+        "715 control: MuonH 1e-4 / Adam 2.307692307692308e-6 / constant / clip 0.5 / 50 updates",
+        "initializer export to final native; planned version .733 must match the accepted arm",
+    ),
     # --- RL, .131 config -----------------------------------------------------
     Pair(
         "rl-533-0to3",
