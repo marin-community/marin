@@ -533,6 +533,10 @@ def _resolve_ttl_days(ttl_days: int, allowed: tuple[int, ...]) -> int:
     return capped
 
 
+def _ttl_prefix(config: DataConfig, days: int) -> str:
+    return f"{config.temp_path}/ttl={days}d"
+
+
 def marin_temp_bucket(
     ttl_days: int,
     prefix: str = "",
@@ -596,7 +600,7 @@ def marin_temp_bucket(
     if region:
         spec = cfg.region_buckets.get(region)
         if spec:
-            path = f"gs://{spec.name}/{cfg.temp_path}/ttl={ttl_days}d"
+            path = f"gs://{spec.name}/{_ttl_prefix(cfg, ttl_days)}"
             return _append_path_prefix(path, prefix)
 
     if s3_bucket:
@@ -605,13 +609,27 @@ def marin_temp_bucket(
             if store is not None and store.temp_bucket is not None:
                 s3_bucket = store.temp_bucket.name
         # Lifecycle rules match the bucket-root tmp/ prefix, outside marin/.
-        path = f"s3://{s3_bucket}/{cfg.temp_path}/ttl={ttl_days}d"
+        path = f"s3://{s3_bucket}/{_ttl_prefix(cfg, ttl_days)}"
         return _append_path_prefix(path, prefix)
 
     if "://" not in mp:
         mp = f"file://{mp}"
     path = f"{mp}/{cfg.temp_path}"
     return _append_path_prefix(path, prefix)
+
+
+def is_lifecycle_managed_temp_path(path: str) -> bool:
+    """Whether the path is covered by a configured bucket's scratch expiry rules."""
+    parsed = StoragePath(path)
+    bucket = data_buckets().get(parsed.bucket)
+    if bucket is None:
+        return False
+    schemes = ("gs", "gcs") if bucket.store is StoreType.GCS else ("s3", "s3a")
+    if parsed.scheme not in schemes:
+        return False
+    config = data_config()
+    bucket_root = StoragePath(scheme=parsed.scheme, netloc=parsed.bucket)
+    return any(parsed.is_relative_to(bucket_root / _ttl_prefix(config, days)) for days in config.ttl_days)
 
 
 # ---------------------------------------------------------------------------

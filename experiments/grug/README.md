@@ -64,14 +64,20 @@ The entrypoint job is CPU-only; the `StepRunner` inside it submits TPU sub-tasks
 
 ## Preemption checkpoints
 
-The Grug trainer variants coordinate SIGTERM at each completed step. Every rank
-finishes that step, then the run saves a permanent checkpoint and waits for its
-commit marker before exiting. The pipeline variant uses the same stop decision
-and its canonical checkpoint root. Retries must use the same run ID and
-checkpoint root to restore the saved step and data position. Checkpoint
-discovery ignores directories without a completed `metadata.json` marker.
-After committing a preemption checkpoint, the trainer exits with SIGTERM status
-so Iris retries the task instead of reporting partial training as complete.
+The Grug trainer variants coordinate SIGTERM at each completed step. Most
+variants save to the permanent checkpoint root and wait for the commit before
+exiting. The pipeline variant uses its canonical checkpoint root.
+
+The hero EP trainer writes a recovery checkpoint only to a rolling TTL root
+that the retry searches. It needs time for twice the longest committed save in
+the current attempt. If there is no timing data or too little time, the retry
+loads the latest committed checkpoint. On a permanent checkpoint milestone, the
+retry recomputes that step so it can commit it to the permanent root. Normal
+completion writes the final checkpoint to the permanent root.
+
+Retries must use the same run ID and checkpoint roots. Discovery ignores steps
+without a completed `metadata.json` and steps marked for deletion. The trainer
+exits with SIGTERM status so Iris retries the task.
 
 Grug dispatch sets `JobRequest.termination_grace` to 60 seconds. Override it
 with the `termination_grace=Duration.from_seconds(...)` argument to

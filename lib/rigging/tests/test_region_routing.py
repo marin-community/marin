@@ -15,6 +15,7 @@ import pytest
 from rigging.filesystem.cluster_config import (
     check_gcs_paths_same_region,
     collect_gcs_paths,
+    is_lifecycle_managed_temp_path,
     marin_region,
     marin_temp_bucket,
     region_from_metadata,
@@ -181,6 +182,18 @@ def test_marin_temp_bucket_coreweave_source_prefix_overrides_gcs_launcher():
             marin_temp_bucket(ttl_days=7, prefix="out", source_prefix="s3://marin-us-east-02a/experiments/grug")
             == "s3://marin-us-east-08a/tmp/ttl=7d/out"
         )
+
+
+@pytest.mark.parametrize(
+    "source_prefix",
+    ["s3://marin-us-east-02a/marin", "gs://marin-us-east1/marin"],
+)
+def test_lifecycle_managed_temp_path_accepts_routed_scratch_but_not_run_storage(monkeypatch, source_prefix):
+    monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
+    scratch = marin_temp_bucket(14, prefix="run/checkpoints", source_prefix=source_prefix)
+    assert is_lifecycle_managed_temp_path(scratch)
+    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/run/checkpoints")
+    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/tmp/ttl=14d/run/checkpoints")
 
 
 def test_marin_temp_bucket_unknown_s3_bucket_falls_back_to_flat_path():

@@ -927,11 +927,20 @@ def test_checkpointer_commits_application_metadata_with_every_save(tmp_path):
 def test_preemption_recovery_rolls_then_final_save_is_durable(tmp_path):
     permanent = tmp_path / "checkpoints"
     rolling = tmp_path / "temporary"
-    checkpointer = Checkpointer(permanent, None, [], temporary_base_path=rolling)
+    checkpointer = Checkpointer(permanent, None, [CheckpointInterval(every=2, until=2)], temporary_base_path=rolling)
     checkpointer.save_final_checkpoint(tree={"model": jnp.asarray(1)}, step=1)
 
-    checkpointer.save_preemption_checkpoint(tree={"model": jnp.asarray(2)}, step=2, deadline=time.monotonic())
+    checkpointer.save_preemption_checkpoint(tree={"model": jnp.asarray(3)}, step=3, deadline=time.monotonic())
     assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+
+    milestone = {"model": jnp.asarray(2)}
+    checkpointer.save_preemption_checkpoint(tree=milestone, step=2, deadline=time.monotonic() + 60)
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+
+    # Re-executing the step through the normal loop still saves the permanent milestone.
+    checkpointer.on_step(tree=milestone, step=2)
+    checkpointer.wait_until_finished()
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-2")
 
     deadline = time.monotonic() + 60
     state = {"model": jnp.asarray(3)}

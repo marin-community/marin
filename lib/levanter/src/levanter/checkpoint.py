@@ -616,9 +616,8 @@ class Checkpointer:
         my_save_permanent_ckpt = force or requested_retention == CheckpointRetention.PERMANENT
 
         if not force:
-            current_every = self._get_current_step_save_interval(step)
             last_save_time = self._dt_now_injection() - self._last_save_time
-            if current_every is not None and step % current_every == 0:
+            if self._is_permanent_save_step(step):
                 my_should_save = True
                 my_save_permanent_ckpt = True
             elif requested_retention is None and self.save_interval and last_save_time >= self.save_interval:
@@ -679,6 +678,10 @@ class Checkpointer:
             or StoragePath(self.temporary_base_path) == StoragePath(self.base_path)
             or self.keep_last_temporary_checkpoints == 0
         ):
+            return
+
+        if self._is_permanent_save_step(step):
+            # Restoring a rolling save here would skip the permanent save on retry.
             return
 
         should_save = False
@@ -784,6 +787,10 @@ class Checkpointer:
                 retained.append(record)
 
         self._temporary_checkpoints = sorted(retained, key=_temporary_checkpoint_sort_key)
+
+    def _is_permanent_save_step(self, step: int) -> bool:
+        interval = self._get_current_step_save_interval(step)
+        return interval is not None and step % interval == 0
 
     def _get_current_step_save_interval(self, step):
         # binary search for the correct interval
@@ -1346,10 +1353,16 @@ def _pending_delete_path(path: str) -> str:
     return os.path.join(parent, _PENDING_DELETE_PREFIX + name)
 
 
+def is_checkpoint_pending_deletion(path: str, fs: AbstractFileSystem | None = None) -> bool:
+    """Whether the checkpoint at this exact path is being pruned."""
+    fs, plain_path = _get_fs_and_plain_path(path, fs=fs)
+    return fs.exists(_pending_delete_path(plain_path))
+
+
 def _is_committed_checkpoint(path: str, fs: AbstractFileSystem | None = None) -> bool:
     fs, plain_path = _get_fs_and_plain_path(path, fs=fs)
-    return fs.exists(os.path.join(plain_path, CHECKPOINT_METADATA_FILENAME)) and not fs.exists(
-        _pending_delete_path(plain_path)
+    return fs.exists(os.path.join(plain_path, CHECKPOINT_METADATA_FILENAME)) and not is_checkpoint_pending_deletion(
+        plain_path, fs=fs
     )
 
 

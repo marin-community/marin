@@ -63,7 +63,7 @@ from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.jax_utils import parameter_count
 from levanter.utils.logging import LoadingTimeTrackerIterator
 from levanter.utils.mesh import MeshConfig
-from rigging.filesystem.cluster_config import data_buckets, data_config
+from rigging.filesystem.cluster_config import is_lifecycle_managed_temp_path
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.checkpointing import (
@@ -1370,15 +1370,9 @@ def _has_recoverable_temporary_root(trainer: TrainerConfig, run_id: str) -> bool
     root = trainer.checkpointer.expanded_temporary_path(run_id)
     if trainer.load_checkpoint is False or root is None:
         return False
-    path = StoragePath(root)
-    config = data_config()
-    return (
-        path.bucket in data_buckets()
-        and len(path.segments) >= 3
-        and path.segments[0] == config.temp_path
-        and path.segments[1] in {f"ttl={days}d" for days in config.ttl_days}
-        and path in {StoragePath(search_path) for search_path in trainer.checkpoint_search_paths(run_id)}
-    )
+    return is_lifecycle_managed_temp_path(root) and StoragePath(root) in {
+        StoragePath(search_path) for search_path in trainer.checkpoint_search_paths(run_id)
+    }
 
 
 def _final_checkpoint_committed(checkpointer: Checkpointer, step: int) -> bool:
@@ -1459,6 +1453,8 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         else None
     )
     recovery_enabled = checkpointer is not None and _has_recoverable_temporary_root(trainer, run_id)
+    if checkpointer is not None and not recovery_enabled and jax.process_index() == 0:
+        logger.info("Preemption recovery saves require a lifecycle-managed temporary root in the resume search paths.")
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
