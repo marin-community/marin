@@ -237,3 +237,45 @@ is required in addition to best/final. Thus policies50/150 and a distinct best
 are scored once each; the S50 score may be recorded after training reaches150.
 Its native checkpoint remains protected meanwhile. No new RL root exists at
 this entry. The existing in-flight data runs remain unchanged.
+
+
+### 2026-11-28 15:23 EST — Arm S admitted; data sweep remains held
+
+Arm S root `/benfeuer/mochi-lr-s-150-2026.11.28.731` was accepted at
+15:10:36 EST from source 8b2362c1fdd3eb8958d1905fec560920f2a21d50.
+The actual-agent/vocabulary CPU preflight succeeded. Its 144-GB200 child
+`mochi-lr-steps-lr-s-150-2026.11.28.731-ad6ad2130cb1` is running on
+cw-us-east-08a with all 36 tasks joined at 15:21 EST. No completed training
+step or reward has yet been established. Both root and actual child were
+registered with the coordinator. L3 and L10 remain unsubmitted until existing
+.726/.728 training slots free; their native dry-runs pass.
+
+All three rendered native plans preserve Adam 2.307692307692308e-6, clip 0.5,
+staleness 3, batch 64x8, constant schedule with zero warmup, and compiled
+inference. Only the arm's MuonH LR or update count changes from .715's control,
+with the explicitly shared validation/checkpoint protocol. S uses MuonH1e-5
+for150 updates, evaluation50/100/150 and permanent checkpoints50/100 plus
+best/final. Its duplicate-safe Micro210 selection remains as documented above.
+Six focused/affected tests and lint/types pass. Advisory has no new finding;
+all reported findings in its final pass predate the arm files. Broad test
+coverage remains incomplete as classified above.
+
+The first local submit command failed before constructing an Iris request
+because DAYTONA_TARGET was not in the environment. The exact root prefix had
+no jobs; the failed attempt and reconciliation were preserved. Setting the
+already configured target to `us` allowed one accepted submission of the same
+source/config/version, with no prior checkpoint or runtime to resume.
+Fresh conservative snapshot purges before both invocations deleted nothing.
+The shared cohort is qualified and unchanged: 93,338 training rows, 200
+validation rows still in training, seed20261020, manifest SHA82ff040bd017d812c29d8321ebcda777dcbef6f7d9f9ba3ca9fb3157f843433d.
+
+All55 queued/pool-ready data mixes remain held; .730 RL was never submitted
+and no pools were deleted. Latest .726 reward mirror reaches37 (latest28-37
+raw mean0.65498046875); .728 reaches3 (partial1-3 mean0.42216796875).
+These reward mirrors do not alone establish full training completion markers.
+.719 standalone Micro210 is still in flight. .721 export50 succeeded16/16
+at about15:18 EST with its native HF completion manifest committed, SHA
+cc64ea3f07389d3764555261c7854d8dc996b9e189aa4189de316cb6d22691b0.
+Canonical standalone Micro210 recovery is registered and being submitted;
+its immutable old source still requires the native-manifest binding recovery.
+No training configuration, export, or weights are duplicated.
