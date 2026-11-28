@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_bugsinpy-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-exp-rpt-bugsinpy-v4-04d1b8a1-retained-20261116-v1",
+    "revision": "1d4f70e87a473cd92420a6d7af60da6eccc971eb",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

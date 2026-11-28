@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-php-large-v9",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-exp-rpt-stack-php-large-v9-f36f9e0b-retained-20261116-v1",
+    "revision": "f20817302315c3dfa63e1b24454d7e092d277276",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

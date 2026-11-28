@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3",
+  "upstream": {
+    "repository": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verif-48c10bb7-retained-20261113-v1",
+    "revision": "2486c147b956b84ff85576cd4a6f717d80f1aa67",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
