@@ -11,9 +11,12 @@ backend/oracle qualification must still verify the environment's dependency pins
 from finestore.rl.curation import TaskFormat
 from taskcompendium.models import NoGrader, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, NormalizationChange, NormalizedTask, OracleCommand, RawRow
+from taskcompendium.pipeline.models import Controls, NormalizedTask, OracleCommand, RawRow
 
-from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding
+from experiments.post_training.task_curation.ingest_stages.converter_binding import (
+    RowConverterBinding,
+    retarget_row_identity,
+)
 
 
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
@@ -26,20 +29,7 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
             "pip" in command and "--require-hashes" not in command for command in environment.setup_commands
         ):
             raise ValueError("CodeContests repair requires hashed dependency locks before oracle qualification")
-    repaired = original.model_copy(update={"id": row.id, "source": row.source})
-    changes = tuple(
-        NormalizationChange(
-            field=name,
-            reason="Requalification at the pinned Atlas input through the maintained repair workflow",
-            original=before,
-            replacement=after,
-        )
-        for name, before, after in (
-            ("id", original.id, repaired.id),
-            ("source", original.source.model_dump_json(), repaired.source.model_dump_json()),
-        )
-        if before != after
-    )
+    repaired, changes = retarget_row_identity(original, row)
     return NormalizedTask(repaired, changes)
 
 

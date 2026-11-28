@@ -35,7 +35,6 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
     Controls,
     ImportRejection,
-    NormalizationChange,
     NormalizedTask,
     RawRow,
 )
@@ -46,7 +45,10 @@ from experiments.post_training.task_curation.harbor_cohort_conversion import (
     CohortConversionRejected,
     convert_cohort_task,
 )
-from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding
+from experiments.post_training.task_curation.ingest_stages.converter_binding import (
+    RowConverterBinding,
+    retarget_row_identity,
+)
 from experiments.post_training.task_curation.native_source_conversion import (
     BasePinMissing,
     BasePinRejected,
@@ -109,20 +111,7 @@ def repair_native_package_row(
             STATIC_BLOCKERS_REMAIN,
             f"{pinned.id}: static blockers remain on the converted task: {sorted(converted_blockers)}",
         )
-    repaired = outcome.task.model_copy(update={"id": row.id, "source": row.source})
-    changes = tuple(
-        NormalizationChange(
-            field=name,
-            reason=change_reason,
-            original=before,
-            replacement=after,
-        )
-        for name, before, after in (
-            ("id", outcome.task.id, repaired.id),
-            ("source", outcome.task.source.model_dump_json(), repaired.source.model_dump_json()),
-        )
-        if before != after
-    )
+    repaired, changes = retarget_row_identity(outcome.task, row, reason=change_reason)
     return NormalizedTask(repaired, changes)
 
 

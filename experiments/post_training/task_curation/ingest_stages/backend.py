@@ -217,7 +217,12 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
 
 
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
-    """Measure the whole population, then require reference and noop controls."""
+    """Measure the whole population, then run the stage-g control split fail-closed.
+
+    An oracle-bearing task requires the reference control beside the noop control; a
+    no-oracle task proves its grader fails closed through the noop (empty-submission)
+    control alone (ruling 2026-11-28) and is retained through static retention.
+    """
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
     parent = parent_receipt(
         job.execution, IngestStage.FINGERPRINT_OVERLAP, job.inputs.dependencies[IngestStage.FINGERPRINT_OVERLAP]

@@ -116,8 +116,11 @@ fingerprint/overlap, backend/oracle controls, lexical scan, SAMPLE and declarati
 The license assessment precedes acquisition. Population resolution checks the
 exact pin, digest and declared count before opening shards. Fingerprint inputs
 map file URIs to SHA-256; locators stay in the data region. Overlap uses the
-maintained CI implementation. Reference controls must pass and noop controls
-must fail. Unknown or unsupported grading outcomes refuse qualification.
+maintained CI implementation. Oracle-bearing tasks run the reference control
+beside the noop control; a no-oracle task proves its grader fails closed
+through the noop control and the source's filtration ends as No Oracle with a
+static-retention receipt. Unknown or unsupported grading outcomes refuse
+qualification.
 
 Training contamination uses the existing full raw archive and mechanical
 retention publishers. Evaluation keeps its measured benchmark population.

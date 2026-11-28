@@ -6,16 +6,24 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from finestore.rl.curation import (
+    ActorCensusInput,
+    ContentEvidenceReference,
     ConvertedExamples,
+    DatasetRelease,
     DeconReceiptStatus,
     LexicalContaminationEvidence,
     LexicalReceipt,
     LexicalUse,
+    NoOracleStaticRetentionEvidence,
     SourceOrigin,
+    SourceUse,
     WithinSourceDedupEvidence,
 )
 from finestore.rl.status_taxonomy import DataRestriction
@@ -23,6 +31,8 @@ from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import DockerBuildExecution, TaskSpec
+from taskcompendium.pipeline.static_retention import NoOracleSourceContext
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
@@ -34,6 +44,7 @@ from experiments.post_training.task_curation.census_binding import (
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission, qualified_source
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.overlap import baseline_survey, review_population
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -48,10 +59,16 @@ from experiments.post_training.task_curation.lexical_artifacts import (
     SourceTextPopulation,
 )
 from experiments.post_training.task_curation.lexical_binding import LexicalMeasurementReceipt
+from experiments.post_training.task_curation.oracle_filter import cohort_sha256
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.published_census import population_rows as published_population_rows
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.remediation_binding import PublicationReceipt, RetainedReleaseReceipt
+from experiments.post_training.task_curation.remediation_binding import (
+    PublicationReceipt,
+    RetainedReleaseReceipt,
+    StaticRetentionBinding,
+)
 from experiments.post_training.task_curation.remediation_publish import RawSourceArchive, ReleasePlan, publish_plan
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
@@ -59,6 +76,10 @@ from experiments.post_training.task_curation.sample_qc_binding import SampleQCRe
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
+from experiments.post_training.task_curation.static_retention import (
+    NO_ORACLE_POLICY,
+    collect_static_retention,
+)
 from experiments.post_training.task_curation.within_source_census import census_source
 
 
@@ -215,6 +236,72 @@ def publication_root(job: StageJob) -> str:
     return root
 
 
+def _store_local_copy(source: Path, destination: str) -> None:
+    """Copy a locally produced evidence file to its durable regional location."""
+    with source.open("rb") as incoming, StoragePath(destination).open("wb", auto_mkdir=True) as outgoing:
+        copyfileobj(incoming, outgoing)
+
+
+def static_retention_binding(
+    policy: IngestConfig,
+    source_release: DatasetRelease,
+    population: SourceTextPopulation,
+    actor_input: ActorCensusInput,
+    root: str,
+) -> StaticRetentionBinding | None:
+    """Retain a complete no-oracle population under the standing no-oracle policy.
+
+    Ruling 2026-11-28: a source whose task contracts carry no golden reference ends its
+    filtration as No Oracle with a static-retention receipt. A population where any task
+    yields a golden reference stays on the strict golden path and records no static
+    receipt; its sampled golden controls are the oracle evidence.
+    """
+    golden = load_converter(policy.converter_module).controls.golden
+    if golden is not None and any(
+        golden(TaskSpec.model_validate_json(row["task_spec"])) is not None
+        for row in published_population_rows(population)
+    ):
+        return None
+    filter_uri = prefix_join(root, "static-retention/oracle-filter.json")
+    with TemporaryDirectory(prefix="atlas-static-retention-") as scratch:
+        directory = Path(scratch)
+        cohort = directory / "cohort.parquet"
+        # The shared specs reader is the single glob over the population's shards.
+        table = pa.Table.from_pylist(list(published_population_rows(population)))
+        with cohort.open("wb") as stream:
+            pq.write_table(table, stream, compression="zstd")
+        digest = cohort_sha256(cohort)
+        context = NoOracleSourceContext(
+            source_id=policy.source_id,
+            source_release=source_release,
+            input_cohort_sha256=digest,
+            current_input=actor_input,
+            intended_use=SourceUse(policy.intended_use[0].value),
+            policy=NO_ORACLE_POLICY,
+        )
+        collect_static_retention(
+            cohort,
+            context,
+            # The evidence binds the durable regional copy of the exact cohort bytes.
+            ContentEvidenceReference(uri=prefix_join(root, "static-retention/cohort.parquet"), sha256=digest),
+            directory / "static-retention",
+            # These populations execute their original Docker build contexts declaratively;
+            # an unresolved-build blocker would misrecord the route the controls just ran.
+            docker_build=DockerBuildExecution.DECLARATIVE,
+        )
+        evidence = NoOracleStaticRetentionEvidence.model_validate_json(
+            (directory / "static-retention" / "static-retention-evidence.json").read_text()
+        )
+        _store_local_copy(cohort, prefix_join(root, "static-retention/cohort.parquet"))
+        _store_local_copy(directory / "static-retention" / "oracle-filter.json", filter_uri)
+        if file_sha256(StoragePath(filter_uri)) != evidence.oracle_filter.sha256:
+            raise ValueError("Stored static-retention filter differs from its receipt")
+        evidence = evidence.model_copy(
+            update={"oracle_filter": ContentEvidenceReference(uri=filter_uri, sha256=evidence.oracle_filter.sha256)}
+        )
+    return StaticRetentionBinding(policy=NO_ORACLE_POLICY, evidence=evidence)
+
+
 def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     """Publish the selected private pin and measure its retained actor and grader contracts."""
     original = source_conversion(job)
@@ -254,6 +341,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     else:
         grading = grading_receipt(census, prefix_join(root, f"grading-attempts/{uuid4().hex}"))
         seal_manifest(grading.model_dump(mode="json"), str(grading_path))
+    retained_population = SourceTextPopulation.model_validate(census["population"])
     retained = RetainedReleaseReceipt(
         source_id=job.execution.policy.source_id,
         publication=publication,
@@ -262,8 +350,15 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
         original_pipeline=original.pipeline_reference,
         original_info=original.info,
         retained_dedup=census["dedup"],
+        static_retention=static_retention_binding(
+            job.execution.policy,
+            publication.release,
+            retained_population,
+            census["actor"].input,
+            root,
+        ),
     )
-    return QualifiedPublication(retained, SourceTextPopulation.model_validate(census["population"]), archive)
+    return QualifiedPublication(retained, retained_population, archive)
 
 
 def publication_fingerprint(
