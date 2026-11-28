@@ -4,7 +4,7 @@ name: Row-AdamH embed exp LR decay (tau 0.133)
 category: Optimizers
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7245443309
@@ -58,6 +58,13 @@ trials:
   commit: de25d5646d
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.855
+  delta:
+  - -0.0131
+  steps: 10767
+  baseline: s7n-d512 2.8681 (same commit, seed 0)
+  step_time_change: -1%
 - id: t003
   variant: X0276 + X0250 per-rung matrix decay rule
   rung: competitive-d768
