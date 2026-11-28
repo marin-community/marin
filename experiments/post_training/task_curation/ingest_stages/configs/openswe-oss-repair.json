@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
+  "upstream": {
+    "repository": "open-athena/gair__openswe__openswe_oss-2ac88a44-taskspec-20261127b",
+    "revision": "4ed66fe3c726769256ab68d02c8e60fcc5d06a68",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.openswe.ingest_convert",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
