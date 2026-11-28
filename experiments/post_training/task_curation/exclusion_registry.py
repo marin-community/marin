@@ -573,6 +573,92 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
+    # The 2026-11-28 user ruling: an Admitted source's filtration must be No Oracle or
+    # Complete, and these Available populations' sealed no-oracle static audits block
+    # every task, so the retained count is zero. Evidence pins each source's sealed
+    # r40-cut-v25 census static audit; the ruling names the blocker kinds. Clears when a
+    # census at the current pin retains more than zero tasks after the blocker contracts
+    # are qualified.
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir": (
+        ExclusionClaim(
+            reason=ExclusionReason.STATIC_RETENTION_ZERO,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks "
+                    "with task_spec_tool_provider_required — every task requires the "
+                    "nemotron-agent:ns_tools_simple_agent tool provider executing "
+                    "stateful_python_code_exec, which no maintained provider implements — so the "
+                    "no-oracle retained count is zero."
+                ),
+                uri=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/"
+                    "static-counts/74531647a718bc528eab.json"
+                ),
+                sha256="4ff1779c960bca258c5cae94a355294c75dbc4bcb48e06f1546e29428fefbb8e",
+            ),
+        ),
+    ),
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": (
+        ExclusionClaim(
+            reason=ExclusionReason.STATIC_RETENTION_ZERO,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks "
+                    "with task_spec_tool_provider_required — every task requires the "
+                    "nemotron-agent:ns_tools_simple_agent tool provider executing "
+                    "stateful_python_code_exec, which no maintained provider implements — so the "
+                    "no-oracle retained count is zero."
+                ),
+                uri=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/"
+                    "static-counts/1aa2fe547db30f9a4e39.json"
+                ),
+                sha256="189d1abda66b61444c37132ded812ab7d1d50bf708ee8931d823435cb0a99ea9",
+            ),
+        ),
+    ),
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": (
+        ExclusionClaim(
+            reason=ExclusionReason.STATIC_RETENTION_ZERO,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks "
+                    "with task_spec_tool_provider_required — every task requires the "
+                    "nemotron-agent:ns_tools_simple_agent tool provider executing "
+                    "stateful_python_code_exec, which no maintained provider implements — so the "
+                    "no-oracle retained count is zero."
+                ),
+                uri=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/"
+                    "static-counts/5ceb7e785ec491d7b530.json"
+                ),
+                sha256="1ddc0b401bca642d9a7ad0062079798ca2e7475c7dda965eea730f3302c87161",
+            ),
+        ),
+    ),
+    "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.STATIC_RETENTION_ZERO,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "User ruling 2026-11-28: the sealed census static audit blocks all 10,000 tasks "
+                    "(task_spec_shared_executor_required and grading_environment_mismatch on every "
+                    "task: the grader reads the actor's workspace in place while the declared "
+                    "verifier environment is separate), and the Daytona census reports "
+                    "host_image_required on all 10,000 tasks, so the no-oracle retained count is zero."
+                ),
+                uri=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/"
+                    "static-counts/046b3d594f7a41a734d3.json"
+                ),
+                sha256="b78ab8602bb0418833154dfaef6449c12a91b18e7a8c9cf2b950ded798406c05",
+            ),
+        ),
+    ),
 }
 
 NEEDS_RULING_SOURCES: frozenset[str] = frozenset()

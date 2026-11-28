@@ -183,6 +183,49 @@ def test_every_manual_exclusion_registry_row_is_excluded_with_its_claims():
             assert claim in declaration.exclusion_claims, declaration.id
 
 
+STATIC_RETENTION_ZERO_SOURCES = (
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir",
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir",
+    "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2",
+)
+
+
+def test_static_retention_zero_claims_record_the_2026_11_28_ruling():
+    """The 2026-11-28 user ruling excludes the fully static-blocked no-oracle populations.
+
+    Each claim pins its source's sealed r40-cut-v25 census static audit and names
+    the ruled blocker kinds; the typed reason matches the ruled explanation.
+    """
+    for source_id in STATIC_RETENTION_ZERO_SOURCES:
+        claims = manual_exclusion_claims(source_id)
+        assert len(claims) == 1, source_id
+        claim = claims[0]
+        assert claim.reason is ExclusionReason.STATIC_RETENTION_ZERO, source_id
+        assert claim.evidence.kind is ExclusionEvidenceKind.RECEIPT, source_id
+        assert claim.evidence.uri.startswith(
+            "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/static-counts/"
+        ), source_id
+        assert claim.evidence.sha256, source_id
+    nemotron_messages = [
+        manual_exclusion_claims(source_id)[0].evidence.message for source_id in STATIC_RETENTION_ZERO_SOURCES[:3]
+    ]
+    for message in nemotron_messages:
+        assert "task_spec_tool_provider_required" in message
+        assert "stateful_python_code_exec" in message
+    arc_message = manual_exclusion_claims(STATIC_RETENTION_ZERO_SOURCES[3])[0].evidence.message
+    assert "task_spec_shared_executor_required" in arc_message
+    assert "grading_environment_mismatch" in arc_message
+    assert "host_image_required" in arc_message
+    explanation = REASON_EXPLANATIONS[ExclusionReason.STATIC_RETENTION_ZERO]
+    assert explanation.label == "Static retention zero"
+    assert explanation.meaning == (
+        "Every task carries a verified typed static blocker, so the no-oracle retained count is zero."
+    )
+    assert "census at the current pin" in explanation.clears
+    assert "blocker contracts are qualified" in explanation.clears
+
+
 @pytest.mark.data_integration
 def test_pending_rows_cover_the_intake_queue():
     rows = source_status.pending_rows()

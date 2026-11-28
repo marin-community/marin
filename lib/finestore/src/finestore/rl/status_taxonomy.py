@@ -127,6 +127,7 @@ class ExclusionReason(StrEnum):
     LICENSE_MISSING = "license-missing"
     NOT_RL_TASK_DATA = "not-rl-task-data"
     ORACLE_FILTRATION_RETAINED_ZERO = "oracle-filtration-retained-zero"
+    STATIC_RETENTION_ZERO = "static-retention-zero"
     ACTOR_CENSUS_MISSING = "actor-census-missing"
     ACTOR_CENSUS_STALE = "actor-census-stale"
     RETAINED_POPULATION_EMPTY = "retained-population-empty"
@@ -186,6 +187,13 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Oracle filtration retained zero",
         meaning="Oracle filtration over the full population admitted zero tasks.",
         clears="A republished conversion whose filtration admits more than zero tasks, with a publication-seal receipt.",
+    ),
+    ExclusionReason.STATIC_RETENTION_ZERO: ReasonExplanation(
+        label="Static retention zero",
+        meaning="Every task carries a verified typed static blocker, so the no-oracle retained count is zero.",
+        clears=(
+            "A census at the current pin whose static audit retains >0 tasks after the blocker contracts are qualified."
+        ),
     ),
     ExclusionReason.ACTOR_CENSUS_MISSING: ReasonExplanation(
         label="Actor census missing",

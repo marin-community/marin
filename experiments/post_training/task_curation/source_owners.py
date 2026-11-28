@@ -251,8 +251,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_rdkit": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -273,8 +274,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_lean": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -282,8 +284,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_rdkit": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -571,8 +574,10 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: shared-executor grading"
+        " environment mismatch plus Daytona host_image_required on all 10,000 tasks; the lane"
+        " owns the qualification path",
     ),
     "TaskTrove:laion__nemotron-gym-arc-agi-transductive-v3": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
