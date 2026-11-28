@@ -249,9 +249,21 @@ def _expected_reward(task_id: str, rewards: dict[str, float]) -> float:
     raise ValueError(f"No recorded bug control covers {task_id}")
 
 
-def run_acceptance(tasks: list[TaskSpec], rewards: dict[str, float], *, sample: int) -> dict:
+def sample_window(tasks: list[TaskSpec], *, offset: int, sample: int) -> list[TaskSpec]:
+    """The acceptance sample window.
+
+    ``offset`` skips past earlier families so a mixed cohort's later family gets
+    its own sample: the curriculum-easy heavy rows sit at the tail, and a plain
+    head sample would never reach them.
+    """
+    if offset < 0:
+        raise ValueError("The acceptance sample offset is negative")
+    return tasks[offset : offset + sample]
+
+
+def run_acceptance(tasks: list[TaskSpec], rewards: dict[str, float], *, sample: int, offset: int = 0) -> dict:
     """Grade the sampled empty states and require every recorded bug reward to reproduce."""
-    sampled = tasks[:sample]
+    sampled = sample_window(tasks, offset=offset, sample=sample)
     outcomes = asyncio.run(_run_all(sampled, rewards))
     failures = [outcome for outcome in outcomes if outcome.outcome != "graded" or outcome.observed != outcome.expected]
     return {
@@ -279,6 +291,9 @@ def main() -> None:
     parser.add_argument("--release-repo", required=True, help="The published conversion release repo.")
     parser.add_argument("--release-revision", required=True, help="The published conversion release revision.")
     parser.add_argument("--sample", type=int, default=DEFAULT_SAMPLE, help="How many tasks to accept.")
+    parser.add_argument(
+        "--offset", type=int, default=0, help="Skip this many tasks before sampling (a mixed cohort's tail family)."
+    )
     parser.add_argument("--report", type=Path, help="Write the result JSON here.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -292,10 +307,13 @@ def main() -> None:
     rewards = recorded_bug_rewards(original_repo, original_revision)
 
     converted = hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.release_revision)
-    rows = pq.read_table(converted, columns=["task_spec"]).to_pylist()
-    tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in rows]
+    rows = pq.read_table(converted).to_pylist()
+    # Cohort releases carry the payload under either column name: the campaign
+    # conversions write ``task_spec``, the lowered rebuilds write ``lowered_task_spec``.
+    encoded = [row["task_spec"] if "task_spec" in row else row["lowered_task_spec"] for row in rows]
+    tasks = [TaskSpec.model_validate_json(row) for row in encoded]
     result = {"source_id": args.source_id, "release_repo": args.release_repo, "release_revision": args.release_revision}
-    result.update(run_acceptance(tasks, rewards, sample=args.sample))
+    result.update(run_acceptance(tasks, rewards, sample=args.sample, offset=args.offset))
     payload = json.dumps(result, indent=2, sort_keys=True) + "\n"
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)

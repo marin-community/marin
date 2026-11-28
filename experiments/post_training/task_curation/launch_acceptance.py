@@ -36,6 +36,9 @@ def main() -> None:
     parser.add_argument("--release-repo", required=True, help="The published conversion release repo.")
     parser.add_argument("--job-name", required=True, help="The Iris job name.")
     parser.add_argument("--sample", default="12", help="How many tasks to accept.")
+    parser.add_argument(
+        "--offset", default="0", help="Skip this many tasks before sampling (a mixed cohort's tail family)."
+    )
     parser.add_argument("--cpu", default="8")
     parser.add_argument("--memory", default="32GB")
     parser.add_argument("--disk", default="128GB")
@@ -52,7 +55,8 @@ def main() -> None:
     script_url = RAW_SCRIPT.format(revision=args.revision)
     command = (
         f"mkdir -p /workspace && curl -fsSL {script_url} -o /workspace/run_acceptance.sh && "
-        f"bash /workspace/run_acceptance.sh {args.revision} {args.source_id} {args.release_repo} {args.sample}"
+        f"bash /workspace/run_acceptance.sh {args.revision} {args.source_id} {args.release_repo}"
+        f" {args.sample} {args.offset}"
     )
     argv = [
         "uv",

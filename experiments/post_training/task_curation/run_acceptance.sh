@@ -9,6 +9,8 @@
 #   $2 = the cohort source id
 #   $3 = the published conversion release repo
 #   $4 = how many tasks to accept (default 12)
+#   $5 = how many tasks to skip before sampling (default 0; a mixed cohort's
+#        tail family is reached by offsetting past the head family)
 # Env:
 #   WORKDIR = the scratch directory (default /workspace)
 set -euo pipefail
@@ -19,6 +21,7 @@ REVISION="${1:?landed marin revision}"
 SOURCE_ID="${2:?cohort source id}"
 RELEASE_REPO="${3:?conversion release repo}"
 SAMPLE="${4:-12}"
+OFFSET="${5:-0}"
 WORKDIR="${WORKDIR:-/workspace}"
 
 mkdir -p "$WORKDIR"
@@ -51,5 +54,6 @@ uv run --frozen --prerelease=allow --with-editable ./lib/taskcompendium[pipeline
   --release-repo "$RELEASE_REPO" \
   --release-revision "$RELEASE_REVISION" \
   --sample "$SAMPLE" \
+  --offset "$OFFSET" \
   --report "$REPORT"
 cat "$REPORT"
