@@ -25,7 +25,12 @@ from skyrl_train.group_admission import (
     GroupAdmissionStalledError,
     TrainingGroupInvariantError,
 )
-from skyrl_train.rollout_diagnostics import GroupDisposition, TrajectorySummary, summarize_trajectories
+from skyrl_train.rollout_diagnostics import (
+    CONSUMED_DISPOSITION,
+    GroupDisposition,
+    TrajectorySummary,
+    summarize_trajectories,
+)
 from skyrl_train.rollout_observability import rollout_wait
 from skyrl_train.rollouts.loader import JudgedGroup
 from skyrl_train.telemetry import GeneratedWork, record_event
@@ -861,7 +866,7 @@ class RolloutBuffer:
                 if self.config.consumed_route_quotas and route_counts != self.config.consumed_route_quotas:
                     raise RuntimeError("Consumed batch does not meet exact route quotas")
                 for rollout in self._admitted[self._policy_step]:
-                    self._dispose(rollout, "consumed", batch_id=self._policy_step)
+                    self._dispose(rollout, CONSUMED_DISPOSITION, batch_id=self._policy_step)
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
                 if self.config.consumed_route_quotas:
@@ -964,13 +969,14 @@ class RolloutBuffer:
         primary_rejection: AdmissionRejection | None = None,
     ) -> None:
         dwell = None if rollout.committed_at is None else time.monotonic() - rollout.committed_at
+        task_input = rollout.prompt.get("input")
         self._dispositions.append(
             GroupDisposition(
                 uid=rollout.verdict.uid,
                 disposition=disposition,
                 tokens=rollout.verdict.work.generated_token_count,
                 dwell_seconds=dwell,
-                source=rollout.verdict.trajectory_summaries[0].source if rollout.verdict.trajectory_summaries else None,
+                source=task_input.metadata.data_source if task_input is not None else None,
                 batch_id=batch_id,
                 policy_step=rollout.policy_step,
                 trajectory_count=rollout.verdict.work.sample_count,
