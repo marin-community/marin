@@ -366,8 +366,9 @@ flag. Prompts, response tokens and logprob arrays are omitted. `row_index` and
 `is_last_step` distinguish rows in step projections; row counts need not equal
 physical rollout counts.
 
-Use the body's `batch_id` for the assigned batch and `rollout_policy_step` for
-the generating policy. The `step` attribute is the driver step that drained the
+Use the body's `batch_id` for the batch admission was evaluated against. For
+a stale group this is the earliest open batch, since no batch accepted it.
+`rollout_policy_step` identifies the generating policy. The `step` attribute is the driver step that drained the
 event, which can differ during lookahead. Bound queries by `timestamp_ms` and
 select both event names plus `attributes_json` and `body_json`; join summaries
 by job/execution, UID, batch ID and generating policy. Older runs lack these
