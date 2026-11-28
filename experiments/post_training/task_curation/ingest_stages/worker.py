@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.runtime.local import local_factory
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
@@ -23,6 +24,7 @@ from experiments.post_training.task_curation.ingest_stages.backend import backen
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
+from experiments.post_training.task_curation.ingest_stages.environment import WORKER_CONTAINER_PROFILE
 from experiments.post_training.task_curation.ingest_stages.graph import (
     IngestExecution,
     StageHandler,
@@ -129,9 +131,12 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
                 "execution_sha256": canonical_sha256(execution.identity()),
                 "qc_cluster": qc_cluster,
                 "reviewer_version": SAMPLE_REVIEWER_VERSION.value,
+                "worker_container_profile": WORKER_CONTAINER_PROFILE,
                 "stages": plan,
             }
         assert_bundle_allowed(repo_root, execution.policy, request.witness, repo_root / LANDING_FILENAME)
+        # Probe the same sandbox factory the oracle controls use before dataset I/O.
+        local_factory()
         if request.phase is WorkerPhase.PREPARE:
             run_ingest_graph(graph, IngestStage.LEXICAL)
             with artifact_prefix(execution.artifact_root):

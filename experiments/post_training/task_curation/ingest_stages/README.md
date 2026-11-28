@@ -103,7 +103,10 @@ Replace `atlas-ingest` with `atlas-repair` for the repair config. The host freez
 execution metadata before claiming work. It submits interactive CPU roots in
 `cw-us-east-02a`, where all upstream downloads, conversion, census, overlap,
 lexical scans and private publication run. Full source populations stay on regional
-workers. The host reads small metadata,
+workers. These roots request the admin-gated `CONTAINER_PROFILE_PRIVILEGED`,
+matching the maintained curation driver, to host Shellbox's nested bubblewrap
+sandbox for grader controls. Each worker probes that sandbox before dataset work;
+an unavailable sandbox fails the run. The host reads small metadata,
 frozen review panels and receipts. SAMPLE has its own root, resolved from the pinned
 reviewer's scratch-bucket region and accelerator requirements in checked-in storage
 and Iris configurations. Only its selected panel crosses to that region.
