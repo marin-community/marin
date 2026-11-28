@@ -203,6 +203,8 @@ class ModelServeConfig(BaseModel):
     vllm_extra_args: tuple[str, ...]
     speculative: SpeculativeServingRef | None = None
     chat_template: str | None
+    # Omitted when unset so that adding this setting leaves earlier records' config digests unchanged.
+    eos_token_ids: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     auto_overrides: bool
 
 

@@ -74,12 +74,14 @@ def test_legacy_policy_label_is_not_verified():
     assert policy_violations("eval-policy-updated", _model(), _math500(None))
 
 
-def test_unset_nccl_symmetric_memory_is_omitted_from_recorded_config():
-    # Records written before this setting existed have no such key. An unset value must serialize the
+def test_unset_later_serve_settings_are_omitted_from_recorded_config():
+    # Records written before these settings existed have no such keys. An unset value must serialize the
     # same way, or the config digests stored in those records stop verifying.
     config = _model().config
     assert config is not None
-    assert "vllm_use_nccl_symm_mem" not in config.model_dump(mode="json")["serve"]
+    serve = config.model_dump(mode="json")["serve"]
+    assert "vllm_use_nccl_symm_mem" not in serve
+    assert "eos_token_ids" not in serve
 
 
 def test_policy_accepts_historical_model_config_digest_without_request_deadline():

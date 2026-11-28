@@ -470,6 +470,34 @@ def test_run_seed_defaults_only_where_the_backend_accepts_request_seeds(tmp_path
     assert seeds == expected
 
 
+@pytest.mark.parametrize("instances", [1, 2])
+def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path, instances):
+    model = models()["qwen3-8b"]
+    spec = LaunchSpec(
+        evals=resolve_evaluations("gsm8k-smoke"),
+        model=replace(model, serve=replace(model.serve, tensor_parallel_size=1, data_parallel_size=4)),
+        platform=Platform.GPU,
+        accelerator="H100x2",
+        limit=None,
+        seed=None,
+        records_prefix=str(tmp_path / "records"),
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=0,
+        run_id="multi-task-dp",
+        instances=instances,
+    )
+    if instances > 1:
+        with pytest.raises(ValueError, match="one serving instance"):
+            prepare_evaluation_batch(spec)
+        return
+
+    batch = prepare_evaluation_batch(spec)
+
+    assert batch.accelerator.geometry is not None
+    assert batch.accelerator.geometry.task_count == 2
+
+
 @pytest.mark.parametrize(
     "launch_choice, expected",
     [
