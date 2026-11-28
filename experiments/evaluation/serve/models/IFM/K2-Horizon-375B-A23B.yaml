@@ -8,6 +8,8 @@
 # The served chat template is the pinned chat_template.jinja with one change: an assistant turn with no
 # thinking field, such as a dataset's history turn or an agent's replay of its own reply, renders as one
 # with an empty field (<ifm|think>\n</ifm|think>) where the pinned template raises.
+# The k2_horizon_unclosed plugin parser keeps a reply cut off before its end-of-thinking marker in reasoning,
+# where k2_horizon returns it as the answer, and ends reasoning at the </ifm|think> K2 often emits at effort low.
 name: k2-horizon-375b-a23b
 location: IFM/K2-Horizon-375B-A23B
 revision: 7a17b47a74b9371e71ed64b4080192e01caa6174
@@ -28,7 +30,7 @@ serve:
   tensor_parallel_size: 4
   pipeline_parallel_size: 2
   max_model_len: 73728
-  reasoning_parser: k2_horizon
+  reasoning_parser: k2_horizon_unclosed
   vllm_source: upstream
   vllm_version: 0.34.0
   tool_call_parser: k2_horizon
@@ -38,6 +40,8 @@ serve:
   - --trust-remote-code
   - --chat-template-content-format
   - string
+  - --reasoning-parser-plugin
+  - experiments/evaluation/serve/vllm_plugins/k2_horizon_unclosed.py
   chat_template: |
     {{- bos_token }}
     {%- if tool_presentation is defined -%}
