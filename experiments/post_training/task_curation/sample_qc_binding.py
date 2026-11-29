@@ -155,6 +155,8 @@ class RetainedPlanIdentity(BaseModel):
     unique_count: int = Field(ge=0)
     retained_count: int = Field(ge=0)
     combined_drop_count: int = Field(ge=0)
+    ruled_drop_count: int = Field(default=0, ge=0)
+    """The coordinator-ruled task exclusions in the typed-drop set, zero on archived plans."""
     evidence_url: str
 
     @model_validator(mode="after")
@@ -170,7 +172,7 @@ def plan_matches_receipt(receipt: "SampleQCReceipt", actor: ActorCensusInput, pl
     The panel is drawn on the pre-retention population the plan froze: identical pin,
     converter version, digest and unique count. The bound census must measure exactly
     the plan's retained count, so the only reviewed-but-unserved tasks are the plan's
-    typed drops.
+    typed drops (the combined manifest plus the coordinator's ruled exclusions).
     """
     panel = receipt.review.panel
     return (
@@ -277,7 +279,8 @@ def bind_sample_result[ConfigT: CatalogConfig](
                                 f"{panel.dataset_id}@{panel.dataset_revision} (converter "
                                 f"{panel.converter_version[:12]}), and the served pin {dataset.name}@{dataset.revision} "
                                 f"(converter {source.version[:12]}) retains {retention_plan.retained_count} of them "
-                                f"after {retention_plan.combined_drop_count} typed drops, so the panel covers a "
+                                f"after {retention_plan.combined_drop_count + retention_plan.ruled_drop_count} "
+                                "typed drops, so the panel covers a "
                                 "superset of the served population"
                             ),
                             reviewed=result.reviewed,

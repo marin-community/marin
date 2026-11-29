@@ -52,7 +52,16 @@ def test_the_loader_reads_the_checked_in_document():
     assert entries[0].reason == "environment/collect-timeout"
     assert entries[0].evidence[0].sha256.startswith("097e901c")
     assert ruled_exclusions.load_ruled_exclusions("Test:never-ruled") == ()
-    assert ruled_exclusions.ruled_excluded_task_ids("Test:never-ruled") == frozenset()
+
+
+def test_a_missing_document_fails_closed(monkeypatch):
+    """A job bundle without the checked-in document refuses: a silent no-rulings
+    read would let ruled tasks pass controls and ship."""
+    ruled_exclusions.ruled_exclusion_document.cache_clear()
+    monkeypatch.setattr(ruled_exclusions, "DOCUMENT_PATH", ruled_exclusions.HERE / "never-checked-in.json")
+    with pytest.raises(FileNotFoundError, match="ruled-exclusion document is missing"):
+        ruled_exclusions.ruled_exclusion_document()
+    ruled_exclusions.ruled_exclusion_document.cache_clear()
 
 
 def test_a_repeated_task_id_in_the_document_refuses():

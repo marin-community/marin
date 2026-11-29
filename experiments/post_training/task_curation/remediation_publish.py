@@ -153,9 +153,11 @@ def read_drop_ids(plan: ReleasePlan) -> set[str]:
 
 
 def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original: Path | None) -> dict:
-    """Select the manifest's exact complement, keeping serialized task and runtime bytes."""
+    """Select the combined manifest's complement plus the plan's ruled exclusions,
+    keeping serialized task and runtime bytes."""
     drops = read_drop_ids(plan)
-    seen_drops = set()
+    ruled = {entry.task_id for entry in plan.ruled_exclusions}
+    seen_drops, seen_ruled = set(), set()
     hashes = {}
     raw_count = 0
     shards = []
@@ -189,6 +191,11 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
                                     raise ValueError(f"Duplicate frozen task ID: {identifier}")
                                 seen_drops.add(identifier)
                                 continue
+                            if identifier in ruled:
+                                if identifier in seen_ruled:
+                                    raise ValueError(f"Duplicate ruled task ID: {identifier}")
+                                seen_ruled.add(identifier)
+                                continue
                             if identifier in hashes:
                                 raise ValueError(f"Duplicate frozen task ID: {identifier}")
                             hashes[identifier] = (digest, hashlib.sha256(runtime.encode()).hexdigest())
@@ -201,7 +208,7 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
         finally:
             if original_writer is not None:
                 original_writer.close()
-    if seen_drops != drops or raw_count != plan.raw_count or len(hashes) != plan.retained_count:
+    if seen_drops != drops or seen_ruled != ruled or raw_count != plan.raw_count or len(hashes) != plan.retained_count:
         raise ValueError(f"Frozen selection does not match plan: {plan.source_id}")
     return {"hashes": hashes, "input_shards": shards}
 
@@ -239,7 +246,16 @@ def retention_card_body(plan: ReleasePlan, *, population: str, count: int, evide
         "Evaluation and benchmark populations remove only duplicates; lexical overlap is measured only.\n\n"
         f"Duplicate manifest: `{plan.drop_manifest_uri}`. "
         f"Combined manifest: `{plan.combined_drop_manifest_uri}`.\n\n"
-        f"Frozen input: `{plan.input_artifact}`; declared TaskSpec digest: `{plan.task_specs_sha256}`. "
+        + (
+            (
+                f"Coordinator-ruled exclusions: {plan.ruled_drop_count:,} task(s) dropped on a measured "
+                "task-level defect; the plan's ruled-exclusion records carry each typed reason and its "
+                "sealed evidence receipt.\n\n"
+            )
+            if plan.ruled_drop_count
+            else ""
+        )
+        + f"Frozen input: `{plan.input_artifact}`; declared TaskSpec digest: `{plan.task_specs_sha256}`. "
         f"Plan evidence: `{plan.evidence_url}`; publication evidence: `{evidence_root}`. "
         "The accompanying manifest records the lexical measurement and drop manifest.\n\n"
         "Retained TaskSpec and runtime bytes are unchanged. Readback verifies every retained content hash "

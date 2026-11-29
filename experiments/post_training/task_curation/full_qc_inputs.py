@@ -76,7 +76,9 @@ def prepare_inputs(config: InputConfig) -> FullQCInputs:
     # Only canonical LexicalUse labels freeze: training and eval populations share the
     # same raw == retained + drops accounting; benchmark populations need their own
     # ruling before this pipeline accepts them.
-    if plan.lexical_use not in ("train", "eval") or plan.raw_count != plan.retained_count + plan.combined_drop_count:
+    if plan.lexical_use not in ("train", "eval") or plan.raw_count != (
+        plan.retained_count + plan.combined_drop_count + plan.ruled_drop_count
+    ):
         raise ValueError(f"Incomplete retention accounting for lexical_use={plan.lexical_use!r}: {plan.source_id}")
     if file_sha256(StoragePath(plan.combined_drop_manifest_uri)) != config.drop_manifest_sha256:
         raise ValueError(f"Drop manifest changed after planning: {plan.source_id}")
@@ -89,6 +91,7 @@ def prepare_inputs(config: InputConfig) -> FullQCInputs:
     # Each preempted attempt keeps its partial index; completed artifacts are reused.
     index_path = str(StoragePath(config.output_path) / "attempts" / uuid4().hex / "contracts.parquet")
     seen: set[str] = set()
+    ruled_ids = {entry.task_id for entry in plan.ruled_exclusions}
     count = task_bytes = oracle_tasks = missing_requirements = 0
     environments: Counter[str] = Counter()
     rows = []
@@ -99,7 +102,7 @@ def prepare_inputs(config: InputConfig) -> FullQCInputs:
                 if task.id in seen:
                     raise ValueError(f"Duplicate task ID in frozen population: {task.id}")
                 seen.add(task.id)
-                if task.id in drop_ids:
+                if task.id in drop_ids or task.id in ruled_ids:
                     continue
                 rows.append(task_contract(task, runtime))
                 count += 1

@@ -3,19 +3,21 @@
 
 """The checked-in ruled task-exclusion document consumed by the ingest stages.
 
-A coordinator ruling may waive one task's backend controls: the sampled
-controls skip the ruled task and replace it with the next same-stratum task
-in the original seeded order. The exclusions bind through this checked-in
-document — reusing the release agent's ``RuledTaskExclusion`` schema (task
-id, typed reason, ruling text, evidence receipt URIs and sha256) — and every
-consumer derives from it, never from run artifacts.
+A coordinator ruling may rule a task out of a source's qualification on a
+measured task-level defect: the backend stage waives the task's sampled
+controls and replaces them with the next same-stratum task in seeded order,
+and the retained publication drops the task from the selection as a typed
+plan drop. The exclusions bind through this checked-in document — reusing
+the ``RuledTaskExclusion`` schema from ``finestore.rl.curation`` that the
+release flow's replacement already carries (task id, typed reason,
+ruling text, evidence receipt URIs and sha256) — and every consumer derives
+from it, never from run artifacts.
 
 The document lives beside the stage code and is hash-attested by the checkout
 witness; its evidence entries point at the sealed refused-controls receipts
 the ruling names.
 """
 
-import json
 from functools import cache
 from pathlib import Path
 
@@ -46,27 +48,12 @@ class RuledExclusionDocument(BaseModel):
 
 @cache
 def ruled_exclusion_document() -> RuledExclusionDocument:
-    """The checked-in ruled-exclusion document; an absent file means no rulings."""
+    """The checked-in ruled-exclusion document; its absence is a packaging error."""
     if not DOCUMENT_PATH.exists():
-        return RuledExclusionDocument()
+        raise FileNotFoundError(f"The checked-in ruled-exclusion document is missing: {DOCUMENT_PATH}")
     return RuledExclusionDocument.model_validate_json(DOCUMENT_PATH.read_bytes())
 
 
 def load_ruled_exclusions(source_id: str) -> tuple[RuledTaskExclusion, ...]:
     """The coordinator-ruled exclusions for one source, from the checked-in document."""
     return ruled_exclusion_document().sources.get(source_id, ())
-
-
-def ruled_excluded_task_ids(source_id: str) -> frozenset[str]:
-    """The task ids ruled excluded for one source."""
-    return frozenset(entry.task_id for entry in load_ruled_exclusions(source_id))
-
-
-def load_document_bytes() -> bytes:
-    """The checked-in document's raw bytes."""
-    return DOCUMENT_PATH.read_bytes() if DOCUMENT_PATH.exists() else b""
-
-
-def dump_document(document: RuledExclusionDocument) -> None:
-    """Write the ruled-exclusion document (landing preparation; never run-side)."""
-    DOCUMENT_PATH.write_text(json.dumps(json.loads(document.model_dump_json()), indent=2) + "\n")

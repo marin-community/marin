@@ -179,9 +179,9 @@ def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict
     of the same grader-kind stratum in the original seeded order —
     deterministic, no hand-picking. When no same-stratum candidate remains the
     pass fails closed rather than borrowing another stratum (the release flow's
-    replacement rule). The waived task stays in the population; the ruling and
-    its evidence bind through the stage receipt. Returns the replacement sample
-    and the applied rulings for the stage receipt.
+    replacement rule). The retained publication drops the same ruled tasks from
+    its selection; here they only leave the control sample. Returns the
+    replacement sample and the applied rulings for the stage receipt.
     """
     exclusions = ruled_exclusions.load_ruled_exclusions(source_id)
     if not exclusions:

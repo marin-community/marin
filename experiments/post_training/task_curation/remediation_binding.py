@@ -95,11 +95,13 @@ class PublicationReceipt(BaseModel):
             raise ValueError("Publication lexical evidence differs from the frozen input")
         lexical_drops = plan.unique_lexical_count if plan.lexical_use is LexicalUse.TRAIN else 0
         if (
-            plan.raw_count != plan.retained_count + plan.combined_drop_count
+            plan.raw_count != plan.retained_count + plan.combined_drop_count + plan.ruled_drop_count
             or plan.raw_count != plan.unique_count + plan.within_source_duplicates
             or plan.combined_drop_count != plan.within_source_duplicates + lexical_drops
         ):
             raise ValueError("Publication counts do not conserve the frozen population")
+        if plan.ruled_drop_count != len(plan.ruled_exclusions):
+            raise ValueError("Publication ruled-drop count differs from its ruled-exclusion records")
         return self
 
 
@@ -338,6 +340,7 @@ def retained_plan_identity(receipt: RetainedReleaseReceipt) -> RetainedPlanIdent
         unique_count=plan.unique_count,
         retained_count=plan.retained_count,
         combined_drop_count=plan.combined_drop_count,
+        ruled_drop_count=plan.ruled_drop_count,
         evidence_url=publication.evidence_url,
     )
 

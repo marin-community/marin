@@ -23,6 +23,7 @@ from finestore.rl.curation import (
     LexicalReceipt,
     LexicalUse,
     NoOracleStaticRetentionEvidence,
+    RuledTaskExclusion,
     SourceOrigin,
     SourceUse,
     WithinSourceDedupEvidence,
@@ -54,6 +55,7 @@ from experiments.post_training.task_curation.ingest_stages.population import fin
 from experiments.post_training.task_curation.ingest_stages.qc import QCOutcome
 from experiments.post_training.task_curation.ingest_stages.raw_archive import raw_archive
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, verify_evidence
+from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
 from experiments.post_training.task_curation.ingest_stages.upstream import UpstreamInventory
 from experiments.post_training.task_curation.lexical_artifacts import (
     ActorCensus,
@@ -64,14 +66,24 @@ from experiments.post_training.task_curation.lexical_binding import LexicalMeasu
 from experiments.post_training.task_curation.oracle_filter import cohort_sha256
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.published_census import population_rows as published_population_rows
+from experiments.post_training.task_curation.published_census import (
+    population_documents,
+)
+from experiments.post_training.task_curation.published_census import (
+    population_rows as published_population_rows,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.remediation_binding import (
     PublicationReceipt,
     RetainedReleaseReceipt,
     StaticRetentionBinding,
 )
-from experiments.post_training.task_curation.remediation_publish import RawSourceArchive, ReleasePlan, publish_plan
+from experiments.post_training.task_curation.remediation_publish import (
+    RawSourceArchive,
+    ReleasePlan,
+    publish_plan,
+    read_drop_ids,
+)
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
@@ -326,11 +338,47 @@ def static_retention_binding(
     return StaticRetentionBinding(policy=NO_ORACLE_POLICY, evidence=evidence)
 
 
+def ruled_plan_drop(
+    plan: ReleasePlan, population: SourceTextPopulation, exclusions: tuple[RuledTaskExclusion, ...]
+) -> ReleasePlan:
+    """Carry the coordinator's ruled task exclusions into the frozen retention plan.
+
+    A task whose environment or collect is measured broken must not ship: the
+    ruled rows leave the selection as a typed drop beside the combined
+    lexical/duplicate drops, and the plan's ruled-exclusion records bind each
+    typed reason with its sealed evidence receipt. Every ruled task must sit in
+    the population and outside the plan's combined drops — a stale ruling, an
+    already-dropped task or a repeated record refuses rather than silently
+    shifting the counts.
+    """
+    excluded = {entry.task_id for entry in exclusions}
+    if len(exclusions) != len(excluded):
+        raise ValueError("Ruled exclusions repeat a task")
+    population_ids = {task["id"] for task, _runtime in population_documents(population)}
+    missing = excluded - population_ids
+    if missing:
+        raise ValueError(f"Ruled exclusions name tasks the population lacks: {sorted(missing)}")
+    combined = read_drop_ids(plan)
+    already = excluded & combined
+    if already:
+        raise ValueError(f"Ruled exclusions overlap the plan's combined drops: {sorted(already)}")
+    return plan.model_copy(
+        update={
+            "retained_count": plan.retained_count - len(exclusions),
+            "ruled_drop_count": len(exclusions),
+            "ruled_exclusions": exclusions,
+        }
+    )
+
+
 def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     """Publish the selected private pin and measure its retained actor and grader contracts."""
     original = source_conversion(job)
     population = SourceTextPopulation.model_validate(read_ref(job.inputs.artifacts["dedup/population"]))
     plan, measurement = retention_plan(job, population, root)
+    exclusions = load_ruled_exclusions(job.execution.policy.source_id)
+    if exclusions:
+        plan = ruled_plan_drop(plan, population, exclusions)
     archive = None
     if plan.lexical_use is LexicalUse.TRAIN and plan.raw_lexical_count:
         archive = raw_archive(job, original, root)
