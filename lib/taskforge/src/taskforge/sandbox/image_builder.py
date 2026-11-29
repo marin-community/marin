@@ -117,6 +117,9 @@ TARGET_CLUSTER = "cw-us-east-02a"
 CONTEXT_FILE = "context.tar.gz"
 BUILD_SOURCE = Path(image_build.__file__)
 """``image_build``, shipped to the build job as a workdir file: its pinned image has no Taskforge."""
+ARCHIVE_SOURCE = Path(image_archive.__file__)
+"""``image_archive``, shipped beside ``image_build``: the build driver imports it as a
+sibling workdir module."""
 PUSH_SOURCE = Path(image_push.__file__)
 """``image_push``, shipped to the push job as a workdir file: its pinned image has no Taskforge."""
 ARCHIVE_BUCKET = "marin-us-east-02a"
@@ -427,6 +430,7 @@ class IrisImageBuilder:
                         workdir_files={
                             CONTEXT_FILE: build_context_archive(build),
                             BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                            ARCHIVE_SOURCE.name: ARCHIVE_SOURCE.read_bytes(),
                         },
                     ),
                     image=BUILD_IMAGE,
@@ -486,6 +490,7 @@ class IrisImageBuilder:
                         workdir_files={
                             CONTEXT_FILE: build_context_archive(build),
                             BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                            ARCHIVE_SOURCE.name: ARCHIVE_SOURCE.read_bytes(),
                         },
                     ),
                     image=BUILD_IMAGE,
