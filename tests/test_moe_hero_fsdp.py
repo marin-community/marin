@@ -90,15 +90,15 @@ def test_run_grug_applies_runtime_defaults_and_keeps_overrides(monkeypatch):
 
 @pytest.mark.parametrize(
     ("implementation", "device_count", "expert_axis_size"),
-    [("scatter", 1, 1), ("ring_filtered", 4, 2)],
+    [("scatter", 1, 1), ("ring", 4, 2)],
 )
 def test_offload_moe_remat_backward_keeps_the_forward_expert_choice(implementation, device_count, expert_axis_size):
-    """With the expert output offloaded, the gradient matches recompute_all's when the recompute rounds differently.
+    """The offload_moe backward keeps the forward's expert choice when the recompute rounds differently.
 
     Accelerators can round the recomputed router scores differently from the forward. CPU recomputes them exactly,
     so a callback adds 1e-6 to the odd experts' router weights in the backward only. Every expert ties with its
-    neighbour, so this flips the top-k choice of each token whose activations sum to a positive value, and a backward
-    that recomputed the choice would combine it with the expert output offloaded under the forward's choice.
+    neighbour, so this flips the top-k choice of each token whose activations sum to a positive value, and the
+    gradient matches the unshifted recompute_all gradient only if the backward routes with the forward's choice.
     """
     axes = ("replica_dcn", "data", "expert")
     tokens, hidden, experts, topk = 64, 16, 16, 3
@@ -123,7 +123,6 @@ def test_offload_moe_remat_backward_keeps_the_forward_expert_choice(implementati
                 key=expert_key,
                 implementation=implementation,
                 capacity_factor=capacity_factor,
-                pooled_transport_capacity_factor=capacity_factor if implementation == "ring_filtered" else None,
             )
             routed_moe = QBRoutedMoE(num_experts_per_token=topk, batch_axes=axes)
             no_shift = np.zeros((hidden, experts), np.float32)
