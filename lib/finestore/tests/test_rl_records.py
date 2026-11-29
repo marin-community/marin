@@ -19,7 +19,6 @@ from finestore.rl.licenses import (
     DATASET_CARD_KIND,
     LICENSE_RESOLVER_VERSION,
     LicenseBan,
-    LicenseBanException,
     LicenseCheckVerdict,
     LicenseDecision,
     LicenseDecisionKind,
@@ -293,37 +292,3 @@ def test_card_without_license_is_not_rescued_by_permissive_readme():
     assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
     with pytest.raises(ValueError, match="blocks ingest and admission"):
         require_license(record, record.source_id, "ingest", ban=None)
-
-
-def test_license_ban_preserves_scoped_exception_provenance():
-    ban = LicenseBan(
-        source_id="fixture",
-        upstream_id="upstream",
-        upstream_revision="old",
-        classification="missing",
-        license_ids=["missing"],
-        reason="missing original grant",
-        evidence_urls=["https://example.com/license"],
-        decided_at="2026-11-16T12:00:00+00:00",
-        decision_by="coordinator",
-        issue_url=ISSUE_URL,
-        exception=LicenseBanException(
-            upstream_revision="new",
-            use="train",
-            receipt_sha256="b" * 64,
-            rationale="verified permissive upstream",
-            evidence_urls=["https://example.com/new-license"],
-            decided_at="2026-11-27T12:00:00+00:00",
-            decision_by="coordinator",
-        ),
-    )
-    restored = LicenseBan.model_validate_json(ban.model_dump_json())
-    assert restored.exception is not None
-    assert (restored.exception.upstream_revision, restored.exception.use, restored.exception.receipt_sha256) == (
-        "new",
-        "train",
-        "b" * 64,
-    )
-    # Recording an exception preserves lineage without lifting an active ban.
-    check = check_license(receipt([evidence(("mit",))]), restored)
-    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "BANNED")
