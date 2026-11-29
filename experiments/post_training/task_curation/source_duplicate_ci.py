@@ -21,6 +21,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.source_fingerprints import SourceFingerprint, SourceIdentitySurvey
 
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
+from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.registry import read_registry_json
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
@@ -94,12 +95,15 @@ def unexempted_missing(missing: set[str], current: dict[str, dict]) -> set[str]:
     claims is exempt: it is not served for training, its overlap risk is typed
     in the claims, and the fingerprints seal when the measurement chain does.
     A later Excluded-to-Available transition re-runs this gate at the
-    transition, so the exemption never escapes into the training set.
+    transition, so the exemption never escapes into the training set. The
+    claims read from the declaration's own field or, for the base-model
+    declarations that project without a measured population, from the claims
+    registry.
     """
     unexempt = set()
     for source_id in missing:
         declaration = current.get(source_id) or {}
-        claims = declaration.get("exclusion_claims") or []
+        claims = declaration.get("exclusion_claims") or manual_exclusion_claims(source_id)
         if declaration.get("status") == "Excluded" and claims:
             continue
         unexempt.add(source_id)

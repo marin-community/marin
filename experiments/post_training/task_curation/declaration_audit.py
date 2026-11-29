@@ -32,6 +32,7 @@ from experiments.post_training.task_curation.ensure_current_projections import (
     atlas_contract_receipts,
     record_projection_refresh_seal,
 )
+from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.published_projection_audit import (
@@ -46,6 +47,7 @@ from experiments.post_training.task_curation.registry import (
 )
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.release_stages.published_release import read_current_publication
+from experiments.post_training.task_curation.sources import configured_sources
 from infra.marina.apps.rl_data_catalog.server.admission import (
     require_available_lexical_clearance,
     require_declaration_admission,
@@ -470,6 +472,11 @@ def audit_declarations(
         source_ids.update(rows)
     findings, notes, drift_sources = [], [], set()
     for source_id in sorted(source_ids):
+        if manual_exclusion_claims(source_id):
+            # The measurement-receipts-incomplete disposition (ruling 7b3b9c10):
+            # the receipt-pin mismatches are the recorded disposition, not fresh
+            # defects - atlas-repair re-qualifies the row and resolves them.
+            continue
         source_findings, source_notes = audit_families(
             {family: {source_id: rows[source_id]} for family, rows in families.items() if source_id in rows},
             layer=layer,
@@ -479,6 +486,10 @@ def audit_declarations(
             source_id in configured_ids
             and source_id not in layer.retired
             and source_id not in families["within-source dedup"]
+            # The measurement-receipts-incomplete exemption (ruling 7b3b9c10): a
+            # claims-carrying source's measurement chain seals through atlas-repair;
+            # the missing dedup receipt is the disposition, not a defect.
+            and not manual_exclusion_claims(source_id)
         ):
             source_findings.append(f"within-source dedup: {source_id} is declared but has no dedup receipt")
         if source_findings:
@@ -570,12 +581,29 @@ def registry_index_gaps(declared_ids: frozenset[str], index: dict) -> list[str]:
 
     The admission flow registers each newly declared source's identity document in
     `plans/registry-index.json` (the compose reads its targets' fingerprints there);
-    a declaration without an entry fails the landing gate before the cut.
+    a declaration without an entry fails the landing gate before the cut. The
+    fingerprint requirement applies to sources being admitted (entering or
+    remaining Available): an Excluded source carrying typed claims is exempt —
+    it is not served for training, and its fingerprints seal with the
+    measurement chain through atlas-repair (ruling 7b3b9c10, the
+    measurement-receipts-incomplete batch).
     """
-    sources = index.get("sources")
-    if not isinstance(sources, dict):
-        return sorted(declared_ids)
-    return sorted(declared_ids - set(sources))
+    by_id = {}
+    for source in configured_sources():
+        try:
+            by_id[source.info.id] = source.declaration
+        except ValueError:
+            continue  # a pending staged source's declaration projects only after its census
+
+    def exempt(source_id: str) -> bool:
+        declaration = by_id.get(source_id)
+        status = declaration.status.value if declaration is not None else None
+        return status == "Excluded" and bool(manual_exclusion_claims(source_id))
+
+    covered = index.get("sources")
+    if not isinstance(covered, dict):
+        return sorted(source_id for source_id in declared_ids if not exempt(source_id))
+    return sorted(source_id for source_id in declared_ids - set(covered) if not exempt(source_id))
 
 
 def audit_serving_projections(sources: dict, selection, contract_receipts: dict) -> PublishedProjectionAudit:

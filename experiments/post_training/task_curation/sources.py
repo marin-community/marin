@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from finestore.rl.curation import OversightLevel
+from finestore.rl.status_taxonomy import ExclusionReason
 
 from experiments.post_training.task_curation.census_binding import bind_actor_census
 from experiments.post_training.task_curation.content_identity import read_content_identity_receipts
@@ -426,8 +427,16 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
 
 
 def _dispositioned(source: RlDataSource) -> bool:
-    """Whether the source carries a claims-registry exclusion (dispositioned, not intake)."""
-    return bool(manual_exclusion_claims(source.info.id))
+    """Whether the source carries the measurement-receipts-incomplete disposition.
+
+    Reason-scoped on purpose: other claims (an earlier no-supported-backend
+    disposition, say) keep their own binding chains — only this batch's
+    disposition skips the strict measurement bindings.
+    """
+    return any(
+        claim.reason is ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE
+        for claim in manual_exclusion_claims(source.info.id)
+    )
 
 
 def measured_pending_sources(selected: set[str]) -> dict[str, RlDataSource]:
