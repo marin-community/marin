@@ -145,30 +145,41 @@ def test_repair_sealed_families_supersede_only_the_measured_predecessor(repair_c
     assert notes == []
 
 
-@pytest.mark.parametrize("change", ["mode", "input"])
-def test_ingest_or_inconsistent_repair_cannot_establish_supersession(repair_commit, change):
+def test_an_ingest_admission_supersedes_a_previously_bound_release(repair_commit):
+    """A first-time ingest admission replacing a previously bound retained release of the
+    same source establishes the supersession.
+
+    The committed receipt pointer in the retained-release family is the proof the old
+    release was bound, and the gates hold on the exact source identity and the sealed
+    common input (the coordinator's supersession ruling for the NuminaMath-LEAN rebuild).
+    """
     checkout, admission, publish, _ = repair_commit
-    if change == "mode":
-        policy = admission.policy.model_copy(update={"mode": IngestMode.INGEST})
-        # Validate the enum at the same boundary used by the real registry reader.
-        changed = IngestAdmission.model_validate(
-            {**admission.model_dump(mode="json"), "policy": policy.model_dump(mode="json")}
-        )
-        publish(changed)
-        findings, notes = audit_repair(checkout, changed)
-        assert len(findings) == 1
-        assert notes == []
-    else:
-        changed = admission.model_copy(
-            update={
-                "policy": admission.policy.model_copy(
+    policy = admission.policy.model_copy(update={"mode": IngestMode.INGEST})
+    changed = IngestAdmission.model_validate(
+        {**admission.model_dump(mode="json"), "policy": policy.model_dump(mode="json")}
+    )
+    publish(changed)
+    findings, notes = audit_repair(checkout, changed)
+    assert findings == []
+    assert any("superseded-by-repair-admission" in note for note in notes)
+
+
+def test_an_ingest_admission_with_a_foreign_input_cannot_establish_supersession(repair_commit):
+    checkout, admission, publish, _ = repair_commit
+    policy = admission.policy.model_copy(update={"mode": IngestMode.INGEST})
+    changed = IngestAdmission.model_validate(
+        {
+            **admission.model_dump(mode="json"),
+            "policy": (
+                policy.model_copy(
                     update={"upstream": admission.policy.upstream.model_copy(update={"revision": "9" * 40})}
-                )
-            }
-        )
-        publish(changed)
-        with pytest.raises(ValueError, match="predecessor differs"):
-            audit_repair(checkout, changed)
+                ).model_dump(mode="json")
+            ),
+        }
+    )
+    publish(changed)
+    with pytest.raises(ValueError, match="predecessor differs"):
+        audit_repair(checkout, changed)
 
 
 @pytest.fixture

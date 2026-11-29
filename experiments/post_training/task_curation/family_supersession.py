@@ -83,14 +83,20 @@ def committed_references(checkout: Path, directory: Path) -> dict[str, RegistryR
 
 
 def validate_supersession(record: FamilySupersession) -> None:
-    """Verify both full receipts, their source identities and their sealed common input."""
+    """Verify both full receipts, their source identities and their sealed common input.
+
+    A repair admission and a first-time ingest admission both qualify: an ingest
+    admission supersedes a previously bound retained release of the same source, and
+    the committed receipt pointer in the retained-release family is the proof it was
+    bound. Both modes gate on the exact source identity and the sealed common input.
+    """
     admission = IngestAdmission.model_validate(read_registry_document(record.repair_admission)[record.source_id])
     old = RetainedReleaseReceipt.model_validate(read_registry_document(record.retained_receipt)[record.source_id])
     publication = admission.retained.publication
     upstream = admission.policy.upstream
     predecessor = (record.predecessor_repository, record.predecessor_revision)
     if (
-        admission.policy.mode is not IngestMode.REPAIR
+        admission.policy.mode not in (IngestMode.REPAIR, IngestMode.INGEST)
         or {admission.source_id, admission.policy.source_id, admission.retained.source_id, old.source_id}
         != {record.source_id}
         or (upstream.repository, upstream.revision) != predecessor
