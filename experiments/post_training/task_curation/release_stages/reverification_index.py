@@ -120,16 +120,22 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
     return comparison
 
 
-def collect_index(
+@dataclass(frozen=True)
+class PassComparisons:
+    controls: dict
+    excluded: dict[str, ControlScopeExclusion]
+    rows: dict[str, dict]
+
+
+def comparison_evidence(
+    plan: ReverificationPlan,
     plan_ref: ArtifactRef,
     preparation_ref: ArtifactRef,
     controls_ref: ArtifactRef,
-    corrections: tuple[ArtifactRef, ...] = (),
-    *,
-    reader: Reader = read_ref,
-) -> ReverificationIndex:
-    """Collect existing evidence only; unavailable sources never receive a seal."""
-    plan = ReverificationPlan.model_validate(reader(plan_ref))
+    corrections: tuple[ArtifactRef, ...],
+    reader: Reader,
+) -> PassComparisons:
+    """Validate pass lineage and resolve each source's authoritative comparison."""
     preparation, controls = reader(preparation_ref), reader(controls_ref)
     if (
         preparation["plan"] != plan_ref.model_dump(mode="json")
@@ -176,6 +182,22 @@ def collect_index(
             raise ValueError("Static correction does not supersede the exact original comparison")
         rows[request.source_id] = {"source_id": request.source_id, "comparison": reference.model_dump(mode="json")}
         corrected.add(request.source_id)
+    return PassComparisons(controls, excluded, rows)
+
+
+def collect_index(
+    plan_ref: ArtifactRef,
+    preparation_ref: ArtifactRef,
+    controls_ref: ArtifactRef,
+    corrections: tuple[ArtifactRef, ...] = (),
+    *,
+    reader: Reader = read_ref,
+) -> ReverificationIndex:
+    """Collect existing evidence only; unavailable sources never receive a seal."""
+    plan = ReverificationPlan.model_validate(reader(plan_ref))
+    evidence = comparison_evidence(plan, plan_ref, preparation_ref, controls_ref, corrections, reader)
+    controls, excluded, rows = evidence.controls, evidence.excluded, evidence.rows
+    sources = {source.source_id: source for source in plan.sources}
     unavailable = dict(plan.unavailable)
     qualified, demotions = {}, dict(plan.known_demotions)
 
