@@ -56,7 +56,7 @@ policies through frozen Micro210. Step-count Arm S also requests HF exports
 and protects native checkpoints at 50 and 100 until their evaluations are
 recorded. At terminal selection, the best-policy evaluation supplies the
 step-50 replicate when step 50 is best. Otherwise register one canonical
-standalone Micro210 of step 50. This measures control seed noise without
+standalone Micro210 of step 50. This measures rollout/async variance under a shared seed without
 evaluating the same checkpoint twice.
 Keep final native checkpoints for the regional read-only update-magnitude
 measurement. No campaign retention stage deletes these native inputs.

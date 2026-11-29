@@ -641,3 +641,21 @@ Use the existing artifact entrypoint with `--arm lr-3e-5-ratio --version 2026.11
 **Seed audit:** actual consumed configs for .715, .731, .732 and .733 all resolve `run.seed`, curriculum seed, curriculum sampling seed, data sampling seed and trainer seed to **20261020**. Validation seed is also20261020. Both planned new arms resolve the same values. These are not independent-seed repetitions. Training request sampling has no explicit seed; validation sampling seed is null. Native vLLM engines derive their seed from trainer seed plus engine index × data-parallel size plus data-parallel rank. Training sampling uses temperature0.7/top-p1.0. Fixed base seeds do not establish identical trajectories across async routing/batching and environment/tool timing; the runs are not deterministic replay experiments. No seed was changed.
 
 Small audit receipts with exact consumed-config URIs and SHA-256s are published under `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0600/`: `ratio-existing-consumed-group-rates.json`, `ratio-planned-native-audit.json` and `seed-consumed-summary.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-metrics%2F2026.11.29.0600%2F)). Only small metadata files were read locally; model weights and checkpoints stayed in-region.
+
+### 2026-11-29 06:18 EST — Typed score backfill and shared-seed interpretation
+
+The campaign tracker now enforces integer step/count fields, decimal-only reward/score fields, status enums, and notes of at most300 characters. S targets150 updates; every other row targets50. All83 current rows pass the new schema and target-step check. Future submissions write a compact latest-state note; full receipts remain in issue comments and regional metadata.
+
+Three older rounded scores were backfilled from their exact published EvalDash records. The pooled scored-attempt reward is reconstructed as the sum of each benchmark reward times its scored count, divided by the total scored count. It is not an unweighted benchmark mean or binary pass rate.
+
+| Mix | Full-precision pooled reward | Scored / attempted |
+| --- | ---: | ---: |
+| v2-mix-043 (.534) | 0.5997642678125514 | 428 / 434 |
+| v3-mix-048 (.532) | 0.5727710961272950 | 429 / 434 |
+| v3-mix-036 (.540) | 0.5842943123134698 | 433 / 434 |
+
+The typed coverage counts were also filled for v2-mix-019 (.721):432; v2-mix-026 (.715):422; and v2-mix-033 (.719):431. Their existing native pooled scores were retained. Exact EvalDash record URIs, SHA-256s and reconstruction method are in `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.typed-backfill/typed-score-backfill-receipt.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-metrics%2F2026.11.29.typed-backfill%2Ftyped-score-backfill-receipt.json)). Six edited notes are147–181 characters and put the latest state first.
+
+The count audit exposed a separate .719 consistency issue: its EvalDash benchmark rewards weighted by the recorded scored counts reconstruct0.5885478453288298, while its native logged `eval/all/avg_score` is0.5862276597139805. Both report431 scored, and the difference is1/431. The native tracker score was retained; the discrepancy was sent to the coordinator for reconciliation. No replay or score replacement was performed.
+
+The [#12103 arm note](https://github.com/marin-community/marin/issues/12103#issuecomment-7252809099) now explicitly states that the original issue specified a fixed `adam_lr`/`lr` ratio. Original L3/L10 departed from that design by keeping ordinary Adam fixed while scaling MuonH and AdamH output-head rates. L3r/L10r restore the specified ratio. S's step-50 replicate measures **rollout/async variance under a shared seed**, rather than independent-seed variance. All base seeds remain20261020. This wording is also corrected in the launcher guide on landed source `1cb837972522f3dd6317c6431d21e8aa1820a7ac`; executable launch behavior is identical to9902954d44. No running job changed.
