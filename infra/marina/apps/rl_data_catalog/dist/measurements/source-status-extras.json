@@ -84,7 +84,7 @@
     "TaskTrove:tasktrove-math_openreasoning-qa": "repair-env-grader-lexical",
     "TaskTrove:tasktrove-math_prism-qa": "repair-env-grader-lexical",
     "Harbor Hub:skill2env/skill2env": "no lane \u2014 license-ban by ruling #11497; lifts only by user ruling",
-    "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
+    "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": "repair-census \u00b7 ses_ddc38f71fffe",
     "TaskTrove:DCAgent__mix_h4_binary_easy": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "TaskTrove:GAIR__OpenSWE__openswe_oss": "SWE zero-task \u00b7 ses_de7ba44ecffe",

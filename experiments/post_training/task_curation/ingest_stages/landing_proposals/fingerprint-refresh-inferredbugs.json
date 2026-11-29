@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier",
+      "previous_input_sha256": "701b5c6bfed4162e98b14d8e32302b438ddbf572b9cc497381605015c0b5f267",
+      "refreshed_input_sha256": "3f47fd9bb5a21d8018a417febe40f6cfe87984083d7ab206a07904be2077ac60",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/taskspec-repin-20261126/source-identities-a076735b7baf39a8.json",
+      "survey_sha256": "a076735b7baf39a8eadd140a85ade3ab198d7567b725a639a1953cbd020e070c"
+    }
+  ]
+}

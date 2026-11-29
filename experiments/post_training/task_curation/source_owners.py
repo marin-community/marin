@@ -426,8 +426,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — duplicate-of-source by the backfilled-variant ruling (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — measured environment defect: the apt snapshot fails deterministically (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__mix_h4_binary_easy": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",

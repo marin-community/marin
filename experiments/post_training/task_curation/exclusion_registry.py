@@ -96,6 +96,27 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
+    "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": (
+        ExclusionClaim(
+            reason=ExclusionReason.NO_SUPPORTED_BACKEND,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=(
+                    "Coordinator ruling (2026-11-29, repair-census): the backend controls' "
+                    "task-machine snapshot failed deterministically across two re-drives "
+                    "(revisions 37547f0a30f3 and c7294beec4, attempts 03:22 and 03:53 EST): "
+                    "Daytona snapshot shellbox-7fe9b9b63888269764569028beeb54f2a3d2940c is "
+                    "SnapshotState.ERROR with the task environment's own apt step failing at "
+                    "exit 100 ('apt-get update && apt-get install -y python3 python3-pip'), "
+                    "so no backend can provision the population's grader machines at the "
+                    "current pin. This is a measured environment defect of the declared "
+                    "environment, not transient infrastructure. Clears when the declared "
+                    "environment's apt step is fixed or the image is rebuilt in-region and "
+                    "the backend survey records supported execution at the current pin."
+                ),
+            ),
+        ),
+    ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": (
         ExclusionClaim(
             reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
