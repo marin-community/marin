@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import json
 import logging
+import os
+import urllib.parse
 from collections.abc import Callable, Sequence
 from typing import ClassVar, Protocol, TypeVar, cast
 
+import fsspec
 import jax
-from levanter.checkpoint import (
-    discover_checkpoint_candidates,
-    is_checkpoint_pending_deletion,
-    latest_checkpoint_path,
-    load_checkpoint,
-)
+from fsspec import AbstractFileSystem
+from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.checkpoint_manifest import read_manifest
 from levanter.utils.jax_utils import barrier_sync_named
 
@@ -49,16 +49,62 @@ class _GrugState(Protocol):
 GrugStateT = TypeVar("GrugStateT", bound=_GrugState)
 
 
-def _checkpoint_candidates(checkpoint_search_paths: Sequence[str]) -> list[str]:
-    first, *rest = checkpoint_search_paths
-    candidates = discover_checkpoint_candidates(first, *rest)
-    ordered_candidates = [candidate.path for candidate in reversed(candidates)]
+def _get_fs_and_plain_path(path: str) -> tuple[AbstractFileSystem, str]:
+    fs, _, (plain_path,) = fsspec.get_fs_token_paths(path)
+    return fs, plain_path
 
-    # Explicit checkpoint paths can refer to older layouts without metadata.
+
+def _checkpoint_candidates(checkpoint_search_paths: Sequence[str]) -> list[str]:
+    candidates: list[tuple[int, str, str]] = []
     for search_path in checkpoint_search_paths:
-        if search_path not in ordered_candidates and not is_checkpoint_pending_deletion(search_path):
+        candidates.extend(_scan_checkpoint_root(search_path))
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    ordered_candidates = [candidate for _, _, candidate in candidates]
+
+    for search_path in checkpoint_search_paths:
+        if search_path not in ordered_candidates:
             ordered_candidates.append(search_path)
     return ordered_candidates
+
+
+def _scan_checkpoint_root(root_path: str) -> list[tuple[int, str, str]]:
+    """Scan a single root path and return (step, timestamp, path) tuples."""
+    fs, plain_path = _get_fs_and_plain_path(root_path)
+    base_path_protocol = urllib.parse.urlparse(root_path).scheme
+
+    def maybe_unstrip_protocol(path: str) -> str:
+        if base_path_protocol != "" and urllib.parse.urlparse(path).scheme == "":
+            return f"{base_path_protocol}://{path}"
+        return path
+
+    checkpoint_dirs = [maybe_unstrip_protocol(d) for d in fs.glob(os.path.join(plain_path, "*")) if fs.isdir(d)]
+    checkpoint_dirs.append(root_path)
+
+    results: list[tuple[int, str, str]] = []
+    for candidate in checkpoint_dirs:
+        metadata_path = os.path.join(candidate, "metadata.json")
+        if not fs.exists(metadata_path):
+            continue
+
+        try:
+            with fs.open(metadata_path) as metadata_in:
+                metadata = json.load(metadata_in)
+        except Exception:
+            logger.warning("Skipping unreadable checkpoint metadata at %s", metadata_path, exc_info=True)
+            continue
+
+        step = metadata.get("step")
+        try:
+            step_num = int(step)
+        except (TypeError, ValueError):
+            step_num = -1
+
+        timestamp = metadata.get("timestamp")
+        timestamp_key = str(timestamp) if timestamp is not None else ""
+        results.append((step_num, timestamp_key, candidate))
+
+    return results
 
 
 def restore_grug_state_from_checkpoint(

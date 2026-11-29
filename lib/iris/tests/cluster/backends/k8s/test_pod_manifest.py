@@ -434,14 +434,15 @@ def test_build_pod_manifest_env_vars():
     assert "IRIS_ADVERTISE_HOST" in env_names
 
 
-def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env():
+@pytest.mark.parametrize(("grace_ms", "pod_grace"), [(60001, 66), (600000, 605)])
+def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env(grace_ms, pod_grace):
     req = make_run_req("/test-job/0")
-    req.termination_grace.milliseconds = 60001
+    req.termination_grace.milliseconds = grace_ms
     req.environment.env_vars["IRIS_TERMINATION_GRACE_MS"] = "999999"
     manifest = _build_pod_manifest(req, pod_config())
-    assert manifest["spec"]["terminationGracePeriodSeconds"] == 66
+    assert manifest["spec"]["terminationGracePeriodSeconds"] == pod_grace
     env = {entry["name"]: entry.get("value") for entry in manifest["spec"]["containers"][0]["env"]}
-    assert env["IRIS_TERMINATION_GRACE_MS"] == "60001"
+    assert env["IRIS_TERMINATION_GRACE_MS"] == str(grace_ms)
     assert "IRIS_TERMINATION_GRACE_MS" not in json.loads(env["IRIS_JOB_ENV"])
 
 

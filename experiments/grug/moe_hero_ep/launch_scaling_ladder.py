@@ -122,6 +122,8 @@ from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _small_model,
 )
 from experiments.grug.moe_hero_ep.train import (
+    HERO_TERMINATION_GRACE_SECONDS,
+    RECOVERY_CHECKPOINT_TTL_DAYS,
     FlopsBaseline,
     GrugEvalConfig,
     GrugRunConfig,
@@ -183,12 +185,7 @@ HERO_STEPS_PER_EVAL = 500
 # A crash costs at most this much training time. A hero checkpoint is several TB, thus a shorter
 # interval would spend a large part of the run inside a checkpoint write.
 RESUME_SAVE_INTERVAL = timedelta(hours=1)
-# Rolling resume checkpoints expire this many days after they are written. The live run's newest one
-# is at most RESUME_SAVE_INTERVAL old, so the TTL only deletes checkpoints that replaced runs leave
-# behind. Each is several TB in a zone with a 100 TiB quota, which the 14-day default let fill
-# (#8506, 2026-09-23). A run stalled this long without saving resumes from its newest permanent
-# checkpoint instead.
-RESUME_CHECKPOINT_TTL_DAYS = 3
+_PREVIOUS_RESUME_CHECKPOINT_TTL_DAYS = 3
 HERO_RESUME_CHECKPOINT_PREFIX = "s3://hero-checkpoints"
 # A rung runs up to 176 tasks for hundreds of GPU-days, where a hardware fault or a host
 # out-of-memory on one task is routine. A rung resumes from its newest checkpoint, thus a retry
@@ -196,6 +193,16 @@ HERO_RESUME_CHECKPOINT_PREFIX = "s3://hero-checkpoints"
 # The two counters are separate gates and the job fails when either one trips.
 LADDER_MAX_RETRIES_FAILURE = 1000
 LADDER_MAX_TASK_FAILURES = 1000
+
+
+def hero_rolling_checkpoint_paths(
+    output_path: str, *, temp_prefix: str | None = None, previous_ttl_days: int = _PREVIOUS_RESUME_CHECKPOINT_TTL_DAYS
+) -> tuple[str, list[str]]:
+    """Write to two-day scratch and keep existing rolling checkpoints reachable on retry."""
+    rolling = temporary_checkpoint_base_path(output_path, ttl_days=RECOVERY_CHECKPOINT_TTL_DAYS, temp_prefix=temp_prefix)
+    roots = checkpoint_resume_paths(output_path, ttl_days=RECOVERY_CHECKPOINT_TTL_DAYS, temp_prefix=temp_prefix)
+    previous = checkpoint_resume_paths(output_path, ttl_days=previous_ttl_days, temp_prefix=temp_prefix)
+    return rolling, list(dict.fromkeys([*roots, *previous]))
 
 
 def _ladder_model(size: str):
@@ -399,15 +406,8 @@ def build_ladder_run(
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
-        temporary_checkpoint_path = temporary_checkpoint_base_path(
-            ctx.output_path,
-            ttl_days=RESUME_CHECKPOINT_TTL_DAYS,
-            temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX if size == "d6144" else None,
-        )
-        load_checkpoint_path = checkpoint_resume_paths(
-            ctx.output_path,
-            ttl_days=RESUME_CHECKPOINT_TTL_DAYS,
-            temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX if size == "d6144" else None,
+        temporary_checkpoint_path, load_checkpoint_path = hero_rolling_checkpoint_paths(
+            ctx.output_path, temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX if size == "d6144" else None
         )
         if initialize_from_checkpoint is not None:
             load_checkpoint_path.append(initialize_from_checkpoint)
@@ -463,6 +463,7 @@ def build_ladder_run(
         )
         return GrugRunConfig(
             model=model,
+            termination_grace_seconds=HERO_TERMINATION_GRACE_SECONDS,
             flops_baseline=flops_baseline,
             data=(
                 harrier_long_context_data_config(

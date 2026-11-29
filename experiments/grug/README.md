@@ -68,24 +68,26 @@ The Grug trainer variants coordinate SIGTERM at each completed step. Most
 variants save to the permanent checkpoint root and wait for the commit before
 exiting. The pipeline variant uses its canonical checkpoint root.
 
-The hero EP trainer writes a recovery checkpoint only to a rolling TTL root
-that the retry searches. It needs time for twice the longest committed save in
-the current attempt. If there is no timing data or too little time, the trainer
-skips the save. A retry with checkpoint loading enabled searches for the latest
-committed checkpoint. On a permanent checkpoint milestone, the retry recomputes
-that step so it can commit it to the permanent root. Normal completion writes
-the final checkpoint to the permanent root.
+Hero EP writes a recovery checkpoint to the rolling root when it has a lifecycle
+TTL of at most two days and retries search that root. It reuses a checkpoint
+already committed at the current step. On a permanent checkpoint milestone,
+the retry recomputes the step so the regular policy can commit it permanently.
+Normal completion writes the final checkpoint to the permanent root.
 
-Retries must use the same run ID and checkpoint roots. Discovery ignores steps
-without a completed `metadata.json` and steps marked for deletion. The trainer
-exits with SIGTERM status so Iris retries the task.
+The CoreWeave hero SFT and scaling launchers write new rolling checkpoints
+under a two-day TTL and still search their previous roots. Two days gives
+a retry more room to queue than a one-day TTL and limits how long interrupted
+writes occupy storage.
 
-Grug dispatch sets `JobRequest.termination_grace` to 60 seconds. Override it
-with the `termination_grace=Duration.from_seconds(...)` argument to
-`dispatch_grug_training_run`. Iris validates values from 1 to 110 seconds when
-accepting the job and preserves the resolved value across retries and federation.
-The supervisor receives that budget; the task Pod and worker receive five
-additional seconds for teardown.
+Retries must use the same run ID and checkpoint roots. Discovery requires a
+completed `metadata.json`. The trainer exits with SIGTERM status so Iris
+retries the task.
+
+Grug dispatch normally requests 60 seconds of termination grace. The hero
+CoreWeave launchers request 600 seconds for Kubernetes pod termination. Iris
+adds five seconds to the pod budget for teardown. Host loss and forced
+eviction can end the task sooner, so retries can still replay from an older
+checkpoint.
 
 A controlled two-H100 base-model probe with remote CoreWeave checkpoints passed
 preemption during a step and an async save, exact restore, and continuation with

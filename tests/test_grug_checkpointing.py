@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 from jax.tree_util import register_dataclass
-from levanter.checkpoint import Checkpointer, CheckpointInterval, latest_checkpoint_path, save_checkpoint
+from levanter.checkpoint import Checkpointer, CheckpointInterval, latest_checkpoint_path
 
 from experiments.grug.checkpointing import (
     init_weights_only_from_checkpoint,
@@ -161,31 +161,6 @@ def test_restore_prefers_highest_step_over_latest_timestamp(tmp_path: Path):
 
     assert attempted == [str(checkpoint_root / "step-100")]
     assert loaded == {"loaded_from": str(checkpoint_root / "step-100")}
-
-
-def test_restore_skips_checkpoints_pending_deletion(tmp_path: Path):
-    root = tmp_path / "checkpoints"
-    state = {"step": jnp.asarray(1), "params": jnp.asarray([1, 2])}
-    save_checkpoint(state, step=1, checkpoint_path=root / "step-1", is_temporary=False)
-    save_checkpoint({**state, "step": jnp.asarray(2)}, step=2, checkpoint_path=root / "step-2")
-    (root / ".pending-delete.step-2").touch()
-
-    template = jax.tree.map(jnp.zeros_like, state)
-    restored, source = restore_grug_state_and_source(
-        template, checkpoint_search_paths=[str(root)], load_checkpoint_setting=True, mesh=None, allow_partial=False
-    )
-    assert source == str(root / "step-1")
-    assert int(restored["step"]) == 1
-    assert jnp.array_equal(restored["params"], state["params"])
-
-    with pytest.raises(FileNotFoundError):
-        restore_grug_state_and_source(
-            template,
-            checkpoint_search_paths=[str(root / "step-2")],
-            load_checkpoint_setting=True,
-            mesh=None,
-            allow_partial=False,
-        )
 
 
 def test_restore_falls_back_to_older_checkpoint_when_latest_fails(tmp_path: Path):

@@ -32,7 +32,6 @@ from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
-from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
@@ -70,11 +69,12 @@ from experiments.grug.moe_hero_ep.launch_scaling_ladder import (
     HERO_STARTUP_TIMEOUT,
     HERO_STEP_TIMEOUT,
     LADDER_RACKS,
-    RESUME_CHECKPOINT_TTL_DAYS,
     RESUME_SAVE_INTERVAL,
+    hero_rolling_checkpoint_paths,
 )
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.grug.moe_hero_ep.train import (
+    HERO_TERMINATION_GRACE_SECONDS,
     GrugEvalConfig,
     GrugRunConfig,
     RouterBiasMode,
@@ -449,16 +449,12 @@ def build_sft_run(
         if checkpoints != "periodic":
             temporary_path = None
             resume_paths = [permanent_path] if checkpoints == "final" else []
-        elif checkpoint_root is None:
-            temporary_path = temporary_checkpoint_base_path(
-                root, ttl_days=RESUME_CHECKPOINT_TTL_DAYS, temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX
-            )
-            resume_paths = checkpoint_resume_paths(
-                root, ttl_days=RESUME_CHECKPOINT_TTL_DAYS, temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX
-            )
         else:
-            temporary_path = prefix_join(root, "resume")
-            resume_paths = [temporary_path, permanent_path]
+            temporary_path, resume_paths = hero_rolling_checkpoint_paths(
+                root, temp_prefix=HERO_RESUME_CHECKPOINT_PREFIX if checkpoint_root is None else None
+            )
+            if checkpoint_root is not None:
+                resume_paths.append(prefix_join(root, "resume"))
         trainer = hero_trainer_config(
             run_id=run_id,
             seed=0,
@@ -517,6 +513,7 @@ def build_sft_run(
         )
         return GrugRunConfig(
             model=model,
+            termination_grace_seconds=HERO_TERMINATION_GRACE_SECONDS,
             data=data,
             resources=ctx.runtime_arg("train_resources"),
             tensorstore_cache_bytes=HERO_TENSORSTORE_CACHE_BYTES,

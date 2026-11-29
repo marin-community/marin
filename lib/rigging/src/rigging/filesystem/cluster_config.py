@@ -618,8 +618,8 @@ def marin_temp_bucket(
     return _append_path_prefix(path, prefix)
 
 
-def is_lifecycle_managed_temp_path(path: str) -> bool:
-    """Whether the path is covered by a configured bucket's scratch expiry rules."""
+def is_lifecycle_managed_temp_path(path: str, *, max_ttl_days: int) -> bool:
+    """Whether a configured bucket expires objects under this path within the given days."""
     parsed = StoragePath(path)
     bucket = data_buckets().get(parsed.bucket)
     if bucket is None:
@@ -629,7 +629,11 @@ def is_lifecycle_managed_temp_path(path: str) -> bool:
         return False
     config = data_config()
     bucket_root = StoragePath(scheme=parsed.scheme, netloc=parsed.bucket)
-    return any(parsed.is_relative_to(bucket_root / _ttl_prefix(config, days)) for days in config.ttl_days)
+    return any(
+        parsed.is_relative_to(bucket_root / _ttl_prefix(config, days))
+        for days in config.ttl_days
+        if days <= max_ttl_days
+    )
 
 
 # ---------------------------------------------------------------------------

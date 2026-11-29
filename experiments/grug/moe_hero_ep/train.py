@@ -65,6 +65,7 @@ from levanter.utils.logging import LoadingTimeTrackerIterator
 from levanter.utils.mesh import MeshConfig
 from rigging.filesystem.cluster_config import is_lifecycle_managed_temp_path
 from rigging.filesystem.storage_path import StoragePath
+from rigging.timing import Duration
 
 from experiments.grug.checkpointing import (
     checkpoint_stores_master,
@@ -89,6 +90,10 @@ from experiments.grug.sharding_dump import dump_grug_state_sharding_run_artifact
 # `.agents/skills/change-grug/`.
 
 logger = logging.getLogger(__name__)
+
+RECOVERY_CHECKPOINT_TTL_DAYS = 2
+HERO_TERMINATION_GRACE_SECONDS = 600
+
 
 HERO_EP_RUNTIME_ENV = {
     "LD_PRELOAD": "libjemalloc.so.2",
@@ -475,6 +480,7 @@ class GrugRunConfig:
     # GPU processes per task: > 1 runs one JAX process per GPU (multi-controller)
     # via the iris.jax.multigpu_main supervisor instead of one process per node.
     processes_per_task: int = 1
+    termination_grace_seconds: int = 60
     # Retry budgets for the training job. The two are separate gates and the job fails when either
     # one trips, thus raise them together. The defaults make a failure terminal, which is what a run
     # that cannot resume wants: a retry would repeat it from step 0. Only a run that both saves and
@@ -1370,7 +1376,7 @@ def _has_recoverable_temporary_root(trainer: TrainerConfig, run_id: str) -> bool
     root = trainer.checkpointer.expanded_temporary_path(run_id)
     if trainer.load_checkpoint is False or root is None:
         return False
-    return is_lifecycle_managed_temp_path(root) and StoragePath(root) in {
+    return is_lifecycle_managed_temp_path(root, max_ttl_days=RECOVERY_CHECKPOINT_TTL_DAYS) and StoragePath(root) in {
         StoragePath(search_path) for search_path in trainer.checkpoint_search_paths(run_id)
     }
 
@@ -1454,7 +1460,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
     )
     recovery_enabled = checkpointer is not None and _has_recoverable_temporary_root(trainer, run_id)
     if checkpointer is not None and not recovery_enabled and jax.process_index() == 0:
-        logger.info("Preemption recovery saves require a lifecycle-managed temporary root in the resume search paths.")
+        logger.info(
+            "Preemption recovery saves require a rolling root with at most a two-day TTL in the resume search paths."
+        )
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
@@ -1836,9 +1844,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     ):
                         if preempted:
                             if recovery_enabled:
-                                checkpointer.save_preemption_checkpoint(
-                                    tree=state, step=current_step, deadline=preemption.checkpoint_deadline()
-                                )
+                                checkpointer.save_preemption_checkpoint(tree=state, step=current_step)
                         else:
                             checkpointer.save_final_checkpoint(tree=state, step=current_step)
                 if not preempted:
@@ -1873,6 +1879,7 @@ def run_grug(config: GrugRunConfig) -> None:
         processes_per_task=config.processes_per_task,
         max_retries_failure=config.max_retries_failure,
         max_task_failures=config.max_task_failures,
+        termination_grace=Duration.from_seconds(config.termination_grace_seconds),
     )
 
 

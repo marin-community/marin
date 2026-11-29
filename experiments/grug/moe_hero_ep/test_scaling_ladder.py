@@ -197,19 +197,20 @@ def test_scaling_ladder_keeps_hero_checkpoints_separate_from_shared_scratch(monk
         output_path=output_path,
     )
 
-    trainer = step.build_config(ctx).trainer.trainer
-    temporary_path = f"s3://{bucket}/tmp/ttl=3d/checkpoints-temp/marin-us-east-02a/marin/grug/{run_id}/v/checkpoints"
+    run = step.build_config(ctx)
+    trainer = run.trainer.trainer
+    suffix = f"checkpoints-temp/marin-us-east-02a/marin/grug/{run_id}/v/checkpoints"
+    temporary_path = f"s3://{bucket}/tmp/ttl=2d/{suffix}"
+    buckets = [bucket]
+    if size != "d6144":
+        buckets.extend(["marin-us-east-02a", "hero-checkpoints"])
     search_paths = [
         f"{output_path}/checkpoints",
-        temporary_path,
+        *(f"s3://{name}/tmp/ttl={days}d/{suffix}" for days in (2, 3) for name in buckets),
     ]
-    if size != "d6144":
-        search_paths.extend(
-            f"s3://{previous}/tmp/ttl=3d/checkpoints-temp/marin-us-east-02a/marin/grug/{run_id}/v/checkpoints"
-            for previous in ("marin-us-east-02a", "hero-checkpoints")
-        )
     assert trainer.checkpoint_search_paths(run_id) == search_paths
     assert trainer.checkpointer.temporary_base_path == temporary_path
+    assert run.termination_grace_seconds == 600
 
 
 def _permanent_steps(keep: list[dict[str, int | None]], steps: range) -> list[int]:

@@ -190,10 +190,12 @@ def test_marin_temp_bucket_coreweave_source_prefix_overrides_gcs_launcher():
 )
 def test_lifecycle_managed_temp_path_accepts_routed_scratch_but_not_run_storage(monkeypatch, source_prefix):
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
-    scratch = marin_temp_bucket(14, prefix="run/checkpoints", source_prefix=source_prefix)
-    assert is_lifecycle_managed_temp_path(scratch)
-    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/run/checkpoints")
-    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/tmp/ttl=14d/run/checkpoints")
+    scratch = marin_temp_bucket(2, prefix="run/checkpoints", source_prefix=source_prefix)
+    retained = marin_temp_bucket(3, prefix="run/checkpoints", source_prefix=source_prefix)
+    assert is_lifecycle_managed_temp_path(scratch, max_ttl_days=2)
+    assert not is_lifecycle_managed_temp_path(retained, max_ttl_days=2)
+    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/run/checkpoints", max_ttl_days=2)
+    assert not is_lifecycle_managed_temp_path(f"{source_prefix}/tmp/ttl=2d/run/checkpoints", max_ttl_days=2)
 
 
 def test_marin_temp_bucket_unknown_s3_bucket_falls_back_to_flat_path():

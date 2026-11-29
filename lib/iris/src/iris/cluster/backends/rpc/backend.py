@@ -56,6 +56,7 @@ from iris.cluster.controller.worker_health import (
     WorkerHealthEventKind,
 )
 from iris.cluster.types import WellKnownAttribute, WorkerId
+from iris.preemption import MAX_RPC_TERMINATION_GRACE
 from iris.rpc import controller_pb2, job_pb2, vm_pb2, worker_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.worker_connect import WorkerServiceClient
@@ -325,6 +326,8 @@ class RpcTaskBackend:
         )
 
     def validate_job(self, request: controller_pb2.Controller.LaunchJobRequest) -> str | None:
+        if request.termination_grace.milliseconds > MAX_RPC_TERMINATION_GRACE.to_ms():
+            return f"termination_grace above {MAX_RPC_TERMINATION_GRACE.to_seconds():g} seconds requires Kubernetes"
         return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
