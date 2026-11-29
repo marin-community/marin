@@ -11,6 +11,7 @@ import pytest
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from taskcompendium.evaluation.corpus import file_sha256
 
+from experiments.post_training.task_curation.receipt_shards import write_receipt_shards
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
 from experiments.post_training.task_curation.sample_qc_receipts import sample_qc_receipt
@@ -21,6 +22,20 @@ from experiments.post_training.task_curation.tests.sample_qc_fixtures import (
     source_tasks,
     unavailable_reviews,
 )
+
+
+def test_shard_writer_owns_its_output_directory(tmp_path):
+    """The receipt writer creates its directory and refuses an existing collection.
+
+    The recompute CLI passes the directory straight through: a caller-side
+    creation would collide with the writer's exclusive create and fail every
+    run before a shard was written.
+    """
+    directory = tmp_path / "receipts"
+    write_receipt_shards(directory, {"Fixtures:demo": {"source_id": "Fixtures:demo"}})
+    assert (directory / "part-000.json").exists()
+    with pytest.raises(FileExistsError):
+        write_receipt_shards(directory, {"Fixtures:demo": {"source_id": "Fixtures:demo"}})
 
 
 def _repin_review(review_path: Path, review: SampleQCReview) -> None:

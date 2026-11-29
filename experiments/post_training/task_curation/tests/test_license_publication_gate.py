@@ -173,6 +173,47 @@ def test_check_publication_clears_a_repackager_fail_on_the_folder_lineage(monkey
     assert evidence["folder_lineage"]["upstream"] == f"{receipt.dataset_id}@{receipt.revision}"
 
 
+@pytest.mark.parametrize("rule", [LicenseCheckRule.BANNED, LicenseCheckRule.RESTRICTED])
+def test_check_publication_keeps_an_explicit_failure_blocked_on_matching_lineage(monkeypatch, rule):
+    """A restricted or banned pin fails its own publication even at a lineage-matching pin.
+
+    The repackager ruling clears only the repackager's missing license (F2); explicit
+    bans and restrictions are unconditional.
+    """
+    receipt = lineage_receipt(REVISION, ["train"])
+    registered_lineage(monkeypatch, receipt)
+    failing = LicenseCheck(
+        source_id=receipt.source_id,
+        dataset_id=receipt.dataset_id,
+        revision=receipt.revision,
+        verdict=LicenseCheckVerdict.FAIL,
+        rule_id=rule,
+        quote="L1: ---",
+        evidence_url=PREFIX + "README.md",
+    )
+    monkeypatch.setattr(license_publication, "check_license", lambda actual, ban=None: failing)
+    lineage = {
+        receipt.source_id: {
+            "source_id": receipt.source_id,
+            "dataset_id": receipt.dataset_id,
+            "revision": receipt.revision,
+            "decisions": [
+                {
+                    "kind": "exception",
+                    "approved": True,
+                    "rationale": "explicitly accepts the folder's upstream as MIT.",
+                    "evidence_urls": [PREFIX + "endless_v2"],
+                }
+            ],
+            "evidence": [],
+        }
+    }
+    with pytest.raises(ValueError, match="failed its exact-pin license check"):
+        license_publication.check_publication(
+            receipt.source_id, receipt.dataset_id, receipt.revision, "train", lineage=lineage
+        )
+
+
 @pytest.mark.parametrize(
     ("use", "stage"),
     [

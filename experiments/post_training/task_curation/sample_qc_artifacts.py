@@ -1,14 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Frozen sample panels and their informational content-review artifacts."""
+"""Frozen sample panels and their informational content-review artifacts.
+
+The panel and inventory records live with the pipeline's freeze
+(``taskcompendium.pipeline.sample_panel``); this module re-exports them for
+the QC lane and holds the review artifact and the pinned reviewer identities.
+"""
 
 from typing import Literal
 
 from finestore.rl.curation import SourceQualityResult
 from marin.execution.artifact import Artifact
-from pydantic import BaseModel, ConfigDict, Field
-from taskcompendium.pipeline.sample_panel import SAMPLE_SIZE
+from taskcompendium.pipeline.sample_panel import SampleInventory as SampleInventory
+from taskcompendium.pipeline.sample_panel import SamplePanel as SamplePanel
 
 PINNED_REVIEWER_V3_SHA256 = "cad081d2e6c013e083ee1737ea42d65a175117ebaae9b56dfacbc8fb1cd2489a"
 PINNED_REVIEWER_V4_SHA256 = "9c0d83d65755be99ec382ac5c061c05db36ade8a2a800d3d48ddd82f7a88f3dc"
@@ -25,44 +30,6 @@ SAMPLE_REVIEWER_SHAS = {
     "v4": PINNED_REVIEWER_V4_SHA256,
 }
 """The pinned reviewer identity per SAMPLE profile version."""
-
-
-class SamplePanel(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    source_id: str
-    dataset_id: str
-    dataset_revision: str
-    converter_version: str
-    input_artifact: str
-    task_specs_sha256: str
-    scanned_task_specs_sha256: str
-    retained_tasks: int = Field(gt=0)
-    sample_seed: int
-    sample_size: int = Field(gt=0, le=SAMPLE_SIZE)
-    panel_path: str
-    panel_sha256: str
-    evidence_url: str
-    # Provenance when the panel was not measured at this converter identity: the receipt
-    # was carried forward from an earlier converter version after a scorer-only change,
-    # with the reason and invariance evidence. None means a fresh qualification.
-    carry_forward: str | None = None
-
-
-class SampleInventory(SamplePanel):
-    """Population inventory with diagnostics kept outside the frozen QC panel."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    oracle_tasks: int = Field(ge=0)
-    execution_qualification: Literal["not_assessed"]
-    runnable_grader_tasks: int | None = None
-    no_grader_tasks: int | None = None
-    grader_kinds: dict[str, int] | None = None
-    missing_grader_reasons: dict[str, int] | None = None
-
-    def qc_panel(self) -> SamplePanel:
-        return SamplePanel(**{name: getattr(self, name) for name in SamplePanel.model_fields})
 
 
 class SampleQCReview(Artifact):

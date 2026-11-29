@@ -37,7 +37,6 @@ from taskcompendium.pipeline.audit_schema import (
 from taskcompendium.pipeline.controls import GradingMachines, control_suite
 from taskcompendium.pipeline.conversion import (
     ConvertedRow,
-    NormalizedTask,
     convert_source_row,
     converted_columns,
     row_source,
@@ -58,7 +57,7 @@ from taskcompendium.pipeline.models import (
     SourceRecipe,
     SourceStatus,
 )
-from taskcompendium.pipeline.sample_panel import SamplePanelRecord, freeze_panel
+from taskcompendium.pipeline.sample_panel import SampleInventory, draw_panel, freeze_panel, population_identity
 from taskcompendium.pipeline.sampling import merge_sample_rows, seeded_order, seeded_sample
 from taskcompendium.pipeline.shard_outputs import ShardOutput, write_shard_outputs
 from taskcompendium.pipeline.source_quality import (
@@ -642,53 +641,41 @@ def _verify(run: _SourceRun) -> tuple[dict[str, Any], StoragePath]:
 SAMPLE_PANEL_VIEW = "sample-panel"
 
 
-def _freeze_sample_panel(run: _SourceRun, panel: _Panel) -> SamplePanelRecord | None:
-    """Freeze the seed-zero quality panel as the source's durable SAMPLE-QC input.
+def _normalize_rows(run: _SourceRun) -> Iterator[dict[str, Any]]:
+    """Walk the source's normalize view shards as conversion-record rows."""
+    for shard in sorted(str(path) for path in (run.output / "normalize/*.parquet").glob()):
+        with StoragePath(shard).open("rb") as stream:
+            yield from pq.read_table(stream).to_pylist()
 
-    The frozen rows are the checked panel conversions (task id, serialized task,
-    runtime packet), sorted by task id so the same rows freeze to the same bytes.
-    The record binds the source pin; the QC review reads it back.
+
+def _freeze_sample_panel(run: _SourceRun, *, expanded: bool, census: bool) -> SampleInventory | None:
+    """Freeze the standard seeded SAMPLE-QC panel over the source's converted population.
+
+    The frozen panel is the seeded draw — min(SAMPLE_SIZE, retained) tasks — over the
+    normalize view's converted tasks, with the population's identity, counts and
+    inventory evidence recorded alongside; the QC review reads it back. Only a run that
+    held the converted population (a full expansion or a census-covering panel) can
+    populate the identity the lane binds against, so a bounded raw-sample run freezes
+    nothing rather than fabricate it.
     """
-    rows = [
-        {
-            "task_id": converted.raw.id,
-            "task_json": (
-                converted.result.task.model_dump_json() if isinstance(converted.result, NormalizedTask) else None
-            ),
-            "runtime": "{}",
-        }
-        for converted in panel.converted
-        if isinstance(converted.result, NormalizedTask)
-    ]
-    if not rows:
+    if not (expanded or census):
         return None
-    record = freeze_panel(iter(rows), output=run.output)
-    return freeze_panel_record(
-        record,
+    population = population_identity(_normalize_rows(run))
+    if population.retained_tasks == 0:
+        return None
+    drawn = draw_panel(
+        ((row["task_id"], row["task_json"]) for row in _normalize_rows(run)),
+        retained_tasks=population.retained_tasks,
+    )
+    return freeze_panel(
+        drawn,
+        output=run.output,
         source_id=run.recipe.name,
         dataset_id=run.recipe.source.dataset,
         dataset_revision=run.recipe.source.revision or "",
         converter_version=run.recipe.version,
-    )
-
-
-def freeze_panel_record(
-    record: SamplePanelRecord, *, source_id: str, dataset_id: str, dataset_revision: str, converter_version: str
-) -> SamplePanelRecord:
-    """Bind the frozen panel to its source pin before it can be reviewed."""
-    return SamplePanelRecord(
-        source_id=source_id,
-        dataset_id=dataset_id,
-        dataset_revision=dataset_revision,
-        converter_version=converter_version,
-        task_specs_sha256=record.task_specs_sha256,
-        scanned_task_specs_sha256=record.scanned_task_specs_sha256,
-        retained_tasks=record.retained_tasks,
-        sample_seed=record.sample_seed,
-        sample_size=record.sample_size,
-        panel_path=record.panel_path,
-        panel_sha256=record.panel_sha256,
-        generated_at=record.generated_at,
+        input_artifact=run.source_input,
+        population=population,
     )
 
 
@@ -861,7 +848,7 @@ def _write_manifest(
     expanded: bool,
     unavailable_reviews: int,
     status: SourceStatus,
-    panel_record: SamplePanelRecord | None = None,
+    panel_inventory: SampleInventory | None = None,
 ) -> None:
     """Write the review and verify reports and manifests, then the source manifest that joins every view."""
     output, recipe, config = run.output, run.recipe, run.config
@@ -892,7 +879,7 @@ def _write_manifest(
         "full_expansion": expanded,
         "unavailable_reviews": unavailable_reviews,
         "quality": decision.model_dump(mode="json"),
-        "sample_panel": panel_record.payload() if panel_record is not None else None,
+        "sample_panel": panel_inventory.model_dump(mode="json") if panel_inventory is not None else None,
         "verification": report,
         "admission": source_admission(admissions),
         "admission_counts": admissions,
@@ -968,7 +955,7 @@ def _run_source_pipeline(run: _SourceRun) -> SourcePipelineResult:
     verification_status = SourceVerificationStatus(verification["verification"]["status"])
     _write_download_manifest(run, panel.sample.population_count)
     admissions = _export_sidecars(run, panel, decision, checked, verification_status, expanded=expanded)
-    panel_record = _freeze_sample_panel(run, panel)
+    panel_inventory = _freeze_sample_panel(run, expanded=expanded, census=panel.census)
     verification["verification"]["source_path"] = str(run.output / "normalize")
     verification["verification"]["review_path"] = str(run.output / "review")
     status = _source_status(
@@ -986,7 +973,7 @@ def _run_source_pipeline(run: _SourceRun) -> SourcePipelineResult:
         expanded=expanded,
         unavailable_reviews=unavailable_reviews,
         status=status,
-        panel_record=panel_record,
+        panel_inventory=panel_inventory,
     )
     _finish_scratch(run, status)
     return SourcePipelineResult(

@@ -101,7 +101,6 @@ def main() -> None:
     receipts = [sample_qc_receipt(path) for path in paths]
     if len({row.source_id for row in receipts}) != len(receipts):
         raise ValueError("Bind one selected review artifact per source")
-    args.output_directory.mkdir(parents=True, exist_ok=False)
     write_receipt_shards(args.output_directory, {str(row.source_id): row.model_dump(mode="json") for row in receipts})
 
 
