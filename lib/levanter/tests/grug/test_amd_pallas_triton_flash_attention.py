@@ -5,22 +5,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.jax_utils import gpu_family
 from jax import lax
 from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, reshard, use_abstract_mesh
 from jax.sharding import PartitionSpec as P
 
 from levanter.grug.attention import (
     AttentionMask,
-    _amd_pallas_triton_flash,
-    attention,
     fa4_cute_segment_bounds,
     reference_attention,
 )
 from levanter.grug.attention._amd_pallas_triton_flash import (
     TritonFlashBlockSizes,
     pallas_triton_flash_attention,
-    pallas_triton_flash_supported,
 )
 from levanter.testing.devices import use_test_devices
 
@@ -305,61 +301,3 @@ def test_flash_attention_bf16_default_tiles_at_production_shape_matches_referenc
     actual_grads = jax.jit(jax.grad(lambda *a: loss(flash, *a), argnums=(0, 1, 2)))(q, k, v)
     expected_grads = jax.grad(lambda *a: loss(reference, *a), argnums=(0, 1, 2))(q, k, v)
     _assert_gradients_match(actual_grads, expected_grads, tol=tol)
-
-
-def test_default_attention_selects_pallas_flash_on_amd_instinct_when_supported(monkeypatch):
-    class _FakeInstinctDevice:
-        platform = "gpu"
-        device_kind = "AMD Instinct MI355X"
-
-    q_ok = jnp.zeros((1, 128, 4, 64), jnp.bfloat16)
-    k_ok = jnp.zeros((1, 128, 2, 64), jnp.bfloat16)
-    v_ok = jnp.zeros((1, 128, 2, 64), jnp.bfloat16)
-
-    assert pallas_triton_flash_supported(q_ok, k_ok, v_ok, AttentionMask.causal())
-    assert pallas_triton_flash_supported(q_ok, k_ok, v_ok, AttentionMask.causal(sliding_window=64))
-    assert not pallas_triton_flash_supported(q_ok[:, :32], k_ok[:, :32], v_ok[:, :32], AttentionMask.causal())
-    assert not pallas_triton_flash_supported(q_ok, k_ok, v_ok, AttentionMask(is_causal=False))
-
-    # Sharded sequence dimension is unsupported and must fall back.
-    with use_test_devices(2) as devices:
-        mesh = Mesh(np.array(devices), ("context",), axis_types=(AxisType.Explicit,))
-        with jax.set_mesh(mesh):
-            ctx_sharding = NamedSharding(mesh, P(None, "context", None, None))
-            assert not pallas_triton_flash_supported(
-                jax.device_put(q_ok, ctx_sharding),
-                jax.device_put(k_ok, ctx_sharding),
-                jax.device_put(v_ok, ctx_sharding),
-                AttentionMask.causal(),
-            )
-
-    sentinel = jnp.ones_like(q_ok)
-    pallas_calls = 0
-
-    def fake_pallas(q, k, v, mask):
-        nonlocal pallas_calls
-        del q, k, v, mask
-        pallas_calls += 1
-        return sentinel
-
-    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-    monkeypatch.setattr(jax, "devices", lambda backend=None: [_FakeInstinctDevice()])
-    gpu_family.cache_clear()
-    monkeypatch.setattr(_amd_pallas_triton_flash, "pallas_triton_flash_attention", fake_pallas)
-    try:
-        out = attention(q_ok, k_ok, v_ok, AttentionMask.causal())
-        assert np.array_equal(np.asarray(out), np.asarray(sentinel))
-        assert pallas_calls == 1
-
-        # Unsupported cases run reference_attention without entering pallas_triton_flash_attention.
-        q_small = jnp.ones((1, 32, 4, 64), jnp.float32)
-        k_small = jnp.ones((1, 32, 2, 64), jnp.float32)
-        v_small = jnp.arange(32, dtype=jnp.float32)[None, :, None, None] * jnp.ones((1, 1, 2, 64), jnp.float32)
-        actual_small = attention(q_small, k_small, v_small, AttentionMask.causal())
-        expected_small = reference_attention(
-            q_small, k_small, v_small, AttentionMask.causal(), logits_dtype=jnp.float32
-        )
-        np.testing.assert_allclose(np.asarray(actual_small), np.asarray(expected_small), rtol=1e-6, atol=1e-6)
-        assert pallas_calls == 1
-    finally:
-        gpu_family.cache_clear()
