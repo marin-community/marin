@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from finestore.rl.curation import OversightEvidence, OversightLevel
+from finestore.rl.curation import OversightEvidence, OversightLevel, SourceUse
 from finestore.rl.licenses import (
     LICENSE_RESOLVER_VERSION,
     LicenseCheckRule,
@@ -473,7 +473,7 @@ def test_new_admission_requires_permission_even_with_complete_population_evidenc
 
 
 @pytest.mark.parametrize("status", ["Excluded", "Deprecated"])
-def test_catalog_publishes_licensed_unavailable_metadata_without_admitting_population(tmp_path, status):
+def test_catalog_retains_unavailable_metadata_without_admitting_population(tmp_path, status):
     declaration = with_admission_census(number_source(tmp_path / "input.txt")).declaration.model_copy(
         update={"status": status, "actor_census_input": None}
     )
@@ -483,8 +483,33 @@ def test_catalog_publishes_licensed_unavailable_metadata_without_admitting_popul
         require_declaration_admission(declaration)
     with pytest.raises(ValueError, match="Admission census belongs to another current population"):
         require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
+    require_catalog_declaration(declaration.model_copy(update={"license_receipt": None}))
+
+
+@pytest.mark.parametrize("status", ["Excluded", "Deprecated", "Pending"])
+@pytest.mark.parametrize("use", ["train", "eval"])
+def test_unlicensed_catalog_metadata_never_becomes_payload_permission(tmp_path, status, use):
+    declaration = with_admission_census(number_source(tmp_path / "input.txt")).declaration.model_copy(
+        update={"status": status, "intended_use": SourceUse(use), "license_receipt": None}
+    )
+    require_catalog_declaration(declaration)
     with pytest.raises(ValueError, match="License evidence is missing"):
-        require_catalog_declaration(declaration.model_copy(update={"license_receipt": None}))
+        require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
+    with pytest.raises(ValueError, match="License evidence is missing"):
+        require_declaration_admission(declaration)
+
+    unknown = fixture_license(declaration.id, "fixture/data", "a" * 40).model_copy(
+        update={
+            "evidence": [license_evidence("https://example.test/README.md", b"# No licence stated\n", "dataset_card")]
+        }
+    )
+    declaration = declaration.model_copy(update={"license_receipt": unknown})
+    require_catalog_declaration(declaration)
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
+    foreign = unknown.model_copy(update={"source_id": "Marin:another-source"})
+    with pytest.raises(ValueError, match="belongs to another source"):
+        require_catalog_declaration(declaration.model_copy(update={"license_receipt": foreign}))
 
 
 def test_user_ban_blocks_ingestion_and_counts_but_preserves_archived_evidence(tmp_path, monkeypatch):

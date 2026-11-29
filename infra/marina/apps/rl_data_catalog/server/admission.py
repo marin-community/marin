@@ -27,10 +27,9 @@ from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
 from finestore.rl.licenses import require_license
-from finestore.rl.status_taxonomy import ExclusionReason
 
 from .consumer_evidence import CONSUMER_RUNTIME_COMMIT
-from .licensing import require_unbanned, source_license_ban
+from .licensing import require_unbanned
 
 MISSING_GRADER_REASON = "No executable grader is declared"
 
@@ -245,17 +244,9 @@ def require_lexical_qualification(
 
 
 def require_catalog_declaration(declaration: SourceDeclaration) -> None:
-    """Require licenses for metadata and population evidence for Available sources."""
-    if declaration.status == "Excluded" and any(
-        claim.reason in {ExclusionReason.LICENSE_BAN, ExclusionReason.LICENSE_MISSING}
-        for claim in declaration.exclusion_claims
-    ):
+    """Keep non-payload metadata; require permission and population evidence for Available sources."""
+    if declaration.status != "Available":
+        if declaration.license_receipt is not None and declaration.license_receipt.source_id != declaration.id:
+            raise ValueError(f"License evidence belongs to another source: {declaration.id}")
         return
-    if (
-        source_license_ban(declaration.id, declaration.dataset_id, declaration.license_receipt) is not None
-        and declaration.status == "Excluded"
-    ):
-        return
-    require_declaration_license(declaration)
-    if declaration.status == "Available":
-        require_population_admission(declaration)
+    require_declaration_admission(declaration)

@@ -368,11 +368,12 @@ duplicates dropped, and the exclusion manifest.
 Every entry has a registered conversion pipeline; there is no inventory-only
 path that substitutes a declared count for conversion.
 
-Catalog publication requires a current-pin license receipt for every non-banned
-source. `Available` sources must also pass population admission checks. Licensed
-`Excluded` entries (including the folded former `Not selectable` state) can retain
-incomplete population evidence as unavailable metadata; publishing that metadata
-confers no admission. Every Excluded entry carries at least one typed exclusion
+Catalog publication retains Pending, Excluded and Deprecated metadata when
+license or population evidence is incomplete. These entries contribute no payload.
+`Available` sources require a canonically passing source license receipt and
+population admission evidence, for both TRAIN and EVAL. Catalog metadata grants
+no permission to ingest, train on, evaluate or publish the source's data.
+Every Excluded entry carries at least one typed exclusion
 reason with evidence; see
 [source status and exclusion taxonomy](task-curation.md#source-status-and-exclusion-taxonomy).
 
