@@ -335,6 +335,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         "--max-retries",
         "0",
         "--no-cancel-on-exit",
+        "--enable-extra-resources",
         "--include",
         resurvey.REQUEST_FILENAME,
     ]
