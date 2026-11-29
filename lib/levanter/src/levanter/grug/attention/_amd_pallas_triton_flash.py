@@ -98,6 +98,41 @@ def _validate(q: jax.Array, k: jax.Array, v: jax.Array, block_sizes: TritonFlash
             raise ValueError(f"{name}={size} must be a power of two dividing the sequence length {seq_len}")
 
 
+def pallas_triton_flash_supported(
+    q: jax.Array,
+    k: jax.Array,
+    v: jax.Array,
+    mask: AttentionMask | jax.Array | None,
+    *,
+    block_sizes: TritonFlashBlockSizes = TritonFlashBlockSizes(),
+) -> bool:
+    """Whether ``pallas_triton_flash_attention`` can run ``(q, k, v, mask)`` on the active mesh."""
+    if not isinstance(mask, AttentionMask) or not mask.is_causal:
+        return False
+    if mask.sliding_window is not None and mask.sliding_window <= 0:
+        return False
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        return False
+    batch, seq_len, num_q_heads, head_dim = q.shape
+    if seq_len <= 0 or k.shape != v.shape or k.shape[0] != batch or k.shape[1] != seq_len or k.shape[3] != head_dim:
+        return False
+    if k.shape[2] <= 0 or num_q_heads % k.shape[2] != 0:
+        return False
+    if not _is_power_of_two(head_dim) or head_dim < 16:
+        return False
+    for name, size in dataclasses.asdict(block_sizes).items():
+        if name.startswith("block_") and (not _is_power_of_two(size) or seq_len % size != 0):
+            return False
+    mesh = get_abstract_mesh()
+    if mesh is not None and not mesh.empty:
+        q_dims = partitioned_dims(q, mesh)
+        if q_dims[1] or q_dims[3]:
+            return False
+        if partitioned_dims(k, mesh) != q_dims or partitioned_dims(v, mesh) != q_dims:
+            return False
+    return True
+
+
 def _key_lower_bounds(mask: AttentionMask, *, batch: int, seq_len: int) -> Int[Array, "B S"]:
     """Inclusive lowest key position each query may attend to, for a causal ``AttentionMask``."""
     if not mask.is_causal:

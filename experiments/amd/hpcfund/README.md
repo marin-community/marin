@@ -22,9 +22,10 @@ sbatch -N1 -p mi3508x -t 45 -o logs/%x-%j.out experiments/amd/hpcfund/run_gpu.sh
     experiments/june_tpu_67b_a2b/moe/synthetic_benchmark.py --size full --expert-axis 8
 ```
 
-The wrapper turns off XLA command buffers and allocator preallocation, keeps
-XLA autotune results out of the JAX compilation cache, and filters repeated
-ROCm log lines. Variables already set in the environment take precedence.
+The wrapper turns off XLA command buffers and allocator preallocation, defaults
+RCCL to `NCCL_PROTO=Simple`, keeps XLA autotune results out of the JAX
+compilation cache, and filters repeated ROCm log lines. Variables already set
+in the environment take precedence.
 
 The wrapper leaves `RAGGED_DOT_IMPL` unset, so Haliax picks the `ragged_dot`
 implementation: on GPU it tries Triton and falls back to XLA. Set
@@ -92,6 +93,11 @@ When jax-triton is installed, keep JAX at 0.12.0 or later. Raise `jax`, `jaxlib`
 - XLA command buffers (HIP graphs) corrupt memory on this ROCm stack. Runs
   produced NaN gradients and segfaults after a few steps. The wrapper passes
   `--xla_gpu_enable_command_buffer=` to turn them off.
+- In multi-node MI355X runs, RCCL's default Tree+LL protocol can read a peer's
+  stale all-reduce inputs before the preceding kernel finishes, producing exact
+  2x loss and gradient steps. The wrapper sets `NCCL_PROTO=${NCCL_PROTO:-Simple}`
+  to avoid it (about +21% step time on the 67B step; `NCCL_ALGO=Ring` hung at
+  communicator init).
 - JAX stores XLA's per-fusion autotune results inside the compilation cache
   directory. Reusing them across configurations produced executables 2-3x
   slower: `save_moe` at batch 64 took 4.95 s per step with reused results and

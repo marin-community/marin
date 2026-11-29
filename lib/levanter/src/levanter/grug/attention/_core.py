@@ -8,7 +8,7 @@ from typing import Literal
 
 import equinox as eqx
 import jax
-from haliax.jax_utils import named_call
+from haliax.jax_utils import is_amd_instinct, named_call
 from haliax.partitioning import _get_mesh
 from jax import numpy as jnp
 from jax import shard_map
@@ -584,6 +584,14 @@ def attention(
         if isinstance(mask, jax.Array):
             return reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
         return _tpu_splash_attention(q, k, v, mask)
+    if is_amd_instinct():
+        from levanter.grug.attention._amd_pallas_triton_flash import (  # noqa: PLC0415
+            pallas_triton_flash_attention,
+            pallas_triton_flash_supported,
+        )
+
+        if isinstance(mask, AttentionMask) and pallas_triton_flash_supported(q, k, v, mask):
+            return pallas_triton_flash_attention(q, k, v, mask)
     return reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
 
 
