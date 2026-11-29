@@ -765,6 +765,23 @@ def test_a_held_commit_refreshes_its_lock_file(tmp_path, monkeypatch):
     assert not lock.exists()
 
 
+def test_a_hold_past_the_cap_stops_refreshing_its_lock_file(tmp_path, monkeypatch):
+    """A hung commit's lock goes stale, so its waiters time out instead of waiting forever."""
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_REFRESH", 3600)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_MAX_HOLD", 0)
+    held = tensorstore_serialization._CommitOrder(str(tmp_path)).acquire()
+    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
+    os.utime(lock, ns=(0, 0))
+
+    stop = held._stop
+    held._stop = _StopAfter(rounds=5)
+    held._refresh(held._fd)
+    held._stop = stop
+
+    assert lock.stat().st_mtime_ns == 0
+    held.release()
+
+
 def test_a_commit_times_out_behind_a_holder_that_stopped_refreshing(tmp_path, monkeypatch):
     timeout = 1.0
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
