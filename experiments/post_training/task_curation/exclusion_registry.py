@@ -773,19 +773,6 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    "TaskTrove:laion__mix_h8_original_tests-v2": (
-        ExclusionClaim(
-            reason=ExclusionReason.NO_SUPPORTED_BACKEND,
-            evidence=_note(
-                "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey "
-                "(4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend "
-                "(daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build "
-                "context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) "
-                "never count for admission, and the declared TaskSpec population (2848 tasks) stays intact "
-                "pending a pinned rebuild."
-            ),
-        ),
-    ),
     "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3": (
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
