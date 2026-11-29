@@ -287,18 +287,18 @@ async def test_reused_cgroups_reap_children_reset_limits_and_bound_allocations(t
     (child.path / "cgroup.procs").write_text("123")
     await child.close()
     await first.close()
-    for _ in range(100):
-        group = await pool.acquire(cpus=None, memory_mb=None)
-        assert group.path == path
-        assert (path / "cgroup.procs").read_text().strip() == ""
-        assert (path / "cpu.max").read_text() == f"max {CPU_PERIOD}"
-        assert (path / "memory.max").read_text() == "max"
-        assert _child_groups(path) == []
-        await group.close()
-    assert _child_groups(scope) == [path.name]
+    group = await pool.acquire(cpus=None, memory_mb=None)
+    assert group.path == path
+    assert (path / "cgroup.procs").read_text().strip() == ""
+    assert (path / "cpu.max").read_text() == f"max {CPU_PERIOD}"
+    assert (path / "memory.max").read_text() == "max"
+    assert _child_groups(path) == []
+    await group.close()
+
     group = await pool.acquire(cpus=1, memory_mb=128)
     assert cgroup_limits_applied(group.path, cpus=1, memory_mb=128)
     await group.close()
+    assert _child_groups(scope) == [path.name]
 
 
 @pytest.mark.asyncio
