@@ -2,9 +2,9 @@
   "sources": {
     "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": [
       {
-        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-8c96f73efcdc4cf387f12afaf202ea877cd34a2e714e1df7c237cf639f82e724",
+        "task_id": "tasks.parquet:2420",
         "reason": "environment/collect-timeout",
-        "ruling": "Coordinator ruling 2026-11-29: the task's noop grading control timed out collecting grading inputs in two consecutive backend-oracle runs (the grader harness hangs on an empty submission), a measured task-level defect; the row is excluded from the qualification and the sampled controls replace it with the next same-stratum task in the original seeded order.",
+        "ruling": "Coordinator ruling 2026-11-29: the task's noop grading control timed out collecting grading inputs in two consecutive backend-oracle runs (the grader harness hangs on an empty submission), a measured task-level defect; the row is excluded from the qualification and the sampled controls replace it with the next same-stratum task in the original seeded order. Observed as task id ...-8c96f73efcdc4cf387f12afaf202ea877cd34a2e714e1df7c237cf639f82e724 at the cdd5f34dc991 conversion.",
         "evidence": [
           {
             "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/cdd5f34dc99103324df58dc2e0474081360f3aae/atlas-ingest/13622801529897766872ce3fc55798c642a3dca835b41a88121eb75a6d12cdb6/backend-oracle/2026.11.29.0949/attempts/e77261b14b14436989e4d03c32b824e2/refused-controls.json",
@@ -13,9 +13,9 @@
         ]
       },
       {
-        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-fdbeba265125099ce3d41898c779d0a0c8fe8f07d7e1c5e150191f7b8c1e53a0",
+        "task_id": "tasks.parquet:5758",
         "reason": "grader/defect",
-        "ruling": "Coordinator ruling 2026-11-29 (difficulty-lane finding, ses_dd84428f): the task's own /tests/test_state.py defines run_script() returning a bare CompletedProcess on success (return result) while main() unpacks two values (result, err = run_script(deliverable, env)), so the grader crashes with TypeError: cannot unpack non-iterable CompletedProcess object exactly when the deliverable runs; the deliverable cannot be graded. Verified in the pinned population at upstream row tasks.parquet:5758 (the sealed attempt names the same task content under the difficulty campaign's task-trove-* id). The row is excluded from the qualification and drops from the retained population.",
+        "ruling": "Coordinator ruling 2026-11-29 (difficulty-lane finding, ses_dd84428f): the task's own /tests/test_state.py defines run_script() returning a bare CompletedProcess on success (return result) while main() unpacks two values (result, err = run_script(deliverable, env)), so the grader crashes with TypeError: cannot unpack non-iterable CompletedProcess object exactly when the deliverable runs; the deliverable cannot be graded. Verified in the pinned population at upstream row tasks.parquet:5758 (the sealed attempt names the same task content under the difficulty campaign's task-trove-* id); observed as task id ...-fdbeba265125099ce3d41898c779d0a0c8fe8f07d7e1c5e150191f7b8c1e53a0 at the 78daeae292 conversion. The row is excluded from the qualification and drops from the retained population.",
         "evidence": [
           {
             "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/8f326a634184b96d6390bd8ab02ab7aecb9828731ae3f9e1c7d6293696898fb2/trials/48c10bb7706cf6d30ceed7c8725447a5f285a17cb2201a4b9e49711f94c19ec7/attempts/c2f5c8f0e209b6e6d87abc8f730dfbba61625e71f0023557fe8f04030bd8bb61/00/attempt.json",
@@ -24,9 +24,9 @@
         ]
       },
       {
-        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-c848be4b0139e49433570436e835b539c47b6ab00962e00b3446c31f2408f93e",
+        "task_id": "tasks.parquet:6356",
         "reason": "grader/defect",
-        "ruling": "Coordinator ruling 2026-11-29: the task's grader crashed on the noop (empty-submission) control before writing /logs/verifier/reward.txt (harness: tar: reward.txt: Cannot stat) — its main() writes the reward on every path, so a missing reward file means the script crashed before write_reward, with its create_test_csvs() writing relative paths into the verifier working directory as the fragile step; the grader cannot produce a reward on any submission. Measured in the backend-oracle control pass while nine sibling sampled controls passed on the same sandbox infra. The row is excluded from the qualification and drops from the retained population.",
+        "ruling": "Coordinator ruling 2026-11-29: the task's grader crashed on the noop (empty-submission) control before writing /logs/verifier/reward.txt (harness: tar: reward.txt: Cannot stat) \u2014 its main() writes the reward on every path, so a missing reward file means the script crashed before write_reward, with its create_test_csvs() writing relative paths into the verifier working directory as the fragile step; the grader cannot produce a reward on any submission. Measured in the backend-oracle control pass while nine sibling sampled controls passed on the same sandbox infra. The row is excluded from the qualification and drops from the retained population. Observed as task id ...-c848be4b0139e49433570436e835b539c47b6ab00962e00b3446c31f2408f93e at the 78daeae292 conversion.",
         "evidence": [
           {
             "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/78daeae2926abde04d933742c2e7f4c5dcfa0eda/atlas-ingest/31188f16c9c30bfb8216c3f40f9ff6eb2898231f75c33bfae1c041fe6013240b/backend-oracle/2026.11.29.1225/attempts/b64c1822b19b4dc781c950397a905590/refused-controls.json",

@@ -152,11 +152,31 @@ def read_drop_ids(plan: ReleasePlan) -> set[str]:
     return set(identifiers)
 
 
+def ruled_row_locator(task_spec: dict) -> str:
+    """The upstream row locator a ruled exclusion binds, from the task spec.
+
+    Ruled exclusions bind ``Source.row`` (stable under the pinned source across
+    converter revisions) because the per-conversion task id hashes the importer
+    revision. The converter stamps a locator on every task, so a spec without
+    one fails closed: a silent ``None`` would leave a ruled task in the sample
+    or the selection instead of refusing.
+    """
+    locator = (task_spec.get("source") or {}).get("row")
+    if not locator:
+        raise ValueError(f"ruled-exclusion binding requires a source row locator; task {task_spec.get('id')!r} has none")
+    return locator
+
+
+def ruled_locators(exclusions) -> frozenset[str]:
+    """The row locators a plan's or document's ruled exclusions bind."""
+    return frozenset(entry.task_id for entry in exclusions)
+
+
 def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original: Path | None) -> dict:
     """Select the combined manifest's complement plus the plan's ruled exclusions,
     keeping serialized task and runtime bytes."""
     drops = read_drop_ids(plan)
-    ruled = {entry.task_id for entry in plan.ruled_exclusions}
+    ruled = ruled_locators(plan.ruled_exclusions)
     seen_drops, seen_ruled = set(), set()
     hashes = {}
     raw_count = 0
@@ -171,8 +191,10 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
                         selected, all_rows = [], []
                         for row in batch.to_pylist():
                             identifier, encoded = row["id"], row["task_spec"]
-                            if json.loads(encoded)["id"] != identifier:
+                            spec = json.loads(encoded)
+                            if spec["id"] != identifier:
                                 raise ValueError(f"Frozen task ID differs: {identifier}")
+                            locator = ruled_row_locator(spec) if ruled else None
                             runtime = row["runtime"]
                             digest = hashlib.sha256(encoded.encode()).hexdigest()
                             entry = {
@@ -191,10 +213,10 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
                                     raise ValueError(f"Duplicate frozen task ID: {identifier}")
                                 seen_drops.add(identifier)
                                 continue
-                            if identifier in ruled:
-                                if identifier in seen_ruled:
-                                    raise ValueError(f"Duplicate ruled task ID: {identifier}")
-                                seen_ruled.add(identifier)
+                            if locator is not None and locator in ruled:
+                                if locator in seen_ruled:
+                                    raise ValueError(f"Duplicate ruled task row: {locator}")
+                                seen_ruled.add(locator)
                                 continue
                             if identifier in hashes:
                                 raise ValueError(f"Duplicate frozen task ID: {identifier}")

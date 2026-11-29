@@ -9,9 +9,19 @@ controls and replaces them with the next same-stratum task in seeded order,
 and the retained publication drops the task from the selection as a typed
 plan drop. The exclusions bind through this checked-in document — reusing
 the ``RuledTaskExclusion`` schema from ``finestore.rl.curation`` that the
-release flow's replacement already carries (task id, typed reason,
-ruling text, evidence receipt URIs and sha256) — and every consumer derives
-from it, never from run artifacts.
+release flow's replacement already carries (typed reason, ruling text,
+evidence receipt URIs and sha256) — and every consumer derives from it,
+never from run artifacts. This document is read only by the ingest
+consumers, which interpret the schema's ``task_id`` field as the upstream
+row locator below; the release flow's own records bind per-conversion task
+ids and never mix with this document.
+
+``task_id`` binds the ruled row's upstream locator — the ``Source.row`` the
+converter stamps on every task (``tasks.parquet:<n>``) — not the per-conversion
+task id: that id hashes the importer revision (``row_task_id``), so it changes
+with every converting tip and cannot carry a durable ruling. Under the pinned
+source the locator is stable, and each ruling text records the per-conversion
+id it was observed under for traceability.
 
 The document lives beside the stage code and is hash-attested by the checkout
 witness; its evidence entries point at the sealed refused-controls receipts
@@ -37,12 +47,13 @@ class RuledExclusionDocument(BaseModel):
 
     @model_validator(mode="after")
     def one_entry_per_task(self):
-        seen: set[str] = set()
-        for entries in self.sources.values():
+        seen: set[tuple[str, str]] = set()
+        for source_id, entries in self.sources.items():
             for entry in entries:
-                if entry.task_id in seen:
-                    raise ValueError(f"ruled exclusion document repeats task {entry.task_id}")
-                seen.add(entry.task_id)
+                key = (source_id, entry.task_id)
+                if key in seen:
+                    raise ValueError(f"ruled exclusion document repeats task {entry.task_id} in {source_id}")
+                seen.add(key)
         return self
 
 

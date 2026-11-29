@@ -27,9 +27,9 @@ SOURCE = "Test:fixture-source"
 POPULATION_SHA = "1" * 64
 
 
-def _exclusion(task_id: str) -> RuledTaskExclusion:
+def _exclusion(row: str) -> RuledTaskExclusion:
     return RuledTaskExclusion(
-        task_id=task_id,
+        task_id=row,
         reason="environment/collect-timeout",
         ruling="Coordinator ruling 2026-11-29: typed row-level exclusion with sealed control evidence.",
         evidence=[{"uri": "s3://stub/receipt.json", "sha256": "a" * 64}],
@@ -41,8 +41,23 @@ def _population(tmp_path: pathlib.Path) -> SourceTextPopulation:
     root = tmp_path / "population"
     (root / "specs").mkdir(parents=True, exist_ok=True)
     rows = [
-        {"id": name, "task_spec": json.dumps({"id": name, "answer": name}), "runtime": '{ "cpus": 2 }'}
-        for name in ("retained", "duplicate", "lexical")
+        {
+            "id": name,
+            "task_spec": json.dumps(
+                {
+                    "id": name,
+                    "source": {
+                        "dataset": "fixture",
+                        "revision": "1",
+                        "row": f"tasks.parquet:{i}",
+                        "importer_revision": "1",
+                    },
+                    "answer": name,
+                }
+            ),
+            "runtime": '{ "cpus": 2 }',
+        }
+        for i, name in enumerate(("retained", "duplicate", "lexical"))
     ]
     pq.write_table(pa.Table.from_pylist(rows), root / "specs" / "part-000000.parquet")
     return SourceTextPopulation(
@@ -101,7 +116,7 @@ def _plan(tmp_path: pathlib.Path, *, ruled: tuple[RuledTaskExclusion, ...] = ())
 
 def test_ruled_plan_drop_adjusts_the_counts_and_binds_the_records(tmp_path):
     population = _population(tmp_path)
-    exclusions = (_exclusion("retained"),)
+    exclusions = (_exclusion("tasks.parquet:0"),)
     adjusted = ruled_plan_drop(_plan(tmp_path), population, exclusions)
     assert adjusted.retained_count == 0
     assert adjusted.ruled_drop_count == 1
@@ -113,9 +128,9 @@ def test_ruled_plan_drop_adjusts_the_counts_and_binds_the_records(tmp_path):
 @pytest.mark.parametrize(
     ("exclusions", "match"),
     [
-        ((_exclusion("task-9"),), "the population lacks"),
-        ((_exclusion("lexical"),), "combined drops"),
-        ((_exclusion("retained"), _exclusion("retained")), "repeat a task"),
+        ((_exclusion("tasks.parquet:9"),), "the population lacks"),
+        ((_exclusion("tasks.parquet:2"),), "combined drops"),
+        ((_exclusion("tasks.parquet:0"), _exclusion("tasks.parquet:0")), r"repeat a row locator"),
     ],
 )
 def test_ruled_plan_drop_refuses_stale_or_repeated_rulings(tmp_path, exclusions, match):
@@ -125,7 +140,7 @@ def test_ruled_plan_drop_refuses_stale_or_repeated_rulings(tmp_path, exclusions,
 
 def test_the_selection_drops_ruled_rows_beside_the_combined_manifest(tmp_path):
     population = _population(tmp_path)
-    plan = ruled_plan_drop(_plan(tmp_path), population, (_exclusion("retained"),))
+    plan = ruled_plan_drop(_plan(tmp_path), population, (_exclusion("tasks.parquet:0"),))
     retained = tmp_path / "retained.parquet"
     result = filter_population(plan, str(population.specs_output_dir), retained, None)
     assert [row["id"] for row in pq.read_table(retained).to_pylist()] == []
@@ -135,7 +150,7 @@ def test_the_selection_drops_ruled_rows_beside_the_combined_manifest(tmp_path):
 def test_the_selection_refuses_a_ruled_id_sitting_in_the_combined_manifest(tmp_path):
     population = _population(tmp_path)
     plan = _plan(tmp_path).model_copy(
-        update={"ruled_exclusions": (_exclusion("lexical"),), "ruled_drop_count": 1, "retained_count": 0}
+        update={"ruled_exclusions": (_exclusion("tasks.parquet:2"),), "ruled_drop_count": 1, "retained_count": 0}
     )
     retained = tmp_path / "retained-refused.parquet"
     with pytest.raises(ValueError, match="does not match plan"):

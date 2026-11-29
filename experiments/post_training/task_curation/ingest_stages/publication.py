@@ -83,6 +83,8 @@ from experiments.post_training.task_curation.remediation_publish import (
     ReleasePlan,
     publish_plan,
     read_drop_ids,
+    ruled_locators,
+    ruled_row_locator,
 )
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
@@ -353,20 +355,23 @@ def ruled_plan_drop(
     A task whose environment or collect is measured broken must not ship: the
     ruled rows leave the selection as a typed drop beside the combined
     lexical/duplicate drops, and the plan's ruled-exclusion records bind each
-    typed reason with its sealed evidence receipt. Every ruled task must sit in
-    the population and outside the plan's combined drops — a stale ruling, an
-    already-dropped task or a repeated record refuses rather than silently
-    shifting the counts.
+    typed reason with its sealed evidence receipt. Rulings bind the row's
+    upstream locator (``Source.row``), stable under the pinned source across
+    converter revisions. Every ruled row must sit in the population and outside
+    the plan's combined drops — a stale ruling, an already-dropped task or a
+    repeated record refuses rather than silently shifting the counts.
     """
-    excluded = {entry.task_id for entry in exclusions}
+    excluded = ruled_locators(exclusions)
     if len(exclusions) != len(excluded):
-        raise ValueError("Ruled exclusions repeat a task")
-    population_ids = {task["id"] for task, _runtime in population_documents(population)}
-    missing = excluded - population_ids
+        raise ValueError("Ruled exclusions repeat a row locator")
+    locator_to_id = {}
+    for task, _runtime in population_documents(population):
+        locator_to_id[ruled_row_locator(task)] = task["id"]
+    missing = excluded - locator_to_id.keys()
     if missing:
-        raise ValueError(f"Ruled exclusions name tasks the population lacks: {sorted(missing)}")
+        raise ValueError(f"Ruled exclusions name rows the population lacks: {sorted(missing)}")
     combined = read_drop_ids(plan)
-    already = excluded & combined
+    already = {locator for locator in excluded if locator_to_id[locator] in combined}
     if already:
         raise ValueError(f"Ruled exclusions overlap the plan's combined drops: {sorted(already)}")
     return plan.model_copy(

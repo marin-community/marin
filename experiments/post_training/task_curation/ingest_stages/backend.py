@@ -65,6 +65,7 @@ from experiments.post_training.task_curation.lexical_artifacts import SourceText
 from experiments.post_training.task_curation.pipeline import CampaignMachines
 from experiments.post_training.task_curation.published_census import population_rows
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.remediation_publish import ruled_locators, ruled_row_locator
 
 CONTROL_SAMPLE = 12
 CONTROL_SEED = 0
@@ -173,32 +174,39 @@ def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict
     """Swap ruled-excluded sampled tasks for the next same-stratum tasks in seeded order.
 
     The checked-in ruled-exclusion document names coordinator-ruled task
-    exclusions for the source, reusing the release agent's
-    ``RuledTaskExclusion`` schema. A sampled task the document rules out never
-    runs controls: the sample replaces it with the next non-excluded candidate
-    of the same grader-kind stratum in the original seeded order —
-    deterministic, no hand-picking. When no same-stratum candidate remains the
-    pass fails closed rather than borrowing another stratum (the release flow's
-    replacement rule). The retained publication drops the same ruled tasks from
-    its selection; here they only leave the control sample. Returns the
-    replacement sample and the applied rulings for the stage receipt.
+    exclusions for the source by their upstream row locator (the ``Source.row``
+    the converter stamps on every task; the per-conversion id hashes the
+    importer revision and cannot carry a durable ruling). A sampled task the
+    document rules out never runs controls: the sample replaces it with the
+    next non-excluded candidate of the same grader-kind stratum in the original
+    seeded order — deterministic, no hand-picking. When no same-stratum
+    candidate remains the pass fails closed rather than borrowing another
+    stratum (the release flow's replacement rule). The retained publication
+    drops the same ruled tasks from its selection; here they only leave the
+    control sample. Returns the replacement sample and the applied rulings for
+    the stage receipt.
     """
     exclusions = ruled_exclusions.load_ruled_exclusions(source_id)
     if not exclusions:
         return selected, []
-    excluded_ids = {entry.task_id for entry in exclusions}
-    by_id = {entry.task_id: entry for entry in exclusions}
-    kept = [row for row in selected if json.loads(row["task_spec"])["id"] not in excluded_ids]
+    excluded_rows = ruled_locators(exclusions)
+    by_row = {entry.task_id: entry for entry in exclusions}
+
+    def row_locator(spec: dict) -> str:
+        return ruled_row_locator(spec)
+
+    kept = [row for row in selected if row_locator(json.loads(row["task_spec"])) not in excluded_rows]
     selected_ids = {json.loads(row["task_spec"])["id"] for row in selected}
     applied = []
     for row in selected:
-        task_id = json.loads(row["task_spec"])["id"]
-        entry = by_id.get(task_id)
+        spec = json.loads(row["task_spec"])
+        entry = by_row.get(row_locator(spec))
         if entry is None:
             continue
         applied.append(
             {
-                "task_id": task_id,
+                "task_id": spec["id"],
+                "row": row_locator(spec),
                 "reason": entry.reason,
                 "ruling": entry.ruling,
                 "evidence": [{"uri": ref.uri, "sha256": ref.sha256} for ref in entry.evidence],
@@ -208,29 +216,29 @@ def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict
         rows, key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]})
     )
     replacements: list[dict] = []
-    taken = selected_ids | excluded_ids
     strata = {task_id: _grader_stratum(json.loads(row["task_spec"])) for task_id, row in by_task_rows(rows).items()}
-    for entry in applied:
-        want = strata.get(entry["task_id"])
+    for record in applied:
+        want = strata.get(record["task_id"])
         replacement = next(
             (
                 row
                 for row in ordered
-                if json.loads(row["task_spec"])["id"] not in taken
+                if json.loads(row["task_spec"])["id"] not in selected_ids
+                and row_locator(json.loads(row["task_spec"])) not in excluded_rows
                 and strata.get(json.loads(row["task_spec"])["id"]) == want
             ),
             None,
         )
         if replacement is None:
             raise ValueError(
-                f"no same-stratum replacement candidate remains for ruled-excluded task {entry['task_id']}; "
+                f"no same-stratum replacement candidate remains for ruled-excluded task {record['task_id']}; "
                 "the pass stops rather than borrowing another stratum"
             )
         replacement_id = json.loads(replacement["task_spec"])["id"]
-        taken.add(replacement_id)
+        selected_ids.add(replacement_id)
         kept.append(replacement)
         replacements.append(replacement_id)
-        entry["replacement"] = replacement_id
+        record["replacement"] = replacement_id
     kept.sort(key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]}))
     return kept, applied
 
