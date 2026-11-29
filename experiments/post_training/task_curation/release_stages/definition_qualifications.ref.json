@@ -1,4 +1,4 @@
 {
-  "sha256": "dd468f29a1341ddb454cb622ca7d8df04724f2186c1cd9e78d16e7ace64a91e9",
-  "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v1/qualification-catalog/78b3b0ab84a7052f239fb9799a5758fa1e4ab967d8ff068fb41b32e64992137b.json"
+  "sha256": "8fb1797242c241e1881c954064fdc40808cd4f02e43cad98c40b97e7bcffb8f9",
+  "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/regional-qualification-catalog/ceabd28d6c52c963e5972f2e204202a3bb4ed07993a5c46119291d8f0997304e.json"
 }
