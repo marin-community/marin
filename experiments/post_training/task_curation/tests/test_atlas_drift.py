@@ -177,6 +177,7 @@ def test_measured_census_drift_outranks_missing_examples_pending_guard():
         ("foreign-catalog", CheckState.UNAVAILABLE),
         ("deferred", CheckState.REVERIFICATION_REQUIRED),
         ("deferred-new-pin", CheckState.REVERIFICATION_REQUIRED),
+        ("newer-unavailable", CheckState.UNAVAILABLE),
     ],
 )
 def test_qualification_seal_checks_current_executable_definition_and_exact_input(change, expected):
@@ -231,6 +232,18 @@ def test_qualification_seal_checks_current_executable_definition_and_exact_input
             ruling={"uri": "https://example.test/staged", "sha256": "f" * 64},
         )
     evidence = DriftEvidence(
+        reverification_unavailable=(
+            {
+                declaration.id: ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.RECEIPT,
+                    message="A newer control pass could not grade the exact source",
+                    uri=reference.uri,
+                    sha256=reference.sha256,
+                )
+            }
+            if change == "newer-unavailable"
+            else {}
+        ),
         deferred_reverifications=deferred,
         census={declaration.id: {"declaration": row, "inventory": {"retained_tasks": declaration.task_count}}},
         recipes={

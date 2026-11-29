@@ -88,6 +88,52 @@ class ReverificationIndex(BaseModel):
         return bool(self.unavailable or self.admission_blocked)
 
 
+class QualificationSelection(BaseModel):
+    """Conclusive source decisions and unresolved checks from one unchanged pass."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-definition-conclusive-selection-v1"] = "atlas-definition-conclusive-selection-v1"
+    index: ArtifactRef
+    source_ids: tuple[str, ...] = Field(min_length=1)
+
+
+def conclusive_source_ids(index: ReverificationIndex) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            set(index.qualified)
+            | set(index.demotions)
+            | set(index.excluded)
+            | set(index.planned_pending)
+            | set(index.deferred)
+        )
+    )
+
+
+def read_conclusive_selection(selection: QualificationSelection) -> ReverificationIndex:
+    """Recheck the complete pass, including every residual and measured failure."""
+    index = ReverificationIndex.model_validate(read_ref(selection.index))
+    if collect_index(index.plan, index.preparation, index.controls, index.corrections) != index:
+        raise ValueError("Conclusive selection differs from its complete paired evidence")
+    if index.admission_blocked is not None:
+        raise ValueError("Unresolved admission or ownership blocks every source selection")
+    if selection.source_ids != conclusive_source_ids(index) or set(selection.source_ids) & index.unavailable.keys():
+        raise ValueError("Selection must retain every conclusive decision and no unavailable source")
+    return index
+
+
+def publish_conclusive_selection(index: ReverificationIndex, root: str) -> ArtifactRef:
+    """Preserve the whole observation while selecting only its conclusive decisions."""
+    document = index.model_dump(mode="json")
+    reference = seal(
+        str(StoragePath(root) / "qualification-observations" / f"{canonical_sha256(document)}.json"), document
+    )
+    selection = QualificationSelection(index=reference, source_ids=conclusive_source_ids(index))
+    read_conclusive_selection(selection)
+    selected = selection.model_dump(mode="json")
+    return seal(str(StoragePath(root) / "qualification-selections" / f"{canonical_sha256(selected)}.json"), selected)
+
+
 @dataclass(frozen=True)
 class CheckedSource:
     source_id: str
@@ -448,7 +494,9 @@ def main() -> int:
     parser.add_argument("--controls-ref", type=Path, required=True)
     parser.add_argument("--correction-ref", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--write", action="store_true")
+    publication = parser.add_mutually_exclusive_group()
+    publication.add_argument("--write", action="store_true")
+    publication.add_argument("--write-conclusive-selection", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()
     references = [
@@ -467,9 +515,14 @@ def main() -> int:
         "blocked": index.blocked,
         "production_writes": 0,
     }
-    if args.write:
+    if args.write or args.write_conclusive_selection:
         plan = ReverificationPlan.model_validate(read_ref(references[0]))
-        result["reference"] = publish_index(index, plan.artifact_root).model_dump(mode="json")
+        reference = (
+            publish_conclusive_selection(index, plan.artifact_root)
+            if args.write_conclusive_selection
+            else publish_index(index, plan.artifact_root)
+        )
+        result["reference"] = reference.model_dump(mode="json")
         result["production_writes"] = 1
     print(json.dumps(result, sort_keys=True))
     return int(index.blocked)

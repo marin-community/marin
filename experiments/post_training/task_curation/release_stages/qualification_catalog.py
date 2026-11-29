@@ -21,8 +21,10 @@ from experiments.post_training.task_curation.release_stages.reverification_defer
     read_deferrals,
 )
 from experiments.post_training.task_curation.release_stages.reverification_index import (
+    QualificationSelection,
     ReverificationIndex,
     collect_index,
+    read_conclusive_selection,
 )
 from experiments.post_training.task_curation.release_stages.reverification_plan import ReverificationPlan
 
@@ -50,9 +52,12 @@ class QualificationPass:
     reference: ArtifactRef
     index: ReverificationIndex
     plan: ReverificationPlan
+    selected: tuple[str, ...] | None = None
 
     @property
     def source_ids(self) -> set[str]:
+        if self.selected is not None:
+            return set(self.selected)
         return (
             {source.source_id for source in self.plan.sources}
             | set(self.index.demotions)
@@ -75,6 +80,16 @@ class Qualifications:
         return {source_id: entry for entry in self.passes for source_id in entry.source_ids}
 
     @property
+    def unavailable(self) -> dict[str, tuple[ArtifactRef, str]]:
+        """A newer unavailable check blocks fallback until a later source decision."""
+        result = {}
+        for entry in self.passes:
+            for source_id in entry.source_ids:
+                result.pop(source_id, None)
+            result.update({key: (entry.reference, detail) for key, detail in entry.index.unavailable.items()})
+        return result
+
+    @property
     def row_exclusions(self) -> dict[str, tuple[RuledTaskExclusion, ...]]:
         """Retain every task ruling, including after a source receives a later qualification."""
         result: dict[str, dict[str, RuledTaskExclusion]] = {}
@@ -93,7 +108,14 @@ class Qualifications:
 
 def read_qualification_index(reference: ArtifactRef) -> QualificationPass:
     """Reconstruct a complete successful pass from its original paired evidence."""
-    index = ReverificationIndex.model_validate(read_ref(reference))
+    document = read_ref(reference)
+    if document.get("kind") == "atlas-definition-conclusive-selection-v1":
+        selection = QualificationSelection.model_validate(document)
+        index = read_conclusive_selection(selection)
+        return QualificationPass(
+            reference, index, ReverificationPlan.model_validate(read_ref(index.plan)), selection.source_ids
+        )
+    index = ReverificationIndex.model_validate(document)
     if index.blocked or collect_index(index.plan, index.preparation, index.controls, index.corrections) != index:
         raise ValueError("Definition qualifications are blocked or differ from their paired evidence")
     return QualificationPass(reference, index, ReverificationPlan.model_validate(read_ref(index.plan)))
@@ -108,7 +130,10 @@ def read_qualifications(reference: ArtifactRef) -> Qualifications:
             raise ValueError("Qualification catalog repeats an authority reference")
         visited.add(identity)
         document = read_ref(chain)
-        if document.get("kind") == "atlas-definition-qualification-index-v1":
+        if document.get("kind") in {
+            "atlas-definition-qualification-index-v1",
+            "atlas-definition-conclusive-selection-v1",
+        }:
             entries = [read_qualification_index(chain)]
             break
         event = (

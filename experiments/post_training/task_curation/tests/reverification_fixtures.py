@@ -5,6 +5,7 @@
 
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.release_stages.reverification import (
     DefinitionProbe,
     FrozenDefinition,
@@ -152,3 +153,20 @@ def pass_evidence(tmp_path, state, *, unreplayable=False, source_id="Fixture:sou
         },
     )
     return plan_ref, preparation, controls
+
+
+def combined_pass_evidence(tmp_path, states):
+    """Combine independently measured source panels under one frozen pass."""
+    panels = [pass_evidence(tmp_path / source, state, source_id=source) for source, state in states.items()]
+    plan = read_ref(panels[0][0])
+    plan["sources"] = [source for panel in panels for source in read_ref(panel[0])["sources"]]
+    plan_ref = seal(str(tmp_path / "combined-plan.json"), plan)
+    preparation = read_ref(panels[0][1])
+    preparation["plan"] = plan_ref.model_dump(mode="json")
+    preparation["results"] = [row for panel in panels for row in read_ref(panel[1])["results"]]
+    preparation_ref = seal(str(tmp_path / "combined-preparation.json"), preparation)
+    controls = read_ref(panels[0][2])
+    controls["preparation"] = preparation_ref.model_dump(mode="json")
+    controls["results"] = [row for panel in panels for row in read_ref(panel[2])["results"]]
+    controls_ref = seal(str(tmp_path / "combined-controls.json"), controls)
+    return plan_ref, preparation_ref, controls_ref

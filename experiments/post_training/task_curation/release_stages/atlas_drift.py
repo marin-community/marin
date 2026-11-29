@@ -176,6 +176,7 @@ class DriftEvidence(BaseModel):
     reverification_demotions: dict[str, tuple[ExclusionClaim, ...]] = Field(default_factory=dict)
     row_exclusions: dict[str, tuple[RuledTaskExclusion, ...]] = Field(default_factory=dict)
     deferred_reverifications: dict[str, ReverificationDeferral] = Field(default_factory=dict)
+    reverification_unavailable: dict[str, ExclusionEvidence] = Field(default_factory=dict)
 
 
 def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftReport:
@@ -318,7 +319,13 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 )
             )
         recipe = evidence.recipes.get(source_id)
-        if source_id in evidence.deferred_reverifications:
+        if source_id in evidence.reverification_unavailable:
+            state, reason, message = (
+                CheckState.UNAVAILABLE,
+                None,
+                evidence.reverification_unavailable[source_id].message,
+            )
+        elif source_id in evidence.deferred_reverifications:
             state, reason, message = (
                 CheckState.REVERIFICATION_REQUIRED,
                 None,
@@ -373,7 +380,10 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 check="grader",
                 state=state,
                 reason=reason,
-                evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message),
+                evidence=(
+                    evidence.reverification_unavailable.get(source_id)
+                    or ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message)
+                ),
             )
         )
     return DriftReport(

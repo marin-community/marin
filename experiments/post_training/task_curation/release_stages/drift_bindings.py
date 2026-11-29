@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from finestore.rl.status_taxonomy import ExclusionEvidence, ExclusionEvidenceKind
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.fingerprints import callable_identity
@@ -69,9 +70,15 @@ def derive_drift_bindings(
     if qualification_ref is None and pointer.is_file():
         qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
     qualified, planned, recipe_names, measured_demotions, frozen_replays, owners = {}, {}, {}, {}, {}, {}
-    row_exclusions, deferred, resolutions = {}, {}, {}
+    row_exclusions, deferred, resolutions, unresolved = {}, {}, {}, {}
     if qualification_ref is not None:
         collection = read_qualifications(qualification_ref)
+        unresolved = {
+            source_id: ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT, message=detail, uri=reference.uri, sha256=reference.sha256
+            )
+            for source_id, (reference, detail) in collection.unavailable.items()
+        }
         row_exclusions = collection.row_exclusions
         deferred = dict(collection.deferrals)
         resolutions = collection.deferral_resolutions
@@ -192,6 +199,7 @@ def derive_drift_bindings(
         reverification_demotions=reverification_demotions,
         row_exclusions=row_exclusions,
         deferred_reverifications=deferred,
+        reverification_unavailable=unresolved,
     )
 
 
