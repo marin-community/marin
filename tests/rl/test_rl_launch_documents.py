@@ -56,6 +56,8 @@ def test_rl_launch_documents_render_from_authored_specs(tmp_path: Path, monkeypa
 @pytest.mark.timeout(540)
 def test_rl_launch_documents_load_with_the_vendored_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     documents = _render_documents(tmp_path, monkeypatch)
+    # The sealed policy still uses Harbor settings. Restore native loading in #12249.
+    del documents["micro210/canonical"]
     source = tmp_path / "source.json"
     source.write_text(json.dumps(documents))
     output = tmp_path / "loaded.json"
