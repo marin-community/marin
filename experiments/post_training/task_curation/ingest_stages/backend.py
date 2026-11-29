@@ -447,9 +447,16 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
                 "checks": [check.model_dump(mode="json") for check in checks],
             }
         )
-        if any(check.status is not CheckStatus.PASS for check in checks):
-            seal_manifest({"outcomes": outcomes}, prefix_join(root, "refused-controls.json"))
-            raise ValueError("reference or noop grading control failed; source cannot be admitted")
+    # Every sampled task runs in one pass: the full outcome report seals whether or not
+    # admission proceeds, so one pass reports the whole defect rate (coordinator ruling
+    # 2026-11-29). Admission still fails closed on any failing check.
+    seal_manifest({"outcomes": outcomes}, prefix_join(root, "control-outcomes.json"))
+    refused = [
+        outcome for outcome in outcomes if any(check["status"] != CheckStatus.PASS.value for check in outcome["checks"])
+    ]
+    if refused:
+        seal_manifest({"outcomes": refused}, prefix_join(root, "refused-controls.json"))
+        raise ValueError("reference or noop grading control failed; source cannot be admitted")
     return {
         "manifest": seal_manifest(manifest, prefix_join(root, "manifest.json")),
         "survey": seal_manifest(survey.model_dump(mode="json"), prefix_join(root, "survey.json")),
