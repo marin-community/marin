@@ -16,6 +16,8 @@ from finestore.rl.curation import (
     OraclePendingExclusion,
     OraclePendingExclusionReason,
     QualifiedSourceDeclaration,
+    RuledTaskExclusion,
+    TaskControlVerification,
 )
 from pydantic import TypeAdapter
 from taskcompendium.identity import canonical_sha256, task_identity, task_spec_json, task_spec_sha256
@@ -233,6 +235,226 @@ def test_passing_subset_preserves_pending_infrastructure(tmp_path, zero_release,
         OraclePendingExclusion(task_id=pending.id, reason=OraclePendingExclusionReason.INFRASTRUCTURE)
     ]
     assert restored.exclusion_counts == {"resource_calibration:infrastructure": 1}
+
+
+def _two_passed_rows(tmp_path, zero_release):
+    """A canonical receipt over two passing rows, with the parquet/JSON artifacts staged."""
+    _, record = zero_release
+    passed = TaskSpec.model_validate(json.loads(prebuilt_task("passed")["lowered_task_spec"])["task"]).model_copy(
+        update={
+            "resources": ResourceGroups(oracle=(inline_resource("solution/solve.sh", b"true\n"),)),
+            "execution_requirements": ExecutionRequirements(
+                cpus=1, memory_mb=2048, storage_mb=2048, agent_timeout_sec=60, verifier_timeout_sec=60
+            ),
+        }
+    )
+    second = passed.model_copy(update={"id": "second"})
+    rows = [{"id": task.id, "task_spec": task.model_dump_json(), "runtime": None} for task in (passed, second)]
+    original, output, filtered = (tmp_path / name for name in ("original.parquet", "tasks.parquet", "oracle.json"))
+    pq.write_table(pa.Table.from_pylist(rows), original)
+    canonical = oracle_receipt([passed, second]).model_copy(
+        update={"input_cohort_sha256": hashlib.sha256(original.read_bytes()).hexdigest(), "input_rows": 2}
+    )
+    return record, passed, second, rows, original, output, filtered, canonical
+
+
+def _pin_evidence(record, *, original, output, filtered, canonical, admitted, counts, **extra):
+    def reference(path):
+        return ContentEvidenceReference(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    return OracleFiltrationEvidence.model_validate(
+        {
+            **record.filtration.model_dump(),
+            "original_count": 2,
+            "admitted_count": admitted,
+            "oracle_filter_version": canonical.version,
+            "exclusion_counts": counts,
+            "original_cohort": reference(original),
+            "oracle_filter": reference(filtered),
+            "tasks_parquet": reference(output),
+            **extra,
+        }
+    )
+
+
+def test_ruled_subtraction_publishes_the_remaining_passing_rows(tmp_path, zero_release):
+    """Ruling 2026-12-01 (a): published = canonical-passing MINUS the ruled set.
+
+    Removing a coordinator-ruled row cannot make an oracle claim false; the
+    ruling and its evidence bind the removal, and publishing the ruled row
+    itself is refused.
+    """
+    record, passed, second, rows, original, output, filtered, canonical = _two_passed_rows(tmp_path, zero_release)
+    filtered.write_text(canonical.model_dump_json())
+    ruling_evidence = tmp_path / "ruling.json"
+    ruling_evidence.write_text('{"ruling": "typed exclusion"}\n')
+    ruled = RuledTaskExclusion(
+        task_id=second.id,
+        reason="build binds host port 3000; no placement can serve it",
+        ruling="coordinator ruling 2026-12-01",
+        evidence=[
+            ContentEvidenceReference(
+                uri=str(ruling_evidence), sha256=hashlib.sha256(ruling_evidence.read_bytes()).hexdigest()
+            )
+        ],
+    )
+    pq.write_table(pa.Table.from_pylist(rows[:1]), output)
+    evidence = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=1,
+        counts={"ruled_exclusion": 1},
+        ruled_exclusions=[ruled],
+    )
+    observed = verify_oracle_release(evidence, original, filtered, output)
+    assert {tid for tid, entry in observed.tasks.items() if entry.passed} == {passed.id, second.id}
+
+    # Publishing the ruled row itself cannot be described by a consistent
+    # accounting: every model-valid accounting refuses it (the verifier's
+    # ruled-row check stays as defense in depth).
+    pq.write_table(pa.Table.from_pylist(rows), output)
+    with pytest.raises(ValueError, match=r"conserve|Ruled exclusions"):
+        _pin_evidence(
+            record,
+            original=original,
+            output=output,
+            filtered=filtered,
+            canonical=canonical,
+            admitted=2,
+            counts={"ruled_exclusion": 1},
+            ruled_exclusions=[ruled],
+        )
+    with pytest.raises(ValueError, match="Ruled exclusions"):
+        _pin_evidence(
+            record,
+            original=original,
+            output=output,
+            filtered=filtered,
+            canonical=canonical,
+            admitted=2,
+            counts={},
+            ruled_exclusions=[ruled],
+        )
+
+
+def test_changed_bytes_require_a_fresh_control(tmp_path, zero_release):
+    """Ruling 2026-12-01 (b): a changed row has no oracle outcome at its current
+    bytes — without a fresh passing control the publication is refused."""
+    record, passed, _, rows, original, output, filtered, canonical = _two_passed_rows(tmp_path, zero_release)
+    filtered.write_text(canonical.model_dump_json())
+    changed = passed.model_copy(
+        update={"resources": ResourceGroups(oracle=(inline_resource("solution/solve.sh", b"true \n"),))}
+    )
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "task_spec": changed.model_dump_json()}, rows[1]]), output)
+    evidence = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=2,
+        counts={},
+    )
+    with pytest.raises(ValueError, match="Changed bytes without a fresh control"):
+        verify_oracle_release(evidence, original, filtered, output)
+
+    # A control bound to other bytes does not verify the row either.
+    control = TaskControlVerification(
+        task_id=passed.id,
+        task_sha256="d" * 64,
+        oracle_reward=1.0,
+        noop_reward=0.0,
+        backend="local",
+        evidence=ContentEvidenceReference(uri="memory://control.json", sha256="e" * 64),
+    )
+    wrong_bytes = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=2,
+        counts={},
+        control_verifications=[control],
+    )
+    with pytest.raises(ValueError, match="verifies other bytes"):
+        verify_oracle_release(wrong_bytes, original, filtered, output)
+
+
+def test_changed_bytes_with_a_passing_control_are_admitted_and_failures_excluded(tmp_path, zero_release):
+    """Ruling 2026-12-01 (b): a passing fresh control admits the changed row; a
+    failing control excludes it under the typed control_failed accounting."""
+    record, passed, second, rows, original, output, filtered, canonical = _two_passed_rows(tmp_path, zero_release)
+    filtered.write_text(canonical.model_dump_json())
+    changed = passed.model_copy(
+        update={"resources": ResourceGroups(oracle=(inline_resource("solution/solve.sh", b"true \n"),))}
+    )
+    control_receipt = tmp_path / "control.json"
+    control_receipt.write_text('{"oracle": 1.0, "noop": 0.0}\n')
+    control = TaskControlVerification(
+        task_id=passed.id,
+        task_sha256=canonical_sha256(changed.model_dump(mode="json")),
+        oracle_reward=1.0,
+        noop_reward=0.0,
+        backend="local",
+        evidence=ContentEvidenceReference(
+            uri=str(control_receipt), sha256=hashlib.sha256(control_receipt.read_bytes()).hexdigest()
+        ),
+    )
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "task_spec": changed.model_dump_json()}, rows[1]]), output)
+    evidence = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=2,
+        counts={},
+        control_verifications=[control],
+    )
+    observed = verify_oracle_release(evidence, original, filtered, output)
+    assert observed.tasks[passed.id].passed and observed.tasks[second.id].passed
+
+    # A failing control excludes its row; publishing it anyway is refused.
+    failed = control.model_copy(update={"noop_reward": 0.5})
+    failed_receipt = tmp_path / "failed-control.json"
+    failed_receipt.write_text('{"oracle": 1.0, "noop": 0.5}\n')
+    failed = failed.model_copy(
+        update={
+            "evidence": ContentEvidenceReference(
+                uri=str(failed_receipt), sha256=hashlib.sha256(failed_receipt.read_bytes()).hexdigest()
+            )
+        }
+    )
+    pq.write_table(pa.Table.from_pylist(rows[1:]), output)
+    excluded = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=1,
+        counts={"control_failed": 1},
+        control_verifications=[failed],
+    )
+    observed = verify_oracle_release(excluded, original, filtered, output)
+    assert observed.tasks[second.id].passed
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "task_spec": changed.model_dump_json()}]), output)
+    published_anyway = _pin_evidence(
+        record,
+        original=original,
+        output=output,
+        filtered=filtered,
+        canonical=canonical,
+        admitted=1,
+        counts={"control_failed": 1},
+        control_verifications=[failed],
+    )
+    with pytest.raises(ValueError, match="fresh control failed"):
+        verify_oracle_release(published_anyway, original, filtered, output)
 
 
 @pytest.mark.parametrize("mutation", [None, "task", "runtime", "new_field"])

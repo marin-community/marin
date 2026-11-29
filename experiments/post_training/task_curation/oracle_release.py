@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 from finestore.rl.curation import (
+    CONTROL_FAILED,
+    RULED_EXCLUSION,
     OracleFiltrationEvidence,
     OraclePendingExclusionReason,
     PipelineReference,
@@ -124,21 +126,60 @@ def verify_oracle_release(
             seen.add(task.id)
     if seen != receipt.tasks.keys() or len(seen) != evidence.original_count:
         raise ValueError("Oracle receipt omits original IDs")
+    ruled = {entry.task_id: entry for entry in evidence.ruled_exclusions}
+    controls = {entry.task_id: entry for entry in evidence.control_verifications}
+    for entry in ruled.values():
+        receipt_entry = receipt.tasks.get(entry.task_id)
+        if receipt_entry is None or not receipt_entry.passed:
+            raise ValueError(f"A ruled exclusion removes an unpassing or unknown task: {entry.task_id}")
+        for reference in entry.evidence:
+            if file_sha256(StoragePath(reference.uri)) != reference.sha256:
+                raise ValueError(f"Ruled exclusion evidence bytes changed: {entry.task_id}")
     kept = set()
     for batch in pq.ParquetFile(output_cohort).iter_batches(batch_size=16):
         for row in batch.to_pylist():
             task = row_task(row)
-            checksum = native_task_checksums((task,)).get(task.id) if source_context is not None else None
-            if task.id in kept or not receipt.admits(
-                task, row_runtime(row), source_context=source_context, native_task_checksum=checksum
-            ):
-                raise ValueError("Published task/runtime lacks exact canonical admission")
+            if task.id in kept:
+                raise ValueError("Published task duplicated")
+            if task.id in ruled:
+                raise ValueError(f"A ruled exclusion's row is published: {task.id}")
+            entry = receipt.tasks.get(task.id)
+            if entry is None:
+                raise ValueError(f"Oracle filter receipt omits task {task.id}")
+            # The 2026-12-01 repaired-pin ruling: unchanged rows keep the canonical
+            # byte-level admission; a changed row verifies only through its fresh
+            # oracle/noop control pair run at the current bytes.
+            unchanged = task_spec_sha256(task) == entry.task_sha256 and row_runtime_hash(row) == entry.runtime_sha256
+            if unchanged:
+                checksum = native_task_checksums((task,)).get(task.id) if source_context is not None else None
+                if not receipt.admits(
+                    task, row_runtime(row), source_context=source_context, native_task_checksum=checksum
+                ):
+                    raise ValueError("Published task/runtime lacks exact canonical admission")
+            else:
+                control = controls.get(task.id)
+                if control is None:
+                    raise ValueError(f"Changed bytes without a fresh control: {task.id}")
+                if control.task_sha256 != task_spec_sha256(task) or control.runtime_sha256 != row_runtime_hash(row):
+                    raise ValueError(f"Fresh control verifies other bytes: {task.id}")
+                if not control.passing:
+                    raise ValueError(f"A published row's fresh control failed: {task.id}")
+                if file_sha256(StoragePath(control.evidence.uri)) != control.evidence.sha256:
+                    raise ValueError(f"Fresh control evidence bytes changed: {task.id}")
             kept.add(task.id)
-    if kept != {tid for tid, entry in receipt.tasks.items() if entry.passed} or len(kept) != evidence.admitted_count:
+    failed_controls = {entry.task_id for entry in evidence.control_verifications if not entry.passing}
+    expected_kept = {tid for tid, entry in receipt.tasks.items() if entry.passed} - set(ruled) - failed_controls
+    if kept != expected_kept or len(kept) != evidence.admitted_count:
         raise ValueError("Published subset differs from canonical passing outcomes")
     counts = Counter(
         entry.exclusion_reason.value for entry in receipt.tasks.values() if entry.exclusion_reason is not None
     )
+    if ruled:
+        counts[RULED_EXCLUSION] = len(ruled)
+    if failed_controls:
+        counts[CONTROL_FAILED] = len(failed_controls)
+        if failed_controls & kept:
+            raise ValueError("A row with a failing fresh control is published")
     if dict(counts) != evidence.exclusion_counts:
         raise ValueError("Published exclusions differ from canonical typed outcomes")
     pending = {

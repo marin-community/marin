@@ -255,6 +255,53 @@ class ContentEvidenceReference(CatalogRecord):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class RuledTaskExclusion(CatalogRecord):
+    """A coordinator-ruled typed exclusion of one oracle-passing task.
+
+    Removing a row from publication cannot make its oracle claim false; the
+    ruling and its evidence receipts bind the serving decision beside the
+    canonical receipt instead of rewriting the recorded outcome (the
+    2026-12-01 repaired-pin ruling)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    ruling: str = Field(min_length=1)
+    evidence: list[ContentEvidenceReference] = Field(min_length=1)
+
+
+class TaskControlVerification(CatalogRecord):
+    """A fresh oracle/noop control pair at one changed row's current bytes.
+
+    A row whose task bytes differ from the canonical receipt has no oracle
+    outcome at its current bytes, and graders fail closed: the fresh control
+    pair (oracle reward 1.0, noop reward 0.0) run at the current bytes binds
+    the row's verification (the 2026-12-01 repaired-pin ruling). A row whose
+    control failed is a typed exclusion, never a published admission."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str = Field(min_length=1)
+    task_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    runtime_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    oracle_reward: float = Field(ge=0, le=1)
+    noop_reward: float = Field(ge=0, le=1)
+    backend: str = Field(min_length=1)
+    evidence: ContentEvidenceReference
+
+    @property
+    def passing(self) -> bool:
+        return self.oracle_reward == 1.0 and self.noop_reward == 0.0
+
+
+RULED_EXCLUSION = "ruled_exclusion"
+"""The exclusion-counts key the coordinator-ruled removals are accounted under."""
+
+CONTROL_FAILED = "control_failed"
+"""The exclusion-counts key the rows with failing fresh controls are accounted under."""
+
+
 class NoOracleExecutabilityPolicy(CatalogRecord):
     """Versioned ruling that records static retention without an execution claim."""
 
@@ -305,6 +352,12 @@ class OracleFiltrationEvidence(CatalogRecord):
     exclusion_counts: dict[str, int]
     pending_exclusions: list[OraclePendingExclusion] = Field(default_factory=list, exclude_if=lambda value: not value)
     validation: ContentEvidenceReference
+    ruled_exclusions: list[RuledTaskExclusion] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Coordinator-ruled removals of oracle-passing rows, bound to their rulings."""
+    control_verifications: list[TaskControlVerification] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    """Fresh oracle/noop control pairs at changed rows' current bytes."""
 
     @model_validator(mode="after")
     def _population_partition(self) -> "OracleFiltrationEvidence":
@@ -314,6 +367,19 @@ class OracleFiltrationEvidence(CatalogRecord):
             raise ValueError("Filtration exclusion counts must describe observed tasks")
         if self.original_count != self.admitted_count + sum(self.exclusion_counts.values()):
             raise ValueError("Oracle filtration does not conserve the original population")
+        if len(self.ruled_exclusions) != self.exclusion_counts.get(RULED_EXCLUSION, 0):
+            raise ValueError("Ruled exclusions differ from their exclusion accounting")
+        failed_controls = [entry for entry in self.control_verifications if not entry.passing]
+        if len(failed_controls) != self.exclusion_counts.get(CONTROL_FAILED, 0):
+            raise ValueError("Failing fresh controls differ from their exclusion accounting")
+        ruled_ids = [entry.task_id for entry in self.ruled_exclusions]
+        if len(set(ruled_ids)) != len(ruled_ids):
+            raise ValueError("Ruled exclusions duplicate a task")
+        control_ids = [entry.task_id for entry in self.control_verifications]
+        if len(set(control_ids)) != len(control_ids):
+            raise ValueError("Fresh controls duplicate a task")
+        if set(control_ids) & set(ruled_ids):
+            raise ValueError("A ruled exclusion does not need a fresh control")
         if len({entry.task_id for entry in self.pending_exclusions}) != len(self.pending_exclusions):
             raise ValueError("Pending oracle exclusions duplicate an original task")
         if len(self.pending_exclusions) != self.exclusion_counts.get(
