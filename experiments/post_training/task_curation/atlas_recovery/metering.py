@@ -1,0 +1,102 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Observed allocated CPU time from native Iris attempt identities and lifetimes."""
+
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from finestore.atlas.types import Record
+from iris.client import IrisClient
+from iris.client.workload import TaskDescription
+from iris.cluster.types import JobName
+from iris.resources.state import TERMINAL_TASK_STATES
+from pydantic import AwareDatetime
+
+
+class MeteringState(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    UNAVAILABLE = "unavailable"
+
+
+class AllocatedAttempt(Record):
+    job_name: str
+    task_name: str
+    attempt_uid: str
+    cpu_millicores: int
+    started_at: AwareDatetime
+    finished_at: AwareDatetime | None
+    observed_at: AwareDatetime
+
+
+class JobMetering(Record):
+    job_name: str
+    state: MeteringState
+    attempts: tuple[AllocatedAttempt, ...]
+
+    @property
+    def allocated_cpu_milliseconds(self) -> int | None:
+        """Return complete observed allocation time; unfinished usage stays unknown."""
+        if self.state != MeteringState.COMPLETE:
+            return None
+        total = 0
+        for attempt in self.attempts:
+            if attempt.finished_at is None:
+                raise ValueError("complete metering contains an unfinished attempt")
+            elapsed = attempt.finished_at - attempt.started_at
+            microseconds = (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+            total += (attempt.cpu_millicores * microseconds + 999_999) // 1_000_000
+        return total
+
+
+def observed_metering(
+    description: TaskDescription,
+    *,
+    job_name: str,
+    cpu_millicores: int,
+    observed_at: datetime,
+) -> JobMetering:
+    expected = JobName.from_wire(job_name).task(0)
+    if description.status.task_id != expected or description.resources.cpu_millicores != cpu_millicores:
+        raise ValueError("Iris metering subject or resource allocation differs from the approved descriptor")
+    attempts = []
+    missing = False
+    for attempt in description.status.attempts:
+        if not attempt.attempt_uid or attempt.started_at is None:
+            missing = True
+            continue
+        started_at = datetime.fromtimestamp(attempt.started_at.epoch_seconds(), UTC)
+        finished_at = (
+            datetime.fromtimestamp(attempt.finished_at.epoch_seconds(), UTC) if attempt.finished_at is not None else None
+        )
+        if started_at > observed_at or (finished_at is not None and not started_at <= finished_at <= observed_at):
+            raise ValueError("Iris attempt timestamps are inconsistent; no metering is fabricated")
+        attempts.append(
+            AllocatedAttempt(
+                job_name=job_name,
+                task_name=str(expected),
+                attempt_uid=attempt.attempt_uid,
+                cpu_millicores=cpu_millicores,
+                started_at=started_at,
+                finished_at=finished_at,
+                observed_at=observed_at,
+            )
+        )
+    if not attempts:
+        state = MeteringState.UNAVAILABLE
+    elif missing or description.status.state not in TERMINAL_TASK_STATES or any(x.finished_at is None for x in attempts):
+        state = MeteringState.PARTIAL
+    else:
+        state = MeteringState.COMPLETE
+    return JobMetering(job_name=job_name, state=state, attempts=tuple(attempts))
+
+
+def read_metering(client: IrisClient, *, job_name: str, cpu_millicores: int) -> JobMetering:
+    description = client.describe_task(JobName.from_wire(job_name).task(0))
+    return observed_metering(
+        description,
+        job_name=job_name,
+        cpu_millicores=cpu_millicores,
+        observed_at=datetime.now(UTC),
+    )

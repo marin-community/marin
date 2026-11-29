@@ -1,0 +1,72 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Disposable scratch authority and explicit synthetic recovery manifests."""
+
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+from finestore.atlas.schema import install_schema
+from finestore.atlas.types import CodeIdentity
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+
+from experiments.post_training.task_curation.atlas_recovery.manifest import (
+    ABSOLUTE_TIMEOUT,
+    GateManifest,
+    RuntimeBuildBinding,
+    Workspace,
+)
+
+
+@pytest.fixture
+def gate_manifest():
+    now = datetime.now(UTC)
+    digest = sha256(b"code fixture").hexdigest()
+    return GateManifest(
+        contract_version=1,
+        id=uuid4(),
+        code=CodeIdentity(revision="a" * 40, tree_sha256="b" * 64, clean=True),
+        runtime_image="example.invalid/runtime@sha256:" + "c" * 64,
+        workspace=Workspace(
+            uri=f"s3://marin-us-east-02a/atlas-db-recovery/workspace/{digest}",
+            object_version="fixture",
+            sha256=digest,
+            bytes=len(b"code fixture"),
+        ),
+        payload_root="s3://marin-us-east-02a/atlas-db-recovery/fixture/payloads",
+        runtime_build=RuntimeBuildBinding(
+            uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/runtime-build-receipt",
+            object_version="fixture",
+            sha256="d" * 64,
+        ),
+        database_name="atlas_recovery_r1",
+        started_at=now,
+        deadline=now + timedelta(seconds=ABSOLUTE_TIMEOUT),
+        cluster="cw-us-east-02a",
+        region="US-EAST-02A",
+    )
+
+
+@pytest.fixture
+def recovery_empty_engine(adapter_postgres):
+    admin = create_engine(adapter_postgres, isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.exec_driver_sql("CREATE DATABASE atlas_recovery_r1")
+    engine = create_engine(make_url(adapter_postgres).set(database="atlas_recovery_r1"))
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.exec_driver_sql("DROP DATABASE atlas_recovery_r1 WITH (FORCE)")
+        admin.dispose()
+
+
+@pytest.fixture
+def recovery_engine(recovery_empty_engine):
+    with recovery_empty_engine.begin() as connection:
+        install_schema(connection)
+    return recovery_empty_engine

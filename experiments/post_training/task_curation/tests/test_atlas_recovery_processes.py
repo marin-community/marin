@@ -1,0 +1,196 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import os
+import subprocess
+import sys
+from datetime import timedelta
+from hashlib import sha256
+
+import pytest
+from rigging.filesystem.conditional_object import VersionedBytes
+from sqlalchemy import text
+
+from experiments.post_training.task_curation.atlas_recovery.control import install_controls
+from experiments.post_training.task_curation.atlas_recovery.dispatch import CAPACITY_EXIT, FAULT_EXIT, DispatchMode
+from experiments.post_training.task_curation.atlas_recovery.manifest import PREFIX, Case, intent_id
+from experiments.post_training.task_curation.atlas_recovery.metering import AllocatedAttempt, JobMetering, MeteringState
+from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimeContext, RuntimePublished
+from experiments.post_training.task_curation.atlas_recovery.runtime_evidence import (
+    seed_runtime_evidence,
+    verify_build_evidence,
+)
+from experiments.post_training.task_curation.atlas_recovery.subjects import seed_gate
+
+pytestmark = pytest.mark.docker
+
+
+@pytest.mark.parametrize(
+    "case,first",
+    [
+        (Case.INTENT_COMMITTED, DispatchMode.START_AND_DIE),
+        (Case.ACCEPTED_UNRECORDED, DispatchMode.ACCEPT_AND_DIE),
+    ],
+)
+def test_killed_caller_recovers_without_a_second_external_submission(
+    recovery_engine, gate_manifest, tmp_path, case, first
+):
+    engine = recovery_engine
+    with engine.begin() as connection:
+        install_controls(connection, gate_manifest)
+        seed_gate(
+            connection,
+            gate_manifest,
+            workspace=VersionedBytes(b"code fixture", "fixture"),
+            lockfile_text="explicit offline fixture lock",
+        )
+    path = tmp_path / "manifest.json"
+    path.write_text(gate_manifest.model_dump_json())
+    base = [
+        sys.executable,
+        "-m",
+        "experiments.post_training.task_curation.tests.atlas_recovery_caller",
+        "--manifest",
+        str(path),
+        "--scheduler",
+        str(tmp_path / "provider-substitute"),
+        "--case",
+        case.value,
+    ]
+    environment = {**os.environ, "SCRATCH_TEST_URL": engine.url.render_as_string(hide_password=False)}
+    result = subprocess.run([*base, "--mode", first.value], env=environment, capture_output=True, timeout=20)
+    assert result.returncode == FAULT_EXIT, result.stderr.decode()
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 1
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_attempt").scalar_one() == (
+            0 if first == DispatchMode.START_AND_DIE else 1
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT count(*) FROM atlas_ledger.dispatch_observation "
+                "WHERE outcome IN ('accepted','reconciled','terminal')"
+            ).scalar_one()
+            == 0
+        )
+    for _ in range(2):
+        replay = subprocess.run(
+            [*base, "--mode", DispatchMode.SUBMIT.value], env=environment, capture_output=True, timeout=20
+        )
+        assert replay.returncode == 0, replay.stderr.decode()
+    assert len(list((tmp_path / "provider-substitute").glob("*.json"))) == 1
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_attempt").scalar_one() == 1
+        assert (
+            connection.exec_driver_sql(
+                "SELECT count(*) FROM atlas_ledger.dispatch_observation " "WHERE outcome='reconciled'"
+            ).scalar_one()
+            == 1
+        )
+
+
+def test_fresh_budget_caller_refuses_before_marker_and_retains_the_unknown_reservation(
+    recovery_engine,
+    gate_manifest,
+    tmp_path,
+):
+    engine = recovery_engine
+    with engine.begin() as connection:
+        install_controls(connection, gate_manifest)
+        seed_gate(
+            connection,
+            gate_manifest,
+            workspace=VersionedBytes(b"code fixture", "fixture"),
+            lockfile_text="explicit offline fixture lock",
+        )
+    path = tmp_path / "manifest.json"
+    path.write_text(gate_manifest.model_dump_json())
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "experiments.post_training.task_curation.tests.atlas_recovery_caller",
+            "--manifest",
+            str(path),
+            "--scheduler",
+            str(tmp_path / "provider-substitute"),
+            "--case",
+            Case.BUDGET_REFUSAL.value,
+            "--mode",
+            DispatchMode.BUDGET_REFUSAL.value,
+        ],
+        env={**os.environ, "SCRATCH_TEST_URL": engine.url.render_as_string(hide_password=False)},
+        capture_output=True,
+        timeout=20,
+    )
+    assert result.returncode == CAPACITY_EXIT, result.stderr.decode()
+    assert not (tmp_path / "provider-substitute" / f"{intent_id(Case.BUDGET_REFUSAL)}.json").exists()
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_attempt").scalar_one() == 0
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.budget_reservation").scalar_one() == 1
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.budget_settlement").scalar_one() == 0
+        assert connection.execute(text("SELECT sum(cost_microunits) FROM atlas_ledger.run_usage")).scalar_one() == 110
+
+
+def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_rows(
+    recovery_engine,
+    gate_manifest,
+):
+    # Synthetic provider observations exercise storage semantics only. They are
+    # never reported as an actual image build or real Iris gate evidence.
+    build_root = f"{PREFIX}-runtime-build"
+    start = gate_manifest.started_at
+
+    def metering(name, cpu, finished):
+        return JobMetering(
+            job_name=name,
+            state=MeteringState.COMPLETE if finished else MeteringState.PARTIAL,
+            attempts=(
+                AllocatedAttempt(
+                    job_name=name,
+                    task_name=name + "/0",
+                    attempt_uid="fixture-" + str(cpu),
+                    cpu_millicores=cpu,
+                    started_at=start,
+                    finished_at=start + timedelta(seconds=1) if finished else None,
+                    observed_at=start + timedelta(seconds=2),
+                ),
+            ),
+        )
+
+    receipt = RuntimePublished(
+        contract_version=1,
+        code=gate_manifest.code,
+        context=RuntimeContext(
+            code_revision=gate_manifest.code.revision,
+            uv_lock_sha256="a" * 64,
+            build_digest="fixture-build",
+            archive_sha256="b" * 64,
+            archive_bytes=100,
+            file_count=1,
+        ),
+        image=gate_manifest.runtime_image,
+        build_job_id=build_root + "/fixture-build",
+        push_job_id=build_root + "/fixture-push",
+        seconds_to_built=1,
+        seconds_total=2,
+        build_metering=metering(build_root + "/fixture-build", 2000, True),
+        push_metering=metering(build_root + "/fixture-push", 2000, True),
+        root_metering=metering(build_root, 1000, False),
+    )
+    data = receipt.model_dump_json().encode()
+    manifest = gate_manifest.model_copy(
+        update={"runtime_build": gate_manifest.runtime_build.model_copy(update={"sha256": sha256(data).hexdigest()})}
+    )
+    verified = verify_build_evidence(manifest, VersionedBytes(data, "fixture"))
+    with recovery_engine.begin() as connection:
+        install_controls(connection, manifest)
+        seed_runtime_evidence(connection, manifest, verified)
+    with recovery_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.runtime_metering " "ORDER BY kind"
+        ).all() == [("build", 2000), ("push", 2000), ("root", None)]
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_recovery.runtime_attempt").scalar_one() == 3
+        assert (
+            connection.exec_driver_sql("SELECT runtime_build_sha256 FROM atlas_recovery.run").scalar_one()
+            == sha256(data).hexdigest()
+        )

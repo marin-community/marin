@@ -33,6 +33,11 @@ from experiments.post_training.task_curation.tests.admission_fixtures import (
 )
 from experiments.post_training.task_curation.tests.atlas_database_fixtures import adapter_case as adapter_case
 from experiments.post_training.task_curation.tests.atlas_database_fixtures import adapter_postgres as adapter_postgres
+from experiments.post_training.task_curation.tests.atlas_recovery_fixtures import gate_manifest as gate_manifest
+from experiments.post_training.task_curation.tests.atlas_recovery_fixtures import (
+    recovery_empty_engine as recovery_empty_engine,
+)
+from experiments.post_training.task_curation.tests.atlas_recovery_fixtures import recovery_engine as recovery_engine
 from experiments.post_training.task_curation.tests.ingest_campaign import completed_campaign as completed_campaign
 from experiments.post_training.task_curation.tests.ingest_fixtures import measured_job as measured_job
 from experiments.post_training.task_curation.tests.ingest_fixtures import staged_job as staged_job
