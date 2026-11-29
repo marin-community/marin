@@ -68,6 +68,11 @@ L3r-250 extends the queued `.735` arm; it does not add a separate fifty-step
 L3r. Its objective is validation reward on the frozen training-pool cohort.
 It pins native step 50 explicitly for export and the matched-window drift
 measurement, while retaining best and recent/final native checkpoints. Register and run an early standalone export/Micro210 once native step 50 commits.
+Name the early canonical evaluation `mochi-lr-steps/lr-3e-5-ratio/micro210-step-50-early`
+with version `2026.11.29.735`. The terminal graph verifies its model manifest,
+tokenizer, frozen policy, route, serving profile and full-cohort identity before
+reusing and preserving the committed result. A partial early attempt blocks
+reuse until resolved; an absent early attempt uses the terminal evaluator.
 At terminal selection, reuse that result for step 50 and evaluate best validation
 and final 250; coincident selections reuse the completed evaluation. Step-50
 conversion uses the original launch geometry through `--recover-step 50`.

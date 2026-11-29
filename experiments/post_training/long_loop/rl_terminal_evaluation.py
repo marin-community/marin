@@ -12,14 +12,15 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from marin.execution.artifact import Artifact
+from marin.execution.artifact import Artifact, read_record
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.rl.skyrl import ResolvedModelLocator, SkyRLPolicyModel, SkyRLRun, skyrl_cpu_command
 from marin.rl.skyrl_records import read_skyrl_launch_config
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.verified_copy import verified_copy_prefix
 
 from experiments.evaluation.micro210 import Micro210Run, Micro210ServingProfile, micro210_artifact_step, run_micro210
+from experiments.evaluation.micro210_policy import Micro210Record
 from experiments.post_training.long_loop.archive import write_once
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -248,6 +249,57 @@ def preserved_evaluation(evaluation: ArtifactStep[SkyRLRun]) -> ArtifactStep[Sky
     )
 
 
+@dataclass(frozen=True)
+class ComparisonEvaluation:
+    evaluation: Micro210Run
+    early_output: str
+    output: str
+
+
+def verified_comparison_run(
+    source: str,
+    expected: Micro210Record,
+    serving_profile: Micro210ServingProfile | None,
+    model_manifest_filename: str,
+) -> SkyRLRun:
+    """Load a completed early evaluation only for the same model and frozen protocol."""
+    canonical = json.loads((StoragePath(source) / "canonical-evaluation.json").read_bytes())
+    identity = dataclasses.asdict(expected)
+    for key in ("canonical_spec_sha256", "model", "policy_reference", "route"):
+        if canonical[key] != identity[key]:
+            raise ValueError(f"Early Micro210 {key} differs from the terminal comparison")
+    profile = None if serving_profile is None else json.loads(json.dumps(dataclasses.asdict(serving_profile)))
+    if (
+        canonical.get("serving_profile") != profile
+        or canonical.get("model_manifest_filename") != model_manifest_filename
+    ):
+        raise ValueError("Early Micro210 serving binding differs from the terminal comparison")
+    if canonical.get("selection") is not None:
+        raise ValueError("A subset evaluation cannot supply the full Micro210 comparison")
+    if read_record(source) is None:
+        raise ValueError("Early Micro210 has not committed its artifact result")
+    return SkyRLRun.raw_load(source)
+
+
+def run_comparison_evaluation(config: ComparisonEvaluation) -> SkyRLRun:
+    """Reuse a verified early result or run the terminal comparison when none was started."""
+    source = StoragePath(config.early_output)
+    if not (source / "canonical-evaluation.json").exists() and read_record(config.early_output) is None:
+        return run_micro210(config.evaluation)
+    result = verified_comparison_run(
+        config.early_output,
+        config.evaluation.evaluation.record(),
+        config.evaluation.serving_profile,
+        config.evaluation.model_manifest_filename,
+    )
+    preserve_evaluation(EvaluationPreservation(result, config.early_output, str(source / "preserved")))
+    write_once(
+        str(StoragePath(config.output) / "evaluation-reuse.json"),
+        json.dumps({"source": config.early_output}).encode(),
+    )
+    return result
+
+
 def best_and_final_evaluations(
     training: ArtifactStep[SkyRLRun],
     best: ArtifactStep[SkyRLRun],
@@ -280,6 +332,23 @@ def best_and_final_evaluations(
             version=training.version,
             serving_profile=serving_profile,
             model_manifest_filename=MODEL_MANIFEST_FILENAME,
+        )
+        comparison_build = comparison_evaluation.build_config
+        early_name = f"{training.name}/micro210-step-{comparison_step}-early"
+
+        def comparison_config(context: StepContext) -> ComparisonEvaluation:
+            return ComparisonEvaluation(
+                comparison_build(context), prefix_join(context.prefix, early_name, training.version), context.output_path
+            )
+
+        comparison_evaluation = dataclasses.replace(
+            comparison_evaluation,
+            run=run_comparison_evaluation,
+            build_config=comparison_config,
+            expected_fingerprint=None,
+        )
+        comparison_evaluation = dataclasses.replace(
+            comparison_evaluation, expected_fingerprint=comparison_evaluation.fingerprint()
         )
         comparison = preserved_evaluation(comparison_evaluation)
         original_best_build = best.build_config
