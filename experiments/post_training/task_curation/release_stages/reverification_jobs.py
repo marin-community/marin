@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from iris.cli.connect import connect_controller
@@ -17,6 +18,7 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 from rigging.timing import Duration
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
@@ -29,7 +31,12 @@ from experiments.post_training.task_curation.release_stages.__main__ import (
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.release_stages.reverification_plan import ReverificationPlan, prepare_plan
+from experiments.post_training.task_curation.release_stages.reverification_plan import (
+    ReverificationPlan,
+    code_archive,
+    git_value,
+    prepare_plan,
+)
 from experiments.post_training.task_curation.release_stages.reverification_prepare import (
     UV_DRIVER_ENVIRONMENT_KEYS,
     run_prepare,
@@ -48,48 +55,55 @@ def require_clean_landed_checkout() -> str:
     return guard.repo_head(REPO_ROOT)
 
 
-def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
-    """Submit only a clean landed worker at the plan's exact executable tree."""
+@dataclass(frozen=True)
+class WorkerSubmission:
+    name: str
+    resources: ResourceSpec
+    timeout: Duration
+    command: tuple[str, ...]
+    references: dict[str, ArtifactRef]
+    secrets: tuple[str, ...]
+
+
+def submit_worker(plan: ReverificationPlan, specification: WorkerSubmission) -> str:
+    """Bundle a clean landed driver and only its explicitly selected authority."""
     revision = require_clean_landed_checkout()
-    if revision != plan.current_revision or not guard.sha_is_ancestor(
-        revision, guard.atlas_landed_tip(REPO_ROOT), REPO_ROOT
-    ):
-        raise ValueError("Re-verification submission requires the frozen landed executable revision")
-    StoragePath(plan.artifact_root).relative_to(StoragePath(region_deployment(plan.cluster).region_prefix))
+    if not guard.sha_is_ancestor(revision, guard.atlas_landed_tip(REPO_ROOT), REPO_ROOT):
+        raise ValueError("The control driver is not landed on the maintained integration branch")
+    deployment = region_deployment(plan.cluster)
+    StoragePath(plan.artifact_root).relative_to(StoragePath(deployment.region_prefix))
     bundle = Path(tempfile.mkdtemp(prefix="atlas-reverification-bundle-"))
     subprocess.run(["git", "worktree", "add", "--detach", str(bundle), revision], cwd=REPO_ROOT, check=True)
     try:
         (bundle / "atlas-landing-log.jsonl").write_bytes(_bundled_landing_log(guard.landing_log_path(), revision))
-        (bundle / "reverification-plan-ref.json").write_text(plan_ref.model_dump_json() + "\n")
+        for name, reference in specification.references.items():
+            (bundle / name).write_text(reference.model_dump_json() + "\n")
         environment = _submit_environment()
-        environment.update({"UV_FROZEN": "1", "ATLAS_PUSH_LOG": "atlas-landing-log.jsonl"})
+        environment.update(
+            {
+                "UV_FROZEN": "1",
+                "ATLAS_PUSH_LOG": "atlas-landing-log.jsonl",
+                "MARIN_PREFIX": deployment.region_prefix,
+                "MARIN_CLUSTER": plan.cluster,
+            }
+        )
         environment[guard.ATTESTED_REVISION_ENV] = revision
-        command = [
-            "uv",
-            "run",
-            "--frozen",
-            "python",
-            "-m",
-            "experiments.post_training.task_curation.release_stages.reverification_jobs",
-            "prepare-static",
-            "--plan-ref",
-            "reverification-plan-ref.json",
-        ]
+        secrets = {**_submit_secrets(), **{name: require_secret(name) for name in specification.secrets}}
         with connect_controller(cluster_name=plan.cluster) as endpoint:
             with IrisClient.remote(
                 endpoint.url,
                 credentials=endpoint.credentials,
                 workspace=bundle,
-                extra_bundle_includes=["atlas-landing-log.jsonl", "reverification-plan-ref.json"],
+                extra_bundle_includes=["atlas-landing-log.jsonl", *specification.references],
             ) as client:
                 job = client.submit(
-                    entrypoint=Entrypoint.from_command(*command),
-                    name=plan.prepare_job,
-                    resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
-                    environment=EnvironmentSpec(env_vars=environment, secrets=_submit_secrets()),
+                    entrypoint=Entrypoint.from_command(*specification.command),
+                    name=specification.name,
+                    resources=specification.resources,
+                    environment=EnvironmentSpec(env_vars=environment, secrets=secrets),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
-                    timeout=Duration.from_hours(12),
+                    timeout=specification.timeout,
                     max_retries_failure=0,
                     max_retries_preemption=0,
                     max_task_failures=0,
@@ -98,6 +112,81 @@ def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=REPO_ROOT, check=False)
         shutil.rmtree(bundle, ignore_errors=True)
+
+
+def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
+    """Submit only the registered preparation worker at the exact executable tree."""
+    if guard.repo_head(REPO_ROOT) != plan.current_revision:
+        raise ValueError("Preparation submission requires the frozen landed executable revision")
+    return submit_worker(
+        plan,
+        WorkerSubmission(
+            name=plan.prepare_job,
+            resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
+            timeout=Duration.from_hours(12),
+            secrets=(),
+            references={"reverification-plan-ref.json": plan_ref},
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "python",
+                "-m",
+                __spec__.name,
+                "prepare-static",
+                "--plan-ref",
+                "reverification-plan-ref.json",
+            ),
+        ),
+    )
+
+
+def submit_controls(plan: ReverificationPlan, plan_ref: ArtifactRef, preparation_ref: ArtifactRef) -> str:
+    """Submit the registered physical worker against an immutable prepared panel."""
+    revision = require_clean_landed_checkout()
+    if not guard.sha_is_ancestor(plan.current_revision, revision, REPO_ROOT):
+        raise ValueError("The physical driver does not descend from its frozen executable plan")
+    prepared = read_ref(preparation_ref)
+    if prepared["plan"] != plan_ref.model_dump(mode="json"):
+        raise ValueError("Physical submission requires the exact plan used by preparation")
+    driver = {
+        "revision": revision,
+        "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
+        "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
+    }
+    driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{revision}.json"), driver)
+    return submit_worker(
+        plan,
+        WorkerSubmission(
+            name=plan.controls_job,
+            resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
+            timeout=Duration.from_hours(24),
+            secrets=("DAYTONA_RL_API_KEY",),
+            references={
+                "reverification-plan-ref.json": plan_ref,
+                "preparation-ref.json": preparation_ref,
+                "control-driver-ref.json": driver_ref,
+            },
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "--all-packages",
+                "--extra",
+                "daytona",
+                "python",
+                "-m",
+                __spec__.name,
+                "controls",
+                "--plan-ref",
+                "reverification-plan-ref.json",
+                "--preparation-ref",
+                "preparation-ref.json",
+                "--driver-ref",
+                "control-driver-ref.json",
+            ),
+        ),
+    )
 
 
 def main() -> None:
@@ -112,9 +201,13 @@ def main() -> None:
     plan.add_argument("--controls-job", required=True)
     plan.add_argument("--write", action="store_true")
     plan.add_argument("--output", type=Path, required=True)
-    for name in ("submit-prepare", "prepare-static"):
+    for name in ("submit-prepare", "prepare-static", "submit-controls", "controls"):
         command = modes.add_parser(name)
         command.add_argument("--plan-ref", type=Path, required=True)
+        if name in {"submit-controls", "controls"}:
+            command.add_argument("--preparation-ref", type=Path, required=True)
+        if name == "controls":
+            command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
     configure_coreweave_s3()
     materialize_job_credentials()
@@ -156,11 +249,37 @@ def main() -> None:
     if args.mode == "submit-prepare":
         print("SUBMITTED " + submit_prepare(frozen, reference))
         return
+    if args.mode == "submit-controls":
+        preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
+        print("SUBMITTED " + submit_controls(frozen, reference, preparation))
+        return
     guard.assert_submission_allowed(REPO_ROOT)
-    if guard.attested_revision() != frozen.current_revision:
-        raise ValueError("The regional worker differs from its frozen executable revision")
     for key in UV_DRIVER_ENVIRONMENT_KEYS:
         os.environ.pop(key, None)
+    if args.mode == "controls":
+        # Provider extras are optional for metadata planning and CPU preparation.
+        from experiments.post_training.task_curation.release_stages.reverification_controls import (  # noqa: PLC0415
+            run_controls,
+        )
+
+        driver = read_ref(ArtifactRef.model_validate_json(args.driver_ref.read_text()))
+        if driver["revision"] != guard.attested_revision():
+            raise ValueError("The physical controller differs from its landed driver attestation")
+        os.environ["DAYTONA_RL_API_KEY"] = require_secret("DAYTONA_RL_API_KEY")
+        preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
+        with tempfile.TemporaryDirectory(prefix="atlas-physical-controls-") as temporary:
+            result = run_controls(frozen, preparation, Path(temporary), driver)
+        print("CONTROL_RECEIPT " + json.dumps(result["receipt"]), flush=True)
+        if (
+            result["states"].get("UNAVAILABLE")
+            or result["admission_blocked"]
+            or result["plan_unavailable"]
+            or result["preparation_blockers"]
+        ):
+            raise SystemExit(1)
+        return
+    if guard.attested_revision() != frozen.current_revision:
+        raise ValueError("The regional worker differs from its frozen executable revision")
     output = os.environ.get("IRIS_OUTPUT_DIR")
     with tempfile.TemporaryDirectory(prefix="atlas-reverification-") as temporary:
         result = run_prepare(frozen, reference, Path(temporary))

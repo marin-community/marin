@@ -3552,7 +3552,10 @@ plan. Compare with the recipe revision in the source's sealed census binding.
 A definition change alone does not establish a failed source.
 
 Supply digest-bound `ArtifactRef` JSON files (`uri` and `sha256`) for the selected
-drift report and its derived exact-input census bindings. Obtain the job names
+drift report and its derived exact-input census bindings. The initial pass uses
+the approved release-coordination input artifacts; their references are also
+preserved in the plan's `triggers` and `bindings` fields. This entrypoint consumes
+those inputs and does not generate a new drift census. Obtain the job names
 and regional resource approval through the normal job registration process;
 this command does not register jobs. `REVERIFICATION_ROOT` is a new artifact
 namespace in the approved cluster's region.
@@ -3568,7 +3571,9 @@ uv run python -m experiments.post_training.task_curation.release_stages.reverifi
 The default is read-only: it reads source declarations, sealed census metadata,
 and Git objects, without downloading task populations or writing artifacts. After
 reviewing its residual evidence gaps, run the same command with `--write` from a
-clean landed checkout, then submit the registered regional CPU preparation job:
+clean landed checkout. `--output reverification-plan.json` then creates both
+the local plan and `reverification-plan.ref.json`, which points to the sealed
+remote plan. Submit the registered regional CPU preparation job:
 
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
@@ -3592,11 +3597,37 @@ requires the complete sampled panel to match its sealed or replayed old
 outcomes; `RECIPE_DRIFT` records failed or changed current outcomes. The preparation worker
 stages oracle-bearing samples as `CONTROLS_READY`, which is not a passing control
 receipt. Physical oracle/noop execution belongs to the separately registered
-controls worker. This entrypoint implements preparation only; it does not
-dispatch that controls worker or install a mandatory build hook. Keep the next
-build unsubmitted until the complete paired static and physical-control receipt
-set is available and the build gate consumes it. Preparation neither changes
-source lifecycle nor advances a catalog pointer.
+controls worker. After preparation seals `prepare.json`, save the JSON object
+printed after `PREPARE_RECEIPT` as `prepare-ref.json`, then submit that worker:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json
+```
+
+The physical worker uses production Harbor oracle and nop Trials under each
+selected definition's own locked runtime. It reserves two role machines per
+active control, caps admission at 64 controls and one third of the RL org budget,
+and rereads the org inventory before admitting work. A source exceeding the
+provider's per-sandbox allocation stays `UNAVAILABLE`; its limits are preserved.
+Exact-ID ownership reconciliation runs after each Trial. An unresolved sandbox
+or create request stops further admission and retains its capacity. Technical
+failures do not automatically retry a control.
+
+Both numeric reward maps must match the complete old panel. Missing graded
+baselines require old-definition replay; missing evidence and unscored controls
+remain `UNAVAILABLE`. Private artifact archives preserve the actual production
+results and public-setup nop evidence. Each comparison binds the sampled input,
+old and current executable trees, and the landed collection-driver tree.
+
+Save the physical worker's `CONTROL_RECEIPT` JSON object alongside the preparation
+reference in the release record. These commands produce evidence without changing
+source lifecycle, advancing a catalog pointer or installing a mandatory build
+hook. The hook's receipt-import handoff remains a separate landing after the
+initial pass. `UNAVAILABLE` blocks the build; report it to the coordinator.
+`RECIPE_DRIFT` requires the build to record the measured source's typed exclusion
+before selecting its payload. A complete collection job alone does not authorize
+the next build.
 
 #### Targeted requalification after an approved harness change
 

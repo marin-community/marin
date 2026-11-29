@@ -157,9 +157,12 @@ def declared_native_requirements(
 
 
 def native_requirements(path: Path) -> ExecutionRequirements:
+    document = tomllib.loads((path / "task.toml").read_text())
+    complete = native_execution_limits(document).requirements
+    if complete is not None:
+        return complete
     from harbor_config.models.task.config import EnvironmentConfig as NativeEnvironmentConfig  # noqa: PLC0415
 
-    document = tomllib.loads((path / "task.toml").read_text())
     environment = NativeEnvironmentConfig.model_validate(document["environment"])
     return ExecutionRequirements(
         cpus=environment.cpus,

@@ -139,6 +139,14 @@ def run_probe(request):
         raise ValueError("Re-verification converter changed the frozen task identity or raw-row provenance")
     if request["baseline"] and task.model_dump(mode="json") != original.model_dump(mode="json"):
         raise ValueError("Old-definition replay does not reproduce the sealed TaskSpec")
+    if request["mode"] == "emit-task":
+        from taskcompendium.identity import task_spec_json, task_spec_sha256  # noqa: PLC0415
+
+        return {
+            "task_id": original.id,
+            "state": "passed",
+            "outcome": {"task_spec": task_spec_json(task), "task_sha256": task_spec_sha256(task)},
+        }
     if request["mode"] == "static":
         from taskcompendium.runtime.resources import has_oracle_solution  # noqa: PLC0415
 

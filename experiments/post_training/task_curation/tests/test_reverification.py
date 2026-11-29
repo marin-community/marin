@@ -3,11 +3,13 @@
 
 """Definition checks conserve exact task identity and fail closed on evidence gaps."""
 
+import base64
 import hashlib
 import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -17,10 +19,16 @@ from types import SimpleNamespace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec
+from daytona_api_client_async import SandboxDesiredState, SandboxState
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.identity import canonical_sha256, task_spec_json, task_spec_sha256
+from taskcompendium.models import ExecutionRequirements, Source, TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.native_harbor import native_task
+from experiments.post_training.task_curation.oracle_filter import native_requirements
 from experiments.post_training.task_curation.release_stages.definition_process import (
     freeze_value,
     thaw_value,
@@ -37,11 +45,13 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     compare_definitions,
     stratified_sample,
 )
+from experiments.post_training.task_curation.release_stages.reverification_controls import ControlAdmission
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
     baseline_from_filter,
     selected_filter_evidence,
     stage_verified,
 )
+from experiments.post_training.task_curation.release_stages.reverification_packet import prepare_packet
 from experiments.post_training.task_curation.release_stages.reverification_prepare import population_sample
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
 from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
@@ -49,6 +59,111 @@ from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
 
 def task_document(task_id):
     return json.loads(prebuilt_task(task_id)["lowered_task_spec"])["task"]
+
+
+def native_control_task(instruction=b"Repair the original repository."):
+    files = {
+        "instruction.md": instruction,
+        "task.toml": (
+            b'[environment]\ndocker_image="ubuntu@sha256:' + b"a" * 64 + b'"\n[verifier]\nenvironment_mode="shared"\n'
+        ),
+        "tests/test.sh": b"echo 0 > /logs/verifier/reward.txt\n",
+        "solution/solve.sh": b"printf original\n",
+    }
+    data = {
+        "files": {name: base64.b64encode(value).decode() for name, value in files.items()},
+        "file_metadata": {name: {"mode": "0755" if name.endswith(".sh") else "0644", "mtime_ns": 0} for name in files},
+        "archive_links": {},
+        "directory_metadata": {},
+        "archive_sha256": "f" * 64,
+    }
+    task = native_task(
+        RawRow("native-oracle", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data),
+        ConversionContext({}, None),
+    )
+    return task, files
+
+
+def packet_request(task, *, setup="native_no_setup", cpus=1):
+    shape = ExecutionRequirements(
+        cpus=cpus, memory_mb=2048, storage_mb=2048, agent_timeout_sec=300, verifier_timeout_sec=60
+    )
+    return {
+        "code_root": str(Path(__file__).resolve().parents[4]),
+        "task_spec": task_spec_json(task),
+        "task_sha256": task_spec_sha256(task),
+        "runtime": "{}",
+        "controls": freeze_value(None),
+        "revision": "a" * 40,
+        "provider_limits": {"cpus": 4, "memory_mb": 8192, "storage_mb": 10240},
+        "qualification": {
+            "calibration": {
+                "attempts": [{"execution_requirements": shape.model_dump(), "verifier_execution_requirements": None}]
+            },
+            "negative_control": {"setup_kind": setup},
+        },
+    }
+
+
+def test_native_control_packet_preserves_source_solution_and_only_fills_sealed_missing_limits(tmp_path):
+    task, files = native_control_task()
+    original = task_spec_json(task)
+    packet = prepare_packet(packet_request(task), tmp_path / "packet")
+    source, consumed = Path(packet["source_packet"]), Path(packet["packet"])
+    assert {str(path.relative_to(source)): path.read_bytes() for path in source.rglob("*") if path.is_file()} == files
+    for name, content in files.items():
+        if name != "task.toml":
+            assert (consumed / name).read_bytes() == content
+    assert (consumed / "solution/solve.sh").stat().st_mode & 0o777 == 0o755
+    assert native_requirements(consumed).model_dump() == packet["execution_requirements"]
+    assert task_spec_json(task) == original
+
+
+def test_control_packet_keeps_unexecutable_source_limits_and_ambiguous_setup_unavailable(tmp_path):
+    task, _ = native_control_task()
+    with pytest.raises(ValueError, match="per-sandbox limits"):
+        prepare_packet(packet_request(task, cpus=6), tmp_path / "too-large")
+    assert not (tmp_path / "too-large").exists()
+    task, _ = native_control_task(b"```bash\nfirst\n```\n```bash\nsecond\n```\n")
+    with pytest.raises(ValueError, match="unambiguous original bash block"):
+        prepare_packet(packet_request(task, setup="native_script"), tmp_path / "ambiguous")
+
+
+def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path):
+    class Inventory:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def list(self, **kwargs):
+            async def rows():
+                yield SimpleNamespace(
+                    id="existing",
+                    organization_id="rl",
+                    state=SandboxState.STARTED,
+                    desired_state=SandboxDesiredState.STARTED,
+                    cpu=1,
+                    memory=2,
+                    disk=4,
+                )
+
+            return rows()
+
+    connection = SimpleNamespace(client_factory=lambda: Inventory)
+    admission = ControlAdmission(connection, StoragePath(str(tmp_path / "capacity")), maximum=1)
+    admission.acquire()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        waiting = workers.submit(admission.acquire)
+        try:
+            admission.release(False)
+            with pytest.raises(RuntimeError, match="remains unresolved"):
+                waiting.result(timeout=5)
+        finally:
+            admission.release(True)
+    with pytest.raises(RuntimeError, match="remains unresolved"):
+        admission.acquire()
 
 
 def test_regional_panel_conserves_the_full_frozen_population_and_rereads_selected_payloads(tmp_path):

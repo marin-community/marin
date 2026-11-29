@@ -1,0 +1,413 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run the registered physical-control pass with exact-ID ownership and org admission."""
+
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import tarfile
+import threading
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from finestore.rl.curation import ContentEvidenceReference
+from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
+from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL, DaytonaConnection
+from shellbox.backends.daytona.ownership import lifecycle_ownership, resolve_ownership
+from shellbox.backends.daytona.usage import account_usage, usage_report
+from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS, PER_SANDBOX_MAXIMUM, Account
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.oracle_filter import OracleTaskReceipt
+from taskcompendium.runtime.resources import has_oracle_solution
+
+from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification import (
+    DefinitionProbe,
+    DeterministicSample,
+    TaskProbe,
+    admitted_control_concurrency,
+    compare_definitions,
+)
+from experiments.post_training.task_curation.release_stages.reverification_collect import collect_controls
+from experiments.post_training.task_curation.release_stages.reverification_evidence import (
+    selected_filter_evidence,
+    stage_verified,
+)
+from experiments.post_training.task_curation.release_stages.reverification_plan import (
+    ReverificationPlan,
+    SourceReverification,
+)
+from experiments.post_training.task_curation.release_stages.reverification_prepare import (
+    RegionalPreparation,
+    definition_environment,
+)
+
+
+class ControlAdmission:
+    """Keep two worst-case role machines reserved until exact absence is established."""
+
+    def __init__(self, connection: DaytonaConnection, output: StoragePath, maximum: int):
+        self.connection = connection
+        self.output = output
+        self.maximum = maximum
+        self.condition = threading.Condition()
+        self.active = 0
+        self.stopped = None
+        self.inventory_number = 0
+
+    def acquire(self):
+        with self.condition:
+            while self.active == self.maximum and self.stopped is None:
+                self.condition.wait()
+            if self.stopped is not None:
+                raise RuntimeError(self.stopped)
+            report = usage_report(asyncio.run(account_usage(self.connection, ACCOUNT_LIMITS[Account.RL])))
+            seal(str(self.output / f"inventory-{self.inventory_number:05d}.json"), report)
+            self.inventory_number += 1
+            if admitted_control_concurrency(report, unobserved_reserved_sandboxes=2 * self.active) == 0:
+                self.stopped = "The RL organization has no measured capacity within the approved share"
+                self.condition.notify_all()
+                raise RuntimeError(self.stopped)
+            self.active += 1
+
+    def release(self, resolved: bool):
+        with self.condition:
+            if not resolved:
+                self.stopped = "An owned sandbox or create request remains unresolved; further admission is blocked"
+            else:
+                self.active -= 1
+            self.condition.notify_all()
+
+
+class PhysicalPass:
+    """Own the registered worker's regional environments, control artifacts and admissions."""
+
+    def __init__(self, plan: ReverificationPlan, scratch: Path, output: StoragePath, driver: dict):
+        self.plan, self.scratch, self.output = plan, scratch, output
+        self.driver = driver
+        self.preparation = RegionalPreparation(plan, scratch, str(output))
+        self.connection = DaytonaConnection(
+            api_key=require_secret("DAYTONA_RL_API_KEY"),
+            api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
+            target=os.environ.get("DAYTONA_TARGET"),
+        )
+        self.admission = ControlAdmission(self.connection, output / "capacity", plan.controls_concurrency)
+
+    def process(self, root: Path, script: str, request: dict, folder: Path, name: str):
+        incoming, outgoing = folder / f"{name}-request.json", folder / f"{name}-result.json"
+        incoming.write_text(json.dumps(request))
+        command = [
+            str(root / ".venv/bin/python"),
+            str(Path(__file__).with_name(script)),
+            "--request",
+            str(incoming),
+            "--output",
+            str(outgoing),
+        ]
+        if script == "reverification_packet.py":
+            command.extend(["--packet-root", str(folder / "packet")])
+        if script == "reverification_physical.py":
+            command = [
+                "uv",
+                "run",
+                "--isolated",
+                "--project",
+                str(root / "vendor/harbor"),
+                "--extra",
+                "runtime",
+                "--no-default-groups",
+                "--frozen",
+                "python",
+                *command[1:],
+            ]
+        with (folder / f"{name}.log").open("w") as log:
+            subprocess.run(
+                command,
+                cwd=root,
+                env=definition_environment(root),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+        return json.loads(outgoing.read_text())
+
+    def task(self, source: SourceReverification, prepared: dict, record: dict, qualification: dict, *, baseline: bool):
+        task_id = json.loads(record["task_spec"])["id"]
+        definition = source.old_definition if baseline else source.current_definition
+        root = self.preparation.environment(definition)
+        folder = (
+            self.scratch
+            / "controls"
+            / canonical_sha256(source.source_id)
+            / canonical_sha256(task_id)
+            / ("old" if baseline else "current")
+        )
+        folder.mkdir(parents=True, exist_ok=False)
+        request = {
+            "code_root": str(root),
+            "mode": "emit-task",
+            "baseline": baseline,
+            "record": record,
+            "adapter": source.recipe["adapter"],
+            "converter": source.recipe["convert"],
+            "grader_environment": source.recipe["grader_environment"],
+            "controls": source.recipe["controls"],
+            "inputs": prepared["inputs"],
+            "decode": prepared["decode"],
+        }
+        original = TaskSpec.model_validate_json(record["task_spec"])
+        if not has_oracle_solution(original):
+            result = self.process(root, "definition_process.py", {**request, "mode": "static"}, folder, "static")
+            result.pop("elapsed_seconds", None)
+            return TaskProbe.model_validate(result)
+        qualified = OracleTaskReceipt.model_validate(qualification)
+        frozen_task_sha = canonical_sha256(json.loads(record["task_spec"]))
+        if not qualified.has_oracle or frozen_task_sha not in {qualified.task_sha256, qualified.source_task_sha256}:
+            raise ValueError("Physical controls require this exact frozen task's own original qualification")
+        emitted = self.process(root, "definition_process.py", request, folder, "emitted")
+        if emitted["state"] != "passed":
+            emitted.pop("elapsed_seconds", None)
+            return TaskProbe.model_validate(emitted)
+        maximum = PER_SANDBOX_MAXIMUM
+        packet = self.process(
+            root,
+            "reverification_packet.py",
+            {
+                **emitted["outcome"],
+                "code_root": str(root),
+                "runtime": record["runtime"],
+                "qualification": qualification,
+                "controls": source.recipe["controls"],
+                "revision": definition.revision,
+                "provider_limits": {
+                    "cpus": maximum.cpu,
+                    "memory_mb": maximum.memory_gib * 1024,
+                    "storage_mb": maximum.disk_gib * 1024,
+                },
+            },
+            folder,
+            "packet",
+        )
+        self.admission.acquire()
+        resolved = False
+        lifecycle_root = Path(os.environ.get("IRIS_OUTPUT_DIR", str(self.scratch))) / "control-ownership"
+        lifecycle = lifecycle_root / f"{canonical_sha256(str(folder))}.jsonl"
+        try:
+            physical = self.process(
+                root,
+                "reverification_physical.py",
+                {
+                    **packet,
+                    "code_root": str(root),
+                    "lifecycle_log": str(lifecycle),
+                    "control_root": str(folder / "physical"),
+                },
+                folder,
+                "physical",
+            )
+            evidence = lifecycle_ownership([lifecycle])
+
+            async def reconcile():
+                async with self.connection.client_factory()() as client:
+                    return await resolve_ownership(client, evidence, delete_owned=False)
+
+            resolution = asyncio.run(reconcile())
+            resolved = resolution.resolved
+            seal(
+                str(self.output / "ownership" / f"{canonical_sha256(str(folder))}.json"),
+                resolution.model_dump(mode="json"),
+            )
+            if not resolved:
+                return TaskProbe(
+                    task_id=task_id,
+                    state="unavailable",
+                    outcome=None,
+                    detail="Physical control ownership remains unresolved",
+                )
+            archive = folder / "physical.tar.gz"
+            with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
+                physical_root = folder / "physical"
+                if physical_root.exists():
+                    for child in sorted(physical_root.iterdir()):
+                        bundle.add(child, arcname=child.name)
+                bundle.add(Path(packet["packet"]), arcname="consumed-packet")
+                bundle.add(lifecycle, arcname="ownership.jsonl")
+            target = self.output / "archives" / f"{canonical_sha256(str(folder))}.tar.gz"
+            with archive.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            with archive.open("rb") as incoming, target.open("wb", auto_mkdir=True) as outgoing:
+                while block := incoming.read(1024 * 1024):
+                    outgoing.write(block)
+            return collect_controls(packet, physical, ContentEvidenceReference(uri=str(target), sha256=digest))
+        finally:
+            try:
+                if not resolved and lifecycle.exists():
+                    evidence = lifecycle_ownership([lifecycle])
+
+                    async def inspect_failure():
+                        async with self.connection.client_factory()() as client:
+                            return await resolve_ownership(client, evidence, delete_owned=False)
+
+                    resolution = asyncio.run(inspect_failure())
+                    resolved = resolution.resolved
+                    seal(
+                        str(self.output / "ownership" / f"{canonical_sha256(str(folder))}-failure.json"),
+                        resolution.model_dump(mode="json"),
+                    )
+            finally:
+                self.admission.release(resolved)
+
+    def source(self, reference: ArtifactRef):
+        prepared = read_ref(reference)
+        source = SourceReverification.model_validate(prepared["source"])
+        sample_ref = ArtifactRef.model_validate(prepared["sample"])
+        sample = DeterministicSample.model_validate(read_ref(sample_ref))
+        old = (
+            DefinitionProbe.model_validate(read_ref(ArtifactRef.model_validate(prepared["baseline"])))
+            if prepared["baseline"]
+            else None
+        )
+        qualification = {}
+        if source.oracle_filter is not None:
+            path = stage_verified(source.oracle_filter, self.scratch / "evidence" / source.oracle_filter.sha256)
+            qualification = selected_filter_evidence(path, {row.task_id for row in sample.selected})["tasks"]
+        records = prepared["records"]
+        expected = {row.task_id for row in sample.selected}
+        if set(records) != expected:
+            raise ValueError("Physical controls require the complete prepared frozen panel")
+        for candidate in sample.selected:
+            document = json.loads(records[candidate.task_id]["task_spec"])
+            if document["id"] != candidate.task_id or canonical_sha256(document) != candidate.task_sha256:
+                raise ValueError("A prepared task differs from its frozen sample identity")
+        old_tasks, current_tasks = [], []
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=min(16, self.plan.controls_concurrency)) as workers:
+            assignments = {}
+            for candidate in sample.selected:
+                if old is None:
+                    assignments[
+                        workers.submit(
+                            self.task,
+                            source,
+                            prepared,
+                            records[candidate.task_id],
+                            qualification.get(candidate.task_id),
+                            baseline=True,
+                        )
+                    ] = (True, candidate.task_id)
+                assignments[
+                    workers.submit(
+                        self.task,
+                        source,
+                        prepared,
+                        records[candidate.task_id],
+                        qualification.get(candidate.task_id),
+                        baseline=False,
+                    )
+                ] = (False, candidate.task_id)
+            for future in as_completed(assignments):
+                baseline, task_id = assignments[future]
+                try:
+                    result = future.result()
+                except Exception as error:
+                    result = TaskProbe(
+                        task_id=task_id, state="unavailable", outcome=None, detail=f"{type(error).__name__}: {error}"
+                    )
+                (old_tasks if baseline else current_tasks).append(result)
+                seal(
+                    str(
+                        self.output
+                        / "tasks"
+                        / canonical_sha256(source.source_id)
+                        / f"{canonical_sha256(task_id)}-{'old' if baseline else 'current'}.json"
+                    ),
+                    {
+                        "probe": result.model_dump(mode="json"),
+                        "sample": sample_ref.model_dump(mode="json"),
+                        "definition": (
+                            (source.old_definition if baseline else source.current_definition).model_dump(mode="json")
+                        ),
+                        "driver": self.driver,
+                    },
+                )
+        if old is None:
+            old = DefinitionProbe(
+                source_id=source.source_id,
+                definition=source.old_definition,
+                sample=sample_ref,
+                tasks=tuple(old_tasks),
+                elapsed_seconds=time.monotonic() - started,
+            )
+        current = DefinitionProbe(
+            source_id=source.source_id,
+            definition=source.current_definition,
+            sample=sample_ref,
+            tasks=tuple(current_tasks),
+            elapsed_seconds=time.monotonic() - started,
+        )
+        output = self.output / "sources" / canonical_sha256(source.source_id)
+        old_ref = seal(str(output / "old.json"), old.model_dump(mode="json"))
+        current_ref = seal(str(output / "current.json"), current.model_dump(mode="json"))
+        comparison = compare_definitions(sample, sample_ref, old, current)
+        result = {
+            "comparison": comparison.model_dump(mode="json"),
+            "old": old_ref.model_dump(mode="json"),
+            "current": current_ref.model_dump(mode="json"),
+            "prepared": reference.model_dump(mode="json"),
+            "current_input": source.current_input,
+            "driver": self.driver,
+        }
+        return seal(str(output / "comparison.json"), result), comparison.state.value
+
+
+def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch: Path, driver: dict) -> dict:
+    regional_worker(plan.cluster, plan.artifact_root, plan.artifact_root)
+    preparation = read_ref(preparation_ref)
+    if (preparation["revision"], preparation["tree_sha"]) != (plan.current_revision, plan.current_tree_sha):
+        raise ValueError("Physical controls received preparation from another frozen executable tree")
+    if ReverificationPlan.model_validate(read_ref(ArtifactRef.model_validate(preparation["plan"]))) != plan:
+        raise ValueError("Physical controls received a different preparation plan")
+    attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex
+    output = StoragePath(plan.artifact_root) / "control-attempts" / attempt
+    worker = PhysicalPass(plan, scratch, output, driver)
+    results = []
+    with ThreadPoolExecutor(max_workers=4) as sources:
+        assigned = {
+            sources.submit(worker.source, ArtifactRef.model_validate(row["inputs"])): row["source_id"]
+            for row in preparation["results"]
+            if row["state"] == "CONTROLS_READY"
+        }
+        for future in as_completed(assigned):
+            source_id = assigned[future]
+            try:
+                reference, state = future.result()
+                result = {"source_id": source_id, "state": state, "comparison": reference.model_dump(mode="json")}
+            except Exception as error:
+                result = {"source_id": source_id, "state": "UNAVAILABLE", "detail": f"{type(error).__name__}: {error}"}
+            results.append(result)
+            print(json.dumps({key: result[key] for key in ("source_id", "state")}), flush=True)
+    report = {
+        "kind": "atlas-definition-physical-controls-v1",
+        "preparation": preparation_ref.model_dump(mode="json"),
+        "revision": plan.current_revision,
+        "tree_sha": plan.current_tree_sha,
+        "results": results,
+        "states": dict(Counter(row["state"] for row in results)),
+        "admission_blocked": worker.admission.stopped,
+        "driver": driver,
+        "preparation_blockers": [row["source_id"] for row in preparation["results"] if row["state"] == "UNAVAILABLE"],
+        "plan_unavailable": plan.unavailable,
+    }
+    reference = seal(str(output / "controls.json"), report)
+    return {"receipt": reference.model_dump(mode="json"), **report}
