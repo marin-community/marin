@@ -3,6 +3,7 @@
 
 """Lean proof sources freeze each statement into the contract the kernel-replay grader checks."""
 
+import gzip
 import json
 import os
 import subprocess
@@ -10,10 +11,11 @@ import time
 
 import pytest
 from finestore.rl.curation import SourceUse
-from taskcompendium.models import TextMessage
-from taskcompendium.pipeline.models import ImportRejection
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source, TextMessage
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
-from experiments.post_training.task_curation.datasets.lean import numina, proofs
+from experiments.post_training.task_curation.datasets.lean import numina, numina_ingest, proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import (
     failed_unexpectedly,
     replies_record,
@@ -47,6 +49,7 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
 from experiments.post_training.task_curation.datasets.lean.numina import proof_key as numina_proof_key
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 from experiments.post_training.task_curation.tests.lean_rows import (
+    FIXTURE_PROVENANCE,
     NUMINA,
     NUMINA_ROWS,
     PROOFNET,
@@ -389,6 +392,62 @@ def test_a_statement_the_judges_find_weaker_or_different_keeps_their_verdict_as_
 @pytest.mark.data_integration
 def test_the_pinned_statement_flags_name_tasks_of_the_recipe():
     assert set(STATEMENT_FLAGS) <= passing_proofs()
+
+
+def _staged_binding_inputs(monkeypatch, tmp_path) -> None:
+    """Stub the binding's pinned side-input staging with the fixture rows' replies record."""
+    staged = {}
+    for name in numina.PRIME_LISTS:
+        source = numina.prime_list_source(name)
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / source.filename).write_bytes(gzip.compress(json.dumps([]).encode()))
+        staged[name] = directory
+    replies = numina_ingest.numina.replies_source()
+    replies_directory = tmp_path / numina_ingest.SIDE_INPUT_REPLIES
+    replies_directory.mkdir()
+    contradictory, unproved, proved = (numina_proof_key(row) for row in NUMINA_ROWS)
+    record = {
+        "checked": {**FIXTURE_PROVENANCE, "replies": numina.REPLIES},
+        "contradictory": [contradictory],
+        "contradiction_unknown": [],
+        "fixed_reply": {"proved": [proved], "not_proved": [unproved], "unknown": []},
+    }
+    (replies_directory / replies.filename).write_text(json.dumps(record))
+    staged[numina_ingest.SIDE_INPUT_REPLIES] = replies_directory
+    monkeypatch.setattr(numina_ingest, "staged_side_inputs", lambda: staged)
+
+
+_BINDING_GRADER = EnvironmentRequirements(
+    command_semantics=CommandSemantics.LINUX_PROCESS,
+    docker_image="ghcr.io/marin-community/rollout-images@sha256:" + "6" * 64,
+)
+_BINDING_ROW_SOURCE = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+
+
+def test_the_numina_intake_binding_replays_the_campaign_conversion(tmp_path, monkeypatch):
+    _staged_binding_inputs(monkeypatch, tmp_path)
+    row = with_passing_proof(monkeypatch, NUMINA_ROWS[2])
+    converted = numina_ingest.convert(
+        RawRow(id=numina_proof_key(row), source=_BINDING_ROW_SOURCE, data=dict(row)),
+        ConversionContext({}, _BINDING_GRADER),
+    )
+    assert isinstance(converted.grader, ScriptGrader)
+    assert converted.labels == {FIXED_REPLY_LABEL: "proved"}
+    held_out = dict(numina_row(source="math_test"))
+    rejection = numina_ingest.convert(
+        RawRow(id="held", source=_BINDING_ROW_SOURCE, data=held_out),
+        ConversionContext({}, _BINDING_GRADER),
+    )
+    assert rejection.kind.value == "source_defect"
+    assert rejection.reason == "held_out_split"
+
+
+def test_the_numina_intake_binding_selects_human_proof_rows_only():
+    assert numina_ingest.INGEST_CONVERTER.select(numina_row(), None)
+    assert not numina_ingest.INGEST_CONVERTER.select(dict(numina_row(author="autoformalizer")), None)
+    assert numina_ingest.INGEST_CONVERTER.grader is numina.LEAN_KERNEL_GRADER_PACKAGES
+    assert numina_ingest.INGEST_CONVERTER.controls is numina.NUMINA_CONTROLS
 
 
 @pytest.mark.parametrize(

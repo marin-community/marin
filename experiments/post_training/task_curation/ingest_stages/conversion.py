@@ -136,7 +136,11 @@ def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
             name=policy.source_id,
             version=job.execution.source_revision,
             source=SourceFiles(
-                policy.upstream.repository, policy.upstream.revision, tuple(sorted(inputs)), binding.source_format
+                policy.upstream.repository,
+                policy.upstream.revision,
+                tuple(sorted(inputs)),
+                binding.source_format,
+                select=binding.select,
             ),
             convert=binding.convert,
             rubric=None,

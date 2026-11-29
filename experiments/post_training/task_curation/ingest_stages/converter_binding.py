@@ -4,9 +4,10 @@
 """The reviewed converter module supplies format and grader-environment policy."""
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from finestore.rl.curation import TaskFormat
 from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader
@@ -31,6 +32,13 @@ class RowConverterBinding:
     task_format: TaskFormat
     grader: Environment | None
     controls: Controls
+    select: Callable[[Any, ConversionContext], bool] | None = None
+    """The source's population filter, applied to staged rows before conversion.
+
+    Recipe sources select rows (a NuminaMath row must be a human-written statement and
+    proof); the flow runs the same filter the recipe's select would, so unselected rows
+    never enter the conversion census.
+    """
 
 
 class ConverterModule(Protocol):
