@@ -16,6 +16,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.acceptance_controls import EVAL_KEY_SPEC
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets.openswe.launch_fidelity_gate import eval_key
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
@@ -201,6 +202,11 @@ def worker_command(
                 "gcp-secret://projects/hai-gcp-models/secrets/capability-registry-publisher/versions/1",
             ]
         )
+    if "DAYTONA_EVAL_API_KEY" not in secret_names:
+        # The controls' eval-account key resolves from Secret Manager at submission when
+        # the host environment does not carry it (the same env-or-GSM pattern the
+        # acceptance controls' typed fail-closed path uses).
+        command.extend(["--secret", "DAYTONA_EVAL_API_KEY", EVAL_KEY_SPEC])
     return [*command, "--", *execution.worker_argv]
 
 
