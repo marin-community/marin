@@ -414,16 +414,16 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": SourceOwner(
-        owner="requirement-backfill · awaits the next preview publication",
-        note="excluded",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — duplicate-of-source by the backfilled-variant ruling (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": SourceOwner(
         owner="repair-env-grader-lexical",
         note="Coordinator370: SEPARATE lock-only grader lacks an image/build context; 32 CURRENT pairs ungraded.",
     ),
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": SourceOwner(
-        owner="requirement-backfill · awaits the next preview publication",
-        note="excluded",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — duplicate-of-source by the backfilled-variant ruling (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",

@@ -46,6 +46,56 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    # The 2026-11-29 backfilled-variant ruling (coordinator, repair-census): a
+    # requirement-backfilled variant replaces its parent only when the parent
+    # carries a recorded defect the variant measurably fixes. Both parents serve
+    # Available with no typed defect claims (their sampled oracles all passed),
+    # and each variant measured a 1.0 exact-match overlap against its parent's
+    # retained population (4,949/4,951 tasks), so both close as
+    # duplicate-of-source citing the measured overlap; the parents keep serving.
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=(
+                    "Coordinator ruling (2026-11-29): the requirement-backfilled variant "
+                    "measured duplicate 1.0 against its parent "
+                    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2 (4,951 exact "
+                    "matches of 4,951, CI 0.9991-1.0000) and against "
+                    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1; the parent "
+                    "carries no recorded defect the backfill's declared-requirement "
+                    "completion measurably fixes, so the parent keeps serving and this "
+                    "variant closes as duplicate-of-source. Clears when the parent is "
+                    "deprecated in favor of this variant by a replacement ruling, or a "
+                    "distinct-population ruling records the pair."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/ingest/81c997a1916a8e3427e9cededc51d57771afcf27e17e69b24d3fc746b708405f/37547f0a30f367a7f855d89bafc82945c5ede0f0/atlas-ingest/0a038a33cfda68169fc85fd674d235f22ad9dcd244205eb01a223e104ebb0670/fingerprint-overlap/2026.11.29.0300/attempts/29f9768d12a945f088d220812969ccce/unresolved.json",
+                sha256="488a6934809f92b399840cef573865ea41747eb2119142e65af5578f6fa83c6d",
+            ),
+        ),
+    ),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.NOTE,
+                message=(
+                    "Coordinator ruling (2026-11-29): the requirement-backfilled variant "
+                    "has the same shape as the pymethods2test-large backfilled variant, "
+                    "whose measured overlap against its parent was duplicate 1.0 (4,951 "
+                    "exact matches); the parent "
+                    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2 serves with no "
+                    "recorded defect the backfill's declared-requirement completion "
+                    "measurably fixes, so the parent keeps serving and this variant "
+                    "closes as duplicate-of-source without a duplicate measurement run. "
+                    "Clears when the parent is deprecated in favor of this variant by a "
+                    "replacement ruling, or a distinct-population ruling records the "
+                    "pair."
+                ),
+            ),
+        ),
+    ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": (
         ExclusionClaim(
             reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
