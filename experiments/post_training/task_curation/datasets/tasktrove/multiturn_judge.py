@@ -28,7 +28,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.spec import RUBRIC_CHECKLIST
+from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy
 
 from experiments.post_training.task_curation.datasets.tasktrove.judged import (
     REWRITE_REASON,
@@ -107,6 +107,9 @@ def multiturn_checklist_task(
         criteria=criteria,
         question=f"{preamble}{reply_request}",
         context=CONVERSATION_CONTEXT,
+        # The grading controls require a judge-graded task's empty control to reach the
+        # judge for a remote verdict: a local zero gate refuses the control.
+        empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(
         spec,

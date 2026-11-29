@@ -132,6 +132,7 @@ def test_repair_builds_the_checklist_task():
         for criterion in parameters["criteria"]
     )
     assert parameters["context"] == CONVERSATION_CONTEXT
+    assert parameters["empty_output"] == "grade"
     paths = {resource.path for resource in repaired.resources.verifier}
     assert CONVERSATION_CONTEXT in paths
     assert "source/judge.toml" in paths and "source/verifier_data.json" in paths
