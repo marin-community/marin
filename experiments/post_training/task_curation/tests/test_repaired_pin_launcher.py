@@ -3,33 +3,40 @@
 
 """The repaired-pin control launcher's submission contract."""
 
-from experiments.post_training.task_curation.launch_repaired_pin_controls import submit_argv
+import pytest
+
+import experiments.post_training.task_curation.launch_repaired_pin_controls as launcher
+from experiments.post_training.task_curation.launch_repaired_pin_controls import (
+    SECRET_REFERENCE_NAMES,
+    submit_argv,
+)
 
 
-def test_submit_argv_carries_the_daytona_and_ghcr_secret_references(monkeypatch):
-    """The job spec must carry the Daytona verifier factory's org key and the GHCR
-    auth: the factory reads the key from the task environment at construction, so a
-    missing reference fails every row at setup (the smoke5 failure). The Daytona key
-    resolves through rigging.secrets (the mounted bundle, not the shell) and rides
-    the job's env vars; GHCR auth resolves from the GSM secret spec and rides the job's env vars."""
+def test_submit_argv_carries_the_secret_references_by_name():
+    """The job spec must reference every secret BY NAME, never a plaintext value.
 
-    def fake_require_secret(name: str) -> str:
-        assert name == "DAYTONA_RL_API_KEY", name
-        return "resolved-by-rigging-secrets"
+    The Daytona verifier factory reads its org key from the task environment at
+    construction, so a missing reference fails every row at setup (the smoke5
+    failure); and a resolved plaintext key in the argv lands in the stored Iris
+    job spec (the smoke6 follow-up). The values resolve from the secret stores
+    into the submission environment at submit time; building the argv resolves
+    nothing, and the stored spec carries only the env:<name> references.
+    """
+    monkeypatch = pytest.MonkeyPatch()
 
-    monkeypatch.setattr(
-        "experiments.post_training.task_curation.launch_repaired_pin_controls.require_secret",
-        fake_require_secret,
-    )
-    monkeypatch.setattr(
-        "experiments.post_training.task_curation.launch_repaired_pin_controls.resolve_secret_spec",
-        lambda spec: type("Resolved", (), {"value": "resolved-ghcr-pull-config"})(),
-    )
-    argv = submit_argv("atlas-rst-pin-controls-test-s0", "bash -c run-the-shard")
+    def refuse(name: str, *args, **kwargs):
+        raise AssertionError(f"submit_argv resolved a secret: {name}")
+
+    monkeypatch.setattr(launcher, "require_secret", refuse)
+    monkeypatch.setattr(launcher, "resolve_secret_spec", refuse)
+    try:
+        argv = submit_argv("atlas-rst-pin-controls-test-s0", "bash -c run-the-shard")
+    finally:
+        monkeypatch.undo()
+
     joined = " ".join(argv)
-    assert "--env-vars DAYTONA_RL_API_KEY resolved-by-rigging-secrets" in joined
-    assert "--env-vars GHCR_AUTH resolved-ghcr-pull-config" in joined
-    assert "--secret HF_TOKEN env:HF_TOKEN" in joined
-    assert "--secret CW_KEY_ID env:CW_KEY_ID" in joined and "--secret CW_KEY_SECRET env:CW_KEY_SECRET" in joined
+    for secret in SECRET_REFERENCE_NAMES:
+        assert f"--secret {secret} env:{secret}" in joined, secret
+    assert "dtn_" not in joined and "resolved" not in joined
     assert argv[argv.index("--job-name") + 1] == "atlas-rst-pin-controls-test-s0"
     assert argv[-1] == "bash -c run-the-shard"

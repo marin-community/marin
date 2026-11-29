@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
@@ -83,8 +84,13 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     )
 
 
-def submit(argv: list[str], log_path: Path) -> None:
-    env = dict(os.environ)
+def submit(argv: list[str], log_path: Path, *, secret_sources: Mapping[str, str]) -> None:
+    """Run one submission with the resolved secret values in its environment.
+
+    The iris CLI resolves each job spec's ``env:<name>`` reference from this
+    environment; the stored spec keeps the reference only.
+    """
+    env = {**os.environ, **secret_sources}
     env.pop("VIRTUAL_ENV", None)
     with log_path.open("w") as stream:
         result = subprocess.run(argv, env=env, stdout=stream, stderr=subprocess.STDOUT)
@@ -113,6 +119,13 @@ def main() -> None:
     args = parser.parse_args()
 
     configure_coreweave_s3()
+    secret_sources = {
+        "DAYTONA_RL_API_KEY": require_secret("DAYTONA_RL_API_KEY"),
+        "GHCR_AUTH": resolve_secret_spec(GHCR_AUTH_SPEC).value,
+        "HF_TOKEN": require_secret("HF_TOKEN"),
+        "CW_KEY_ID": require_secret("CW_KEY_ID"),
+        "CW_KEY_SECRET": require_secret("CW_KEY_SECRET"),
+    }
     script_uri = RAW_SCRIPT.format(revision=args.revision)
     log_root = Path("build") / "repaired-pin-controls"
     log_root.mkdir(parents=True, exist_ok=True)
@@ -137,22 +150,23 @@ def main() -> None:
                 f"{args.revision} {manifest} {output_root} {shard} {args.shards}"
             )
             argv = submit_argv(name, command)
-            submit(argv, log_root / f"{name}-submission.log")
+            submit(argv, log_root / f"{name}-submission.log", secret_sources=secret_sources)
             print("submitted", name)
 
 
-def submit_argv(name: str, command: str) -> list[str]:
-    """The iris submission argv for one control shard, with its resolved secret references.
+SECRET_REFERENCE_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+"""The secret references the control shards' job spec carries, resolved per submission."""
 
-    The Daytona verifier factory reads its org key from the task environment; the
-    launcher resolves the named credential through rigging.secrets (the mounted
-    bundle, not the shell) and injects it as a job env var, the way maintained
-    RL launches pass the key. GHCR auth rides the iris-managed secret of the
-    same name, the pattern the repair lane's proofs validated.
+
+def submit_argv(name: str, command: str) -> list[str]:
+    """The iris submission argv for one control shard.
+
+    The secret references ride BY NAME (``--secret <name> env:<name>``); the
+    values resolve from the secret stores into the submission environment at
+    submit time, so the stored job spec never carries a plaintext key (the
+    campaign launcher's by-name pattern).
     """
-    daytona_key = require_secret("DAYTONA_RL_API_KEY")
-    ghcr_auth = resolve_secret_spec(GHCR_AUTH_SPEC).value
-    return [
+    argv = [
         "uv",
         "run",
         "--no-sync",
@@ -183,26 +197,10 @@ def submit_argv(name: str, command: str) -> list[str]:
         "container_profile_privileged",
         "--secret-behavior",
         "isolate",
-        "--secret",
-        "HF_TOKEN",
-        "env:HF_TOKEN",
-        "--secret",
-        "CW_KEY_ID",
-        "env:CW_KEY_ID",
-        "--secret",
-        "CW_KEY_SECRET",
-        "env:CW_KEY_SECRET",
-        "--env-vars",
-        "DAYTONA_RL_API_KEY",
-        daytona_key,
-        "--env-vars",
-        "GHCR_AUTH",
-        ghcr_auth,
-        "--",
-        "bash",
-        "-c",
-        command,
     ]
+    for secret in SECRET_REFERENCE_NAMES:
+        argv.extend(("--secret", secret, f"env:{secret}"))
+    return [*argv, "--", "bash", "-c", command]
 
 
 if __name__ == "__main__":
