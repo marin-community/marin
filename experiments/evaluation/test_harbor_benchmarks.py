@@ -339,6 +339,7 @@ def test_ds_1000_instructions_keep_the_prompt_and_end_with_how_the_solution_runs
     (message,) = task.context.events
     assert message.content.startswith((DS_1000_PACKAGE / "instruction.md").read_text())
     assert message.content.endswith(f"\n\n## How your file is run\n{DS_1000_RUN_NOTE}\n")
+    assert "network" not in task.environment_requirements.capabilities
 
 
 @pytest.mark.parametrize("text", ["absent", "twice"])

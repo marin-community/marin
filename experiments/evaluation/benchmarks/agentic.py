@@ -264,6 +264,9 @@ DS_1000_EDITS = (
         DS_1000_INSTRUCTION_END,
         f"{DS_1000_INSTRUCTION_END}\n## How your file is run\n{DS_1000_RUN_NOTE}\n",
     ),
+    # DS-1000 grades on the agent's machine and needs no network; offline, the agent cannot fetch the benchmark's
+    # reference solutions, which the image's `datasets` library could otherwise download from the Hub.
+    PackageEdit("task.toml", "[environment]\n", "[environment]\nallow_internet = false\n"),
 )
 DS_1000_MINI_200 = HarborDataset(
     recipe="ds-1000-mini-200",
@@ -276,7 +279,7 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.29",
+    version="2026.11.29.1",
     count=200,
     edits=DS_1000_EDITS,
 )
