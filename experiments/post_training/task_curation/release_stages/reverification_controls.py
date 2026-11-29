@@ -66,7 +66,10 @@ from experiments.post_training.task_curation.release_stages.reverification_repla
     validate_failed_build,
     validate_panel_replacement,
 )
-from experiments.post_training.task_curation.release_stages.reverification_scope import validate_scope_exclusions
+from experiments.post_training.task_curation.release_stages.reverification_scope import (
+    control_source_selection,
+    validate_scope_exclusions,
+)
 
 
 class DefinitionProcessError(RuntimeError):
@@ -618,6 +621,7 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex
     output = StoragePath(plan.artifact_root) / "control-attempts" / attempt
     excluded = validate_scope_exclusions(plan, driver.get("scope_exclusions", {}))
+    selection = control_source_selection(plan, preparation_ref, driver, reader=read_ref)
     worker = PhysicalPass(plan, scratch, output, driver)
     replacement = None
     if driver.get("task_replacement"):
@@ -634,7 +638,7 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
         replacement = prepare_task_replacement(request_ref, expected_source, output, scratch, driver)
     if replacement is not None and replacement.source_id in excluded:
         raise ValueError("A source-level scope exclusion cannot be replaced by a row-level retry")
-    results = []
+    results = list(selection.carried_results)
     with ThreadPoolExecutor(max_workers=4) as sources:
         assigned = {
             (
@@ -643,7 +647,7 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
                 else sources.submit(worker.source, ArtifactRef.model_validate(row["inputs"]))
             ): row["source_id"]
             for row in preparation["results"]
-            if row["state"] == "CONTROLS_READY" and row["source_id"] not in excluded
+            if row["state"] == "CONTROLS_READY" and row["source_id"] in selection.source_ids
         }
         for future in as_completed(assigned):
             source_id = assigned[future]

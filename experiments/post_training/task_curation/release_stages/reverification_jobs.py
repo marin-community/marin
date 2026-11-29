@@ -52,7 +52,10 @@ from experiments.post_training.task_curation.release_stages.reverification_repla
     TaskReplacementRequest,
     validate_failed_build,
 )
-from experiments.post_training.task_curation.release_stages.reverification_scope import current_scope_exclusions
+from experiments.post_training.task_curation.release_stages.reverification_scope import (
+    control_source_selection,
+    current_scope_exclusions,
+)
 from experiments.post_training.task_curation.sources import all_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -214,6 +217,7 @@ def submit_controls(
     ownership_reconciliation: ArtifactRef | None = None,
     account_isolation: AccountIsolationRuling | None = None,
     task_replacement: ArtifactRef | None = None,
+    source_selection: tuple[str, ...] | None = None,
 ) -> str:
     """Submit the registered physical worker against an immutable prepared panel."""
     revision = require_clean_landed_checkout()
@@ -255,6 +259,7 @@ def submit_controls(
         "execution_job": job_name,
         "planned_job": plan.controls_job,
         "retry_of": prior_controls.model_dump(mode="json") if prior_controls else None,
+        "source_selection": source_selection,
         "ownership_reconciliation": (
             ownership_reconciliation.model_dump(mode="json") if ownership_reconciliation else None
         ),
@@ -262,6 +267,10 @@ def submit_controls(
     }
     if task_replacement is not None:
         driver["task_replacement"] = task_replacement.model_dump(mode="json")
+        if source_selection is not None and request.source_id not in source_selection:
+            raise ValueError("Task replacement must remain inside the selected retry source")
+    if source_selection is not None:
+        control_source_selection(plan, preparation_ref, driver, reader=read_ref)
     driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{canonical_sha256(driver)}.json"), driver)
     return submit_worker(
         plan,
@@ -327,6 +336,7 @@ def main() -> None:
             command.add_argument("--ownership-reconciliation-ref", type=Path)
             command.add_argument("--account-isolation-ruling", type=Path)
             command.add_argument("--task-replacement-ref", type=Path)
+            command.add_argument("--source-id", action="append", help="Execute only these retry source panels")
         if name == "controls":
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
@@ -409,6 +419,7 @@ def main() -> None:
                     if args.task_replacement_ref
                     else None
                 ),
+                tuple(args.source_id) if args.source_id else None,
             )
         )
         return

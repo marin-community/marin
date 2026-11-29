@@ -14,6 +14,7 @@ from experiments.post_training.task_curation.release_stages import reverificatio
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.reverification_scope import (
+    control_source_selection,
     current_scope_exclusions,
     validate_scope_exclusions,
 )
@@ -136,3 +137,37 @@ def test_metadata_only_retry_preserves_the_exact_archived_exclusion_without_inve
         current_scope_exclusions(plan, rows, archived)
     with pytest.raises(ValueError, match="still-current archived ruling"):
         current_scope_exclusions(plan, rows)
+
+
+def test_narrow_retry_preserves_unavailable_sibling_without_executing_its_panel(tmp_path):
+    plan, _ = scoped_plan(tmp_path)
+    preparation = seal(
+        str(tmp_path / "preparation.json"),
+        {"results": [{"source_id": source.source_id, "state": "CONTROLS_READY"} for source in plan.sources]},
+    )
+    sibling = {"source_id": "Marin:excluded", "state": "UNAVAILABLE", "detail": "Missing source image"}
+    prior_document = {
+        "kind": "atlas-definition-physical-controls-v1",
+        "revision": plan.current_revision,
+        "tree_sha": plan.current_tree_sha,
+        "preparation": preparation.model_dump(mode="json"),
+        "admission_blocked": None,
+        "results": [sibling, {"source_id": "Marin:admitted", "state": "UNAVAILABLE", "detail": "One timeout"}],
+    }
+    prior = seal(str(tmp_path / "prior.json"), prior_document)
+    driver = {"source_selection": ["Marin:admitted"], "retry_of": prior.model_dump(mode="json")}
+
+    selection = control_source_selection(plan, preparation, driver)
+
+    assert selection.source_ids == {"Marin:admitted"}
+    assert selection.carried_results == (sibling,)
+    for number, mutation in enumerate(
+        (
+            {"preparation": {"uri": "memory://foreign", "sha256": "f" * 64}},
+            {"admission_blocked": "Unresolved owned provider request"},
+            {"results": [prior_document["results"][1]]},
+        )
+    ):
+        foreign = seal(str(tmp_path / f"foreign-{number}.json"), {**prior_document, **mutation})
+        with pytest.raises(ValueError):
+            control_source_selection(plan, preparation, {**driver, "retry_of": foreign.model_dump(mode="json")})

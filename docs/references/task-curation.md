@@ -3710,6 +3710,13 @@ Exact-ID ownership reconciliation runs after each Trial. An unresolved sandbox
 or create request stops further admission and retains its capacity. Technical
 failures do not automatically retry a control.
 
+A registered retry can use `submit-controls --source-id SOURCE` to execute only
+that source's unresolved task pairs. It requires the exact prior control receipt
+and unchanged frozen preparation. The worker reuses that panel's conclusive task
+proofs, and carries every unselected source's prior result unchanged, including
+unavailable results. It rejects a foreign preparation, an omitted sibling result
+or unresolved prior admission. Source selection grants no qualification itself.
+
 Both numeric reward maps must match the complete old panel. Missing graded
 baselines require old-definition replay; missing evidence and unscored controls
 remain `UNAVAILABLE`. Private artifact archives preserve the actual production
