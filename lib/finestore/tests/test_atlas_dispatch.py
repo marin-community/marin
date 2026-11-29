@@ -32,7 +32,7 @@ def test_schema_upgrade_preserves_foundation_digest_and_serving_pointer(atlas_en
         install_schema(connection)
         migrations = connection.exec_driver_sql("SELECT name,sha256 FROM atlas_ledger.migration ORDER BY name").all()
         assert migrations[0] == (MIGRATION_NAME, digest)
-        assert len(migrations) == 2
+        assert len(migrations) == 3
         assert connection.exec_driver_sql("SELECT load_id FROM public.atlas_current").scalar_one() == "legacy-cut"
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.output_role_requirement").scalar_one() == 0
 

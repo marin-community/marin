@@ -1,10 +1,14 @@
 # Atlas PostgreSQL foundation
 
 The `postgres` extra provides the isolated `atlas_ledger` schema, eight typed
-workflow command contracts, command transaction primitives and pull reconciliation.
-The contracts define the workflow write boundary. A complete `AtlasCommands` service and live
-workflow bindings remain under construction. Existing catalog publication and
-legacy lifecycle inputs remain in use; these modules do not submit jobs or retire files.
+workflow command contracts, execution handlers and pull reconciliation.
+`ExecutionService` implements `start_work`, `register_output` and `finish_stage`.
+The other five command handlers, production authorization and workflow cutovers
+remain pending. Existing catalog publication and legacy lifecycle inputs remain
+in use. Experiment bindings expose an explicit CPU submission method; importing
+these modules or running the test suite never submits a live job.
+`commands.AtlasCommands` is the eight-method target protocol; no complete
+implementation of that protocol is supplied yet.
 
 ## Authority boundary
 
@@ -47,7 +51,8 @@ It takes a transaction-scoped migration lock, installs the ordered SQL resources
 and records each migration's digest. Reinstall verifies those digests. A changed
 installed migration or an unknown newer migration is refused. Migration 2 adds
 dispatch contracts, budget accounting and output roles while preserving the
-foundation migration. The installer creates no roles,
+foundation migration. Migration 3 adds an immutable marker before external
+submission. Earlier migration resources are unchanged. The installer creates no roles,
 credentials, serving-table updates or current-catalog pointer changes.
 Migration 2 refuses unresolved dispatch intents from migration 1 rather than
 inventing their missing descriptors. Resolve them under their original execution
@@ -68,7 +73,9 @@ transitions under a locked head; the event, its expected revision, fencing token
 and the derived head update commit together. A rollback advances neither. A
 successful claim receives a monotonic fencing token. The command handlers must
 also validate authenticated authority, active lease, allowed state transitions,
-policy and evidence. Those handlers are subsequent work, not passed gates here.
+policy and evidence. The execution subset implements these checks against the
+ledger. Its intake-authority binding is mandatory; only disposable scratch
+authority is supplied here. There is no production catalog-authority binding.
 
 An execution owns one workflow request and its budget. Its work items hold leases
 and fences; a run records one attempt of a named stage. A stage completion records
@@ -205,8 +212,88 @@ Reconciliation records exhaustion and
 releases work, preserves newer lease holders, and retains ambiguous readbacks for
 later reconciliation. Exit zero requires a matching committed stage receipt;
 otherwise it records an integration failure. Real PostgreSQL tests exercise this
-with a stateful external scheduler substitute. The Iris adapter and unattended
-root-death acceptance gate remain pending.
+with a stateful external scheduler substitute. The Iris adapter is tested through
+the native `IrisClient` with a substitute ControllerService transport. Real Iris
+unattended root-death acceptance remains pending.
+
+## Execution service and adapters
+
+Construct `execution_service.ExecutionService` with a PostgreSQL engine, scheduler
+lookup binding, output verifier, intake-authority binding and an authenticated
+opaque actor. Each method authenticates first, then reconciles open dispatches
+before a write. It returns only after commit. Replaying a completed request does
+not depend on the continued availability of its external payload.
+
+All imports below are under `finestore.atlas`. Request/result pairs in `commands`
+are `StartWork`/`WorkStarted`, `RegisterOutput`/`OutputRegistered`, and
+`FinishStage`/`StageFinished`. Their frozen Pydantic models define required fields;
+`CommandContext` in `types` carries the request ID and pinned policy. Construct
+requests from those models rather than untyped dictionaries. Bind
+`reconciliation.DispatchScheduler`, `execution_service.OutputVerifier` and
+`execution_service.IntakeAuthority` explicitly. The authenticated actor comes from
+the calling service's authentication boundary, never from trusting a request field.
+
+The supplied `finestore.testing.atlas_execution.ScratchIntake` is test-only. It
+permits only a disposable `marina_test_*` database and does not read or authorize
+the production catalog, licenses or intake queue. The handlers check that scratch
+ledger's identity, lifecycle, claims, policy digest, leases and budgets; passing
+these tests does not establish production eligibility. A production binding must
+adopt the approved catalog authority and supply its authorization before cutover.
+
+`start_work` registers a new unknown source or checks an existing execution's
+subject, lifecycle and expected revisions. Repair requires registration, a real
+retained version, Excluded state and open typed Reasons. It checks conflicting
+source ownership, attempt order, immutable code and definitions, then commits the
+lease, run, sealed input bindings, budget reservation and exact dispatch plan.
+Retry capacity includes retries reserved by other open dispatches. The reuse key
+is recomputed from the stage key, input/definition digests, code identity and output
+contract digest; run IDs and attempt numbers do not affect it. Reuse selection and
+descendant recomputation are not implemented by this service.
+
+`register_output` independently verifies the object before taking transaction
+locks, then rechecks the work lease and original run's dispatch fence. It records
+a candidate, not a consumable output. Optional version/population registration
+preserves the execution subject. A repair replacement inherits its excluded
+version and retained upstream pin. `finish_stage` checks the run revision, code,
+reuse key and original dispatch fence before committing outputs and typed receipts.
+PostgreSQL enforces role cardinalities and current evidence verification.
+The worker cannot publish an old run by presenting a newer lease token.
+
+The experiment bindings are in `experiments/post_training/task_curation`:
+
+- `atlas_payloads` streams regional payload verification at an exact
+  `<root>/<run UUID>/<artifact UUID>/<sha256>` address. Its first validator accepts
+  `task_spec` schema version 1 in Parquet, parses every task and checks the row
+  count. Other contracts and proposed version/population metadata fail until
+  their later-phase validators are implemented. Receipt
+  digests are reconstructed from sealed run inputs and exact registered outputs.
+- `atlas_workspace` restores a bounded, verified code zip using the maintained
+  Iris extractor. It checks both compressed and expanded size, digest and object
+  version. It cannot be used to stage datasets or model weights.
+- `atlas_dispatch` translates the persisted descriptor through `IrisClient`.
+  This first binding supports non-elevated CPU roots and a digest-pinned runtime
+  image with no implicit setup. `network_mode='cluster'` maps to cluster-only
+  egress, `disabled` to no egress, and `enabled` to public Internet egress. Secret values resolve only at the scheduler
+  boundary, with isolated file delivery; the ledger contains references only.
+- `atlas_iris` looks up the original canonical job name. Missing, unavailable or
+  timed-out readbacks remain unresolved. A mismatched identity is refused.
+  Terminal cost stays unknown because Iris status is not a final metering receipt.
+
+`submission.submit_once` first reconciles, then commits a fenced `dispatch_attempt`
+marker before the external call. Concurrent callers cannot submit twice. A crash
+after acceptance recovers by lookup; a crash before the marker permits the first
+submission. A crash after the marker but before the RPC stays unresolved: a
+missing job does not prove non-acceptance. This remaining liveness gap needs a
+stronger scheduler idempotency or non-acceptance contract before that recovery gate
+can pass. No retry path invents zero usage or a replacement job name.
+
+Subprocess tests use separate Python processes, real disposable PostgreSQL and a
+stateful file-backed external scheduler substitute. Those files represent the
+substitute provider's state, never Atlas authority. They exercise intent and
+acceptance crashes, candidate/completion commit crashes, duplicate completion,
+concurrent ingest and terminal exhaustion. They are not evidence of real Iris
+recovery. No live schema installation, serving cutover or operational submission
+is enabled by these tests.
 
 A work claim is an ownership lease on a work item. An exclusion claim is a
 version-scoped assertion that a source has a defect. Exclusion-claim clearance
@@ -299,7 +386,8 @@ PostgreSQL with S3 access disabled. It must reproduce all lifecycle states, reas
 decisions and their typed evidence using database rows alone. Bulk payload bytes
 remain external and are not required to reconstruct those decisions.
 
-The cutovers follow these boundaries after the full schema is installed:
+The numbered cutovers below are phases 1 through 4. Each moves authority only
+after the full schema is installed and that phase's automated gates pass:
 
 1. Execution, artifact registration and stage progress writers move after the
    phase-1 recovery gates pass.
@@ -309,8 +397,12 @@ The cutovers follow these boundaries after the full schema is installed:
    their phase-4 cutover.
 3. Definition, population, task-index and measurement writers move after typed
    evidence import and the no-S3 evidence-restore gate pass.
-4. Work-item and release orchestration plus frontend readers move after private
+4. Work-queue planning and release orchestration plus frontend readers move after private
    HF backup/restore and serving parity gates pass.
+
+Phase 1 moves per-stage execution progress and its ownership leases. Phase 4
+moves the higher-level queue planner that chooses work and release membership;
+it does not install a second writer for the execution rows moved in phase 1.
 
 Each cutover requires its own validated backup. Keep legacy files until every
 reader has moved, and generate compatibility exports during the transition.

@@ -10,7 +10,11 @@ from sqlalchemy import Connection, text
 
 MIGRATION_NAME = "0001_atlas_foundation"
 MIGRATION_LOCK = 761220143
-MIGRATIONS = ((MIGRATION_NAME, "sql"), ("0002_execution_contracts", "migrations/0002"))
+MIGRATIONS = (
+    (MIGRATION_NAME, "sql"),
+    ("0002_execution_contracts", "migrations/0002"),
+    ("0003_dispatch_attempt", "migrations/0003"),
+)
 
 
 def foundation_sql() -> tuple[str, ...]:

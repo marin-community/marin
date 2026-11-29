@@ -21,7 +21,7 @@ class DispatchResources(Record):
     gpu_kind: str | None
     region: str = Field(pattern=r".*\S.*")
     container_profile: str = Field(pattern=r".*\S.*")
-    network_mode: Literal["enabled", "disabled"]
+    network_mode: Literal["enabled", "disabled", "cluster"]
 
 
 class DispatchRetries(Record):
