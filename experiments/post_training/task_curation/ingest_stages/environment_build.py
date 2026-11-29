@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 from taskforge.sandbox.image_builder import (
     REGISTRY_CREDENTIAL_ENV,
@@ -60,28 +60,22 @@ def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ..
     return tuple(paths)
 
 
-def setup_resource_files(task: TaskSpec, environment: EnvironmentRequirements, *, grader: bool) -> dict[str, bytes]:
-    """The task resources' bytes at the guest paths the declared setup references.
+def setup_resource_files(task: TaskSpec, *, grader: bool) -> dict[str, bytes]:
+    """The staged resources the declared setup replays against, at their guest paths.
 
     The setup replays on the machine the runtime prepares for the role: the actor's
     machine stages ``all`` and worker resources at their declared paths below ``/``,
-    and the grader's machine stages the verifier resources below ``/tests``. A declared
-    setup may read any of them — a hashed-lock install or a staged setup script alike —
-    so the build context carries every staged resource whose absolute guest path a
-    setup command names.
+    and the grader's machine stages the verifier resources below ``/tests``. The build
+    context carries all of them — a declared setup may read any staged resource,
+    including ones a setup command references only through a script it invokes.
     """
-    staged: dict[str, TaskResource] = {}
+    files: dict[str, bytes] = {}
     if grader:
         for resource in task.resources.verifier:
-            staged[f"/tests/{resource.path}"] = resource
+            files[f"/tests/{resource.path}"] = resource_bytes(resource)
     else:
         for resource in (*task.resources.all, *task.resources.worker):
-            staged[f"/{resource.path}"] = resource
-    commands = "\n".join(environment.setup_commands)
-    files: dict[str, bytes] = {}
-    for guest, resource in sorted(staged.items()):
-        if guest in commands and guest not in files:
-            files[guest] = resource_bytes(resource)
+            files[f"/{resource.path}"] = resource_bytes(resource)
     return files
 
 
@@ -170,7 +164,7 @@ def bake_environment(
     environment = task.grader.environment if grader else task.environment_requirements
     if environment is None or not environment.setup_commands:
         return task, {}
-    files = setup_resource_files(task, environment, grader=grader)
+    files = setup_resource_files(task, grader=grader)
     reference, identity = environment_image(
         environment, files, repository=repository, controller_url=controller_url, credential=credential
     )

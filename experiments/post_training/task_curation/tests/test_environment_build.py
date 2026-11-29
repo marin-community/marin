@@ -221,10 +221,12 @@ def _task_with_setup(setup_commands: tuple[str, ...]) -> TaskSpec:
     )
 
 
-def test_the_bake_context_carries_the_setup_referenced_staged_resources():
+def test_the_bake_context_carries_the_role_scoped_staged_resources():
     task = _task_with_setup(("sh /setup_files/calibforge-initialize.sh",))
-    files = setup_resource_files(task, task.environment_requirements, grader=False)
-    assert set(files) == {"/setup_files/calibforge-initialize.sh"}
+    files = setup_resource_files(task, grader=False)
+    # The setup replays against the machine's staged state: the initialize script reads
+    # the fixture archive, which no setup command names directly.
+    assert set(files) == {"/setup_files/calibforge-initialize.sh", "/setup_files/calibforge-fixtures.tar.gz"}
     assert files["/setup_files/calibforge-initialize.sh"] == b"# initialize the fixtures\n"
 
 
@@ -250,7 +252,11 @@ def test_the_bake_context_covers_the_lock_and_the_grader_setup_paths():
             ),
         }
     )
-    actor_files = setup_resource_files(task, task.environment_requirements, grader=False)
-    assert set(actor_files) == {"/locks/actor.lock"}
-    grader_files = setup_resource_files(task, task.grader.environment, grader=True)
-    assert set(grader_files) == {"/tests/locks/grader-setup.sh"}
+    actor_files = setup_resource_files(task, grader=False)
+    assert set(actor_files) == {
+        "/locks/actor.lock",
+        "/setup_files/calibforge-initialize.sh",
+        "/setup_files/calibforge-fixtures.tar.gz",
+    }
+    grader_files = setup_resource_files(task, grader=True)
+    assert set(grader_files) == {"/tests/locks/grader-setup.sh", "/tests/test.sh", "/tests/locks/grader.lock"}
