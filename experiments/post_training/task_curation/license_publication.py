@@ -417,6 +417,41 @@ def lineage_folder_identifier(record: dict, *, use: str = "train") -> str:
     return identifiers[0]
 
 
+@dataclass(frozen=True)
+class FolderLicenseAttribution:
+    identifiers: tuple[str, ...]
+    evidence_urls: tuple[str, ...]
+    rows: tuple[dict, ...]
+
+
+def folder_license_attribution(lineage: dict, folders: list[str] | None, *, use: str) -> FolderLicenseAttribution:
+    included = folders if folders is not None else sorted(lineage)
+    if not included:
+        raise ValueError("Folder-lineage publication includes no folders")
+    rows, identifiers, evidence_urls = [], set(), set()
+    for folder in included:
+        record = lineage.get(folder)
+        if record is None or record.get("source_id") != folder:
+            raise ValueError(f"Folder license receipt is missing or names another source: {folder}")
+        accepted = lineage_folder_identifiers(record, use=use)
+        identifiers.update(identifier.lower() for identifier in accepted)
+        rows.append(
+            {
+                "folder": folder,
+                "upstream": f"{record.get('dataset_id')}@{record.get('revision')}",
+                "identifier": accepted[0] if len(accepted) == 1 else list(accepted),
+                "receipt_sha256": hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
+            }
+        )
+        evidence_urls.update(
+            url for decision in record.get("decisions", []) for url in decision.get("evidence_urls", [])
+        )
+        evidence_urls.update(
+            item["url"] for item in record["evidence"] if item["url"].startswith("https://huggingface.co/")
+        )
+    return FolderLicenseAttribution(tuple(sorted(identifiers)), tuple(sorted(evidence_urls)), tuple(rows))
+
+
 def prepare_license_publication(
     receipt: LicenseReceipt, output: Path, *, use: str, lineage: dict | None = None, folders: list[str] | None = None
 ) -> LicensePublication:
@@ -483,43 +518,11 @@ def prepare_license_publication(
     if evidence_urls - observed:
         raise ValueError("Publication did not preserve every checked upstream license document")
     if lineage is not None:
-        # The repackager ruling (repackager-license-follows-upstream-20261116): the license
-        # follows each included folder's original upstream. One identifier -> that id on the
-        # card; several -> license: other, with the per-folder table returned to the caller
-        # for the card body. Non-PASS folders are excluded by the caller before publication.
-        included = folders if folders is not None else sorted(lineage)
-        if not included:
-            raise ValueError("Folder-lineage publication includes no folders")
-        license_table = []
-        identifiers = set()
-        evidence_urls = set()
-        for folder in included:
-            record = lineage.get(folder)
-            if record is None:
-                raise ValueError(f"Folder lineage receipt lacks the included folder: {folder}")
-            if record.get("source_id") != folder:
-                raise ValueError(f"Folder license receipt names another source: {folder}")
-            folder_identifiers = lineage_folder_identifiers(record, use=use)
-            identifiers.update(identifier.lower() for identifier in folder_identifiers)
-            license_table.append(
-                {
-                    "folder": folder,
-                    "upstream": f"{record.get('dataset_id')}@{record.get('revision')}",
-                    "identifier": folder_identifiers[0] if len(folder_identifiers) == 1 else list(folder_identifiers),
-                    "receipt_sha256": hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
-                }
-            )
-            evidence_urls.update(
-                url for decision in record.get("decisions", []) for url in decision.get("evidence_urls", [])
-            )
-            evidence_urls.update(
-                item["url"]
-                for item in record.get("evidence", [])
-                if isinstance(item, dict) and item.get("url", "").startswith("https://huggingface.co/")
-            )
-        ordered = sorted(identifiers)
-        metadata["license"] = hub_license_card_value(ordered) if len(ordered) == 1 else "other"
-        metadata["license_evidence_urls"] = sorted(evidence_urls)
+        folders_checked = folder_license_attribution(lineage, folders, use=use)
+        identifiers = list(folders_checked.identifiers)
+        metadata["license"] = hub_license_card_value(identifiers) if len(identifiers) == 1 else "other"
+        metadata["license_evidence_urls"] = list(folders_checked.evidence_urls)
+        license_table = folders_checked.rows
     else:
         identifiers = sorted(
             {
@@ -592,4 +595,6 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
     evidence = {**result.model_dump(mode="json"), "receipt": receipt.model_dump(mode="json")}
     if ingest is not None:
         evidence["ingest_record"] = {"dataset_id": ingest.dataset_id, "revision": ingest.revision}
+    if lineage is not None:
+        evidence["lineage_sha256"] = hashlib.sha256(json.dumps(lineage, sort_keys=True).encode()).hexdigest()
     return evidence
