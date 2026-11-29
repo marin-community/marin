@@ -1,26 +1,17 @@
-"""Self-contained file-descriptor monitor for the SkyRL RL driver.
-
-This is a minimal, dependency-free port of the FileDescriptorMonitor used in
-the OT-Agent datagen path (`hpc/local_runner_utils.py`). It is duplicated here
-on purpose so it does NOT need to import anything from OT-Agent — the RL conda
-env may not have OT-Agent on its path.
-
-Goal: log file-descriptor usage of the *driver* process (the one that
-FD-aborts with `uv__epoll_ctl_prep` SIGABRT on long a3 RL chains) every
-`interval` seconds on a daemon thread. Output uses the same `[fd-monitor]`
-prefix/format as the datagen monitor so existing greps keep working, and uses
-`print(..., flush=True)` so it lands in the SLURM `.out`.
-
-Only start this on the driver / main entrypoint process (not every Ray
-worker) to avoid log spam.
-"""
+"""Sample process file descriptors and container host-memory attribution."""
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import resource
+import socket
 import threading
 import time
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
+from enum import StrEnum
 from pathlib import Path
 
 DEFAULT_FD_MONITOR_INTERVAL = 120  # 2 minutes
@@ -87,202 +78,190 @@ def _get_mem_usage() -> tuple:
         return -1, -1, -1, 0.0
 
 
-def _get_cgroup_mem() -> tuple:
-    """Get this container's CGROUP memory current + limit (bytes).
+class ProcessRole(StrEnum):
+    DRIVER = "driver"
+    POLICY_WORKER = "policy_worker"
+    RAY_WORKER = "ray_worker"
+    RAYLET = "raylet"
+    PLASMA = "plasma"
+    OTHER = "other"
 
-    Added 2026-07-11 for the 80B naive-map policy-node host-RAM OOM: the pod is
-    OOM-killed at the ``--memory`` CGROUP cap (~1303 GiB for ``--memory 1400GB``),
-    which is SMALLER than the node's physical RAM (~2014 GiB). So the
-    ``/proc/meminfo`` node view (``_get_mem_usage``) reads "healthy" (~65% of the
-    node) right up to the kernel cgroup-OOM SIGKILL — it never sees the binding
-    cap. This reads the cgroup's OWN accounting (v2 ``memory.current`` /
-    ``memory.max``, falling back to v1 ``memory.usage_in_bytes`` /
-    ``memory.limit_in_bytes``) so the log shows RSS/usage vs the ACTUAL cap.
 
-    Returns:
-        Tuple of (cur_bytes, max_bytes). ``max_bytes`` is -1 when unlimited
-        ("max" on v2, or a sentinel-huge value on v1). (-1, -1) on any failure.
-    """
+@dataclass(frozen=True)
+class CgroupMemory:
+    path: Path
+    current_bytes: int
+    limit_bytes: int | None
+
+
+@dataclass(frozen=True)
+class ProcessMemory:
+    pid: int
+    role: ProcessRole
+    rss_bytes: int
+
+
+@dataclass(frozen=True)
+class HostMemory:
+    cgroup: CgroupMemory | None
+    processes: tuple[ProcessMemory, ...]
+    unreadable_pids: tuple[int, ...]
+    pinned_bytes: int | None
+    pinned_active_bytes: int | None
+    pinned_error: str | None
+
+
+def _mount_path(raw: str) -> Path:
+    # mountinfo escapes whitespace and backslashes with octal sequences.
+    for escaped, value in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
+        raw = raw.replace(escaped, value)
+    return Path(raw)
+
+
+def _memory_cgroups(proc_root: Path) -> Iterator[tuple[Path, Path, str]]:
     try:
-        # cgroup v2 (unified hierarchy) — the container sees its own cgroup root.
-        v2_cur = "/sys/fs/cgroup/memory.current"
-        v2_max = "/sys/fs/cgroup/memory.max"
-        if os.path.exists(v2_cur):
-            with open(v2_cur) as f:
-                cur = int(f.read().strip())
-            mx = -1
-            try:
-                with open(v2_max) as f:
-                    raw = f.read().strip()
-                mx = -1 if raw == "max" else int(raw)
-            except Exception:
-                mx = -1
-            return cur, mx
-        # cgroup v1 fallback.
-        v1_cur = "/sys/fs/cgroup/memory/memory.usage_in_bytes"
-        v1_max = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
-        if os.path.exists(v1_cur):
-            with open(v1_cur) as f:
-                cur = int(f.read().strip())
-            mx = -1
-            try:
-                with open(v1_max) as f:
-                    lim = int(f.read().strip())
-                # v1 "unlimited" is a near-INT64 sentinel; treat >~1 PiB as no cap.
-                mx = -1 if lim > (1 << 50) else lim
-            except Exception:
-                mx = -1
-            return cur, mx
-        return -1, -1
-    except Exception:
-        return -1, -1
-
-
-def _get_cgroup_pids() -> list:
-    """Return the pids in THIS container's cgroup.
-
-    Added 2026-07-13 for the 80B host-RAM breakdown: the cgroup TOTAL
-    (``_get_cgroup_mem``) has ZERO attribution, so a ~750 GiB/node OOM is
-    unexplained. This reads the cgroup's own process list (v2
-    ``cgroup.procs``, falling back to v1 ``memory/cgroup.procs``) so we can sum
-    + bucket per-process RSS. Returns [] on any failure (non-Linux, no cgroupfs).
-    """
-    for p in (
-        "/sys/fs/cgroup/cgroup.procs",  # v2 unified hierarchy (container root)
-        "/sys/fs/cgroup/memory/cgroup.procs",
-    ):  # v1 memory controller
-        try:
-            if os.path.exists(p):
-                with open(p) as f:
-                    return [int(x) for x in f.read().split()]
-        except Exception:
+        memberships = (proc_root / "self/cgroup").read_text().splitlines()
+        mounts = (proc_root / "self/mountinfo").read_text().splitlines()
+    except OSError:
+        return
+    for membership in memberships:
+        _, controllers, relative = membership.split(":", 2)
+        version = "v2" if not controllers else "v1"
+        if version == "v1" and "memory" not in controllers.split(","):
             continue
-    return []
+        for mount in mounts:
+            before, after = mount.split(" - ", 1)
+            fields, filesystem = before.split(), after.split()
+            if filesystem[0] != ("cgroup2" if version == "v2" else "cgroup"):
+                continue
+            if version == "v1" and "memory" not in filesystem[2].split(","):
+                continue
+            root, target = _mount_path(fields[3]), _mount_path(fields[4])
+            member = Path(relative)
+            if member.is_relative_to(root):
+                yield target / member.relative_to(root), target, version
+            elif member == Path("/"):
+                # A cgroup namespace can expose its own membership as root.
+                yield target, target, version
 
 
-def _proc_rss_kb(pid: int) -> int:
-    """VmRSS (KiB) for ``pid`` from /proc/<pid>/status, or 0 on any failure."""
+def read_cgroup_memory(proc_root: Path = Path("/proc")) -> CgroupMemory | None:
+    """Read the current cgroup, accounting at its tightest visible memory cap."""
+    for member, mount, version in _memory_cgroups(proc_root):
+        usage_file, limit_file = (
+            ("memory.current", "memory.max") if version == "v2" else ("memory.usage_in_bytes", "memory.limit_in_bytes")
+        )
+        selected = None
+        path = member
+        while True:
+            try:
+                current = int((path / usage_file).read_text())
+                raw_limit = (path / limit_file).read_text().strip()
+                limit = None if raw_limit == "max" else int(raw_limit)
+                if version == "v1" and limit is not None and limit > 1 << 50:
+                    limit = None
+                candidate = CgroupMemory(path, current, limit)
+                if selected is None or (
+                    limit is not None and (selected.limit_bytes is None or limit <= selected.limit_bytes)
+                ):
+                    selected = candidate
+            except OSError:
+                # A mount root may lack controller files.
+                pass
+            if path == mount:
+                break
+            path = path.parent
+        if selected is not None:
+            return selected
+    return None
+
+
+def _process_role(cmdline: str) -> ProcessRole:
+    command = cmdline.lower()
+    executable = Path(command.partition(" ")[0]).name
+    if executable == "raylet":
+        return ProcessRole.RAYLET
+    if executable == "plasma_store_server":
+        return ProcessRole.PLASMA
+    if "policyworker" in command or "policy_worker" in command:
+        return ProcessRole.POLICY_WORKER
+    if any(name in command for name in ("skyrl_entrypoint", "rolloutcoordinator", "rollout_coordinator")):
+        return ProcessRole.DRIVER
+    if "ray::" in command or "default_worker.py" in command:
+        return ProcessRole.RAY_WORKER
+    return ProcessRole.OTHER
+
+
+def _pinned_memory() -> tuple[int | None, int | None, str | None]:
     try:
-        with open(f"/proc/{pid}/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1])
-    except Exception:
-        pass
-    return 0
+        import torch  # Optional for driver-only FD monitoring.
+
+        stats = torch.cuda.host_memory_stats()
+    except (ImportError, RuntimeError) as error:
+        return None, None, type(error).__name__
+    if not stats:
+        return None, None, "allocator_stats_unavailable"
+    return int(stats["allocated_bytes.current"]), int(stats["active_bytes.current"]), None
 
 
-def _proc_cmdline(pid: int) -> str:
-    """NUL-joined /proc/<pid>/cmdline as a space-joined string (Ray sets the
-    proctitle here via setproctitle, e.g. ``ray::MegatronPolicyWorkerBase.forward``),
-    or "" on failure."""
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return f.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
-    except Exception:
-        return ""
-
-
-def _bucket_for_cmdline(cmd: str) -> str:
-    """Bucket a process by its cmdline/proctitle into the host-RAM breakdown
-    groups. Order matters (raylet/plasma before the generic ray-worker match)."""
-    c = cmd.lower()
-    if "raylet" in c:
-        return "raylet"
-    if "plasma" in c:  # separate plasma_store_server (older Ray); embedded in raylet on newer
-        return "plasma"
-    if "rolloutcoordinator" in c or "rollout_coordinator" in c or "skyrl_entrypoint" in c:
-        return "coord"
-    if "policyworker" in c or "policy_worker" in c:
-        return "workers"
-    return "other"
+def read_host_memory(proc_root: Path = Path("/proc")) -> HostMemory:
+    """Read per-PID RSS in the accounted cgroup and this worker's pinned allocator."""
+    cgroup = read_cgroup_memory(proc_root)
+    pids: set[int] = set()
+    if cgroup is not None:
+        for process_file in cgroup.path.rglob("cgroup.procs"):
+            try:
+                pids.update(int(value) for value in process_file.read_text().split())
+            except OSError:
+                # A child cgroup can disappear while the sample is collected.
+                continue
+    processes = []
+    unreadable = []
+    for pid in sorted(pids):
+        try:
+            status = (proc_root / str(pid) / "status").read_text()
+            rss = next((int(line.split()[1]) * 1024 for line in status.splitlines() if line.startswith("VmRSS:")), None)
+            if rss is None:
+                unreadable.append(pid)
+                continue
+            cmdline = (proc_root / str(pid) / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            processes.append(ProcessMemory(pid, _process_role(cmdline), rss))
+        except OSError:
+            unreadable.append(pid)
+    pinned, active, error = _pinned_memory()
+    return HostMemory(cgroup, tuple(processes), tuple(unreadable), pinned, active, error)
 
 
 def _get_shm_bytes() -> int:
-    """/dev/shm bytes in use (the plasma object store mmaps here — shmem is
-    charged to the cgroup but is NOT in any single process's VmRSS). -1 on
-    failure."""
     try:
-        st = os.statvfs("/dev/shm")
-        return (st.f_blocks - st.f_bfree) * st.f_frsize
-    except Exception:
+        stats = os.statvfs("/dev/shm")
+        return (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+    except OSError:
         return -1
 
 
-def _get_pinned_bytes() -> int:
-    """torch host-pinned (page-locked) allocator current bytes, or -1 if not
-    cheaply available. Best-effort: reads the caching-host-allocator counters
-    (torch >=2.x ``host_memory_stats``); guarded so it never costs more than a
-    dict lookup and never raises. Only invoked on the policy worker (torch is
-    already imported there)."""
-    try:
-        import torch
-
-        stats = torch.cuda.host_memory_stats()
-        cur = stats.get("allocated_bytes.all.current")
-        if cur is not None:
-            return int(cur)
-    except Exception:
-        pass
-    return -1
-
-
 def _log_host_ram_breakdown(peaks: dict | None = None) -> None:
-    """Attribute the cgroup host-RAM total across the cgroup's processes + shm +
-    torch host-pinned, emitting ONE compact ``HOST_RAM_BREAKDOWN`` line/sample.
-
-    WHY (2026-07-13, the 80B naive-map gs1 host-RAM OOM): the monitor above prints
-    the cgroup TOTAL and only the monitor process's OWN RSS — zero attribution. The
-    gs1 ~750 GiB/node peak needs attribution. Buckets by
-    /proc/<pid>/cmdline: policy workers / raylet / plasma-store /
-    rollout-coordinator / other; plus /dev/shm (plasma) and host-pinned bytes.
-
-    CAVEAT: summed VmRSS double-counts shared pages (shm, shared libs), so the
-    per-bucket figures are an ATTRIBUTION, not an exact partition — the
-    authoritative total is ``cgroup=cur/cap`` (also on the OK/WARN line above).
-    Best-effort; never raises into the sampler.
-    """
-    import socket
-
-    gib_b = 1073741824.0
-    buckets = {"workers": 0, "raylet": 0, "plasma": 0, "coord": 0, "other": 0}
-    pids = _get_cgroup_pids()
-    for pid in pids:
-        rss_kb = _proc_rss_kb(pid)
-        if rss_kb <= 0:
-            continue
-        buckets[_bucket_for_cmdline(_proc_cmdline(pid))] += rss_kb
-    shm_b = _get_shm_bytes()
-    pinned_b = _get_pinned_bytes()
-    cg_cur, cg_max = _get_cgroup_mem()
-
-    def _g(kb: int) -> float:  # KiB -> GiB
-        return kb / 1048576.0
-
-    if cg_cur >= 0:
-        cg_str = f"{cg_cur / gib_b:.1f}/{cg_max / gib_b:.1f}" if cg_max > 0 else f"{cg_cur / gib_b:.1f}/nocap"
-    else:
-        cg_str = "n/a"
-    shm_str = f"{shm_b / gib_b:.1f}" if shm_b >= 0 else "n/a"
-    pinned_str = f"{pinned_b / gib_b:.1f}" if pinned_b >= 0 else "n/a"
-
-    # Track the peak of the dominant buckets across the process lifetime (the
-    # numbers that matter for the OOM post-mortem — the instantaneous sample
-    # rarely lands on the pre-kill peak).
+    sample = read_host_memory()
+    buckets = {role: 0 for role in ProcessRole}
+    for process in sample.processes:
+        buckets[process.role] += process.rss_bytes
     if peaks is not None:
-        peaks["bd_workers_kb"] = max(peaks.get("bd_workers_kb", 0), buckets["workers"])
-        if shm_b > 0:
-            peaks["bd_shm_b"] = max(peaks.get("bd_shm_b", 0), shm_b)
-
-    ts = time.strftime("%H:%M:%S")
-    print(
-        f"[fd-monitor] [{ts}] HOST_RAM_BREAKDOWN node={socket.gethostname()} "
-        f"cgroup={cg_str} GiB pids={len(pids)} | "
-        f"workers={_g(buckets['workers']):.1f} raylet={_g(buckets['raylet']):.1f} "
-        f"plasma={_g(buckets['plasma']):.1f} coord={_g(buckets['coord']):.1f} "
-        f"shm={shm_str} pinned={pinned_str} other={_g(buckets['other']):.1f} GiB",
-        flush=True,
-    )
+        peaks["bd_workers_kb"] = max(peaks.get("bd_workers_kb", 0), buckets[ProcessRole.POLICY_WORKER] // 1024)
+    record = {
+        "node": socket.gethostname(),
+        "sampler_pid": os.getpid(),
+        "cgroup": asdict(sample.cgroup) if sample.cgroup is not None else None,
+        "processes": [asdict(process) for process in sample.processes],
+        "rss_by_role_bytes": buckets,
+        "unreadable_pids": sample.unreadable_pids,
+        "shm_bytes": _get_shm_bytes(),
+        "policy_pinned_bytes": sample.pinned_bytes,
+        "policy_pinned_active_bytes": sample.pinned_active_bytes,
+        "pinned_error": sample.pinned_error,
+    }
+    # RSS can count shared pages more than once. Pinned bytes are for sampler_pid,
+    # not the sum across all policy ranks; neither is additive to cgroup usage.
+    print(f"[fd-monitor] [{time.strftime('%H:%M:%S')}] HOST_RAM_BREAKDOWN {json.dumps(record, default=str)}", flush=True)
 
 
 def _log_status(peaks: dict | None = None, breakdown: bool = False) -> None:
@@ -290,9 +269,8 @@ def _log_status(peaks: dict | None = None, breakdown: bool = False) -> None:
 
     When ``breakdown`` is True, ALSO emit the ``HOST_RAM_BREAKDOWN`` attribution
     line (cgroup total bucketed across pids + shm + pinned). ``breakdown`` is
-    only passed True by the POLICY worker's gated monitor
-    (``SKYRL_POLICY_HOST_RAM_MONITOR``); the gen-coordinator / head monitors keep
-    the default False, so their output is byte-identical to before."""
+    enabled by ``trainer.policy.host_memory_monitor`` on policy workers;
+    driver FD monitors do not emit the process census."""
     current, soft, hard, percent = _get_fd_usage()
 
     if current < 0:
@@ -360,7 +338,9 @@ def _log_status(peaks: dict | None = None, breakdown: bool = False) -> None:
     # sees the wall that OOM-kills the pod). This is the decisive host-RAM signal
     # for the 80B GDN-scan policy-node OOM.
     gib_b = 1073741824.0  # bytes per GiB
-    cg_cur, cg_max = _get_cgroup_mem()
+    cgroup = read_cgroup_memory()
+    cg_cur = cgroup.current_bytes if cgroup is not None else -1
+    cg_max = cgroup.limit_bytes if cgroup is not None and cgroup.limit_bytes is not None else -1
     if cg_cur >= 0:
         cg_peak_str = ""
         if peaks is not None:
@@ -401,8 +381,8 @@ def _log_status(peaks: dict | None = None, breakdown: bool = False) -> None:
     if breakdown:
         try:
             _log_host_ram_breakdown(peaks)
-        except Exception:  # pragma: no cover - best-effort telemetry
-            pass
+        except Exception:  # Telemetry must not interrupt training.
+            logging.getLogger(__name__).exception("Unable to sample host-memory attribution")
 
 
 def _run(stop_event: threading.Event, interval: int, breakdown: bool = False) -> None:
@@ -425,16 +405,14 @@ def start_fd_monitor(interval_seconds: int = DEFAULT_FD_MONITOR_INTERVAL, breakd
     """Start a daemon thread that periodically logs FD usage of this process.
 
     Self-contained and best-effort: never raises into the caller. Intended to
-    be started once in the RL driver entrypoint (skyrl_entrypoint), not in
-    every Ray worker.
+    run once in the driver, or once per policy host when attribution is enabled.
 
     Args:
         interval_seconds: How often to log FD usage (default: 120s). A value
             <= 0 disables the monitor (no-op).
         breakdown: When True, ALSO emit the ``HOST_RAM_BREAKDOWN`` cgroup
             allocation-attribution line each sample. Passed True only by the
-            gated policy-worker monitor; default False keeps the gen/head
-            monitors byte-identical.
+            policy-worker monitor; driver monitors keep the default False.
 
     Returns:
         The threading.Event used to stop the loop. Set it to stop early; the

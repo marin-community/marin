@@ -653,6 +653,12 @@ memory in colocated-role capacity estimates.
 
 Policy workers honor `trainer.policy.host_memory_monitor.enabled` and its
 `interval_seconds`. One worker per host emits `HOST_RAM_BREAKDOWN` with cgroup
-usage, process RSS buckets, shared-memory use and that worker's pinned allocator
-bytes. Summed process RSS can count shared pages more than once; the cgroup total
-is the usage measure. The monitor stops with worker telemetry shutdown.
+usage, per-PID RSS and role totals, shared-memory use and that worker's pinned
+allocator bytes. It resolves `/proc/self/cgroup` through `/proc/self/mountinfo`
+and accounts at the tightest visible ancestor memory limit, including a container
+cap above an unlimited `worker` subgroup. The JSON record names that cgroup path
+and lists unreadable PIDs. `policy_pinned_bytes` and
+`policy_pinned_active_bytes` use PyTorch's host allocator counters for
+`sampler_pid`; they do not sum all policy ranks. Summed process RSS can count
+shared pages more than once; the cgroup total is the usage measure. The monitor
+stops with worker telemetry shutdown.
