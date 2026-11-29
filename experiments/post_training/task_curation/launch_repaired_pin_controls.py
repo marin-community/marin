@@ -35,18 +35,10 @@ RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}
 CLUSTER = "cw-us-east-08a"
 CLUSTER_CONFIG = "/Users/benfeuer/.config/marin/clusters/cw-us-east-08a.yaml"
 SHARDS = 3
-SECRET_REFERENCE_NAMES = (
-    "DAYTONA_EVAL_API_KEY",
-    "GHCR_AUTH",
-    "HF_TOKEN",
-    "CW_KEY_ID",
-    "CW_KEY_SECRET",
-)
+SECRET_REFERENCE_NAMES = ("DAYTONA_EVAL_API_KEY", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
 """The secret names the control shards' job request carries; the stage mirrors this tuple."""
 EVAL_KEY_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest"
 """The Daytona eval account's key, resolved on the submitter side per submission."""
-GHCR_AUTH_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
-"""The maintained least-privilege GHCR pull credential, resolved per submission."""
 
 
 def control_rows(repo: str, revision: str, slug: str) -> list[dict]:
@@ -245,8 +237,9 @@ def main() -> None:
     secret_sources = {
         # Every secret resolves on the SUBMITTER side — the pod has no ADC, so
         # nothing in the task may call the secret managers (the smoke11 finding).
+        # GHCR_AUTH dropped: the EVAL org's own GHCR pull secret serves the pinned
+        # images (the 2026-12-01 placement ruling).
         "DAYTONA_EVAL_API_KEY": resolve_secret_spec(EVAL_KEY_SPEC).value,
-        "GHCR_AUTH": resolve_secret_spec(GHCR_AUTH_SPEC).value,
         "HF_TOKEN": require_secret("HF_TOKEN"),
         "CW_KEY_ID": require_secret("CW_KEY_ID"),
         "CW_KEY_SECRET": require_secret("CW_KEY_SECRET"),

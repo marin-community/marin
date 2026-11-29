@@ -291,6 +291,70 @@ def _pin_evidence(record, *, original, output, filtered, canonical, admitted, co
 
 
 @pytest.mark.data_integration
+def test_pin_rows_lower_to_the_eval_daytona_task_machines():
+    """The 2026-12-01 placement ruling: both control rows' task machines run on
+    the EVAL-declarative Daytona placement (no LOCAL bwrap backend), so each
+    smoke manifest row lowers with a daytona task machine and a daytona
+    verifier machine. The check runs under the tree's vendor environment, the
+    same environment the control stage runs in."""
+    root = Path(__file__).resolve().parents[4]
+    script = (
+        "import json, sys\n"
+        "from rigging.filesystem.s3_compat import configure_coreweave_s3\n"
+        "from rigging.filesystem.storage_path import StoragePath\n"
+        "configure_coreweave_s3()\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from experiments.post_training.task_curation.repaired_pin_controls import rollout_spec, load_row_task\n"
+        "for manifest_uri in sys.argv[2:]:\n"
+        "    entry = json.loads(StoragePath(manifest_uri).read_text())[0]\n"
+        "    row = load_row_task(entry['repo'], entry['revision'], entry['task_id'])\n"
+        "    lowered = json.loads(rollout_spec(row).model_dump_json())\n"
+        "    assert lowered['task_machine']['backend'] == 'daytona', lowered['task_machine']\n"
+        "    assert lowered['verifier_machine']['backend'] == 'daytona', lowered['verifier_machine']\n"
+        "    assert lowered['limits']['max_turns'] == 8, lowered['limits']\n"
+        "    print('DAYTONA-LOWERED', entry['task_id'])\n"
+    )
+    vendor = (root / "vendor" / "skyrl").resolve()
+    manifests = [
+        "s3://marin-us-east-02a/marin/users/benfeuer/repaired-pin-controls/repaired-pin-controls-20261201b-smoke/rst-manifest.json",
+        "s3://marin-us-east-02a/marin/users/benfeuer/repaired-pin-controls/repaired-pin-controls-20261201b-smoke/lego-manifest.json",
+    ]
+    result = subprocess.run(
+        [
+            "uv",
+            "run",
+            "--project",
+            str(vendor),
+            "--python-preference",
+            "system",
+            "--python",
+            "==3.12.*",
+            "--no-python-downloads",
+            "--frozen",
+            "--extra",
+            "cpu",
+            "--no-group",
+            "dev",
+            "--group",
+            "harbor-test",
+            "python",
+            "-c",
+            script,
+            str(root),
+            *manifests,
+        ],
+        cwd=vendor,
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        env=dict(os.environ),
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    lowered = [line for line in result.stdout.splitlines() if line.startswith("DAYTONA-LOWERED")]
+    assert len(lowered) == 2, lowered
+
+
+@pytest.mark.data_integration
 def test_pin_lowering_lowers_the_smoke_manifest_rows(tmp_path):
     """The control stage's lowering produces the TaskRolloutSpec fields it consumes
     for the real repaired-pin smoke rows (one RST row, one Lego-X row).

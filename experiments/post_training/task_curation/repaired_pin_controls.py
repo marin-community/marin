@@ -28,14 +28,11 @@ import json
 import logging
 import os
 import platform
-import subprocess
 from pathlib import Path
 
 import pyarrow.parquet as pq
 import yaml
 from huggingface_hub import hf_hub_download
-from marinskyrl.task_machine_factories import task_machine_factories
-from omegaconf import OmegaConf
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -50,19 +47,6 @@ from experiments.post_training.task_curation.pin_task_lowering import bind_runti
 
 LOGGER = logging.getLogger(__name__)
 
-DISK_ROOT = os.environ.get("REPAIRED_PIN_DISK_ROOT", "/var/lib/shellbox-disk-pool")
-"""The local backend's disk pool root; overridable for a host rehearsal (the job keeps the pod default)."""
-LOCAL = {
-    "backend": "local",
-    "cpus": 1,
-    "memory_mb": 2048,
-    "storage_mb": None,
-    "gpus": 0,
-    "network": "allow",
-    "user": None,
-    "startup_timeout": 600,
-    "cleanup_timeout": 60,
-}
 ORACLE_REWARD = 1.0
 NOOP_REWARD = 0.0
 
@@ -116,8 +100,23 @@ def rollout_spec_settings(yaml_path: Path | None = None) -> dict:
     return yaml.safe_load(path.read_text())["task_spec"]
 
 
+DAYTONA_CONTROL_MACHINE = {
+    "backend": "daytona",
+    "cpus": 2,
+    "memory_mb": 4096,
+    "storage_mb": 10240,
+    "gpus": 0,
+    "network": "allow",
+    "user": None,
+    "startup_timeout": 600,
+    "cleanup_timeout": 60,
+}
+"""The controls' task-machine template on the EVAL-declarative Daytona placement;
+the rows' published runtimes overlay their declared sizing."""
+
+
 def rollout_spec(row: dict) -> TaskRolloutSpec:
-    """The task rollout spec with the local arm64 task and verifier machines."""
+    """The task rollout spec with both machines on the EVAL-declarative Daytona placement."""
     assert platform.machine() in {
         "aarch64",
         "arm64",
@@ -125,8 +124,8 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     settings = rollout_spec_settings()
     settings["session"]["max_turns"] = 8
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
-    settings["task_machine_by_dataset"] = {dataset: dict(LOCAL)}
-    settings["verifier_machine_by_dataset"] = {dataset: dict(LOCAL)}
+    settings["task_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
+    settings["verifier_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
     return TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
 
 
@@ -170,20 +169,7 @@ def scripted_model(commands: list[str], harness: str):
     return complete
 
 
-def declares_storage(entry: dict) -> bool:
-    """Whether the row's published runtime machine template declares storage."""
-    row = load_row_task(entry["repo"], entry["revision"], entry["task_id"])
-    runtime = json.loads(row["runtime"]) if isinstance(row.get("runtime"), str) else row.get("runtime", {})
-    return (runtime.get("task_machine") or {}).get("storage_mb") is not None
-
-
-DELIVERED_SECRET_NAMES = (
-    "DAYTONA_EVAL_API_KEY",
-    "GHCR_AUTH",
-    "HF_TOKEN",
-    "CW_KEY_ID",
-    "CW_KEY_SECRET",
-)
+DELIVERED_SECRET_NAMES = ("DAYTONA_EVAL_API_KEY", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
 """The secret names the job request carries; the launcher's SECRET_REFERENCE_NAMES mirrors it."""
 
 
@@ -204,24 +190,16 @@ def bridge_delivered_secrets() -> None:
 
 
 async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
-    """The control factories, with the verified LOCAL disk pool when any row declares storage.
+    """The control factories: BOTH machines run on the EVAL-declarative Daytona placement.
 
-    The LOCAL backend enforces a machine's declared ``storage_mb`` only through a
-    verified disk pool; the rows' published runtimes declare it (the Lego cohort:
-    5120 MB), so a plain factory refuses the row at machine validation (the
-    2026-12-01 smoke6 finding). The pool verifies the privileged worker's disk
-    root — the node-side placement the job's profile provides.
+    The 2026-12-01 placement ruling: the rows' pinned images pull through the
+    EVAL org's GHCR secret, so the node-side skopeo pull, the LOCAL backend's
+    amd64-only constraint and the disk pool all drop out — no LOCAL factory at
+    all. The factory is inlined rather than imported because acceptance_controls
+    pulls the marin execution stack, whose jax dependency the vendor environment
+    does not carry (the 2026-12-01 smoke10 finding).
     """
     bridge_delivered_secrets()
-    factories = task_machine_factories(
-        OmegaConf.create({"local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"}})
-    )
-    # The graders' delivery path selects the Daytona backend; the controls run it
-    # on the EVAL account with declarative builds (the acceptance-controls path,
-    # 3bea588213): no named snapshots, so the RL quota and the cross-lane lock
-    # disappear. The factory is inlined rather than imported because that module
-    # pulls the marin execution stack, whose jax dependency the vendor
-    # environment does not carry (the 2026-12-01 smoke10 finding).
     from rigging.secrets import get_secret  # noqa: PLC0415
 
     # The eval key resolves on the SUBMITTER side and arrives in the delivered
@@ -240,25 +218,11 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
         api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
         target=os.environ.get("DAYTONA_TARGET", "us"),
     )
-    factories["daytona"] = DaytonaMachineFactory(
-        client_factory=connection.client_factory(), image_build=DaytonaImageBuild.DECLARATIVE
-    )
-    prepare_disk_root(DISK_ROOT)
-    if any(declares_storage(entry) for entry in rows):
-        from rigging.secrets import get_secret  # noqa: PLC0415
-        from shellbox.backends.local.disk import verified_local_disk_pool  # noqa: PLC0415
-        from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
-        from shellbox.machine import Backend  # noqa: PLC0415
-
-        # The pinned images pull through skopeo with the GHCR pull config as the
-        # authfile (the difficulty runtime's pattern); without it the preparation
-        # dies at the registry auth (the 2026-12-01 smoke8 finding).
-        authfile = Path(DISK_ROOT) / "registry-auth.json"
-        authfile.write_text(get_secret("GHCR_AUTH"))
-        authfile.chmod(0o600)
-        pool = await verified_local_disk_pool(Path(DISK_ROOT))
-        factories[Backend.LOCAL] = LocalMachineFactory(authfile=authfile, disk_pool=pool)
-    return factories
+    return {
+        "daytona": DaytonaMachineFactory(
+            client_factory=connection.client_factory(), image_build=DaytonaImageBuild.DECLARATIVE
+        )
+    }
 
 
 async def run_control(factories, spec_obj: TaskRolloutSpec, task: dict) -> dict:
@@ -274,34 +238,6 @@ async def run_control(factories, spec_obj: TaskRolloutSpec, task: dict) -> dict:
         }
         LOGGER.info("%s: %s reward=%s status=%s", task["id"], name, result.grade.reward, result.grade.status.value)
     return outcomes
-
-
-def prepare_disk_root(root: str) -> None:
-    """Ensure the local backend's disk pool root exists, tolerating helper drift.
-
-    The proof machinery's container helper prepared the scratch disk under this
-    root, but the container's vendored runtime_environment renamed its entrypoint
-    across images (local_disk_setup_script vs task_setup_script), which failed
-    every 2026-12-01 control shard at import time before any row ran. The
-    shellbox local backend creates and verifies its own pool under the root at
-    machine creation, so a missing or renamed helper reduces to ensuring the
-    root directory exists.
-    """
-    directory = Path(root)
-    try:
-        import cloud.iris.runtime_environment as runtime_environment  # noqa: PLC0415  # the container's optional runtime helper
-    except ImportError:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        directory.chmod(0o700)
-        return
-    setup = getattr(runtime_environment, "local_disk_setup_script", None)
-    if setup is None:
-        # The verified pool requires the root root-owned and mode 0700; mkdir's
-        # mode applies only to new leaves, so chmod the pre-existing directory too.
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        directory.chmod(0o700)
-        return
-    subprocess.run(["bash", "-c", setup(root)], check=True)
 
 
 async def control_row(entry: dict, output_root: Path, factories: dict) -> dict:
@@ -322,7 +258,7 @@ async def control_row(entry: dict, output_root: Path, factories: dict) -> dict:
         "noop": outcomes["noop"],
         "oracle_reward": outcomes["oracle"]["reward"],
         "noop_reward": outcomes["noop"]["reward"],
-        "backend": LOCAL["backend"],
+        "backend": "daytona",
         "image": entry["image"],
         "context_sha256": entry["context_sha256"],
         "slug": entry["slug"],

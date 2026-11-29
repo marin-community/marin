@@ -35,15 +35,7 @@ TREE="$WORKDIR/marin-$REVISION"
 test -f "$TREE/experiments/post_training/task_curation/repaired_pin_controls.py" \
   || { echo "the extracted tree is missing the control stage" >&2; exit 1; }
 
-# The disk pool's host tools: the rows' declared storage enforces through the
-# verified pool, which requires them (the 2026-12-01 smoke8 finding: the image
-# lacks mkfs.ext4).
-if ! command -v mkfs.ext4 > /dev/null 2>&1; then
-  apt-get update -qq && apt-get install -y -qq e2fsprogs
-fi
-for program in mkfs.ext4 mount umount losetup findmnt; do
-  command -v "$program" > /dev/null 2>&1 || { echo "LOCAL disk enforcement requires host executable $program" >&2; exit 1; }
-done
+
 
 # The vendor runtime the proof machinery validated: the container's /app tree
 # carries the marin sources and the skyrl/harbor vendor packages; the fetched
