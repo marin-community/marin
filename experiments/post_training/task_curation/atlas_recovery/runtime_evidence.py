@@ -40,8 +40,8 @@ def verify_build_evidence(manifest: GateManifest, value: VersionedBytes) -> Runt
     ):
         raise ValueError("the immutable runtime-build evidence differs")
     receipt = RuntimePublished.model_validate_json(value.data)
-    if receipt.code != manifest.code or receipt.context.code_revision != manifest.code.revision:
-        raise ValueError("runtime build does not belong to this reviewed code identity")
+    if receipt.code != manifest.image_producer or receipt.context != manifest.runtime_equivalence.producer_context:
+        raise ValueError("runtime build does not belong to the sealed image producer identity")
     if receipt.image != manifest.runtime_image:
         raise ValueError("runtime image differs from its sealed build provenance")
     if receipt.prior_build != manifest.prior_build or receipt.completed_build != manifest.completed_build:
@@ -72,6 +72,11 @@ def seed_runtime_evidence(connection: Connection, manifest: GateManifest, receip
         "code_revision": receipt.code.revision,
         "code_tree_sha256": receipt.code.tree_sha256,
         "image": receipt.image,
+        "consumer_code_revision": manifest.code.revision,
+        "consumer_code_tree_sha256": manifest.code.tree_sha256,
+        "consumer_context_archive_sha256": manifest.runtime_equivalence.consumer_context.archive_sha256,
+        "producer_normalized_sha256": manifest.runtime_equivalence.producer_normalized_sha256,
+        "consumer_normalized_sha256": manifest.runtime_equivalence.consumer_normalized_sha256,
         "context_archive_sha256": receipt.context.archive_sha256,
         "context_archive_bytes": receipt.context.archive_bytes,
         "context_file_count": receipt.context.file_count,

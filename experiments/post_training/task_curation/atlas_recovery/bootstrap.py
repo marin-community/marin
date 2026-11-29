@@ -16,6 +16,7 @@ from rigging.timing import Duration
 
 from experiments.post_training.task_curation.atlas_recovery.control import manifest_sha256
 from experiments.post_training.task_curation.atlas_recovery.manifest import GateJob, GateManifest, JobKind, jobs
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RUNTIME_PYTHON
 
 
 def bootstrap_request(
@@ -48,7 +49,7 @@ def bootstrap_request(
     # inherited parent env and correctly fail the audited child adapter's gate.
     environment = job_pb2.EnvironmentConfig(secrets=secrets)
     entrypoint = Entrypoint.from_command(
-        "python",
+        RUNTIME_PYTHON,
         "-m",
         "experiments.post_training.task_curation.atlas_recovery",
         job.kind.value,

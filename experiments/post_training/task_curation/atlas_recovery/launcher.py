@@ -25,6 +25,7 @@ from rigging.timing import Duration
 from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, REGISTRY_CREDENTIAL_SOURCE
 
 from experiments.post_training.task_curation.atlas_recovery.bootstrap import bootstrap_request
+from experiments.post_training.task_curation.atlas_recovery.context_equivalence import prove_runtime_equivalence
 from experiments.post_training.task_curation.atlas_recovery.credentials import generate_credentials
 from experiments.post_training.task_curation.atlas_recovery.desktop import controller
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
@@ -33,6 +34,7 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import (
     GateManifest,
     JobKind,
     RuntimeBuildBinding,
+    Workspace,
     jobs,
 )
 from experiments.post_training.task_curation.atlas_recovery.preparation import (
@@ -44,7 +46,8 @@ from experiments.post_training.task_curation.atlas_recovery.preparation import (
     reviewed_code,
     runtime_receipt_binding,
 )
-from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimePublished
+from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec
+from experiments.post_training.task_curation.atlas_recovery.runtime_evidence import verify_build_evidence
 from experiments.post_training.task_curation.atlas_recovery.sealed_objects import read_versioned
 
 
@@ -53,13 +56,11 @@ def _same_code(repository: Path, expected: CodeIdentity) -> None:
         raise ValueError("the current clean landed code differs from the executable freeze")
 
 
-def _workspace(plan: BuildPlan) -> bytes:
-    from_ref = RuntimeBuildBinding(
-        uri=plan.workspace.uri, object_version=plan.workspace.object_version, sha256=plan.workspace.sha256
-    )
+def _workspace(workspace: Workspace) -> bytes:
+    from_ref = RuntimeBuildBinding(uri=workspace.uri, object_version=workspace.object_version, sha256=workspace.sha256)
     # Workspaces have their own 25 MiB bound, unlike small evidence records.
     value = read_versioned(from_ref.uri, maximum_bytes=25 * 1024**2, expected_version=from_ref.object_version)
-    if value is None or value.version != from_ref.object_version or len(value.data) != plan.workspace.bytes:
+    if value is None or value.version != from_ref.object_version or len(value.data) != workspace.bytes:
         raise ValueError("the reviewed bootstrap workspace is missing or changed")
     if sha256(value.data).hexdigest() != from_ref.sha256:
         raise ValueError("the reviewed bootstrap workspace digest differs")
@@ -149,7 +150,7 @@ def submit_build(plan: BuildPlan, repository: Path, receipt: Path) -> None:
     if spec.code != plan.code or spec.deadline != plan.deadline or spec.receipt_uri != plan.receipt_uri:
         raise ValueError("build plan differs from its sealed executable spec")
     secrets = image_build_secrets()
-    request = build_request(plan, spec, _workspace(plan), secrets)
+    request = build_request(plan, spec, _workspace(plan.workspace), secrets)
     with (
         controller() as endpoint,
         ControllerServiceClientSync(
@@ -161,12 +162,15 @@ def submit_build(plan: BuildPlan, repository: Path, receipt: Path) -> None:
 
 
 def submit_gate(ref: RuntimeBuildBinding, plan: BuildPlan, repository: Path, directory: Path) -> None:
-    _same_code(repository, plan.code)
     manifest = GateManifest.model_validate_json(read_small(ref).data)
-    if manifest.code != plan.code or manifest.workspace != plan.workspace:
-        raise ValueError("the gate differs from its reviewed code/workspace freeze")
-    runtime = RuntimePublished.model_validate_json(read_small(manifest.runtime_build).data)
-    bundle = _workspace(plan)
+    _same_code(repository, manifest.code)
+    if manifest.image_producer != plan.code or manifest.runtime_build.uri != plan.receipt_uri:
+        raise ValueError("the gate differs from its sealed image producer")
+    runtime = verify_build_evidence(manifest, read_small(manifest.runtime_build))
+    bundle = _workspace(manifest.workspace)
+    from_build = ImageBuildSpec.model_validate_json(read_small(plan.spec).data)
+    if prove_runtime_equivalence(repository, from_build) != manifest.runtime_equivalence:
+        raise ValueError("the runtime equivalence differs from the executable freeze")
     credentials = generate_credentials(now=datetime.now(UTC), deadline=manifest.deadline)
     storage = {name: require_secret(name) for name in ("CW_KEY_ID", "CW_KEY_SECRET")}
     requests = []
@@ -226,8 +230,7 @@ def main() -> None:
         else runtime_receipt_binding(plan)
     )
     if args.verb == "prepare-gate":
-        _same_code(args.repository.resolve(), plan.code)
-        prepare_gate(plan, ref, args.output)
+        prepare_gate(args.repository.resolve(), plan, ref, args.output)
     else:
         submit_gate(ref, plan, args.repository.resolve(), args.output)
 

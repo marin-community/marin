@@ -21,6 +21,7 @@ from taskcompendium.identity import canonical_sha256
 from experiments.post_training.task_curation.atlas_recovery.control import check_manifest, manifest_sha256
 from experiments.post_training.task_curation.atlas_recovery.credentials import COMMAND_PASSWORD, TLS_CERTIFICATE
 from experiments.post_training.task_curation.atlas_recovery.manifest import Case, GateManifest, intent_id, jobs
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RUNTIME_PYTHON
 
 ACTOR = "service:atlas-recovery-r1"
 POLICY = (
@@ -233,7 +234,7 @@ def start_request(manifest: GateManifest, case: Case, *, manifest_uri: str) -> S
         workspace_artifact_id=identity(manifest, "workspace"),
         environment_definition_id=identity(manifest, "runtime"),
         argv=(
-            "python",
+            RUNTIME_PYTHON,
             "-m",
             f"{__package__}.worker",
             "worker",

@@ -13,7 +13,8 @@ from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, REGISTRY_CR
 
 from experiments.post_training.task_curation.atlas_recovery.launcher import build_request, image_build_secrets
 from experiments.post_training.task_curation.atlas_recovery.preparation import BuildPlan
-from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimeContext
+from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RuntimeContext
 
 
 @pytest.fixture

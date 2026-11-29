@@ -14,7 +14,7 @@ from iris.cluster.client.bundle import collect_workspace_files
 from iris.version import iris_tree_date
 from taskforge.sandbox.images import BUILD_LIMITS, build_context_archive, build_digest, docker_build_from_directory
 
-from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimeContext
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RuntimeContext
 
 POSTGRES_BASE = "docker.io/pgvector/pgvector@sha256:eb2a451bbc37d71947fafac0bb76d2992c6aafb305942a708e0d6c567eb42985"
 UV_ARCHIVE = "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz"

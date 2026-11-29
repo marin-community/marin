@@ -17,11 +17,12 @@ from experiments.post_training.task_curation.atlas_recovery.control import insta
 from experiments.post_training.task_curation.atlas_recovery.dispatch import CAPACITY_EXIT, FAULT_EXIT, DispatchMode
 from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, Case, intent_id
 from experiments.post_training.task_curation.atlas_recovery.metering import AllocatedAttempt, JobMetering, MeteringState
-from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimeContext, RuntimePublished
+from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimePublished
 from experiments.post_training.task_curation.atlas_recovery.runtime_evidence import (
     seed_runtime_evidence,
     verify_build_evidence,
 )
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RuntimeContext
 from experiments.post_training.task_curation.atlas_recovery.subjects import seed_gate
 
 pytestmark = pytest.mark.docker
@@ -193,6 +194,19 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
 ):
     # Synthetic provider observations exercise storage semantics only. They are
     # never reported as an actual image build or real Iris gate evidence.
+    consumer = gate_manifest.code.model_copy(update={"revision": "e" * 40})
+    gate_manifest = gate_manifest.model_copy(
+        update={
+            "code": consumer,
+            "runtime_equivalence": gate_manifest.runtime_equivalence.model_copy(
+                update={
+                    "consumer_context": gate_manifest.runtime_equivalence.consumer_context.model_copy(
+                        update={"code_revision": consumer.revision}
+                    )
+                }
+            ),
+        }
+    )
     build_root = BUILD_ROOT
     start = gate_manifest.started_at
 
@@ -216,9 +230,9 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
 
     receipt = RuntimePublished(
         contract_version=3,
-        code=gate_manifest.code,
+        code=gate_manifest.image_producer,
         context=RuntimeContext(
-            code_revision=gate_manifest.code.revision,
+            code_revision=gate_manifest.image_producer.revision,
             uv_lock_sha256="a" * 64,
             build_digest="fixture-build",
             archive_sha256="b" * 64,
@@ -254,9 +268,12 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
         ).all() == [("build", 2000), ("push", 2000), ("root", None)]
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_recovery.runtime_attempt").scalar_one() == 3
         assert connection.exec_driver_sql(
+            "SELECT code_revision,consumer_code_revision FROM atlas_recovery.runtime_build"
+        ).one() == ("a" * 40, "e" * 40)
+        assert connection.exec_driver_sql(
             "SELECT prior_build_metering_state,prior_build_cpu_milliseconds_bound,"
             "preparation_cpu_milliseconds FROM atlas_recovery.run"
-        ).one() == ("unavailable", 60_000, 7_083_000)
+        ).one() == ("unavailable", 60_000, 84_000)
         assert connection.exec_driver_sql(
             "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.prior_build_attempt ORDER BY kind"
         ).all() == [("build", 2000), ("root", 1000)]

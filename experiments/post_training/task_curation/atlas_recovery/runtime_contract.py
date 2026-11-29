@@ -5,7 +5,7 @@
 
 from typing import Literal
 
-from finestore.atlas.types import CodeIdentity, Record, Sha256
+from finestore.atlas.types import CodeIdentity, Record
 from pydantic import AwareDatetime, model_validator
 
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
@@ -15,15 +15,7 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import (
     planned_cpu_milliseconds,
 )
 from experiments.post_training.task_curation.atlas_recovery.metering import CompletedBuild, JobMetering, PriorBuildWindow
-
-
-class RuntimeContext(Record):
-    code_revision: str
-    uv_lock_sha256: Sha256
-    build_digest: str
-    archive_sha256: Sha256
-    archive_bytes: int
-    file_count: int
+from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RuntimeContext
 
 
 class ImageBuildSpec(Record):

@@ -29,8 +29,11 @@ CREATE TABLE atlas_recovery.run (
         (ceil(extract(epoch FROM (prior_build_terminal_at-prior_build_submitted_at))
               *prior_build_cpu_millicores)::bigint) STORED,
     completed_build_cpu_milliseconds BIGINT NOT NULL CHECK (completed_build_cpu_milliseconds>=0),
+    runtime_cpu_milliseconds BIGINT NOT NULL CHECK (runtime_cpu_milliseconds>=0),
+    failed_recovery_cpu_milliseconds BIGINT NOT NULL CHECK (failed_recovery_cpu_milliseconds>=0),
     preparation_cpu_milliseconds BIGINT NOT NULL
-        CHECK (preparation_cpu_milliseconds=7020000+prior_build_cpu_milliseconds_bound+completed_build_cpu_milliseconds),
+        CHECK (preparation_cpu_milliseconds=prior_build_cpu_milliseconds_bound+completed_build_cpu_milliseconds
+            +runtime_cpu_milliseconds+failed_recovery_cpu_milliseconds),
     max_cpu_millicores BIGINT NOT NULL CHECK (max_cpu_millicores BETWEEN 1 AND 6000),
     max_memory_bytes BIGINT NOT NULL CHECK (max_memory_bytes BETWEEN 1 AND 10737418240),
     max_workloads INTEGER NOT NULL CHECK (max_workloads BETWEEN 1 AND 5),
@@ -199,6 +202,12 @@ CREATE TABLE atlas_recovery.runtime_build (
     code_revision TEXT NOT NULL,
     code_tree_sha256 atlas_ledger.sha256 NOT NULL,
     image TEXT NOT NULL,
+    consumer_code_revision TEXT NOT NULL,
+    consumer_code_tree_sha256 atlas_ledger.sha256 NOT NULL,
+    consumer_context_archive_sha256 atlas_ledger.sha256 NOT NULL,
+    producer_normalized_sha256 atlas_ledger.sha256 NOT NULL,
+    consumer_normalized_sha256 atlas_ledger.sha256 NOT NULL,
+    CHECK (producer_normalized_sha256=consumer_normalized_sha256),
     context_archive_sha256 atlas_ledger.sha256 NOT NULL,
     context_archive_bytes BIGINT NOT NULL CHECK (context_archive_bytes>0),
     context_file_count BIGINT NOT NULL CHECK (context_file_count>0),
@@ -209,7 +218,7 @@ CREATE TABLE atlas_recovery.runtime_build (
     root_job_name TEXT NOT NULL,
     seconds_to_built DOUBLE PRECISION NOT NULL CHECK (seconds_to_built>=0),
     seconds_total DOUBLE PRECISION NOT NULL CHECK (seconds_total>=seconds_to_built),
-    FOREIGN KEY (run_id,code_revision,code_tree_sha256,image)
+    FOREIGN KEY (run_id,consumer_code_revision,consumer_code_tree_sha256,image)
         REFERENCES atlas_recovery.run(id,code_revision,code_tree_sha256,runtime_image)
 );
 CREATE TABLE atlas_recovery.runtime_metering (

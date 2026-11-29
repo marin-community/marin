@@ -10,12 +10,19 @@ from pathlib import Path
 from uuid import uuid4
 
 from finestore.atlas.types import CodeIdentity, Record
+from iris.client import IrisClient
 from iris.cluster.client.bundle import collect_workspace_files, create_workspace_zip
 from rigging.filesystem.conditional_object import VersionedBytes, conditional_object
 from rigging.telemetry.serialization import json_bytes
 from taskcompendium.identity import canonical_sha256
 
-from experiments.post_training.task_curation.atlas_recovery.desktop import completed_build_metering, prior_build_window
+from experiments.post_training.task_curation.atlas_recovery.context_equivalence import prove_runtime_equivalence
+from experiments.post_training.task_curation.atlas_recovery.desktop import (
+    completed_build_metering,
+    controller,
+    prior_build_window,
+)
+from experiments.post_training.task_curation.atlas_recovery.history import read_recovery_history
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
     CLUSTER,
@@ -85,6 +92,14 @@ def read_small(ref: RuntimeBuildBinding) -> VersionedBytes:
     return value
 
 
+def seal_workspace(repository: Path) -> Workspace:
+    bundle = create_workspace_zip(repository, max_size_bytes=25 * 1024**2)
+    bundle_sha = sha256(bundle).hexdigest()
+    bundle_uri = f"{ROOT}/workspace/{bundle_sha}"
+    version = immutable_upload(bundle_uri, bundle)
+    return Workspace(uri=bundle_uri, object_version=version, sha256=bundle_sha, bytes=len(bundle))
+
+
 def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     """Prepare the separately approved outer build root; this function never submits."""
     code = reviewed_code(repository)
@@ -93,11 +108,7 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     if planned_cpu_milliseconds(prior, completed) > CPU_BUDGET_MILLISECONDS:
         raise ValueError("prior native allocation bounds and this build exceed the CPU-hour cap")
     destination.mkdir(parents=True, exist_ok=False)
-    bundle = create_workspace_zip(repository, max_size_bytes=25 * 1024**2)
-    bundle_sha = sha256(bundle).hexdigest()
-    bundle_uri = f"{ROOT}/workspace/{bundle_sha}"
-    version = immutable_upload(bundle_uri, bundle)
-    workspace = Workspace(uri=bundle_uri, object_version=version, sha256=bundle_sha, bytes=len(bundle))
+    workspace = seal_workspace(repository)
     context = write_context(repository, destination / "context", destination / "context.tar.gz")
     archive = (destination / "context.tar.gz").read_bytes()
     archive_uri = f"{ROOT}/runtime-context/{context.archive_sha256}"
@@ -135,7 +146,7 @@ def runtime_receipt_binding(plan: BuildPlan) -> RuntimeBuildBinding:
     return RuntimeBuildBinding(uri=plan.receipt_uri, object_version=value.version, sha256=sha256(value.data).hexdigest())
 
 
-def prepare_gate(plan: BuildPlan, receipt_ref: RuntimeBuildBinding, destination: Path) -> GateManifest:
+def prepare_gate(repository: Path, plan: BuildPlan, receipt_ref: RuntimeBuildBinding, destination: Path) -> GateManifest:
     """Seal the exact runtime image after the separately approved build has finished."""
     receipt = RuntimePublished.model_validate_json(read_small(receipt_ref).data)
     spec = ImageBuildSpec.model_validate_json(read_small(plan.spec).data)
@@ -147,14 +158,25 @@ def prepare_gate(plan: BuildPlan, receipt_ref: RuntimeBuildBinding, destination:
         or receipt.completed_build != spec.completed_build
     ):
         raise ValueError("runtime receipt differs from its sealed context or prior allocation bound")
+    if receipt_ref.uri != plan.receipt_uri or spec.code != plan.code:
+        raise ValueError("producer receipt must belong to its sealed build plan")
+    code = reviewed_code(repository)
+    equivalence = prove_runtime_equivalence(repository, spec)
+    workspace = seal_workspace(repository)
+    with controller() as endpoint:
+        with IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials) as client:
+            history = read_recovery_history(client)
     now = datetime.now(UTC)
     run_id = uuid4()
     manifest = GateManifest(
-        contract_version=3,
+        contract_version=4,
         id=run_id,
-        code=plan.code,
+        code=code,
+        image_producer=receipt.code,
+        runtime_equivalence=equivalence,
+        history=history,
         runtime_image=receipt.image,
-        workspace=plan.workspace,
+        workspace=workspace,
         runtime_build=receipt_ref,
         prior_build=receipt.prior_build,
         completed_build=receipt.completed_build,

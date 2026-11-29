@@ -10,13 +10,13 @@ from pathlib import Path
 from rigging.telemetry.serialization import json_bytes
 from sqlalchemy import Connection, Engine, text
 
+from experiments.post_training.task_curation.atlas_recovery.history_store import seed_history
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CPU_BUDGET_MILLISECONDS,
     MAX_CONCURRENT_WORKLOADS,
     MAX_CPU_MILLICORES,
     MAX_MEMORY_BYTES,
     MAX_WORKLOADS,
-    PREPARATION_CPU_MILLISECONDS,
     GateManifest,
     jobs,
 )
@@ -31,6 +31,7 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
     if connection.engine.url.database != manifest.database_name:
         raise ValueError("recovery controls cannot be installed in an unrelated database")
     connection.exec_driver_sql(Path(__file__).with_name("control.sql").read_text())
+    connection.exec_driver_sql(Path(__file__).with_name("history.sql").read_text())
     connection.execute(
         text(
             "INSERT INTO atlas_recovery.run "
@@ -38,13 +39,13 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "workspace_sha256,workspace_bytes,runtime_build_uri,runtime_build_version,runtime_build_sha256,"
             "payload_root,started_at,deadline,cpu_budget_milliseconds,"
             "max_cpu_millicores,max_memory_bytes,max_workloads,max_concurrent_workloads,preparation_cpu_milliseconds,"
-            "completed_build_cpu_milliseconds,"
+            "completed_build_cpu_milliseconds,runtime_cpu_milliseconds,failed_recovery_cpu_milliseconds,"
             "prior_build_job_name,prior_build_attempt_uid,prior_build_submitted_at,prior_build_terminal_at,"
             "prior_build_observed_at,prior_build_cpu_millicores,prior_build_terminal_reason,prior_build_metering_state) "
             "VALUES (:id,:digest,:code,:tree,:image,:workspace,:version,:sha,:bytes,"
             ":build_uri,:build_version,:build_sha,"
             ":payload,:start,:deadline,"
-            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,:completed,"
+            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,:completed,:runtime_cpu,:failed_cpu,"
             ":prior_job,:prior_uid,:prior_submitted,:prior_terminal,:prior_observed,:prior_cpu,:prior_reason,:prior_metering)"
         ),
         {
@@ -69,11 +70,13 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "workloads_max": MAX_WORKLOADS,
             "concurrent_max": MAX_CONCURRENT_WORKLOADS,
             "preparation": (
-                PREPARATION_CPU_MILLISECONDS
-                + manifest.prior_build.cpu_milliseconds_bound
+                manifest.prior_build.cpu_milliseconds_bound
                 + manifest.completed_build.allocated_cpu_milliseconds
+                + manifest.history.cpu_milliseconds
             ),
             "completed": manifest.completed_build.allocated_cpu_milliseconds,
+            "runtime_cpu": sum(m.allocated_cpu_milliseconds for m in manifest.history.runtime),
+            "failed_cpu": sum(w.cpu_milliseconds_bound for w in manifest.history.failed_roots),
             "prior_job": manifest.prior_build.job_name,
             "prior_uid": manifest.prior_build.attempt_uid,
             "prior_submitted": manifest.prior_build.submitted_at,
@@ -104,6 +107,7 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
                     "observed": attempt.observed_at,
                 },
             )
+    seed_history(connection, manifest)
     for job in jobs():
         connection.execute(
             text(

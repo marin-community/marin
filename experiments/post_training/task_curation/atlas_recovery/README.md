@@ -23,8 +23,8 @@ Changed inputs or an expired deadline require a new packet and approval.
 The direct controller is `cw-us-east-02a`, region `US-EAST-02A`.
 `manifest.jobs()` supplies every recovery job name and allocation:
 
-- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg`: 2 CPU, 4 GiB RAM.
-- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control`: 2 CPU, 4 GiB RAM.
+- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg-r2`: 2 CPU, 4 GiB RAM.
+- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control-r2`: 2 CPU, 4 GiB RAM.
 - At most five deterministic children of the control root: 1 CPU and 1 GiB each,
   at most two concurrently. Each has a five-minute runtime limit; the application-failure
   child has one retry (ten minutes reserved). Other children have zero retries.
@@ -72,62 +72,67 @@ temporary uv cache. Production image construction and publication run in-region;
 a small local validation image must pass the complete Dockerfile and its
 import/PostgreSQL smoke checks before source freeze.
 
-The new build reserves 7,020,000 allocated CPU-milliseconds (1.95 CPU-hours);
-recovery reserves 12,600,000 (3.5 CPU-hours). Preparation also captures both prior
-failed builds from Iris. The original `runtime-build` root's native window
-contributes a conservative bound with metering kept unavailable. The
-`runtime-build-r2` root and its only build child contribute complete native attempt
-lifetimes, checked against their exact job names and attempt identities. Missing
-observations, unexpected children or identity mismatches refuse preparation.
-Version-3 build inputs, receipts and recovery manifests retain both kinds of
-evidence. Typed scratch-database rows preserve the original bound and the two
-completed R2 attempts. Database checks require their calculated CPU allocation to
-equal the historical amount charged to the preparation budget. The six-hour cap
-includes all of these allocations. Unknown usage is never settled to zero, and
-provider prices are never invented. The ledger budget-refusal fixture uses
-explicitly labelled synthetic cost units in its own execution, separate from CPU accounting.
+The successful R3 runtime image and its version-3 producer receipt remain immutable.
+The version-4 recovery manifest separately records the new harness code and workspace,
+the original image producer, and package-context equivalence. Preparation compares
+every runtime-context file, normalizing only the exact `atlas.code_revision` Dockerfile
+label. Changed package, lockfile, recipe or configuration bytes require a new image.
+Submission repeats this comparison before any RPC. The original receipt is cited;
+it is never copied or assigned the consumer's code identity.
+
+Roots and workload commands use `/opt/atlas/.venv/bin/python` explicitly. Iris runs
+its native wrapper through `bash -lc`, which resets PATH and checks `/app/.venv`.
+The image's interpreter lives at `/opt/atlas/.venv`; relying on `python` on PATH
+caused both original recovery roots to exit 127 before the harness started.
+
+The six CPU-hour cap includes the complete history and the new recovery reservation:
+
+| Allocation | CPU-ms | Evidence |
+| --- | ---: | --- |
+| Original runtime-build failure | 418,954 | Conservative native job-window bound; metering unavailable |
+| Failed R2 runtime build | 1,410,541 | Complete root and build-child attempt lifetimes |
+| Successful R3 runtime build | 458,493 | Complete root, build and push attempt lifetimes |
+| Original recovery roots | 173,692 | Conservative native job-window bounds, retaining all three attempts |
+| New recovery run | 12,600,000 | Full root and workload reservation |
+| Total | 15,061,680 | 4.1838 CPU-hours |
+
+The original recovery attempts have 64,390 CPU-ms of observed allocation, recorded
+separately from their conservative window bounds. The completed R3 allocation
+replaces its obsolete future-build reservation. Typed scratch tables preserve all
+attempt identities, timestamps, bounds and package-context digests. Database checks
+reject missing historical rows or undercharged totals. Unknown monetary usage is
+never settled to zero; provider prices are never invented. The budget-refusal
+fixture uses labelled synthetic cost units, separate from this CPU accounting.
 
 ## Prepare and submit
 
-Run from the dedicated, clean worktree after landing the harness. Store local
-outputs outside the checkout. Supply secrets through the maintained secret store;
-never add them to a plan, manifest, command line or receipt.
-
-```bash
-uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
-  prepare-build --repository "$PWD" --output /tmp/atlas-recovery-build-plan
-```
-
-This writes `build-plan.json` and uploads bounded code/context/spec objects under
-`s3://marin-us-east-02a/atlas-db-recovery/`. Review the exact code identity, root
-name and spec deadline with the coordinator before submitting. The deadline is
-absolute; an expired plan must be prepared again before any launch attempt.
-
-```bash
-uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
-  submit-build --repository "$PWD" \
-  --build-plan /tmp/atlas-recovery-build-plan/build-plan.json \
-  --output /tmp/atlas-recovery-build.attempt.json
-```
-
-The build writes its immutable receipt to `BuildPlan.receipt_uri`. `prepare-gate`
-automatically reads that known path, seals its object version and SHA-256, and binds
-the pinned runtime image into the recovery manifest:
+Use the clean, landed harness worktree and the byte-identical sealed R3 `build-plan.json`.
+Its [digest-addressed copy](s3://marin-us-east-02a/atlas-db-recovery/runtime-build/plans/a82be11f05ec4cb72fb17d3dba9021387f1ec6f2e23862aed5f723c220910511)
+has SHA-256 `a82be11f05ec4cb72fb17d3dba9021387f1ec6f2e23862aed5f723c220910511`.
+Download it with `uv run fsutil cp <URI> /tmp/atlas-r3-build-plan.json` and verify the
+SHA-256 before using that path as `--build-plan`.
+The R3 image already exists: do not resubmit its build root. Keep preparation outputs
+outside the checkout and supply credentials through the maintained secret store.
+`prepare-gate` reads the producer receipt automatically, checks package equivalence,
+seals the current workspace and captures complete native accounting. It creates no job.
 
 ```bash
 uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
   prepare-gate --repository "$PWD" \
-  --build-plan /tmp/atlas-recovery-build-plan/build-plan.json \
+  --build-plan /tmp/atlas-r3-build-plan.json \
   --output /tmp/atlas-recovery-manifest-ref.json
 ```
 
-Send the manifest, landed harness commit, runtime image digest and exact job names
-for independent audit and coordinator sign-off before submitting:
+Send the manifest, landed consumer commit, producer receipt, equivalence evidence,
+runtime image digest, native accounting and exact new root/child names for independent
+audit. Obtain the coordinator's exact-job sign-off before submission. The prepared
+manifest has a fresh absolute deadline of 45 minutes. Expiry or changed inputs require
+new preparation and approval; failed job identities remain reserved by ERROR policy.
 
 ```bash
 uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
   submit-gate --repository "$PWD" \
-  --build-plan /tmp/atlas-recovery-build-plan/build-plan.json \
+  --build-plan /tmp/atlas-r3-build-plan.json \
   --evidence-ref /tmp/atlas-recovery-manifest-ref.json \
   --output /tmp/atlas-recovery-launch
 ```
@@ -192,4 +197,18 @@ uv run --no-sync pytest \
   experiments/post_training/task_curation/tests/test_atlas_recovery.py \
   experiments/post_training/task_curation/tests/test_atlas_recovery_metering.py \
   experiments/post_training/task_curation/tests/test_atlas_recovery_tls.py -q
+```
+
+The native-wrapper startup regression requires the locally validated R3 image tagged
+`atlas-recovery-r3-validation:frozen`. It executes the unmodified K8s script assembled
+from `bootstrap_request` and `build_runtime_entrypoint`, including the Bash prelude,
+inside that image with `bash -lc`. Both role commands must read and validate a fixture
+manifest, then refuse the missing native Iris identity. This proves interpreter,
+imports and manifest startup; it does not claim full role execution or Iris acceptance.
+Local storage uses a loopback fixture and fixture credentials only.
+
+```bash
+uv run --no-sync pytest \
+  experiments/post_training/task_curation/tests/test_atlas_recovery_native_startup.py \
+  -n 0 -m 'docker and manual' -q
 ```
