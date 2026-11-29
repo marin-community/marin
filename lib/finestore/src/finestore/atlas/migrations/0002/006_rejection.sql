@@ -12,6 +12,28 @@ CREATE TABLE atlas_ledger.known_zero_usage (
     rejection_observation_id UUID NOT NULL UNIQUE REFERENCES atlas_ledger.dispatch_rejection
 );
 
+-- Serialize direct observation writes as well as the reconciler's write path.
+CREATE FUNCTION atlas_ledger.lock_dispatch_observation() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    -- Match the reconciler's work-head then intent lock order.
+    PERFORM h.aggregate_id FROM atlas_ledger.aggregate_head h
+        JOIN atlas_ledger.dispatch_intent i ON i.work_item_id=h.aggregate_id
+        WHERE i.id=NEW.intent_id AND h.aggregate_type='work_item' FOR UPDATE OF h;
+    PERFORM 1 FROM atlas_ledger.dispatch_intent WHERE id=NEW.intent_id FOR NO KEY UPDATE;
+    IF NEW.outcome='rejected' AND (
+        EXISTS (SELECT 1 FROM atlas_ledger.dispatch_observation prior
+            WHERE prior.intent_id=NEW.intent_id AND prior.outcome IN ('accepted','reconciled','terminal','rejected'))
+        OR EXISTS (SELECT 1 FROM atlas_ledger.run_usage u JOIN atlas_ledger.dispatch_intent i ON i.run_id=u.run_id
+            WHERE i.id=NEW.intent_id)
+    ) THEN
+        RAISE EXCEPTION 'pre-start rejection cannot follow acceptance, terminal history, rejection or usage' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER a_dispatch_observation_lock BEFORE INSERT ON atlas_ledger.dispatch_observation
+    FOR EACH ROW EXECUTE FUNCTION atlas_ledger.lock_dispatch_observation();
+
 CREATE FUNCTION atlas_ledger.check_prestart_rejection() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     IF NOT EXISTS (
@@ -30,9 +52,14 @@ BEGIN
                 =(r.provider,r.external_receipt_id,r.provider_observed_at)
     ) OR EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_observation prior
-        WHERE prior.intent_id=NEW.intent_id AND prior.outcome IN ('accepted','reconciled')
+        WHERE prior.intent_id=NEW.intent_id AND prior.id<>NEW.id
+            AND prior.outcome IN ('accepted','reconciled','terminal','rejected')
+    ) OR EXISTS (
+        SELECT 1 FROM atlas_ledger.run_usage u JOIN atlas_ledger.dispatch_intent i ON i.run_id=u.run_id
+        WHERE i.id=NEW.intent_id AND NOT EXISTS (SELECT 1 FROM atlas_ledger.known_zero_usage z
+            WHERE z.rejection_observation_id=NEW.id AND z.usage_id=u.id)
     ) THEN
-        RAISE EXCEPTION 'pre-start rejection requires typed known-zero usage and cannot follow acceptance' USING ERRCODE='23514';
+        RAISE EXCEPTION 'pre-start rejection requires typed known-zero usage and cannot follow acceptance, terminal history, rejection or other usage' USING ERRCODE='23514';
     END IF;
     RETURN NULL;
 END;
