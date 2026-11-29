@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from copy import deepcopy
@@ -94,15 +95,22 @@ def test_separate_definition_process_records_real_static_outcomes_and_unavailabl
         )
     )
     script = repo / "experiments/post_training/task_curation/release_stages/definition_process.py"
+    environment = {**os.environ, "PYTHONPATH": str(repo)}
     subprocess.run(
-        [sys.executable, str(script), "--request", str(request), "--output", str(result)], cwd=repo, check=True
+        [sys.executable, str(script), "--request", str(request), "--output", str(result)],
+        cwd=repo,
+        env=environment,
+        check=True,
     )
     tasks = json.loads(result.read_text())["tasks"]
-    assert tasks[0]["outcome"] == {"retained": True} and tasks[0]["state"] == "passed"
+    assert tasks[0]["outcome"] == {"retained": True} and tasks[0]["state"] == "passed", tasks[0]
     assert tasks[1]["outcome"] is None and tasks[1]["state"] == "unavailable"
     request.write_text(request.read_text().replace(str(repo), str(tmp_path)))
     subprocess.run(
-        [sys.executable, str(script), "--request", str(request), "--output", str(result)], cwd=repo, check=True
+        [sys.executable, str(script), "--request", str(request), "--output", str(result)],
+        cwd=repo,
+        env=environment,
+        check=True,
     )
     assert all(task["state"] == "unavailable" for task in json.loads(result.read_text())["tasks"])
 

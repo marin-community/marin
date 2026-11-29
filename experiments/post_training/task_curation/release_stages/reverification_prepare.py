@@ -339,7 +339,7 @@ class RegionalPreparation:
 def run_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef, scratch: Path) -> dict:
     regional_worker(plan.cluster, plan.artifact_root, plan.artifact_root)
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex
-    output_root = f"{plan.artifact_root}/prepare-attempts/{attempt}"
+    output_root = str(StoragePath(plan.artifact_root) / "prepare-attempts" / attempt)
     preparation = RegionalPreparation(plan, scratch, output_root)
     results = []
     with ThreadPoolExecutor(max_workers=16) as workers:
