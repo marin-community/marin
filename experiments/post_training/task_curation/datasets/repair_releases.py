@@ -10,7 +10,14 @@ dataset pin (the filtration evidence's original release); ``bind_oracle_admitted
 selects the published private pin as the runnable consumer.
 """
 
+import hashlib
+import json
+from dataclasses import replace as dataclass_replace
+
+from finestore.rl.curation import ActorCensusInput, LexicalContaminationEvidence
 from finestore.rl.status_taxonomy import DataRestriction
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.prebuilt import (
@@ -25,6 +32,151 @@ TASKTROVE_UPSTREAM_URL = (
     "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
 )
 CONVERTER_REVISION = "900cb18689180a5b41747594a8de534518855ea7"
+
+# The swe-rebench sealed cohort's receipt-binding admission (coordinator ruling
+# 2026-11-29): typed structured constants citing the six sealed s3 receipts by
+# URI and sha256, mirroring the pymethods selection-manifest field structure.
+# The declaration builder is the maintained admission path; no new stage.
+# The merged OracleFilterReceipt v4 is NOT required: the wave seal, the typed
+# exclusions and the grading census cover the campaign chain, and the binding
+# says so explicitly. Every receipt hash verifies at load; a mismatch fails closed.
+SWE_REBENCH_SEALED_RECEIPTS = {
+    "census": {
+        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/result.json",
+        "sha256": "b30a1445e408e6e73abc4f7a2c87a9a615ef91d932a715f144bcb1f1af7383cf",
+    },
+    "lexical": {
+        "uri": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical-measurement-v3/measurement.json"
+        ),
+        "sha256": "06626763162f9424e84ca08595ac67e2f47aa5346a1aa2cce8c3b68008d2c28c",
+    },
+    "grading": {
+        "uri": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json"
+        ),
+        "sha256": "96960a147d54a766240df94a08f8bff99ccd698397f916bdc1c83d4eb93d0f89",
+    },
+    "sample_seal": {
+        "uri": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/sample-seal/7d571d03084540e91ee1/summary.json"
+        ),
+        "sha256": "4e5b01f314e924dc0d3de73b3d631dfd49980167cfc1a884e08f9133f0a89e3a",
+    },
+    "typed_exclusions": {
+        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json",
+        "sha256": "a6a534f91827fc959c9b5f9920e6b75ee437456a5eb2535808cdf02191a07849",
+    },
+    "wave_seal": {
+        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
+        "sha256": "ee7cfe996a6b392f3fa71969572217b41693433c0a48e1b9ac33e0d4e31d88e6",
+    },
+}
+
+SWE_REBENCH_SEALED_MANIFEST = {
+    "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+    "original_release": {
+        "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
+        "revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
+        "url": (
+            "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c"
+        ),
+    },
+    "originals": 7484,
+    "admitted": 7207,
+    "excluded": {
+        "receipt": SWE_REBENCH_SEALED_RECEIPTS["typed_exclusions"]["uri"],
+        "sha256": SWE_REBENCH_SEALED_RECEIPTS["typed_exclusions"]["sha256"],
+        "note": "decision-b typed exclusions: 29 reason rows over the 277 excluded rows",
+    },
+    "conclusive_nonpassing_nop_controls": 7484,
+    "oracle_campaign": (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json "
+        "(the wave campaign: 20,961 attempted across cycles r1-r11; nop 0.0 + oracle 1.0)"
+    ),
+    "conversion_identity": "swe-rebench-v2-1-repaired-release-20261126-v1 (the released cohort on the pinned converter)",
+    "converter_revision": "9c01efa7e76beb99f0b5755799c1c86250aef55a",
+    "content_QA": (
+        "independent receipts: the machine_spec census, the lexical measurement (0 contaminated), "
+        "the grading census (shared 7,207 matched), and the sealed sample panel"
+    ),
+    "registry_adoption": False,
+    "merged_oracle_filter_receipt_v4": (
+        "not required: the wave seal, the decision-b typed exclusions and the release-v3 grading "
+        "census cover the campaign chain (coordinator ruling 2026-11-29)"
+    ),
+}
+
+
+def verify_cohort_receipts(receipts: dict[str, dict[str, str]]) -> None:
+    """Fetch every bound receipt and fail closed on a hash mismatch."""
+    configure_coreweave_s3()
+    for name, binding in sorted(receipts.items()):
+        payload = StoragePath(binding["uri"]).read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != binding["sha256"]:
+            raise ValueError(
+                f"cohort receipt {name} hash mismatch: bound {binding['sha256'][:16]}…, "
+                f"fetched {digest[:16]}… at {binding['uri']}"
+            )
+
+
+def swe_rebench_sealed_bindings() -> dict:
+    """Derive the @sealed cohort's declaration receipt fields from the verified receipt bytes.
+
+    Fails closed on any receipt hash mismatch before any field is derived.
+    """
+
+    verify_cohort_receipts(SWE_REBENCH_SEALED_RECEIPTS)
+    source_id = SWE_REBENCH_SEALED_MANIFEST["source_id"]
+    census = json.loads(StoragePath(SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"]).read_text())
+    actor = census["actor"]
+    lexical_doc = json.loads(StoragePath(SWE_REBENCH_SEALED_RECEIPTS["lexical"]["uri"]).read_text())
+    lexical = lexical_doc["measurements"][source_id]
+    measurement = actor["measurement"]
+    return {
+        "actor_census_input": ActorCensusInput(
+            dataset_id=actor["input"]["dataset_id"],
+            dataset_revision=actor["input"]["dataset_revision"],
+            converter_version=actor["input"]["converter_version"],
+            converter_revision=actor["input"]["converter_revision"],
+            measured_tasks=actor["input"]["measured_tasks"],
+            task_specs_sha256=actor["input"]["task_specs_sha256"],
+            evidence_url=SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"],
+        ),
+        "lexical_contamination": LexicalContaminationEvidence(
+            version=lexical["version"],
+            input_dataset_id=lexical["input_dataset_id"],
+            input_dataset_revision=lexical["input_dataset_revision"],
+            converter_revision=lexical["converter_revision"],
+            text_renderer_version=lexical["text_renderer_version"],
+            measured_tasks=lexical["measured_tasks"],
+            contaminated_tasks=lexical["contaminated_tasks"],
+            contaminated_fraction=lexical["contaminated_fraction"],
+            max_overlap=lexical["max_overlap"],
+            mean_max_overlap=lexical["mean_max_overlap"],
+            p95_max_overlap=lexical["p95_max_overlap"],
+            matched_evals=lexical.get("matched_evals") or {},
+            eval_corpus_version=lexical["eval_corpus_version"],
+            eval_bloom_uri=lexical["eval_bloom_uri"],
+            eval_hash_index_uri=lexical["eval_hash_index_uri"],
+            feature_filter_version=lexical["feature_filter_version"],
+            ngram_length=lexical["ngram_length"],
+            overlap_threshold=lexical["overlap_threshold"],
+            min_matched_features=lexical["min_matched_features"],
+            drop_set_uris=lexical["drop_set_uris"],
+            task_flags_uri=lexical["task_flags_uri"],
+            evidence_url=lexical["evidence_url"],
+        ),
+        "daytona_snapshot_count": measurement["daytona_snapshot_count"],
+        "daytona_machine_slots": measurement["daytona_machine_slots"],
+        "daytona_execution_failures": measurement["daytona_execution_failures"],
+        "daytona_count_basis": (
+            f"{measurement['daytona_count_basis']} Receipt: "
+            f"{SWE_REBENCH_SEALED_RECEIPTS['census']['uri']} sha256 "
+            f"{SWE_REBENCH_SEALED_RECEIPTS['census']['sha256']}"
+        ),
+    }
 
 
 def _repair_cohort(
@@ -162,19 +314,48 @@ def sources() -> list[RlDataSource]:
             count_basis=(
                 "Production machine_spec census over all 7,207 published Harbor tasks at the release cut "
                 "8 snapshot identities (the ten consolidated group bases, 8 used), 7,207 machine slots, "
-                "zero execution failures"
+                "zero execution failures. Receipt: "
+                f"{SWE_REBENCH_SEALED_RECEIPTS['census']['uri']} sha256 "
+                f"{SWE_REBENCH_SEALED_RECEIPTS['census']['sha256']}"
             ),
             verification=(
                 "The repair lane's canonical filtration over the 7,484-row sealed cohort: 7,207 rows "
                 "admitted by the production Harbor oracle trials with conclusive nonpassing physical nop "
                 "controls at the declared Marin org profile; the 277 exclusions carry typed reasons in "
-                "the merged OracleFilterReceipt v4 and the lane's typed-exclusion documents"
+                "the lane's typed-exclusion documents. The merged OracleFilterReceipt v4 is NOT required: "
+                "the wave seal (wave-v11/seal.json), the decision-b typed exclusions and the release-v3 "
+                "grading census cover the campaign chain (coordinator ruling 2026-11-29); the six bound "
+                "receipts' sha256s verify at load and fail closed on mismatch"
             ),
             notes=(
                 "Sealed sub-population of SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119: the "
                 "7,484 rows the wave campaign validated (nop 0.0 + oracle 1.0), cut at the canonical "
                 "filtration's 7,207 admitted (decision c, 2026-11-26). The tracked repaired source itself "
-                "is unchanged; the cohort's own oracle/control evidence lives in the merged receipt."
+                "is unchanged; the cohort's own oracle/control evidence lives in the merged receipt. "
+                "Receipt-binding admission (coordinator ruling 2026-11-29): the declaration binds the six "
+                "sealed s3 receipts by uri + sha256 in SWE_REBENCH_SEALED_RECEIPTS, mirroring the "
+                "pymethods selection-manifest field structure; the structured receipt fields derive from "
+                "the verified bytes at load."
             ),
         ),
+    ]
+
+
+def bind_sealed_receipts(cohorts: list[RlDataSource]) -> list[RlDataSource]:
+    """Bind the @sealed cohort's structured receipt fields from the verified receipt bytes.
+
+    The receipt-binding admission (coordinator ruling 2026-11-29): the six sealed
+    s3 receipts verify (hash-fail-closed) and the declaration's census, lexical
+    and Daytona fields derive from the verified bytes. The dataclasses.replace
+    rebuild keeps the declaration's other fields untouched.
+    """
+    bindings = swe_rebench_sealed_bindings()
+    sealed_id = SWE_REBENCH_SEALED_MANIFEST["source_id"]
+    return [
+        (
+            dataclass_replace(source, info=dataclass_replace(source.info, **bindings))
+            if source.info.id == sealed_id
+            else source
+        )
+        for source in cohorts
     ]

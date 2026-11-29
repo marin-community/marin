@@ -85,6 +85,7 @@ from experiments.post_training.task_curation.datasets.prime_intellect import swe
 from experiments.post_training.task_curation.datasets.prime_intellect.multiswe import convert as prime_multiswe
 from experiments.post_training.task_curation.datasets.pymethods2test import tasks as pymethods2test
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
+from experiments.post_training.task_curation.datasets.repair_releases import bind_sealed_receipts
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.datasets.sample_qc_results import sample_qc_receipts
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -336,7 +337,7 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
     staged = (
         *(
             source
-            for source in repair_releases.sources()
+            for source in bind_sealed_receipts(repair_releases.sources())
             if source.info.id == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
         ),
         *(source for source in cascade.sources() if source.info.subset not in CASCADE_RETAINED_SUBSETS),
@@ -547,7 +548,7 @@ def configured_sources() -> list[RlDataSource]:
         *thoughtcrime.sources(),
         *campaign_releases.sources(),
         *native_releases.sources(),
-        *repair_releases.sources(),
+        *bind_sealed_receipts(repair_releases.sources()),
         *backfill_releases.sources(),
         *terminus_pivot.sources(),
         *prime_multiswe.sources(),
