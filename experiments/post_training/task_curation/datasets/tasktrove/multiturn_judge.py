@@ -55,6 +55,7 @@ def multiturn_checklist_task(
     transcript cannot be rewritten exactly. ``environment`` selects grading in a fresh machine
     that exports the judge endpoint; ``None`` grades in process.
     """
+    verifier_paths = {resource.path for resource in task.resources.verifier}
     files = {}
     for resource in task.resources.verifier:
         path = resource.path
@@ -62,6 +63,16 @@ def multiturn_checklist_task(
             files[path] = resource_bytes(resource)
     verifier_path = next((path for path in files if path.endswith("verifier_data.json")), None)
     if "tests/judge.toml" not in files or verifier_path is None or "tests/semantic_criteria.json" not in files:
+        if "tests/deterministic_criteria.json" in verifier_paths:
+            # The singleton deterministic-gated variant: its original harness grades it
+            # without the judge, so it is not a defect — it is outside this repair's
+            # judge-variant scope, and it stays out of the published population with
+            # this record.
+            return source_defect(
+                "deterministic_variant",
+                "The archive grades through the deterministic gate (tests/deterministic_criteria.json + "
+                "tests/deterministic_gate); the multiturn judge repair covers only the LLM-judge variant",
+            )
         return unsupported("missing_judge_package", "The archived verifier package lacks the judge files")
     try:
         data = json.loads(files[verifier_path])

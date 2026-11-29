@@ -8,7 +8,7 @@ import hashlib
 import json
 
 import pytest
-from taskcompendium.models import Source, TaskSpec
+from taskcompendium.models import Source, TaskResource, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import RUBRIC_CHECKLIST
@@ -140,6 +140,32 @@ def test_repair_refuses_missing_judge_files():
     result = multiturn_checklist_task(archived_task(files=files))
     assert isinstance(result, ImportRejection)
     assert result.reason == "missing_judge_package"
+
+
+def test_repair_classifies_the_deterministic_variant_as_out_of_scope():
+    """The singleton deterministic-gated variant is not a defect: it stays out with its record.
+
+    The multiturn judge repair covers only the LLM-judge variant; the pipeline resolves a
+    source-defect rejection and the row's typed record states exactly what is excluded.
+    """
+    task = archived_task()
+    kept = tuple(
+        resource
+        for resource in task.resources.verifier
+        if resource.path not in ("tests/judge.toml", "tests/semantic_criteria.json")
+    )
+    extras = (
+        TaskResource.model_validate(
+            resource_document("tests/deterministic_criteria.json", json.dumps([{"expected": "YES", "question": "ok?"}]))
+        ),
+        TaskResource.model_validate(resource_document("tests/deterministic_gate", "#!/bin/sh\ntrue\n")),
+    )
+    task = task.model_copy(update={"resources": task.resources.model_copy(update={"verifier": kept + extras})})
+    result = multiturn_checklist_task(task)
+    assert isinstance(result, ImportRejection)
+    assert result.kind.value == "source_defect"
+    assert result.reason == "deterministic_variant"
+    assert "deterministic gate" in result.detail
 
 
 def test_repair_refuses_non_binary_criteria():
