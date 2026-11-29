@@ -32,6 +32,10 @@ class SourceOwner:
 
 
 SOURCE_OWNERS: dict[str, SourceOwner] = {
+    "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator338: CURRENT execution contract lacks a Daytona image/build context; controls-v4 ungraded.",
+    ),
     "ASDiv:asdiv": SourceOwner(
         owner="no lane — license-ban by ruling #11497; lifts only by user ruling",
         note="excluded",

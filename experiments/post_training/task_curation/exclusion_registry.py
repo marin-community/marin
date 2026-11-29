@@ -40,6 +40,31 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "Coordinator ruling338 (2026-11-29): CURRENT revision "
+                    "18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree "
+                    "0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9 declares a grader package lock "
+                    "but no registry image or Docker build context, so its execution contract "
+                    "cannot provision on Daytona. Controls-v4 archived 32 UnsupportedMachineSpec "
+                    "oracle/noop results across 16 sampled task pairs; none produced a grade. "
+                    "The remaining panel was blocked, not scored. This is current runtime "
+                    "unavailability, not measured recipe drift. Frozen plan sha256="
+                    "7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. "
+                    "Clears through repair-env-grader-lexical by declaring this source's own "
+                    "executable environment and sealing CURRENT oracle/noop qualification."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/"
+                "control-attempts/20261129T054412-266132532df44a1084deda21a4c844bb/sources/"
+                "2bc72176c22661fd9b54da409361119e386a1842db2475a03b031b54a3dd9569/comparison.json",
+                sha256="c2e3d91c6a393aae9bea58b13213aebb20854f7a741507d4c15525c4049b9c79",
+            ),
+        ),
+    ),
     # The 2026-11-30 measurement-receipts-incomplete batch (the user's Pending P0
     # ruling 1a0976dd: every Pending source resolves Admitted or Excluded with typed
     # Reasons; nothing parks). Each claim records what exists, what is missing at the

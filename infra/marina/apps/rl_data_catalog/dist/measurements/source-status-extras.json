@@ -1,29 +1,9 @@
 {
   "owners": {
     "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": "swe-repair \u00b7 opencode ses_de7955b8",
-    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": "ingest B \u00b7 Codex 01a1e039",
-    "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL": "ingest B \u00b7 Codex 01a1e039",
-    "marcusm117:ProofNet-Verified": "atlas-source-coverage \u00b7 RLVR declarations registry",
     "project-numina:NuminaMath-LEAN": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
-    "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123": "identity-following-repair \u00b7 repair sealed, registers at the R41 load",
-    "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
-    "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
-    "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
-    "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
-    "TaskTrove:laion__wizardlm-orca-v4": "ingest B \u00b7 Codex 01a1e039",
-    "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": "facet-endless-admission \u00b7 ses_df1063379ffel",
-    "FWeindel:validated-tasks/endless": "facet-endless-admission \u00b7 ses_df1063379ffel",
-    "FWeindel:validated-tasks/pymethods2test_v1": "ingest A \u00b7 ses_de826fccdffe",
-    "TaskTrove:tasktrove-competitive-coding-rebuilt-v1": "ingest B \u00b7 Codex 01a1e039",
     "TaskTrove:tasktrove-code-contests-built-image": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
-    "TaskTrove:tasktrove-taco-built-image": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
-    "TaskTrove:tasktrove-nl2bash-rebuilt-v1": "facet-endless-admission \u00b7 ses_df1063379ffel",
-    "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
-    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
     "TaskTrove:tasktrove-unitsyn-python-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
-    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
-    "GoedelLM:RL_dataset_V2/lean4_revision": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
-    "GoedelLM:RL_dataset_V2/lean4_completion": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
     "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
     "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
     "Nemotron:Nemotron-RL-knowledge-web_search-mcqa": "by design \u2014 ban registry / rulings; nothing to burn down",
@@ -63,6 +43,11 @@
     "TaskTrove:DCAgent__code-contests-noblock": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
     "TaskTrove:DCAgent__swe_rebench_v2_patched_oracle-v2": "swe-repair \u00b7 ses_e15d1c017ffe",
     "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119": "swe-repair \u00b7 ses_e15d1c017ffe",
+    "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
+    "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
+    "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
+    "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": "ingest B \u00b7 Codex 01a1e039",
+    "TaskTrove:laion__wizardlm-orca-v4": "ingest B \u00b7 Codex 01a1e039",
     "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": "repair-env-grader-lexical",
     "Nemotron:nemotron_ultra_mopd/hs3_en": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
     "Nemotron:nemotron_ultra_mopd/hs3_multi": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
@@ -76,7 +61,24 @@
     "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": "repair-env-grader-lexical",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": "repair-env-grader-lexical",
+    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": "ingest B \u00b7 Codex 01a1e039",
+    "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL": "ingest B \u00b7 Codex 01a1e039",
+    "marcusm117:ProofNet-Verified": "atlas-source-coverage \u00b7 RLVR declarations registry",
+    "FWeindel:validated-tasks/pymethods2test_v1": "ingest A \u00b7 ses_de826fccdffe",
+    "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123": "identity-following-repair \u00b7 repair sealed, registers at the R41 load",
+    "GoedelLM:RL_dataset_V2/lean4_revision": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
+    "GoedelLM:RL_dataset_V2/lean4_completion": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
+    "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": "facet-endless-admission \u00b7 ses_df1063379ffel",
+    "FWeindel:validated-tasks/endless": "facet-endless-admission \u00b7 ses_df1063379ffel",
+    "TaskTrove:tasktrove-taco-built-image": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
     "TaskTrove:smartie-calibforge-rebuilt-v1": "R41 self-executing \u00b7 ses_deccb722",
+    "TaskTrove:tasktrove-nl2bash-rebuilt-v1": "facet-endless-admission \u00b7 ses_df1063379ffel",
+    "TaskTrove:tasktrove-competitive-coding-rebuilt-v1": "ingest B \u00b7 Codex 01a1e039",
+    "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1": "R41 self-executing \u00b7 ses_deccb722",
+    "TaskTrove:tasktrove-e2egit-v2-rebuilt": "R41 self-executing \u00b7 ses_deccb722",
+    "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
+    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
+    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": "ingest A \u00b7 ses_de826fccdffe",
     "TaskTrove:swesmith-verifier-repaired-v5": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "TaskTrove:tasktrove-math_oracle-qa": "repair-env-grader-lexical",
     "TaskTrove:tasktrove-math_stack-qa": "repair-env-grader-lexical",
@@ -133,6 +135,7 @@
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": "requirement-backfill \u00b7 awaits the next preview publication",
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": "requirement-backfill \u00b7 awaits the next preview publication",
+    "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": "repair-env-grader-lexical",
     "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe"
   },
@@ -1171,6 +1174,94 @@
         "user_ruling": "Coordinator ruling 2026-11-23 (r39): MiMo stays Pending and is not admitted in r39; it ships with the six admitted sources. Basis: the frozen-population backend survey receipt s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/20261122-r39-admissions-refresh-v1/backend/receipt.json (sha256 c6c67d44eec1f02c3e881d1dc3a7f3c3a2717ce32cd2e10217175ca358b1b277, git revision 4689abce0ed241fe31b57d585db3308a3f62d365, basis converted_spec_census) measured every production backend unsupported on all 2,509 census tasks: 2,501 daytona-assigned tasks fail with 'Unresolved Docker build context must be built and pinned before execution', 8 tasks require the local backend, and the grader role is absent on all 2,509. The r39 catalog load blocked admission on exactly this finding. The consumer receipt staged beside this decision records the same frozen population (task_specs_sha256 68eb433d...) with the survey as its evidence. Repair plan (backend-repair dispatch, retyped under the r40 stage taxonomy after r39): (1) build and pin the grader Docker build contexts for the 2,501 daytona-assigned tasks; (2) reconcile the 8 local-only tasks with the daytona deployment tier; (3) declare the grader environment. Until the repair lands, the source queues as Admission pending."
       }
     },
+    "TaskTrove:tasktrove-taco-built-image": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-taco-built-image",
+        "dataset_id": "open-athena/taco-built-084a8cc3-oracle-filter-20261114-v1",
+        "dataset_revision": "8ffd075257ae0dc529ba702387ec64f668d9fe21",
+        "task_specs_sha256": "022151e16e8ed6974d52a8e114df64c7e99b25969d3556ee6552869692b37f8e",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5065,
+        "failed_tasks": 5065,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 5065
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 5065
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-pymethods2test-rebuilt-v1",
+        "dataset_id": "open-athena/pymethods-rebuilt-25759320-oracle-filter-20261114-v1",
+        "dataset_revision": "95ea72e37d858bc2ffe610b47eb3504a5709aebe",
+        "task_specs_sha256": "ed89e66cd759dde1dc9fc06ae148f65b09bac79bbb253cda6ec8d1a806edcc36",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 496,
+        "failed_tasks": 496,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 496
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 496
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
+        "dataset_id": "open-athena/pymethods-large-rebuilt-e427daf9-oracle-filter-20261114-v1",
+        "dataset_revision": "fa9bb22a398fe874c0f202f4144f747dd9f63377",
+        "task_specs_sha256": "67a740edafb047966d9a4146bf54b9ecff462d9718262cc0ed351b5c845684b4",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4951,
+        "failed_tasks": 4951,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 4951
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 4951
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+        "dataset_id": "open-athena/unitsyn-large-rebuilt-228cc082-oracle-filter-20261114-v1",
+        "dataset_revision": "443caaf3a83c8f3de3706fe5851a13c625be60fe",
+        "task_specs_sha256": "b0f5df60a7fec9a7752889e9f8fb66e8446dacae3645f4789bc61b8286ab0674",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4951,
+        "failed_tasks": 4951,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 4951
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 4951
+        }
+      },
+      "consumer_decision": null
+    },
     "TaskTrove:tasktrove-safety-qa": {
       "consumer_requirements": [
         "custom_judge"
@@ -1424,60 +1515,6 @@
       "reasons": []
     },
     {
-      "id": "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL",
-      "display_name": "Nemotron \u00b7 Nemotron-Cascade-2-RL-data/IF-RL",
-      "status": "Pending",
-      "origin": "Nemotron",
-      "upstream_dataset": "Nemotron-Cascade-2-RL-data",
-      "upstream_url": null,
-      "notes": "Original NeMo terminal graders 39d2bde61e426f93e4bc00c0255fc1d839f859e6; unsupported components retain typed rejections.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL",
-      "display_name": "Nemotron \u00b7 Nemotron-Cascade-2-RL-data/SWE-RL",
-      "status": "Pending",
-      "origin": "Nemotron",
-      "upstream_dataset": "Nemotron-Cascade-2-RL-data",
-      "upstream_url": null,
-      "notes": "Original NeMo terminal graders 39d2bde61e426f93e4bc00c0255fc1d839f859e6; unsupported components retain typed rejections.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "marcusm117:ProofNet-Verified",
-      "display_name": "marcusm117 \u00b7 ProofNet-Verified",
-      "status": "Pending",
-      "origin": "marcusm117",
-      "upstream_dataset": "ProofNet-Verified",
-      "upstream_url": null,
-      "notes": "Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "atlas-source-coverage \u00b7 RLVR declarations registry",
-      "use": "eval",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
       "id": "project-numina:NuminaMath-LEAN",
       "display_name": "project-numina \u00b7 NuminaMath-LEAN",
       "status": "Pending",
@@ -1489,186 +1526,6 @@
       "dataset_id": null,
       "dataset_revision": null,
       "owner": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123",
-      "display_name": "TaskTrove \u00b7 laion__nemotron-gym-identity-following-v4@repaired-20261123",
-      "status": "Pending",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__nemotron-gym-identity-following-v4",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Repaired full population of TaskTrove:laion__nemotron-gym-identity-following-v4: every task carried a false 'Marin trained and developed by researchers from NVIDIA' persona in its prompt, embedded rubric, verifier principle and archived judge config; rule identity-repair-20261123-v2 replaces exactly those strings (Stanford and Open Athena attribution) with everything else byte-identical. The parent source stays Excluded (NO_SUPPORTED_BACKEND, ruling 2026-11-17) until this variant's admission receipts bind.",
-      "stage": "Measurements pending",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "identity-following-repair \u00b7 repair sealed, registers at the R41 load",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2",
-      "display_name": "TaskTrove \u00b7 laion__stackexchange-codereview-sandboxes-verified-v2",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__stackexchange-codereview-sandboxes-verified-v2",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Judge-only code review with a four-criterion rubric and no reference; the rubric ships under tests/, which the agent never sees. Kept as rubric-only (tag no-reference). Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. Source-level qualification and a private pinned release are required before admission. Private QUICK release reuses the complete converted TaskSpecs. QC Result is informational; uncertain review coverage and judge execution issues remain explicit. Raw upstream conversion counts and drops remain in the pinned conversion manifest and rejection ledger.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2",
-      "display_name": "TaskTrove \u00b7 laion__stackexchange-overflow-sandboxes-verified-v2",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__stackexchange-overflow-sandboxes-verified-v2",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Judge-only Stack Overflow answers, four-criterion rubric, no reference. Kept as rubric-only (tag no-reference). Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. Source-level qualification and a private pinned release are required before admission. Private QUICK release reuses the complete converted TaskSpecs. QC Result is informational; uncertain review coverage and judge execution issues remain explicit. Raw upstream conversion counts and drops remain in the pinned conversion manifest and rejection ledger.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2",
-      "display_name": "TaskTrove \u00b7 laion__stackexchange-superuser-sandboxes-verified-v2",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__stackexchange-superuser-sandboxes-verified-v2",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Judge-only Super User answers, four-criterion rubric, no reference. Kept as rubric-only (tag no-reference). Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. Source-level qualification and a private pinned release are required before admission. Private QUICK release reuses the complete converted TaskSpecs. QC Result is informational; uncertain review coverage and judge execution issues remain explicit. Raw upstream conversion counts and drops remain in the pinned conversion manifest and rejection ledger.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2",
-      "display_name": "TaskTrove \u00b7 laion__stackexchange-unix-sandboxes-verified-v2",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__stackexchange-unix-sandboxes-verified-v2",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Judge-only Unix & Linux answers, four-criterion rubric, no reference. Kept as rubric-only (tag no-reference). Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. Source-level qualification and a private pinned release are required before admission. Private QUICK release reuses the complete converted TaskSpecs. QC Result is informational; uncertain review coverage and judge execution issues remain explicit. Raw upstream conversion counts and drops remain in the pinned conversion manifest and rejection ledger.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:laion__wizardlm-orca-v4",
-      "display_name": "TaskTrove \u00b7 laion__wizardlm-orca-v4",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "laion__wizardlm-orca-v4",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Judge-only over Orca-style instructions, three-criterion rubric, no reference. Kept as rubric-only (tag no-reference). Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. Source-level qualification and a private pinned release are required before admission. Private QUICK release reuses the complete converted TaskSpecs. QC Result is informational; uncertain review coverage and judge execution issues remain explicit. Raw upstream conversion counts and drops remain in the pinned conversion manifest and rejection ledger.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k",
-      "display_name": "FACET-Terminal \u00b7 FACET-Terminal/FACET-Terminal-Tasks-6k",
-      "status": "Available",
-      "origin": "FACET-Terminal",
-      "upstream_dataset": "FACET-Terminal/FACET-Terminal-Tasks-6k",
-      "upstream_url": "https://huggingface.co/datasets/FACET-Terminal/FACET-Terminal-Tasks-6k/tree/b2d02645932e3989c8332a41e57d0f0855de7002",
-      "notes": "ADMIRATION state (coordinator ruling 2026-11-25 08:12 EST): admitted. The repaired chain completed: the canonical controls (5,961 of 6,010 at the oracle-filtered private release open-athena/facet-terminal-tasks-6k-oracle-filtered-20261124-contract-v1 @ 34b8ec2975df68369ad6e4bbd04a1af475a0a2ed; 49 typed oracle failures), the wire-4 refilter over the final 4-receipt chain, the filtered-pin census (lexical 0 contaminated, within-source 0 duplicates), and the qualification binding at the filtered pin. The SAMPLE QC (V4, seed 0/size 100) reviewed 99 with 1 unavailable (<=5% allowed) and returned SOME_ISSUES (36 issues, 36.4%). QC never rejects a source by itself: the source is admitted as-is with its weakness documented - the sealed triage is s3://marin-us-east-02a/marin/rl-data/atlas/ingest-a/2026.11.25.1/facet-repaired-sample-qc-triage-v1/triage.json (sha 5298093c0c15bf728c8f3034c26e801ee352d835f2c7dda78bac12d6d86ce358, from the sealed QC campaign s3://marin-us-east-08a/marin/rl-data/atlas/ingest-a/2026.11.20.1/facet-repaired-sample-qc-v1/campaigns/6c99131ae92746618c6b5edfd8f83f27/1a227946a0b8be06cced.json). The repair campaign is a follow-up, not an admission blocker: the source-wide detector scan (fixture-field mismatches + missing referenced paths) records the repair-candidate class sizes. Coordinator admission decision 2026-11-25 08:12 EST.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "facet-endless-admission \u00b7 ses_df1063379ffel",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "FWeindel:validated-tasks/endless",
-      "display_name": "FWeindel \u00b7 validated-tasks/endless",
-      "status": "Available",
-      "origin": "FWeindel",
-      "upstream_dataset": "validated-tasks",
-      "upstream_url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec",
-      "notes": "The verified original-pair cohort (2,069 of the 2,079 census tasks; the ten nop-only v2 rows never completed original oracle pairs). The declared conversion reproduces the sealed cohort's task identities and bytes exactly except one grader field: the shell quiesce script carries the shellbox keeper-payload guard landed after the cohort was built (taskcompendium 2026-11-24); The verified original-pair cohort's stable row locators, extracted from the sealed oracle-filter cohort (endless_v2: 1,948 + endless_v3: 121); the declared conversion selects exactly these rows. The admission serves the sealed release bytes, and the census, lexical and dedup receipts bind the sealed cohort. Per-folder license evidence stays bound per folder (the repackager ruling). Coordinator disposition 2026-11-24 15:35 EST: the sealed pre-guard quiesce is the machine-keeper-killing variant on pre-PID-1 shellbox, so the sealed-bytes admission stands only after the landed keeper PID 1 fix (atlas-env-audit dc44e1740b) is verified in-region on one sealed Endless task grading on the LOCAL tier; until then the source does not mark Available. If the fix had not been landed in time, the disposition was to re-release with the current converter's keeper-safe quiesce (ids unchanged; SAMPLE re-run on the new task_specs_sha).",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "facet-endless-admission \u00b7 ses_df1063379ffel",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "FWeindel:validated-tasks/pymethods2test_v1",
-      "display_name": "FWeindel \u00b7 validated-tasks/pymethods2test_v1",
-      "status": "Pending",
-      "origin": "FWeindel",
-      "upstream_dataset": "validated-tasks",
-      "upstream_url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec/pymethods2test_v1",
-      "notes": "The complete raw validated-task population at the repackager pin (intake census 574937d678632ded: 4,990 rows, every row stages 1,2,3,4 passed, 0 duplicates). Every row is a complete native Harbor package; conversion keeps the original package bytes, binds the SHARED grader and RootDeliveryContract at conversion (rule C 2026-11-24), and binds each task's environment to its class's digest-pinned prepared image (coordinator GO 2026-11-25: the 3 declared Dockerfile classes built once in region through the taskforge image builder and pinned by manifest digest; the census marked every task unbuilt_image until this pin; images manifest 729065e3c0ee32b3). The license scan PASSED under the coordinator's 2026-11-25 ruling (open-thoughts/TaskTrove @94688470 declares apache-2.0 at the pin and all revisions; receipt bound). No publication or admission claim.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest A \u00b7 ses_de826fccdffe",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:tasktrove-competitive-coding-rebuilt-v1",
-      "display_name": "TaskTrove \u00b7 tasktrove-competitive-coding-rebuilt-v1",
-      "status": "Pending",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-competitive-coding-rebuilt-v1",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "13,969 competitive-coding tasks: the 2026.11.13.1 retained release published from the tasktrove-competitive-coding-v1-taskcompendium-20261112 conversion (13,973 converted; the release's exact-duplicate selection kept 13,969), measured at the pinned upstream revision laion__nemotron-gym-competitive-coding-v2 @ 02923004846e4e73862c20962f823a6d05100e7a with zero substitutions. The 2026.11.17.1 census repair re-measured the release pin with every TaskSpec byte identical to the original conversion (content-identity receipts), and the 2026.11.18.1-r1 retained re-publication selects this pin after one lexical-flag drop. 1,739 rows were refused for gold leaked into the instruction and one as a reviewed defect; refused rows are the conversion's own reviewed outcome classes. Withdrawn reward-only claim: setup fidelity matches on every converted row and 20 of 20 sampled verifiers return a negative verdict on an empty submission. The repository is private pending release.",
-      "stage": "Measurements pending",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest B \u00b7 Codex 01a1e039",
       "use": "train",
       "method_tags": [
         "RL"
@@ -1705,78 +1562,6 @@
       ]
     },
     {
-      "id": "TaskTrove:tasktrove-taco-built-image",
-      "display_name": "TaskTrove \u00b7 tasktrove-taco-built-image",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-taco-built-image",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "Excluded: the pinned payload reads only numeric rewards and can hide verifier failures. Republish with converter version 4 and robust SAMPLE/FULL controls before admission. 5116 tasks retain the exact built output of their archived environment for both actor and grader. Registry manifests were read back and pulled image IDs matched the local builds. The private release includes setup fidelity, stdio parity, sampled liveness, retained exclusions and frozen build contexts. No oracle solution or model-quality assessment ran",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:tasktrove-nl2bash-rebuilt-v1",
-      "display_name": "TaskTrove \u00b7 tasktrove-nl2bash-rebuilt-v1",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-nl2bash-rebuilt-v1",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "1,498 nl2bash tasks converted to run in the environment their archives specify: the ubuntu:24.04 recipe each task ships is lowered onto the digest-pinned base and its RUN steps replay as setup commands, one distinct environment across the cohort. Measured at the pinned upstream revision DCAgent2__nl2bash-tasks-cleaned-oracle-v2 @ 02923004846e4e73862c20962f823a6d05100e7a: zero refusals, zero substitutions. Withdrawn reward-only claim: setup fidelity matches on all 1,498 rows and 20 of 20 sampled verifiers return a negative verdict on an empty submission at this revision. The repository is private pending release.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "facet-endless-admission \u00b7 ses_df1063379ffel",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:tasktrove-pymethods2test-rebuilt-v1",
-      "display_name": "TaskTrove \u00b7 tasktrove-pymethods2test-rebuilt-v1",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-pymethods2test-rebuilt-v1",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "500 pymethods2test tasks converted to run in their archived environment, lowered onto the digest-pinned base, measured at the pinned upstream revision DCAgent__exp_rpt_pymethods2test-v3 @ 02923004846e4e73862c20962f823a6d05100e7a with zero substitutions. Qualified without oracles: per-row setup fidelity matches and 20 of 20 sampled verifiers return a negative verdict on an empty submission. The repository is private pending release.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest A \u00b7 ses_de826fccdffe",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
-      "display_name": "TaskTrove \u00b7 tasktrove-pymethods2test-large-rebuilt-v1",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-pymethods2test-large-rebuilt-v1",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "4,990 pymethods2test-large tasks converted to run in their archived environment, lowered onto the digest-pinned base, measured at the pinned upstream revision DCAgent__exp_rpt_pymethods2test-large-v2 @ 02923004846e4e73862c20962f823a6d05100e7a with zero substitutions. Qualified without oracles: per-row setup fidelity matches and 20 of 20 sampled verifiers return a negative verdict on an empty submission. The repository is private pending release.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest A \u00b7 ses_de826fccdffe",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
       "id": "TaskTrove:tasktrove-unitsyn-python-rebuilt-v1",
       "display_name": "TaskTrove \u00b7 tasktrove-unitsyn-python-rebuilt-v1",
       "status": "Excluded",
@@ -1806,68 +1591,14 @@
       ]
     },
     {
-      "id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
-      "display_name": "TaskTrove \u00b7 tasktrove-unitsyn-python-large-rebuilt-v1",
-      "status": "Available",
-      "origin": "TaskTrove",
-      "upstream_dataset": "tasktrove-unitsyn-python-large-rebuilt-v1",
-      "upstream_url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
-      "notes": "4,991 unitsyn-python-large tasks converted to run in their archived environment, lowered onto the digest-pinned base, measured at the pinned upstream revision DCAgent__exp_rpt_unitsyn-python-large-v2 @ 02923004846e4e73862c20962f823a6d05100e7a with zero substitutions. Qualified without oracles: per-row setup fidelity matches and 20 of 20 sampled verifiers return a negative verdict on an empty submission. The repository is private pending release.",
-      "stage": null,
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest A \u00b7 ses_de826fccdffe",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "GoedelLM:RL_dataset_V2/lean4_revision",
-      "display_name": "GoedelLM \u00b7 RL_dataset_V2/lean4_revision",
-      "status": "Pending",
-      "origin": "GoedelLM",
-      "upstream_dataset": "RL_dataset_V2",
-      "upstream_url": null,
-      "notes": "Lean 4 RL revision/completion data; the proofs are model-generated attempts with compiler-error feedback. No verified golden oracle.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
-      "id": "GoedelLM:RL_dataset_V2/lean4_completion",
-      "display_name": "GoedelLM \u00b7 RL_dataset_V2/lean4_completion",
-      "status": "Pending",
-      "origin": "GoedelLM",
-      "upstream_dataset": "RL_dataset_V2",
-      "upstream_url": null,
-      "notes": "Lean 4 RL revision/completion data; the proofs are model-generated attempts with compiler-error feedback. No verified golden oracle.",
-      "stage": "Intake queued",
-      "dataset_id": null,
-      "dataset_revision": null,
-      "owner": "ingest C \u00b7 ses_de69f162affeNDxM7uXXruALFm",
-      "use": "train",
-      "method_tags": [
-        "RL"
-      ],
-      "reasons": []
-    },
-    {
       "id": "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2",
       "display_name": "TaskTrove \u00b7 laion__glaive-code-assistant-sandboxes-verified-v2",
-      "status": "Excluded",
+      "status": "Pending",
       "origin": "TaskTrove",
       "upstream_dataset": "laion__glaive-code-assistant-sandboxes-verified-v2",
       "upstream_url": null,
       "notes": "Judge-only over code that is never run, four-criterion rubric, no reference. Kept as rubric-only (tag no-reference). Protocol difference (the source-judge-substitution ruling 2026-11-23, applied 2026-11-30): the declared MEDIUM MiniMax-M3 judge is re-declared to the served Together GLM-5.3-Flash route (api.together.xyz/v1, protocol temperature 0.7, the rubric and contract unchanged); the grading environment exports the Together grant as the judge endpoint. The substitution is recorded on every task this conversion grades.",
-      "stage": null,
+      "stage": "Intake queued",
       "dataset_id": null,
       "dataset_revision": null,
       "owner": "ingest B \u00b7 Codex 01a1e039",
@@ -1875,28 +1606,17 @@
       "method_tags": [
         "RL"
       ],
-      "reasons": [
-        {
-          "reason": "grader-judge-unavailable",
-          "evidence": {
-            "kind": "note",
-            "message": "Staged intake with no live driver (the 2026-11-26 15:20 EST user rule): the declared judge grader (MEDIUM MiniMax-M3, binary full-rubric, no reference) has no runtime qualification \u2014 CANDIDATES parks it for the coordinator-directed fresh three-source rotation and ingest B's live groups (QA-Abstention, Formatting, Edge) do not include it. Judge-only over code that is never run; graders fail closed. Clears when the rotation claims it and the native-judge runtime qualification (oracle/no-op controls through the declared judge) seals.",
-            "uri": null,
-            "sha256": null,
-            "expected": null
-          }
-        }
-      ]
+      "reasons": []
     },
     {
       "id": "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2",
       "display_name": "TaskTrove \u00b7 laion__stackexchange-tezos-sandboxes-verified-v2",
-      "status": "Excluded",
+      "status": "Pending",
       "origin": "TaskTrove",
       "upstream_dataset": "laion__stackexchange-tezos-sandboxes-verified-v2",
       "upstream_url": null,
       "notes": "Judge-only Tezos answers, four-criterion rubric, no reference; the _copyN duplicates fall to the dedup step. Kept as rubric-only (tag no-reference). Protocol difference (the source-judge-substitution ruling 2026-11-23, applied 2026-11-30): the declared MEDIUM MiniMax-M3 judge is re-declared to the served Together GLM-5.3-Flash route (api.together.xyz/v1, protocol temperature 0.7, the rubric and contract unchanged); the grading environment exports the Together grant as the judge endpoint. The substitution is recorded on every task this conversion grades.",
-      "stage": null,
+      "stage": "Intake queued",
       "dataset_id": null,
       "dataset_revision": null,
       "owner": "ingest B \u00b7 Codex 01a1e039",
@@ -1904,18 +1624,7 @@
       "method_tags": [
         "RL"
       ],
-      "reasons": [
-        {
-          "reason": "grader-judge-unavailable",
-          "evidence": {
-            "kind": "note",
-            "message": "Staged intake with no live driver (the 2026-11-26 15:20 EST user rule): the declared judge grader (MEDIUM MiniMax-M3, binary full-rubric, no reference) has no runtime qualification \u2014 CANDIDATES parks it for the coordinator-directed fresh three-source rotation and ingest B's live groups (QA-Abstention, Formatting, Edge) do not include it. Judge-only Tezos answers; the _copyN duplicates fall to dedup. Clears when the rotation claims it and the native-judge runtime qualification seals.",
-            "uri": null,
-            "sha256": null,
-            "expected": null
-          }
-        }
-      ]
+      "reasons": []
     }
   ],
   "stages": {},
@@ -2248,6 +1957,11 @@
       "label": "Grading census incomplete",
       "meaning": "The grading census does not cover the complete retained population.",
       "clears": "A grading census receipt covering every retained task."
+    },
+    "measurement-receipts-incomplete": {
+      "label": "Measurement receipts incomplete",
+      "meaning": "The source's measurement receipt chain does not exist at its declared release pin.",
+      "clears": "The measurement chain seals at the declared pin through atlas-repair."
     },
     "grading-census-counts-incomplete": {
       "label": "Grading census counts incomplete",
