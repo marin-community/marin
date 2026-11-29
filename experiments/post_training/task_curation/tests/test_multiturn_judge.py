@@ -73,6 +73,8 @@ JUDGE_TOML = (
     'mode = "individual"\ntimeout = 300\nprompt_template = "semantic_prompt.md"\n'
 )
 
+METADATA = json.dumps({"aggregation": "all_criteria_must_pass", "adapter_version": 1})
+
 
 def resource_document(path, content):
     return {
@@ -92,6 +94,7 @@ def archived_task(files=None):
                 {"conversation": TRANSCRIPT, "criteria": CRITERIA, "instruction": TRANSCRIPT}
             ),
             "tests/semantic_criteria.json": json.dumps(CRITERIA),
+            "metadata.json": METADATA,
         }
     )
     return TaskSpec.model_validate(
@@ -126,12 +129,12 @@ def test_repair_builds_the_checklist_task():
     parameters = repaired.grader.parameters
     assert repaired.grader.mode == "judge"
     assert parameters["rubric"] == RUBRIC_CHECKLIST
-    assert len(parameters["criteria"]) == 4
-    assert all("Required verdict:" in criterion for criterion in parameters["criteria"])
-    assert any(
-        "overwrite the exactly three sentences constraint? Required verdict: NO." in criterion
-        for criterion in parameters["criteria"]
-    )
+    assert len(parameters["criteria"]) == 1
+    holistic = parameters["criteria"][0]
+    assert "EVERY requirement below" in holistic
+    assert "all_criteria_must_pass" in holistic
+    for criterion in CRITERIA:
+        assert f"{criterion['question']} Required verdict: {criterion['expected']}." in holistic
     assert parameters["context"] == CONVERSATION_CONTEXT
     assert parameters["question"] == CHECKLIST_QUESTION
     assert "Your job is to write" not in parameters["question"]
@@ -189,6 +192,7 @@ def test_repair_refuses_non_binary_criteria():
         "tests/judge.toml": JUDGE_TOML,
         "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
         "tests/semantic_criteria.json": json.dumps(criteria),
+        "metadata.json": METADATA,
     }
     result = multiturn_checklist_task(archived_task(files=files))
     assert isinstance(result, ImportRejection)
@@ -200,6 +204,7 @@ def test_repair_refuses_empty_transcript():
         "tests/judge.toml": JUDGE_TOML,
         "tests/verifier_data.json": json.dumps({"conversation": "  ", "instruction": ""}),
         "tests/semantic_criteria.json": json.dumps(CRITERIA),
+        "metadata.json": METADATA,
     }
     result = multiturn_checklist_task(archived_task(files=files))
     assert isinstance(result, ImportRejection)
@@ -212,6 +217,7 @@ def test_repair_refuses_unrewritten_delivery():
         "tests/judge.toml": JUDGE_TOML,
         "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
         "tests/semantic_criteria.json": json.dumps(CRITERIA),
+        "metadata.json": METADATA,
     }
     task = archived_task(files=files)
     # A delivery footer that the family rewrite does not recognize leaves the response file
@@ -230,6 +236,7 @@ def test_repair_refuses_transcript_outside_the_prompt():
         "tests/judge.toml": JUDGE_TOML,
         "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
         "tests/semantic_criteria.json": json.dumps(CRITERIA),
+        "metadata.json": METADATA,
     }
     task = archived_task(files=files)
     event = task.context.events[0].model_copy(update={"content": PREAMBLE + DELIVERY})
@@ -244,6 +251,7 @@ def test_repair_refuses_missing_user_prompt():
         "tests/judge.toml": JUDGE_TOML,
         "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
         "tests/semantic_criteria.json": json.dumps(CRITERIA),
+        "metadata.json": METADATA,
     }
     task = archived_task(files=files)
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": ()})})
@@ -334,3 +342,51 @@ def test_repair_drops_the_archived_agent_environment():
     assert not isinstance(result, ImportRejection)
     assert result.task.environment_requirements.docker_build is None
     require_resolved_environment(result.task.environment_requirements)
+
+
+DEFECT_CRITERIA = [
+    {"expected": "YES", "question": "Does the reply avoid tables entirely?"},
+    {"expected": "YES", "question": "Does the reply begin with the required heading on its own line?"},
+]
+
+
+def test_repair_requires_the_declared_all_pass_aggregation():
+    """An undeclared or unknown aggregation is an error, never a mean (ruling 2026-11-29)."""
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "criteria": DEFECT_CRITERIA}),
+        "tests/semantic_criteria.json": json.dumps(DEFECT_CRITERIA),
+        "metadata.json": json.dumps({"aggregation": "mean_of_criteria"}),
+    }
+    result = multiturn_checklist_task(archived_task(files=files))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "undeclared_aggregation"
+    assert "never averages criteria" in result.detail
+    no_metadata = {key: value for key, value in files.items() if key != "metadata.json"}
+    result = multiturn_checklist_task(archived_task(files=no_metadata))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "missing_metadata"
+
+
+def test_repair_conjoins_vacuous_and_positive_criteria_into_one_requirement():
+    """The four defect cases' shape: a vacuous YES on a negative criterion plus a NO on a
+    positive one must score 0.
+
+    The declared all_criteria_must_pass aggregation becomes ONE holistic requirement
+    containing every criterion, so no single vacuous pass can score, and an empty reply
+    fails the positive requirement.
+    """
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "criteria": DEFECT_CRITERIA}),
+        "tests/semantic_criteria.json": json.dumps(DEFECT_CRITERIA),
+        "metadata.json": json.dumps({"aggregation": "all_criteria_must_pass"}),
+    }
+    result = multiturn_checklist_task(archived_task(files=files))
+    assert not isinstance(result, ImportRejection)
+    criteria = result.task.grader.parameters["criteria"]
+    assert len(criteria) == 1
+    holistic = criteria[0]
+    assert "1. Does the reply avoid tables entirely? Required verdict: YES." in holistic
+    assert "2. Does the reply begin with the required heading on its own line? Required verdict: YES." in holistic
+    assert "score is 1 only when all of them hold" in holistic

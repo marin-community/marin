@@ -48,6 +48,13 @@ CHECKLIST_QUESTION = (
 JUDGE_FILES = ("tests/judge.toml", "tests/semantic_criteria.json")
 """The archived verifier files a multiturn judge repair re-declares on."""
 
+DECLARED_AGGREGATION = "all_criteria_must_pass"
+"""The only rubric aggregation the repair implements: every criterion must hold.
+
+The task spec is the data — a mean-of-criteria default would change it, so an
+archive declaring anything else (or nothing) is an error, never averaged.
+"""
+
 
 def multiturn_checklist_task(
     task: TaskSpec, *, environment: EnvironmentRequirements | None = None
@@ -65,7 +72,7 @@ def multiturn_checklist_task(
     files = {}
     for resource in task.resources.verifier:
         path = resource.path
-        if path in JUDGE_FILES or path.endswith("verifier_data.json"):
+        if path in JUDGE_FILES or path in ("metadata.json",) or path.endswith("verifier_data.json"):
             files[path] = resource_bytes(resource)
     verifier_path = next((path for path in files if path.endswith("verifier_data.json")), None)
     if "tests/judge.toml" not in files or verifier_path is None or "tests/semantic_criteria.json" not in files:
@@ -80,6 +87,18 @@ def multiturn_checklist_task(
                 "tests/deterministic_gate); the multiturn judge repair covers only the LLM-judge variant",
             )
         return unsupported("missing_judge_package", "The archived verifier package lacks the judge files")
+    if "metadata.json" not in files:
+        return unsupported("missing_metadata", "The archived package's metadata.json is required")
+    try:
+        aggregation = json.loads(files["metadata.json"]).get("aggregation")
+    except json.JSONDecodeError:
+        return source_defect("invalid_judge_package", "The archived judge files are not valid JSON")
+    if aggregation != DECLARED_AGGREGATION:
+        return unsupported(
+            "undeclared_aggregation",
+            f"The archive declares aggregation {aggregation!r}; the repair implements only "
+            f"{DECLARED_AGGREGATION} and never averages criteria",
+        )
     try:
         data = json.loads(files[verifier_path])
         criteria_doc = json.loads(files["tests/semantic_criteria.json"])
@@ -88,16 +107,27 @@ def multiturn_checklist_task(
     conversation = data.get("conversation")
     if not isinstance(conversation, str) or not conversation.strip():
         return source_defect("missing_conversation", "The multiturn transcript is required")
-    criteria = tuple(
-        f"{entry['question']} Required verdict: {entry['expected']}."
+    requirements = tuple(
+        (entry["question"], entry["expected"])
         for entry in criteria_doc
         if isinstance(entry, dict)
         and isinstance(entry.get("question"), str)
         and entry.get("question").strip()
         and entry.get("expected") in ("YES", "NO")
     )
-    if not criteria or len(criteria) != len(criteria_doc):
+    if not requirements or len(requirements) != len(criteria_doc):
         return unsupported("invalid_criteria", "Every semantic criterion needs a question and a YES/NO expected verdict")
+    # The source's declared aggregation is all_criteria_must_pass: the judge grades ONE
+    # holistic requirement — every criterion must hold — so a vacuous pass on a negative
+    # criterion can never outweigh a failed positive one, and an empty reply scores 0.
+    conjunction = "\n".join(
+        f"{index}. {question} Required verdict: {expected}."
+        for index, (question, expected) in enumerate(requirements, 1)
+    )
+    criteria = (
+        "The response satisfies EVERY requirement below; the source's rubric aggregates "
+        f"{DECLARED_AGGREGATION}, so the score is 1 only when all of them hold:\n{conjunction}",
+    )
     event = next((message for message in task.context.events if message.role == "user"), None)
     if event is None:
         return source_defect("missing_prompt", "The archived task's user prompt is required")
