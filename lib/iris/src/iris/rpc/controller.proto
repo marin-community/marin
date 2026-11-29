@@ -189,6 +189,9 @@ message Controller {
     LaunchJobRequest request = 2;  // Original job request for debugging
     reserved 3;  // was: ResourceUsage resource_min (now derived from iris.task stats client-side)
     reserved 4;  // was: ResourceUsage resource_max (now derived from iris.task stats client-side)
+    // Global admission identity, empty for legacy jobs. Match the receipt before
+    // attaching: names and caller-scoped submission UUIDs may both be reused.
+    string admission_id = 5;
   }
 
   // Lightweight batch state query — returns only the state enum for each job,
