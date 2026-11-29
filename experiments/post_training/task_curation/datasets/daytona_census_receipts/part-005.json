@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "4494c33997ccb6d8a0e2eb4525377e33faa7600c",
+  "revision": "35707c35e399034d30c41a8c93fab68726779563",
   "path": "experiments/post_training/task_curation/datasets/daytona_census_receipts/part-005.json",
   "sha256": "7cd5a1970eb51d61a084d458cd62d6e022b93ec3ef9cd38c7128e1fe74866cc0"
 }
