@@ -418,8 +418,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator370: SEPARATE lock-only grader lacks an image/build context; 32 CURRENT pairs ungraded.",
     ),
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": SourceOwner(
         owner="requirement-backfill · awaits the next preview publication",

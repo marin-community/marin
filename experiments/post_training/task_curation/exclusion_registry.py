@@ -46,6 +46,35 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "Coordinator ruling370 (2026-11-29): all 32 sampled CURRENT TaskSpecs require "
+                    "and declare SEPARATE grading. Each TaskSpec's grader environment declares a "
+                    "package lock with no registry image or Docker build context. At CURRENT revision "
+                    "18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree "
+                    "0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9, both arms of every sampled pair "
+                    "raise UnsupportedMachineSpec during grading: Daytona requires a registry "
+                    "image or Docker build context. All 64 oracle/noop arms are ungraded. "
+                    "The source is Excluded; its sealed 3,754-task population and prior admission "
+                    "receipts remain historical lineage. Frozen plan "
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/plan.json "
+                    "sha256=7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. "
+                    "The repair-env-grader-lexical lane clears this reason by supplying an executable "
+                    "separate-grader image or build contract and current-pin graded oracle-pass/noop-fail "
+                    "evidence through the normal re-admission gates."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/"
+                "control-attempts/20261129T073905-a5ce49927a594f248ed9aa830797edad/sources/"
+                "81fe1bb461a30c7fdf397cae56b4af199d598c9dce4c53825f48bfdc6279c349/comparison.json",
+                sha256="33aea5acb625f6755ee39e849d2cc5482c01a20324b857ddff872bbb07faa3a3",
+            ),
+        ),
+    ),
     "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": (
         ExclusionClaim(
             reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
