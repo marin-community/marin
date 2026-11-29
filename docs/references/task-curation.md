@@ -3771,6 +3771,16 @@ rulings remain cumulative across the catalog, including after that later pass.
 
 #### Targeted requalification after an approved harness change
 
+Static plans freeze their build route from the original producer summary or a
+verified prior correction. A missing route for an unresolved Docker build is
+`UNAVAILABLE`. Future ingests persist their static route summaries beside the
+filter. If an older ingest omitted that summary, `reverification_static_route
+derive-ingest` can record an explicit derivation from its sealed declaration
+stage, admission binding and archived producer argument. It requires the exact
+source, complete static binding, filter and producer revision to match. The
+derived record remains separate from the original evidence, and its correction
+job re-runs the unchanged frozen panel before it can replace the comparison.
+
 An explicit source-specific decision may replace a fresh full-population pass with
 a targeted pass. Record that decision and the exact old/new payload and backend
 commits. Re-run every task without a clean prior oracle pass, including source

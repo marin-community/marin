@@ -10,6 +10,10 @@ from taskcompendium.pipeline.static_retention import NoOracleSourceContext
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.reverification_plan import SourceReverification
+from experiments.post_training.task_curation.release_stages.reverification_static_producer import (
+    DerivedStaticRoute,
+    derived_static_summary,
+)
 
 
 class StaticRouteRequest(BaseModel):
@@ -23,6 +27,8 @@ class StaticRouteRequest(BaseModel):
 
 def qualification_route(source: SourceReverification, summary: dict) -> str:
     """A route is usable only when the original producer binds the exact qualification filter."""
+    if summary.get("kind") == "atlas-static-route-derived-from-ingest-v1":
+        summary = derived_static_summary(source, DerivedStaticRoute.model_validate(summary))
     binding = NoOracleStaticRetentionEvidence.model_validate(source.declaration.get("no_oracle_static_retention"))
     context = NoOracleSourceContext.model_validate(summary["source"])
     if (

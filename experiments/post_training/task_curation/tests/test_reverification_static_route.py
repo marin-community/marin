@@ -151,6 +151,9 @@ def test_static_child_uses_explicit_route_without_changing_the_original_task(tmp
         )
         return json.loads(outgoing.read_text())["tasks"][0]
 
+    missing = execute()
+    assert missing["state"] == "unavailable" and missing["outcome"] is None
+    request["docker_build_execution"] = "reject"
     rejected = execute()
     assert rejected["outcome"] == {"retained": False}
     assert "task_spec_unresolved_build" in rejected["observations"]["blockers"]

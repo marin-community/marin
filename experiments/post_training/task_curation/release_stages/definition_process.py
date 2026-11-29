@@ -159,6 +159,13 @@ def run_probe(request):
             raise ValueError("No-oracle sample unexpectedly contains an oracle")
         if request.get("docker_build_execution") is None:
             measured = task_blockers(task)
+            if "task_spec_unresolved_build" in measured:
+                return {
+                    "task_id": original.id,
+                    "state": "unavailable",
+                    "outcome": None,
+                    "detail": "Static Docker build route is not bound to qualification evidence",
+                }
         else:
             from taskcompendium.models import DockerBuildExecution  # noqa: PLC0415
 

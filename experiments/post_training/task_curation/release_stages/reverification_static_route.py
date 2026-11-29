@@ -48,6 +48,7 @@ from experiments.post_training.task_curation.release_stages.reverification_stati
 from experiments.post_training.task_curation.release_stages.reverification_static_evidence import (
     qualification_route as qualification_route,
 )
+from experiments.post_training.task_curation.release_stages.reverification_static_producer import derive_static_route
 
 
 @dataclass(frozen=True)
@@ -182,13 +183,42 @@ def submit_correction(bound: CorrectionInputs, request_ref: ArtifactRef, job_nam
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("check", "submit", "run"))
+    parser.add_argument("mode", choices=("derive-ingest", "check", "submit", "run"))
     parser.add_argument("--request-ref", type=Path, required=True)
+    parser.add_argument("--plan-ref", type=Path)
+    parser.add_argument("--preparation-ref", type=Path)
+    parser.add_argument("--producer-stage-ref", type=Path)
+    parser.add_argument("--source-id")
     parser.add_argument("--driver-ref", type=Path)
     parser.add_argument("--job-name")
     args = parser.parse_args()
     configure_coreweave_s3()
     materialize_job_credentials()
+    if args.mode == "derive-ingest":
+        require_clean_landed_checkout()
+        if not all((args.plan_ref, args.preparation_ref, args.producer_stage_ref, args.source_id)):
+            parser.error("derive-ingest requires plan, preparation, producer-stage references and source-id")
+        plan_ref = ArtifactRef.model_validate_json(args.plan_ref.read_text())
+        preparation_ref = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
+        stage_ref = ArtifactRef.model_validate_json(args.producer_stage_ref.read_text())
+        plan = ReverificationPlan.model_validate(read_ref(plan_ref))
+        sources = [source for source in plan.sources if source.source_id == args.source_id]
+        if len(sources) != 1:
+            raise ValueError("Producer derivation requires one exact frozen source")
+        proof = derive_static_route(sources[0], stage_ref)
+        qualification_route(sources[0], proof.model_dump(mode="json"))
+        root = StoragePath(plan.artifact_root) / "derived-static-routes"
+        proof_ref = seal(
+            str(root / f"{proof.producer_module_sha256}-{stage_ref.sha256}.json"), proof.model_dump(mode="json")
+        )
+        request = StaticRouteRequest(
+            plan=plan_ref, preparation=preparation_ref, source_id=args.source_id, summary=proof_ref
+        )
+        correction_inputs(request)
+        request_ref = seal(str(root / f"request-{stage_ref.sha256}.json"), request.model_dump(mode="json"))
+        args.request_ref.write_text(request_ref.model_dump_json() + "\n")
+        print(request_ref.model_dump_json())
+        return
     request_ref = ArtifactRef.model_validate_json(args.request_ref.read_text())
     request = StaticRouteRequest.model_validate(read_ref(request_ref))
     bound = correction_inputs(request)

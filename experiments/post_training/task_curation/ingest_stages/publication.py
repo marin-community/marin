@@ -335,6 +335,13 @@ def static_retention_binding(
         evidence = evidence.model_copy(
             update={"oracle_filter": ContentEvidenceReference(uri=filter_uri, sha256=evidence.oracle_filter.sha256)}
         )
+        seal_manifest(
+            json.loads((directory / "static-retention" / "static-retention.json").read_text()),
+            prefix_join(root, "static-retention/static-retention.json"),
+        )
+        seal_manifest(
+            evidence.model_dump(mode="json"), prefix_join(root, "static-retention/static-retention-evidence.json")
+        )
     return StaticRetentionBinding(policy=NO_ORACLE_POLICY, evidence=evidence)
 
 

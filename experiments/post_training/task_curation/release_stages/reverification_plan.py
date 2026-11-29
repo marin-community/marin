@@ -46,6 +46,7 @@ class SourceReverification(BaseModel):
     current_definition: FrozenDefinition
     static_audit: ArtifactRef | None = None
     oracle_filter: ArtifactRef | None = None
+    static_route: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ReverificationPlan(BaseModel):
@@ -256,6 +257,28 @@ def qualification_population(declaration: dict, counts: dict | None) -> Qualific
     raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
 
 
+def static_route_reference(
+    source_id: str, evidence: dict, oracle_filter: dict | None, current_input: dict
+) -> ArtifactRef | None:
+    """Freeze an existing corrected route or the original producer's persisted summary."""
+    prior = evidence.get("qualifications", {}).get(source_id)
+    if prior is not None and prior["current_input"] == current_input:
+        comparison = read_ref(ArtifactRef.model_validate(prior["comparison"]))
+        if comparison.get("kind") == "atlas-static-route-correction-v1":
+            if comparison["comparison"]["source_id"] != source_id or comparison["current_input"] != current_input:
+                raise ValueError("Prior static route correction belongs to another current input")
+            return ArtifactRef.model_validate(comparison["route_proof"])
+    if oracle_filter is not None:
+        path = StoragePath(oracle_filter["uri"]).parent / "static-retention.json"
+        if path.scheme in (None, "file", "s3", "gs") and path.exists():
+            with path.open("rb") as stream:
+                raw = stream.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("Static route summary exceeds its bounded metadata size")
+            return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    return None
+
+
 def prepare_plan(
     repo: Path,
     *,
@@ -366,6 +389,11 @@ def prepare_plan(
                     current_definition=current,
                     static_audit=static_audit,
                     oracle_filter=filter_ref,
+                    static_route=(
+                        static_route_reference(source_id, evidence, filter_ref, current_input)
+                        if mode == "static"
+                        else None
+                    ),
                 )
             )
         except (KeyError, ValueError, TypeError, AttributeError, OSError, subprocess.CalledProcessError) as error:

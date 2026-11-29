@@ -56,6 +56,7 @@ from experiments.post_training.task_curation.release_stages.reverification_repla
     SampleReplacement,
     replacement_sample,
 )
+from experiments.post_training.task_curation.release_stages.reverification_static_evidence import qualification_route
 
 UV_DRIVER_ENVIRONMENT_KEYS = frozenset(
     {"UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_WORKING_DIRECTORY", "UV_PYTHON", "VIRTUAL_ENV"}
@@ -356,10 +357,15 @@ class RegionalPreparation:
                 "tasks": len(records),
                 "elapsed_seconds": time.monotonic() - started,
             }
+        route = qualification_route(source, read_ref(source.static_route)) if source.static_route is not None else None
         if baseline is None:
-            baseline = self.static_probe(source, sample_ref, records, inputs, decode, baseline=True)
+            baseline = self.static_probe(
+                source, sample_ref, records, inputs, decode, baseline=True, docker_build_execution=route
+            )
             baseline_ref = seal(f"{output}/baseline.json", baseline.model_dump(mode="json"))
-        current = self.static_probe(source, sample_ref, records, inputs, decode, baseline=False)
+        current = self.static_probe(
+            source, sample_ref, records, inputs, decode, baseline=False, docker_build_execution=route
+        )
         current_ref = seal(f"{output}/current-static.json", current.model_dump(mode="json"))
         comparison = compare_definitions(sample, sample_ref, baseline, current)
         reference = seal(
