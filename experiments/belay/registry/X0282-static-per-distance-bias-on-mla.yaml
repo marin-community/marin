@@ -4,7 +4,7 @@ name: Static per-distance bias on MLA global layers
 category: Attention variants
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7230913156
@@ -26,3 +26,10 @@ trials:
     inkling_static_table: 'true'
   commit: 8f25dc8b5c
   priority: interactive
+  loss:
+  - 3.0445
+  delta:
+  - 0.0002
+  steps: 3030
+  baseline: belay-X0282-control 3.0443 (same commit, seed 0)
+  step_time_change: -1%
