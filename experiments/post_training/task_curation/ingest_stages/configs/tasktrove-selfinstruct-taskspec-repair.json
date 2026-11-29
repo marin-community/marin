@@ -1,8 +1,8 @@
 {
   "source_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3",
   "upstream": {
-    "repository": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verif-48c10bb7-retained-20261113-v1",
-    "revision": "2486c147b956b84ff85576cd4a6f717d80f1aa67",
+    "repository": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verified-v3-fe3a228d-taskcompendium-20261112",
+    "revision": "c2dbc82c8e7e57c0966fba7a63a6e13e36305b79",
     "path": "tasks.parquet"
   },
   "intended_use": [
