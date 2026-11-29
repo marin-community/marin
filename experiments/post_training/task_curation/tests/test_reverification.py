@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -233,6 +234,58 @@ def test_failed_packet_process_keeps_its_diagnostic_after_scratch_cleanup(tmp_pa
     assert diagnostic["returncode"] != 0 and "ValueError" in diagnostic["output"]
     shutil.rmtree(folder)
     assert read_ref(error.value.diagnostic) == diagnostic
+
+
+@pytest.mark.parametrize("physical_state", ["unavailable", "executed"])
+def test_unbound_create_preserves_physical_evidence_without_scoring_or_releasing(tmp_path, monkeypatch, physical_state):
+    class Provider:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, identifier):
+            raise AssertionError("An unbound request has no exact ID to inspect")
+
+    monkeypatch.setattr(control_worker.DaytonaConnection, "client_factory", lambda self: Provider)
+    connection = control_worker.DaytonaConnection(api_key="fixture", api_url="https://fixture", target="us")
+    folder = tmp_path / "scratch"
+    packet = folder / "packet"
+    packet.mkdir(parents=True)
+    (packet / "task.toml").write_text("[environment]\n")
+    lifecycle = folder / "lifecycle.jsonl"
+    events = [
+        {
+            "kind": "daytona_sandbox_lifecycle",
+            "schema_version": 1,
+            "event": event,
+            "requested_name": "shellbox-owned",
+            "sandbox_id": None,
+        }
+        for event in ("create_requested", "absent")
+    ]
+    lifecycle.write_text("".join(json.dumps(event) + "\n" for event in events))
+    physical = {"state": physical_state, "detail": "Provider creation refused the declared image"}
+    (folder / "physical-result.json").write_text(json.dumps(physical))
+    (folder / "physical.log").write_text("original create failure\n")
+    output = StoragePath(str(tmp_path / "evidence"))
+    probe, resolved = control_worker.owned_control_probe(
+        connection, output, folder, {"packet": str(packet)}, physical, lifecycle, "task"
+    )
+    assert probe.state is ProbeState.UNAVAILABLE and probe.outcome is None and not resolved
+    archive = tmp_path / "evidence/archives" / f"{canonical_sha256(str(folder))}.tar.gz"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert digest in probe.detail
+    ownership = json.loads(next((tmp_path / "evidence/ownership").glob("*.json")).read_text())
+    assert ownership["evidence"]["unbound_requests"] == ["shellbox-owned"]
+    assert ownership["evidence"]["sandbox_ids"] == []
+    shutil.rmtree(folder)
+    with tarfile.open(archive, "r:gz") as evidence:
+        assert json.load(evidence.extractfile("physical-result.json")) == physical
+        assert evidence.extractfile("physical.log").read() == b"original create failure\n"
+        assert [json.loads(line) for line in evidence.extractfile("ownership.jsonl")] == events
+        assert evidence.extractfile("consumed-packet/task.toml").read() == b"[environment]\n"
 
 
 def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path):

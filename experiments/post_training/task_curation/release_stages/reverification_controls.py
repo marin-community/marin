@@ -152,6 +152,59 @@ def unreplayable_baseline(
     return UnreplayableBaseline(reference, old)
 
 
+def owned_control_probe(
+    connection: DaytonaConnection,
+    output: StoragePath,
+    folder: Path,
+    packet: dict,
+    physical: dict,
+    lifecycle: Path,
+    task_id: str,
+) -> tuple[TaskProbe, bool]:
+    """Keep the actual control failure before checking whether ownership is resolved."""
+    archive = folder / "physical.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
+        physical_root = folder / "physical"
+        if physical_root.exists():
+            for child in sorted(physical_root.iterdir()):
+                bundle.add(child, arcname=child.name)
+        bundle.add(Path(packet["packet"]), arcname="consumed-packet")
+        bundle.add(lifecycle, arcname="ownership.jsonl")
+        for name in ("physical-result.json", "physical.log"):
+            diagnostic = folder / name
+            if diagnostic.exists():
+                bundle.add(diagnostic, arcname=name)
+    target = output / "archives" / f"{canonical_sha256(str(folder))}.tar.gz"
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with archive.open("rb") as incoming, target.open("wb", auto_mkdir=True) as outgoing:
+        while block := incoming.read(1024 * 1024):
+            outgoing.write(block)
+    reference = ContentEvidenceReference(uri=str(target), sha256=digest)
+    evidence = lifecycle_ownership([lifecycle])
+
+    async def reconcile():
+        async with connection.client_factory()() as client:
+            return await resolve_ownership(client, evidence, delete_owned=False)
+
+    resolution = asyncio.run(reconcile())
+    seal(str(output / "ownership" / f"{canonical_sha256(str(folder))}.json"), resolution.model_dump(mode="json"))
+    if not resolution.resolved:
+        return (
+            TaskProbe(
+                task_id=task_id,
+                state="unavailable",
+                outcome=None,
+                detail=(
+                    "Physical control ownership remains unresolved; "
+                    f"attempt evidence {reference.uri} sha256={reference.sha256}"
+                ),
+            ),
+            False,
+        )
+    return collect_controls(packet, physical, reference), True
+
+
 class PhysicalPass:
     """Own the registered worker's regional environments, control artifacts and admissions."""
 
@@ -283,40 +336,10 @@ class PhysicalPass:
                 folder,
                 "physical",
             )
-            evidence = lifecycle_ownership([lifecycle])
-
-            async def reconcile():
-                async with self.connection.client_factory()() as client:
-                    return await resolve_ownership(client, evidence, delete_owned=False)
-
-            resolution = asyncio.run(reconcile())
-            resolved = resolution.resolved
-            seal(
-                str(self.output / "ownership" / f"{canonical_sha256(str(folder))}.json"),
-                resolution.model_dump(mode="json"),
+            result, resolved = owned_control_probe(
+                self.connection, self.output, folder, packet, physical, lifecycle, task_id
             )
-            if not resolved:
-                return TaskProbe(
-                    task_id=task_id,
-                    state="unavailable",
-                    outcome=None,
-                    detail="Physical control ownership remains unresolved",
-                )
-            archive = folder / "physical.tar.gz"
-            with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
-                physical_root = folder / "physical"
-                if physical_root.exists():
-                    for child in sorted(physical_root.iterdir()):
-                        bundle.add(child, arcname=child.name)
-                bundle.add(Path(packet["packet"]), arcname="consumed-packet")
-                bundle.add(lifecycle, arcname="ownership.jsonl")
-            target = self.output / "archives" / f"{canonical_sha256(str(folder))}.tar.gz"
-            with archive.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            with archive.open("rb") as incoming, target.open("wb", auto_mkdir=True) as outgoing:
-                while block := incoming.read(1024 * 1024):
-                    outgoing.write(block)
-            return collect_controls(packet, physical, ContentEvidenceReference(uri=str(target), sha256=digest))
+            return result
         finally:
             try:
                 if not resolved and lifecycle.exists():
