@@ -602,3 +602,33 @@ def test_http_capability_returns_every_response_in_a_native_grader_burst():
                 await asyncio.gather(*(writer.wait_closed() for _, writer in connections), return_exceptions=True)
 
     asyncio.run(check())
+
+
+def test_http_capability_startup_failure_carries_guest_stderr_and_exit_code():
+    """A guest that dies before its ready frame must carry its own crash reason: the
+    retained bounded stderr and the exit code ride on the raised error as notes (#12469
+    follow-up: the model-relay failures were previously unattributable)."""
+
+    class CrashOnStartMachine(ProcessMachine):
+        async def open_process(self, command):
+            script = "import sys\nsys.stderr.write('guest crash: address already in use\\n')\nsys.exit(7)\n"
+            return await super().open_process(replace(command, argv=("python3", "-u", "-c", script)))
+
+    async def check():
+        machine = CrashOnStartMachine()
+
+        async def handler(request):
+            raise AssertionError("the host handler must not run without a ready frame")
+
+        with pytest.RaisesGroup(RuntimeError) as raised:
+            async with (
+                asyncio.TaskGroup() as service_tasks,
+                serve_http(machine, handler, task_group=service_tasks, port=available_port()),
+            ):
+                await asyncio.wait_for(asyncio.Event().wait(), 5)
+        error = raised.value.exceptions[0]
+        assert "Sandbox HTTP service process ended" in str(error)
+        notes = "\n".join(error.__notes__ or [])
+        assert "guest crash: address already in use" in notes
+
+    asyncio.run(check())

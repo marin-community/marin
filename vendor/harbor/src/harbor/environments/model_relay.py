@@ -77,7 +77,7 @@ async def start_model_relay(
             serve_http(machine, relay.handle, port=port, task_group=service_tasks)
         )
     except Exception as exc:
-        raise RuntimeServiceError("Model relay failed to start") from exc
+        raise RuntimeServiceError(f"Model relay failed to start (relay port {port})") from exc
 
 
 class ModelRelay:
