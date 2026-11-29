@@ -59,3 +59,5 @@ serve:
 agent:
   agent_kwargs:
     thinking_format: chat-template
+    # Terminus otherwise drops reasoning from history, and Mochi then stops reasoning after the first few steps.
+    interleaved_thinking: true
