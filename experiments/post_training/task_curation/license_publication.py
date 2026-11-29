@@ -462,11 +462,7 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
                 "verdict": LicenseCheckVerdict.PASS.value,
                 "lineage_exception": exception.model_dump(mode="json"),
             }
-    if (
-        result.verdict is LicenseCheckVerdict.FAIL
-        and result.rule_id is LicenseCheckRule.MISSING
-        and lineage is not None
-    ):
+    if result.verdict is LicenseCheckVerdict.FAIL and result.rule_id is LicenseCheckRule.MISSING and lineage is not None:
         record = lineage.get(source_id)
         resolved = (result.dataset_id, result.revision)
         wrapper = evidence.get("receipt", {}).get("resolved_source") or {}
