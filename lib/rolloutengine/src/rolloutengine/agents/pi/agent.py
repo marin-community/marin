@@ -31,7 +31,7 @@ from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
 from rolloutengine.harness.core import HarnessContext, ModelSession
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, RolloutLimits
+from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +459,9 @@ async def run_pi(
     When setup has its own deadline, the turn budget starts as soon as setup completes.
     Pi's non-zero exit and its context-length failure end the agent normally, so the engine grades Pi's work, as
     Harbor runs its verifier after them. A signal kill or an authentication failure fails the attempt, as does an
-    exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error.
+    exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error. An exit before
+    any request reached the relay fails the attempt with Pi's error, or with a ``ConnectionError`` when Pi had
+    begun a model turn.
 
     Raises:
         ValueError: The task is not one user instruction, or it has no machine.
@@ -473,7 +475,19 @@ async def run_pi(
         MachineEnvironment(context.machine, context.run_id),
         mcp_servers(context.task.environment_requirements.tool_providers),
     )
-    relay = ModelRelay(complete, tokenize)
+    reached_relay = False
+
+    async def relayed_complete(prompt: Prompt) -> ModelTurn:
+        nonlocal reached_relay
+        reached_relay = True
+        return await complete(prompt)
+
+    async def relayed_tokenize(payload: dict[str, Any]) -> Any:
+        nonlocal reached_relay
+        reached_relay = True
+        return await tokenize(payload)
+
+    relay = ModelRelay(relayed_complete, relayed_tokenize)
     async with serve_model_relay(context.machine, relay, port=options.relay_port):
         try:
             async with asyncio.timeout(options.setup_timeout):
@@ -490,7 +504,27 @@ async def run_pi(
             if relay.upstream_failure is not None:
                 # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
                 raise relay.upstream_failure from error
+            if not reached_relay and isinstance(error, NonZeroAgentExitCodeError):
+                if began_model_turn(error.result.stdout):
+                    # Pi asked for a turn, but the task machine's link to the relay's host lost its requests.
+                    raise ConnectionError(
+                        f"No request of Pi's first model turn reached the model relay: {error}"
+                    ) from error
+                # Pi failed before it asked for a model turn, as it would on every attempt of the task.
+                raise
             logger.warning("Pi failed in attempt %s; grading its work: %s", context.run_id, error)
+
+
+def began_model_turn(output: str | None) -> bool:
+    """Whether Pi's JSON event stream ``output`` started a turn, which Pi does before its first model request."""
+    for line in (output or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn_start":
+            return True
+    return False
 
 
 class PiAgent:
@@ -523,11 +557,12 @@ class PiAgent:
         self.version = installed_version
 
     def _truncate_output(self, text: str | None) -> str:
+        """The end of a command's output stream, where a failed command reports why."""
         if not text:
             return "None"
         text = text.replace(API_KEY, "<redacted>")
         if len(text) > OUTPUT_PREVIEW_CHARACTERS:
-            return text[:OUTPUT_PREVIEW_CHARACTERS] + " ... [truncated]"
+            return "[truncated] ... " + text[-OUTPUT_PREVIEW_CHARACTERS:]
         return text
 
     async def _exec(self, command: str, user: str | None = None, env: dict[str, str] | None = None) -> ExecResult:
@@ -537,10 +572,12 @@ class PiAgent:
         )
         if result.return_code == 0:
             return result
+        # The output comes before the command, whose instruction can fill a failure record's message.
         message = (
-            f"Command failed (exit {result.return_code}): {command}\n"
+            f"Command failed (exit {result.return_code})\n"
+            f"stderr: {self._truncate_output(result.stderr)}\n"
             f"stdout: {self._truncate_output(result.stdout)}\n"
-            f"stderr: {self._truncate_output(result.stderr)}"
+            f"command: {command}"
         )
         # A return code of 128 + N (N in 1..64) is the shell's convention for "terminated by signal N".
         if 128 < result.return_code <= 128 + 64:

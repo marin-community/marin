@@ -26,6 +26,7 @@ from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_pro
 from rolloutengine.agents.pi.agent import (
     MCP_INTERFACE,
     AgentKilledBySignalError,
+    NonZeroAgentExitCodeError,
     PiAgent,
     PiOptions,
     PiThinking,
@@ -480,6 +481,60 @@ async def test_pi_harness_fails_the_attempt_when_a_signal_kills_pi():
         )
 
     assert isinstance(interrupted.value.__cause__, AgentKilledBySignalError)
+
+
+PI_EVENTS_WITHOUT_A_RESPONSE = "\n".join(
+    json.dumps(event)
+    for event in (
+        {"type": "session", "version": 3, "cwd": "/app"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_start", "message": {"role": "system", "content": "x" * 4000}},
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "504 timeout"}},
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("output", "failure", "evidence"),
+    [
+        # Pi began a model turn, but its requests never reached the relay: a lost link, which a retry can pass.
+        (PI_EVENTS_WITHOUT_A_RESPONSE, ConnectionError, "504 timeout"),
+        # Pi rejected its arguments, as it would on every attempt.
+        ("Error: Unknown option: - You are given a task", NonZeroAgentExitCodeError, "Unknown option: -"),
+    ],
+    ids=["lost-requests", "rejected-arguments"],
+)
+async def test_pi_harness_fails_an_exit_before_any_relayed_request_with_pis_output(output, failure, evidence):
+    class UnrelayedPi(SimulatedPiMachine):
+        async def run(self, command: Command) -> Result:
+            if "pi --print" in command.argv[4]:
+                return Result(1, output.encode(), b"", False, False, ExitReason.EXITED)
+            return await super().run(command)
+
+    async def unexpected_model(_request):
+        raise AssertionError("Pi never reached the model")
+
+    machine = UnrelayedPi(available_port(), 1)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=machine.port,
+    )
+    with pytest.raises(RolloutInterrupted) as interrupted:
+        await harness_rollout(
+            pi_harness(options, unavailable_tokenizer),
+            task("- You are given a task" + " with a long instruction" * 200),
+            unexpected_model,
+            limits=rollout_limits(max_turns=None),
+            machine=machine,
+        )
+
+    assert type(interrupted.value.__cause__) is failure
+    assert interrupted.value.rollout.failure is not None
+    assert evidence in interrupted.value.rollout.failure.diagnostics["error"]
 
 
 async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer():
