@@ -3,6 +3,7 @@
 
 """Convert AceCode's inferred-test-case problems with a shipped assert-case grader."""
 
+import ast
 from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -32,6 +33,23 @@ COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\
 ACECODE_GRADE = grade_script(HERE / "acecode_grade.py")
 
 
+def checks_only_none(case: str) -> bool:
+    """Whether the case is ``assert <call> == None`` or ``assert <call> is None``."""
+    try:
+        body = ast.parse(case).body
+    except SyntaxError:
+        return False  # The grader rejects such a case when it runs; this rule only reads well-formed asserts.
+    test = body[0].test if len(body) == 1 and isinstance(body[0], ast.Assert) else None
+    return (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq | ast.Is)
+        and isinstance(test.left, ast.Call)
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value is None
+    )
+
+
 def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     native = dict(row.data)
     required = {"question", "test_cases", "inferences", "context_messages", "source", "id"}
@@ -45,6 +63,11 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
             return source_defect("non_assert_test_case", "Every test case must be an assert statement")
     if not isinstance(native["id"], str) or not native["id"].strip():
         return source_defect("invalid_acecode_metadata", "The id must be a nonempty string")
+    if all(checks_only_none(case) for case in cases):
+        return source_defect(
+            "none_only_test_cases",
+            "Every test case only asserts that a call returns None, which a no-op function passes",
+        )
     config = {"test_cases": cases, "task_id": native["id"]}
     package = script_package(
         ACECODE_GRADE,
