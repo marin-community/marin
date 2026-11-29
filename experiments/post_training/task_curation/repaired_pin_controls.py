@@ -213,12 +213,29 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     # The graders' delivery path selects the Daytona backend; the controls run it
     # on the EVAL account with declarative builds (the acceptance-controls path,
     # 3bea588213): no named snapshots, so the RL quota and the cross-lane lock
-    # disappear.
-    from experiments.post_training.task_curation.acceptance_controls import (  # noqa: PLC0415
-        eval_task_machine_factory,
-    )
+    # disappear. The factory is inlined rather than imported because that module
+    # pulls the marin execution stack, whose jax dependency the vendor
+    # environment does not carry (the 2026-12-01 smoke10 finding).
+    from rigging.secrets import get_secret, resolve_secret_spec  # noqa: PLC0415
 
-    factories["daytona"] = eval_task_machine_factory()
+    eval_key = get_secret("DAYTONA_EVAL_API_KEY")
+    if not eval_key:
+        eval_key = resolve_secret_spec(
+            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest"
+        ).value
+    if not eval_key:
+        raise RuntimeError("the DAYTONA_EVAL_API_KEY secret is not provisioned; the Daytona verifier cannot start")
+    from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
+
+    connection = DaytonaConnection(
+        api_key=eval_key,
+        api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
+        target=os.environ.get("DAYTONA_TARGET", "us"),
+    )
+    factories["daytona"] = DaytonaMachineFactory(
+        client_factory=connection.client_factory(), image_build=DaytonaImageBuild.DECLARATIVE
+    )
     prepare_disk_root(DISK_ROOT)
     if any(declares_storage(entry) for entry in rows):
         from rigging.secrets import get_secret  # noqa: PLC0415
