@@ -112,7 +112,9 @@ def source_restriction(job: StageJob) -> DataRestriction:
     declarations = read_ref(job.inputs.artifacts["starting-declarations"])
     source_id = job.execution.policy.source_id
     if source_id in declarations:
-        return DataRestriction(declarations[source_id]["data_restriction"])
+        # Claim-only declarations predate the restriction tier: the legacy default
+        # applies (a private source can never lose its tag by falling back).
+        return DataRestriction(declarations[source_id].get("data_restriction") or DataRestriction.OPEN.value)
     inventory = UpstreamInventory.model_validate(read_ref(job.inputs.artifacts["stage-upstream/inventory"]))
     return DataRestriction.PRIVATE_ALWAYS if inventory.private else DataRestriction.OPEN
 
