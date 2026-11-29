@@ -125,6 +125,9 @@ def multiturn_checklist_task(
             "answer_format": PlainText(),
             "grader": package.grader,
             "resources": ResourceGroups(verifier=package.resources),
+            # The archived conversion tagged these tasks for the native Harbor census;
+            # the repair re-declares them as judged verifyit tasks.
+            "tags": ("judge", "rubric", "no-reference", "freeform"),
         }
     )
     return rewritten_task(repaired, original=event.content, reason=REWRITE_REASON)

@@ -133,6 +133,8 @@ def test_repair_builds_the_checklist_task():
     assert TRANSCRIPT in event.content
     assert event.content.endswith("Return your complete answer in the assistant response.")
     assert repaired.answer_type.value == "text"
+    assert "harbor" not in repaired.tags
+    assert repaired.tags == ("judge", "rubric", "no-reference", "freeform")
 
 
 def test_repair_refuses_missing_judge_files():
