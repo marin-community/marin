@@ -22,6 +22,17 @@
             "sha256": "26a4e544849626ea65880a3b54356192e4ce1959cadbb886e0c60968ea702280"
           }
         ]
+      },
+      {
+        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-c848be4b0139e49433570436e835b539c47b6ab00962e00b3446c31f2408f93e",
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-29: the task's grader crashed on the noop (empty-submission) control before writing /logs/verifier/reward.txt (harness: tar: reward.txt: Cannot stat) — its main() writes the reward on every path, so a missing reward file means the script crashed before write_reward, with its create_test_csvs() writing relative paths into the verifier working directory as the fragile step; the grader cannot produce a reward on any submission. Measured in the backend-oracle control pass while nine sibling sampled controls passed on the same sandbox infra. The row is excluded from the qualification and drops from the retained population.",
+        "evidence": [
+          {
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/78daeae2926abde04d933742c2e7f4c5dcfa0eda/atlas-ingest/31188f16c9c30bfb8216c3f40f9ff6eb2898231f75c33bfae1c041fe6013240b/backend-oracle/2026.11.29.1225/attempts/b64c1822b19b4dc781c950397a905590/refused-controls.json",
+            "sha256": "4f670e9d2aafa17030f7c9c3b8534467cc94aab89de941df347a75d7c355e4de"
+          }
+        ]
       }
     ]
   }

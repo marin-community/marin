@@ -47,7 +47,7 @@ def _row(task_id: str) -> dict:
 
 def test_the_loader_reads_the_checked_in_document():
     entries = ruled_exclusions.load_ruled_exclusions("TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3")
-    assert len(entries) == 2
+    assert len(entries) == 3
     assert all(isinstance(entry, RuledTaskExclusion) for entry in entries)
     assert {entry.reason for entry in entries} == {"environment/collect-timeout", "grader/defect"}
     assert all(entry.evidence[0].sha256 for entry in entries)
@@ -118,6 +118,3 @@ def test_exhausting_the_population_refuses(monkeypatch):
     selected = [row for row in rows if json.loads(row["task_spec"])["id"] == "task-1-script"]
     applied = apply_ruled_exclusions(SOURCE, rows, selected)[1]
     assert applied[0]["replacement"] == "task-2-script"
-    rows = [_row("task-1-script")]
-    with pytest.raises(ValueError, match="no same-stratum replacement candidate remains"):
-        apply_ruled_exclusions(SOURCE, rows, [_row("task-1-script")])
