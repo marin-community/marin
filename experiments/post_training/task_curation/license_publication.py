@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 from finestore.rl.licenses import (
+    LicenseCheckRule,
     LicenseCheckVerdict,
     LicenseDecision,
     LicenseDecisionKind,
@@ -114,7 +115,9 @@ def publish_private_dataset(prepared: PreparedPrivateDataset) -> PublishedPrivat
             if getattr(entry, "path", None)
         }
         # The Hub creates .gitattributes on repo creation; platform boilerplate is not
-        # publication content. Anything else outside this publication fails the reuse.
+        # publication content. Anything else outside this publication fails the reuse,
+        # and so does any matching-named file whose bytes differ: matching filenames do
+        # not establish this is the same frozen publication's retry.
         existing.discard(".gitattributes")
         expected = set(prepared.file_hashes)
         if not existing <= expected or not any(existing):
@@ -122,6 +125,14 @@ def publish_private_dataset(prepared: PreparedPrivateDataset) -> PublishedPrivat
         existing_private = api.repo_info(prepared.repo, repo_type="dataset")
         if not existing_private.private:
             raise ValueError("Private publication destination is not private") from error
+        for name in sorted(existing):
+            local = hf_hub_download(prepared.repo, name, repo_type="dataset", revision=existing_private.sha)
+            with Path(local).open("rb") as stream:
+                observed = hashlib.file_digest(stream, "sha256").hexdigest()
+            if observed != prepared.file_hashes[name]:
+                raise ValueError(
+                    f"Private publication repo reused with different bytes: {prepared.repo}/{name}"
+                ) from error
         logging.info("PUBLICATION_REPO_REUSED repo=%s files=%d", prepared.repo, len(existing))
     initial = api.repo_info(prepared.repo, repo_type="dataset")
     if not initial.private:
@@ -428,8 +439,9 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
     A card-check escalation stays blocked unless the receipts registry binds this exact
     repo@revision to a user-cleared parent lineage exception covering the publication's
     use; the recorded decision then carries the pass and stays in the evidence. Fail
-    verdicts never clear: a restricted or banned pin fails its own publication — except
-    at a repackager pin whose folder-lineage receipt carries an approved per-folder
+    verdicts never clear: a restricted or banned pin fails its own publication, and so
+    does any other explicit failure — the one exception is the repackager's missing
+    license (F2) at a pin whose folder-lineage receipt carries an approved per-folder
     decision (the repackager-license-follows-upstream ruling): the license follows each
     included folder's original upstream, so the repackager's own empty card does not
     fail the publication.
@@ -450,7 +462,11 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
                 "verdict": LicenseCheckVerdict.PASS.value,
                 "lineage_exception": exception.model_dump(mode="json"),
             }
-    if result.verdict is LicenseCheckVerdict.FAIL and lineage is not None:
+    if (
+        result.verdict is LicenseCheckVerdict.FAIL
+        and result.rule_id is LicenseCheckRule.MISSING
+        and lineage is not None
+    ):
         record = lineage.get(source_id)
         resolved = (result.dataset_id, result.revision)
         wrapper = evidence.get("receipt", {}).get("resolved_source") or {}

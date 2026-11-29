@@ -1,0 +1,81 @@
+{
+  "bundled_third_party": false,
+  "dataset_id": "open-athena/marinskyrl-svamp-dbfea888-retained-20261116-v1",
+  "decisions": [],
+  "evidence": [
+    {
+      "kind": "dataset_card",
+      "license_ids": [
+        "mit"
+      ],
+      "quoted_lines": [
+        "L4: license: mit",
+        "L1: ---",
+        "L2: language:",
+        "L3: - en",
+        "L5: size_categories:",
+        "L6: - n<1K",
+        "L7: task_categories:",
+        "L8: - text-generation",
+        "L9: dataset_info:",
+        "L10:   features:",
+        "L11:   - name: ID",
+        "L12:     dtype: string"
+      ],
+      "restrictive_terms": false,
+      "sha256": "c4a3321bb215ae6302291a35d2f684a974be0a8006c4cbd9b261a8a6bb1c24b8",
+      "unidentified_third_party_terms": false,
+      "url": "https://huggingface.co/datasets/ChilleD/SVAMP/resolve/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef/README.md"
+    },
+    {
+      "kind": "readme_license",
+      "license_ids": [
+        "missing"
+      ],
+      "quoted_lines": [
+        "(no license statement in this document)"
+      ],
+      "restrictive_terms": false,
+      "sha256": "c4a3321bb215ae6302291a35d2f684a974be0a8006c4cbd9b261a8a6bb1c24b8",
+      "unidentified_third_party_terms": false,
+      "url": "https://huggingface.co/datasets/ChilleD/SVAMP/resolve/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef/README.md"
+    },
+    {
+      "kind": "readme_notice",
+      "license_ids": [],
+      "quoted_lines": [
+        "(no license statement in this document)"
+      ],
+      "restrictive_terms": false,
+      "sha256": "c4a3321bb215ae6302291a35d2f684a974be0a8006c4cbd9b261a8a6bb1c24b8",
+      "unidentified_third_party_terms": false,
+      "url": "https://huggingface.co/datasets/ChilleD/SVAMP/resolve/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef/README.md"
+    }
+  ],
+  "model_generated_outputs": false,
+  "resolved_at": "2026-11-16T20:41:33.214795+00:00",
+  "resolved_source": {
+    "dataset_id": "ChilleD/SVAMP",
+    "declaration": {
+      "kind": "wrapper_source",
+      "license_ids": [],
+      "quoted_lines": [
+        "L4: license_source:",
+        "L5:   dataset_id: ChilleD/SVAMP",
+        "L6:   revision: 5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef",
+        "L7:   url: https://huggingface.co/datasets/ChilleD/SVAMP/tree/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef",
+        "L19: Source pin: `ChilleD/SVAMP@5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef`. Converter: `1@1509fc8638f6be3840b5c82b53348f93152a9c31`."
+      ],
+      "restrictive_terms": false,
+      "sha256": "97844620deecbff0cd6b502b244583e3c67eb81f87523d7b8f0fabc32ed00e55",
+      "unidentified_third_party_terms": false,
+      "url": "https://huggingface.co/datasets/open-athena/marinskyrl-svamp-dbfea888-retained-20261116-v1/resolve/0b5b473a0e6d04860524add557b69bb3f2b53adc/README.md"
+    },
+    "revision": "5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef",
+    "url": "https://huggingface.co/datasets/ChilleD/SVAMP/tree/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef"
+  },
+  "resolver_version": "atlas-license-v2",
+  "revision": "0b5b473a0e6d04860524add557b69bb3f2b53adc",
+  "source_id": "ChilleD:svamp",
+  "wrapper_chain": []
+}

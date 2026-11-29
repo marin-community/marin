@@ -173,6 +173,47 @@ def test_check_publication_clears_a_repackager_fail_on_the_folder_lineage(monkey
     assert evidence["folder_lineage"]["upstream"] == f"{receipt.dataset_id}@{receipt.revision}"
 
 
+@pytest.mark.parametrize("rule", [LicenseCheckRule.BANNED, LicenseCheckRule.RESTRICTED])
+def test_check_publication_keeps_an_explicit_failure_blocked_on_matching_lineage(monkeypatch, rule):
+    """A restricted or banned pin fails its own publication even at a lineage-matching pin.
+
+    The repackager ruling clears only the repackager's missing license (F2); explicit
+    bans and restrictions are unconditional.
+    """
+    receipt = lineage_receipt(REVISION, ["train"])
+    registered_lineage(monkeypatch, receipt)
+    failing = LicenseCheck(
+        source_id=receipt.source_id,
+        dataset_id=receipt.dataset_id,
+        revision=receipt.revision,
+        verdict=LicenseCheckVerdict.FAIL,
+        rule_id=rule,
+        quote="L1: ---",
+        evidence_url=PREFIX + "README.md",
+    )
+    monkeypatch.setattr(license_publication, "check_license", lambda actual, ban=None: failing)
+    lineage = {
+        receipt.source_id: {
+            "source_id": receipt.source_id,
+            "dataset_id": receipt.dataset_id,
+            "revision": receipt.revision,
+            "decisions": [
+                {
+                    "kind": "exception",
+                    "approved": True,
+                    "rationale": "explicitly accepts the folder's upstream as MIT.",
+                    "evidence_urls": [PREFIX + "endless_v2"],
+                }
+            ],
+            "evidence": [],
+        }
+    }
+    with pytest.raises(ValueError, match="failed its exact-pin license check"):
+        license_publication.check_publication(
+            receipt.source_id, receipt.dataset_id, receipt.revision, "train", lineage=lineage
+        )
+
+
 @pytest.mark.parametrize(
     ("use", "stage"),
     [
@@ -303,4 +344,42 @@ def test_private_publication_rejects_a_repo_with_other_content(tmp_path, monkeyp
         receipt.source_id, repo, tmp_path, ("README.md", "tasks.parquet"), receipt, use="train"
     )
     with pytest.raises(ValueError, match="already exists with other content"):
+        license_publication.publish_private_dataset(prepared)
+
+
+def test_private_publication_reuse_verifies_existing_bytes(tmp_path, monkeypatch):
+    """A matching filename with different bytes is not this publication's retry.
+
+    The reused repo's files are read back and compared against the prepared
+    hashes before any upload; an unrelated private dataset that happens to
+    share the inventory's filenames is rejected instead of overwritten.
+    """
+    card = b"---\nlicense: mit\n---\n# Dataset\n"
+    receipt = source_receipt(card)
+    (tmp_path / "README.md").write_bytes(card)
+    (tmp_path / "tasks.parquet").write_bytes(b"frozen source task bytes")
+    repo = "open-athena/fixture-publication"
+    foreign_card = b"---\nlicense: apache-2.0\n---\n# Unrelated dataset\n"
+    (tmp_path / "existing-README.md").write_bytes(foreign_card)
+
+    class Hub:
+        def create_repo(self, **kwargs):
+            raise HfHubHTTPError("409 Conflict", response=_conflict_response())
+
+        def list_repo_tree(self, dataset, *, repo_type, recursive):
+            return [SimpleNamespace(path="README.md")]
+
+        def repo_info(self, dataset, **kwargs):
+            assert dataset == repo
+            return SimpleNamespace(private=True, sha="c" * 40)
+
+    monkeypatch.setattr(license_publication, "HfApi", Hub)
+    monkeypatch.setattr(
+        license_publication, "hf_hub_download", lambda repo, name, **kwargs: str(tmp_path / "existing-README.md")
+    )
+    monkeypatch.setattr(license_publication, "check_publication", lambda *args, **kwargs: {"verdict": "PASS"})
+    prepared = license_publication.prepare_private_dataset(
+        receipt.source_id, repo, tmp_path, ("README.md", "tasks.parquet"), receipt, use="train"
+    )
+    with pytest.raises(ValueError, match="reused with different bytes"):
         license_publication.publish_private_dataset(prepared)
