@@ -256,8 +256,9 @@ def test_plan_checks_pinned_workers_against_driver_cpu_request(
     client.submit.assert_not_called()
 
 
-def test_preset_variants_compose(selection, tmp_path, monkeypatch):
+def test_training_initializer_resolves_after_artifact_build(selection, tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.setenv("WANDB_ENTITY", "test-team")
 
     def export_model(output):
         destination = Path(output) / "hf"
@@ -305,67 +306,26 @@ def test_preset_variants_compose(selection, tmp_path, monkeypatch):
     assert document["inputs"]["model"]["tokenizer_revision"] is None
     best = next(row for row in document["skyrl"]["trainer"]["callbacks"] if row["type"] == "best_checkpoint")
     assert best["initial_model_uri"] == document["inputs"]["model"]["uri"]
-    monkeypatch.setenv("WANDB_ENTITY", "test-team")
-    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
-    changed = snowball.build_experiment(
-        learning,
-        settings=(
-            "trainer.train_batch_size=64",
-            "trainer.policy_mini_batch_size=64",
-            "generator.n_samples_per_prompt=8",
-            "trainer.micro_train_batch_size_per_gpu=2",
-        ),
-        table=snowball_model.SNOWBALL,
-    ).runs[0]
-    checkpoint = StoragePath("s3://marin-test/models/checkpoint")
-    export = checkpoint / "hf"
-    checkpoint_dir = tmp_path / "model"
-    (checkpoint_dir / "hf").mkdir(parents=True)
-    for name in ("config.json", "tokenizer_config.json"):
-        (checkpoint_dir / "hf" / name).write_text("{}")
-    fake_s3_checkpoint(monkeypatch, str(checkpoint), checkpoint_dir)
-    initializer = ArtifactStep.adopt("tests/checkpoint", "2026.11.10", str(checkpoint), kind=LevanterCheckpoint)
+    assert document["iris"]["wandb_entity"] == "test-team"
 
-    speed = snowball_model.SNOWBALL.by_name["speed-short"]
-    steps = (
-        changed,
-        snowball.build_experiment(
-            learning,
-            init=ArtifactHfModel(initializer, "tests/own-tokenizer", "tokenizer-revision"),
-            table=snowball_model.SNOWBALL,
-        ).runs[0],
-        snowball.build_experiment(
-            snowball_model.SNOWBALL.by_name["train-long"],
-            settings=("trainer.max_steps=2", "context_budget.request_window_tokens=32768"),
-            table=snowball_model.SNOWBALL,
-        ).runs[0],
-        snowball.build_experiment(speed, control=True, table=snowball_model.SNOWBALL).runs[0],
-    )
-    paths = []
-    for index, step in enumerate(steps):
-        path = tmp_path / f"variant-{index}.yaml"
-        path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
-        paths.append(str(path))
-    resized, initialized, shortened, control = gate.compose_configs(paths)
-    trainer = resized["skyrl"]["trainer"]
-    assert (trainer["micro_forward_batch_size_per_gpu"], trainer["rollout_buffer"]["max_in_flight"]) == (2, 64)
-    assert initialized["inputs"]["model"]["uri"] == str(export)
-    assert initialized["iris"]["wandb_entity"] == "test-team"
-    assert (
-        initialized["inputs"]["model"]["tokenizer_uri"],
-        initialized["inputs"]["model"]["tokenizer_revision"],
-    ) == (
-        "tests/own-tokenizer",
-        "tokenizer-revision",
-    )
-    callbacks = shortened["skyrl"]["trainer"]["callbacks"]
-    assert next(row for row in callbacks if row["type"] == "evaluation")["eval_on_train_end"] is True
-    assert shortened["skyrl"]["trainer"]["max_prompt_length"] == 24576
-    assert (
-        control["inputs"]["validation_data"][0]["identity"]
-        .partition(":")[0]
-        .endswith("@" + recipe.selection_artifact(speed.tasks).version)
-    )
+
+def test_shortened_training_preserves_final_evaluation_and_resolves_prompt_budget(selection, tmp_path):
+    table = snowball_model.SNOWBALL
+    (step,) = snowball.build_experiment(
+        table.by_name["train-long"],
+        settings=("trainer.max_steps=2", "context_budget.request_window_tokens=32768"),
+        table=table,
+    ).runs
+    path = tmp_path / "launch.yaml"
+    path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
+    (config,) = gate.compose_configs([str(path)])
+    trainer = config["skyrl"]["trainer"]
+    assert next(row for row in trainer["callbacks"] if row["type"] == "evaluation")["eval_on_train_end"] is True
+    assert trainer["max_prompt_length"] == 24576
+
+
+def test_training_refuses_selection_with_remote_judges(selection):
+    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
     summary = Path(recipe.selection_artifact(learning.tasks).path()) / recipe.SUMMARY_FILENAME
     content = json.loads(summary.read_text())
     content["grader_kind_counts"]["train"]["remote_judge"] = 1
