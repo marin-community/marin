@@ -81,7 +81,7 @@ def resurvey_population(request: ResurveyRequest, output_root: str) -> dict[str,
         f"resurvey-{request.execution.policy.digest()[:16]}",
     )
     return review_population(
-        request.execution, measured, baseline, baseline_locations, prefix_join(output_root, "survey")
+        request.execution.artifact_root, measured, baseline, baseline_locations, prefix_join(output_root, "survey")
     )
 
 

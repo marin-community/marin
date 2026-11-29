@@ -12,8 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 from huggingface_hub import CommitOperationAdd
+from pydantic import BaseModel
 
 from experiments.post_training.task_curation import registry
+from experiments.post_training.task_curation.declaration_audit import committed_receipt_family
 from experiments.post_training.task_curation.ingest_stages import registry_update
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
     FINGERPRINT_POINTER,
@@ -23,13 +25,20 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
     RegistryUpdate,
     check_landing,
     publish_update,
+    receipt_family_head,
     stage_update,
 )
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
+from experiments.post_training.task_curation.ruled_subset_landing import ReceiptFamily, stage_receipt_families
 from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations, PreparedPopulation
 
 REPO = "fixture/registry"
+
+
+class ReceiptRecord(BaseModel):
+    source_id: str
+    value: int
 
 
 @dataclass
@@ -165,6 +174,64 @@ def test_concurrent_updates_rebase_onto_the_selected_union_before_landing(archiv
     assert set(final_locators.files.values()) == {"s3://fixture/first.parquet", "s3://fixture/second.parquet"}
     assert "Source:first" in final_locators.prepared
     assert all(archive.versions[archive.head][name] == payload for name, payload in old_files.items())
+
+
+def test_subset_receipt_family_keeps_old_bytes_and_refuses_concurrent_tail_pointer(archive, selected):
+    checkout, expected, _ = selected
+    directory = Path("experiments/post_training/task_curation/datasets/fixture_receipts")
+    part = directory / "part-000.json"
+    original = {"Source:first": {"source_id": "Source:first", "value": 1}}
+    reference = archive.store(original, part.as_posix())
+    old_bytes = archive.versions[reference.revision][part.as_posix()]
+    (checkout / directory).mkdir(parents=True)
+    (checkout / part).write_text(reference.model_dump_json())
+    git(checkout, "init", "-q", "-b", "worker")
+    git(checkout, "config", "user.name", "Worker")
+    git(checkout, "config", "user.email", "worker@example.com")
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-q", "-m", "Select original source receipt")
+    base = git(checkout, "rev-parse", "HEAD")
+    heads = {directory.as_posix(): receipt_family_head(checkout, "HEAD", directory)}
+    proposed = {
+        "Source:first": {"source_id": "Source:first", "value": 2},
+        "Source:second": {"source_id": "Source:second", "value": 3},
+    }
+    changed = stage_receipt_families(checkout, (ReceiptFamily(directory, proposed),), REPO, archive.head)
+    assert changed == (part,)
+    assert read_registry_document(RegistryReference.model_validate_json((checkout / part).read_bytes())) == proposed
+    assert committed_receipt_family(checkout, directory, ReceiptRecord, "fixture")["Source:first"].value == 1
+    assert archive.versions[reference.revision][part.as_posix()] == old_bytes
+
+    update = publish_update(expected, {}, PopulationLocations(), registry_head=archive.head).model_copy(
+        update={"receipt_families": heads}
+    )
+    proposal = Path("subset-update.json")
+    stage_update(checkout, update, proposal)
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-q", "-m", "Select the complete replacement family")
+    check_landing(checkout, base, proposal)
+    assert {
+        key: row.value for key, row in committed_receipt_family(checkout, directory, ReceiptRecord, "fixture").items()
+    } == {
+        "Source:first": 2,
+        "Source:second": 3,
+    }
+    untracked = checkout / directory / "part-999.json"
+    untracked.write_text("{}")
+    assert len(committed_receipt_family(checkout, directory, ReceiptRecord, "fixture")) == 2
+    untracked.unlink()
+
+    git(checkout, "checkout", "-q", "-b", "peer", base)
+    tail = directory / "part-001.json"
+    (checkout / tail).write_text(
+        archive.store({"Source:third": {"source_id": "Source:third", "value": 4}}, tail.as_posix()).model_dump_json()
+    )
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-q", "-m", "Select a concurrent receipt without changing fingerprints")
+    peer = git(checkout, "rev-parse", "HEAD")
+    git(checkout, "checkout", "-q", "worker")
+    with pytest.raises(ValueError, match="Receipt family selection moved"):
+        check_landing(checkout, peer, proposal)
 
 
 @pytest.mark.parametrize("dropped_map", ["fingerprints", "files", "prepared"])

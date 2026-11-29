@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from huggingface_hub import HfApi
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from experiments.post_training.task_curation.registry import (
     RegistryReference,
@@ -44,6 +44,7 @@ class RegistryUpdate(BaseModel):
 
     expected: RegistryPointers
     proposed: RegistryPointers
+    receipt_families: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 def pointers_at_revision(checkout: Path, revision: str) -> RegistryPointers:
@@ -56,6 +57,20 @@ def pointers_at_revision(checkout: Path, revision: str) -> RegistryPointers:
 
 def git_file(checkout: Path, revision: str, path: Path) -> bytes:
     return subprocess.check_output(["git", "show", f"{revision}:{path.as_posix()}"], cwd=checkout)
+
+
+def receipt_family_head(checkout: Path, revision: str, directory: Path) -> dict[str, str]:
+    """Bind the complete committed pointer family, including its set of parts."""
+    if directory.is_absolute() or ".." in directory.parts:
+        raise ValueError("Receipt family must be relative to the checkout")
+    entries = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", revision, "--", directory.as_posix()], cwd=checkout, text=True
+    ).splitlines()
+    return {
+        name: hashlib.sha256(git_file(checkout, revision, Path(name))).hexdigest()
+        for name in entries
+        if Path(name).parent == directory and Path(name).match("part-*.json")
+    }
 
 
 def read_fingerprints(reference: RegistryReference) -> dict[str, FingerprintReference]:
@@ -185,6 +200,9 @@ def check_landing(checkout: Path, base_revision: str, proposal: Path) -> None:
     """Run inside atlas-push's lock after fetching and rebasing onto its target."""
     proposal = (checkout / proposal).resolve().relative_to(checkout.resolve())
     update = RegistryUpdate.model_validate_json(git_file(checkout, "HEAD", proposal))
+    for directory, expected in update.receipt_families.items():
+        if receipt_family_head(checkout, base_revision, Path(directory)) != expected:
+            raise ValueError("Receipt family selection moved; rebase and rebuild the complete qualification update")
     if pointers_at_revision(checkout, base_revision) != update.expected:
         raise ValueError("registry pointers moved; rebase and rebuild the update from the new selection")
     if pointers_at_revision(checkout, "HEAD") != update.proposed:

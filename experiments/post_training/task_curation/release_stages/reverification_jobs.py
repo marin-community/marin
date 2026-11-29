@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from iris.cli.connect import connect_controller
 from iris.client.client import IrisClient
@@ -81,7 +82,15 @@ class WorkerSubmission:
     secrets: tuple[str, ...]
 
 
-def submit_worker(plan: ReverificationPlan, specification: WorkerSubmission) -> str:
+class RegionalWorkerTarget(Protocol):
+    @property
+    def cluster(self) -> str: ...
+
+    @property
+    def artifact_root(self) -> str: ...
+
+
+def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -> str:
     """Bundle a clean landed driver and only its explicitly selected authority."""
     revision = require_clean_landed_checkout()
     if not guard.sha_is_ancestor(revision, guard.atlas_landed_tip(REPO_ROOT), REPO_ROOT):

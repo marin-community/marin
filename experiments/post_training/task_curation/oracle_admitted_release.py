@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 from finestore.rl.curation import (
+    RULED_EXCLUSION,
     ContentEvidenceReference,
     DatasetRelease,
     LexicalContaminationEvidence,
@@ -51,12 +52,18 @@ from experiments.post_training.task_curation.prebuilt import (
 )
 from experiments.post_training.task_curation.publication_gate import require_no_restriction_downgrade
 from experiments.post_training.task_curation.receipt_shards import write_receipt_shards
+from experiments.post_training.task_curation.registry import read_registry_document
 from experiments.post_training.task_curation.remediation_binding import (
     ArchivedRetainedBinding,
     StaticRetentionBinding,
     bind_archived_retained_release,
 )
 from experiments.post_training.task_curation.retained_grading import RetainedGrading
+from experiments.post_training.task_curation.ruled_subset_evidence import (
+    RuledSubsetBinding,
+    evidence_document,
+    verified_subset,
+)
 from experiments.post_training.task_curation.sample_qc_binding import (
     RetainedPlanIdentity,
     SampleQCReceipt,
@@ -88,6 +95,7 @@ class OracleAdmittedReleaseReceipt(BaseModel):
     full_content: FullContentResultBinding | None = None
     archived_original: ArchivedRetainedBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     static_retention: StaticRetentionBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    ruled_subset: RuledSubsetBinding | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _qualified_population(self) -> "OracleAdmittedReleaseReceipt":
@@ -206,7 +214,73 @@ class OracleAdmittedReleaseReceipt(BaseModel):
         if review.attempted_count != sample_size or panel.sample_seed != 0 or panel.sample_size != sample_size:
             raise ValueError("Filtered SAMPLE observations are incomplete")
         require_sample_qualification(self.sample)
+        if self.ruled_subset is not None:
+            self._verify_ruled_subset()
         return self
+
+    def _verify_ruled_subset(self) -> None:
+        binding = self.ruled_subset
+        assert binding is not None
+        parent = OracleAdmittedReleaseReceipt.model_validate(
+            read_registry_document(binding.parent_receipt)[self.source_id]
+        )
+        proof = verified_subset(
+            binding,
+            source_id=self.source_id,
+            current_input=self.actor.input,
+            current_tasks=self.filtration.tasks_parquet,
+        )
+        if (
+            parent.actor.input != proof.original_input
+            or parent.consumer != binding.parent_qualification
+            or parent.filtration.tasks_parquet != proof.original_tasks
+        ):
+            raise ValueError("Ruled subset does not descend from its exact qualified parent")
+        if self.sample.review.model_dump(exclude={"panel", "path"}) != parent.sample.review.model_dump(
+            exclude={"panel", "path"}
+        ):
+            raise ValueError("Ruled subset changed its original physical SAMPLE observations")
+        lexical_updates = {
+            "input_dataset_id",
+            "input_dataset_revision",
+            "converter_revision",
+            "measured_tasks",
+            "task_flags_uri",
+            "evidence_url",
+            "receipt",
+        }
+        if self.lexical.model_dump(exclude=lexical_updates) != parent.lexical.model_dump(exclude=lexical_updates):
+            raise ValueError("Ruled subset changed its frozen lexical corpus or measurement policy")
+        for field in ("intended_use", "task_format", "original_pipeline", "original_info", "execution_release"):
+            if getattr(self, field) != getattr(parent, field):
+                raise ValueError(f"Ruled subset changed its archived original qualification: {field}")
+        exclusions = dict(parent.filtration.exclusion_counts)
+        exclusions[RULED_EXCLUSION] = exclusions.get(RULED_EXCLUSION, 0) + len(proof.exclusions)
+        expected = parent.filtration.model_copy(
+            update={
+                "filtered_release": self.filtration.filtered_release,
+                "tasks_parquet": proof.current_tasks,
+                "admitted_count": proof.current_input.measured_tasks,
+                "exclusion_counts": exclusions,
+                "ruled_exclusions": [*parent.filtration.ruled_exclusions, *proof.exclusions],
+                "validation": self.consumer,
+            }
+        )
+        if self.filtration != expected:
+            raise ValueError("Ruled subset changed or discarded its full original oracle ledger")
+        counts = evidence_document(binding.counts)
+        if counts["source_id"] != self.source_id or counts["input"] != self.actor.input.model_dump(mode="json"):
+            raise ValueError("Ruled subset counts belong to another population")
+        if counts["tasks"] != self.actor.input.measured_tasks:
+            raise ValueError("Ruled subset count evidence does not cover every retained task")
+        current_counts = binding.count_evidence
+        if (
+            current_counts.source_id != self.source_id
+            or current_counts.input != self.actor.input
+            or current_counts.static_audit != binding.counts
+            or current_counts.oracle_tasks != counts["oracle_tasks"]
+        ):
+            raise ValueError("Ruled subset typed counts differ from its complete current scan")
 
 
 def bind_oracle_admitted_release(

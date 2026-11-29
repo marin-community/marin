@@ -8,10 +8,11 @@ import hashlib
 import json
 import logging
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from finestore.rl.curation import WithinSourceDedupEvidence
+from finestore.rl.curation import DatasetRelease, WithinSourceDedupEvidence
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -36,8 +37,34 @@ from experiments.post_training.task_curation.within_source_census import DROP_SC
 LOGGER = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class StoredPopulationInput:
+    source_id: str
+    release: DatasetRelease
+    specs_output_dir: str
+    expected_tasks: int
+    text_renderer_version: str
+
+
 def retained_population(publication: PublicationReceipt, output: str, converter_revision: str) -> SourceTextPopulation:
     """Render retained public text from stored specs while keeping task and runtime bytes unchanged."""
+    return stored_spec_population(
+        StoredPopulationInput(
+            source_id=publication.source_id,
+            release=publication.release,
+            specs_output_dir=publication.specs_output_dir,
+            expected_tasks=publication.verified_retained_tasks,
+            text_renderer_version=publication.lexical.text_renderer_version,
+        ),
+        output,
+        converter_revision,
+    )
+
+
+def stored_spec_population(
+    population_input: StoredPopulationInput, output: str, converter_revision: str
+) -> SourceTextPopulation:
+    """Measure stored TaskSpec bytes and public text at an exact published pin."""
     root = StoragePath(output)
     text_output = root / "outputs/main"
     spec_digest, text_digest = hashlib.sha256(), hashlib.sha256()
@@ -51,7 +78,7 @@ def retained_population(publication: PublicationReceipt, output: str, converter_
         rows.clear()
         partition += 1
 
-    for path in sorted((StoragePath(publication.specs_output_dir) / "*.parquet").glob(), key=str):
+    for path in sorted((StoragePath(population_input.specs_output_dir) / "*.parquet").glob(), key=str):
         with path.open("rb") as stream:
             for batch in pq.ParquetFile(stream).iter_batches(batch_size=16, columns=["task_spec", "task_sha256"]):
                 for row in batch.to_pylist():
@@ -68,21 +95,21 @@ def retained_population(publication: PublicationReceipt, output: str, converter_
                         flush()
     if rows:
         flush()
-    if count != publication.verified_retained_tasks:
+    if count != population_input.expected_tasks:
         raise ValueError("Retained census input count differs from publication readback")
     population = SourceTextPopulation(
         path=output,
-        source_id=publication.source_id,
-        dataset_id=publication.repo,
-        dataset_revision=publication.revision,
+        source_id=population_input.source_id,
+        dataset_id=population_input.release.repo,
+        dataset_revision=population_input.release.revision,
         source_version=RETAINED_IMPORT_VERSION,
         converter_revision=converter_revision,
-        text_renderer_version=publication.lexical.text_renderer_version,
+        text_renderer_version=population_input.text_renderer_version,
         task_count=count,
         text_sha256=text_digest.hexdigest(),
         task_specs_sha256=spec_digest.hexdigest(),
         main_output_dir=str(text_output),
-        specs_output_dir=publication.specs_output_dir,
+        specs_output_dir=population_input.specs_output_dir,
         converter_rejections={},
         admission_rejections={},
     )

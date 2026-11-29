@@ -3,6 +3,8 @@
 
 """A filtered native pin selects only its own measured population and content panel."""
 
+import hashlib
+import json
 from dataclasses import replace
 
 import pytest
@@ -19,6 +21,7 @@ from finestore.rl.curation import (
     OraclePendingExclusionReason,
     OracleValidation,
     QualityResultFinalization,
+    RuledTaskExclusion,
     SamplePanelCurrency,
     SourceQualityResult,
     SourceUse,
@@ -39,8 +42,16 @@ from experiments.post_training.task_curation.prebuilt import (
     import_oracle_harbor_prebuilt,
     import_taskcompendium_prebuilt,
 )
+from experiments.post_training.task_curation.registry import RegistryReference
+from experiments.post_training.task_curation.release_stages import drift_bindings
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.remediation_binding import StaticRetentionBinding
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt
+from experiments.post_training.task_curation.ruled_subset_evidence import (
+    RetainedTaskIdentity,
+    RuledSubsetBinding,
+    RuledSubsetProof,
+)
 from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import RetainedPlanIdentity, SampleQCReceipt
 from experiments.post_training.task_curation.source import TaskFormat
@@ -53,7 +64,11 @@ from experiments.post_training.task_curation.tests.numbers_pipeline import numbe
 from infra.marina.apps.rl_data_catalog.load import served_declaration_projection
 from infra.marina.apps.rl_data_catalog.release_evidence import projected_sources, task_totals
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
-from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
+from infra.marina.apps.rl_data_catalog.server.source_counts import (
+    NO_ORACLE_POLICY_SHA256,
+    SourceCountEvidence,
+    SourceCounts,
+)
 from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
 
@@ -167,6 +182,153 @@ def admitted_release(tmp_path):
         consumer=proof,
     )
     return source, receipt
+
+
+def subset_receipt_population(receipt, release, count):
+    raw = receipt.model_dump(mode="json")
+    raw["original_info"]["count"] = 102
+    raw["original_info"]["within_source_dedup"].update(raw_count=102, unique_count=102)
+    raw["filtration"].update(
+        original_count=102,
+        admitted_count=count,
+        filtered_release=release.model_dump(mode="json"),
+        exclusion_counts={"negative_control_passed": 102 - count},
+    )
+    current = {
+        **raw["actor"]["input"],
+        "dataset_id": release.repo,
+        "dataset_revision": release.revision,
+        "measured_tasks": count,
+    }
+    raw["actor"]["input"] = current
+    raw["actor"]["measurement"].update(dataset_id=release.repo, dataset_revision=release.revision)
+    raw["grading"].update(input=current, evidence=grading_evidence(count).model_dump(mode="json"))
+    raw["output_dedup"].update(
+        source_dataset_id=release.repo, source_revision=release.revision, raw_count=count, unique_count=count
+    )
+    raw["lexical"] = (
+        decontamination_evidence(release.repo, release.revision, count)
+        .model_copy(update={"converter_revision": current["converter_revision"]})
+        .model_dump(mode="json")
+    )
+    raw["sample"]["review"]["panel"].update(
+        dataset_id=release.repo,
+        dataset_revision=release.revision,
+        retained_tasks=count,
+        sample_size=100,
+    )
+    raw["sample"]["review"].update(
+        attempted_count=100,
+        result=SourceQualityResult(reviewed=100, issue_count=0, issues=[], repair_recommendation="None").model_dump(
+            mode="json"
+        ),
+    )
+    return raw
+
+
+def test_ruled_subset_preserves_parent_oracle_and_physical_sample_lineage(admitted_release, tmp_path, monkeypatch):
+    _, base = admitted_release
+    old_release = base.filtration.filtered_release.model_copy(
+        update={"revision": "b" * 40, "url": base.filtration.filtered_release.url.replace("f" * 40, "b" * 40)}
+    )
+    parent = OracleAdmittedReleaseReceipt.model_validate(subset_receipt_population(base, old_release, 101))
+    parent_file = tmp_path / "parent.json"
+    parent_file.write_text(json.dumps({base.source_id: parent.model_dump(mode="json")}))
+    reference = RegistryReference(
+        repo="fixture/registry",
+        revision="c" * 40,
+        path="parent.json",
+        sha256=hashlib.sha256(parent_file.read_bytes()).hexdigest(),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.registry.hf_hub_download", lambda **kwargs: str(parent_file)
+    )
+    raw = subset_receipt_population(base, base.filtration.filtered_release, 100)
+    current = OracleAdmittedReleaseReceipt.model_validate(raw)
+    rows = tuple(
+        RetainedTaskIdentity(
+            task_id=f"task-{index}",
+            serialized_task_sha256="a" * 64,
+            task_sha256="b" * 64,
+            runtime_sha256="c" * 64,
+            public_text_sha256="d" * 64,
+        )
+        for index in range(101)
+    )
+    exclusion = RuledTaskExclusion(
+        task_id=rows[-1].task_id, reason="environment-build-failed", ruling="Fixture ruling", evidence=[base.consumer]
+    )
+    proof = RuledSubsetProof(
+        source_id=base.source_id,
+        producer_revision="e" * 40,
+        execution_job="registered-fixture",
+        parent_receipt=reference,
+        parent_qualification=parent.consumer,
+        original_input=parent.actor.input,
+        current_input=current.actor.input,
+        original_tasks=parent.filtration.tasks_parquet,
+        current_tasks=current.filtration.tasks_parquet,
+        original=rows,
+        retained=rows[:-1],
+        exclusions=(exclusion,),
+    )
+    proof_ref = ContentEvidenceReference.model_validate(
+        seal(str(tmp_path / "subset-proof.json"), proof.model_dump(mode="json")).model_dump()
+    )
+    count_ref = ContentEvidenceReference.model_validate(
+        seal(
+            str(tmp_path / "counts.json"),
+            {
+                "source_id": base.source_id,
+                "input": current.actor.input.model_dump(mode="json"),
+                "tasks": 100,
+                "oracle_tasks": 100,
+            },
+        ).model_dump()
+    )
+    raw["filtration"].update(
+        exclusion_counts={"negative_control_passed": 1, "ruled_exclusion": 1},
+        ruled_exclusions=[exclusion.model_dump(mode="json")],
+    )
+    raw["ruled_subset"] = RuledSubsetBinding(
+        parent_receipt=reference,
+        parent_qualification=parent.consumer,
+        proof=proof_ref,
+        counts=count_ref,
+        count_evidence=SourceCountEvidence(
+            source_id=base.source_id,
+            input=current.actor.input,
+            intended_use=current.intended_use,
+            oracle_tasks=100,
+            policy=ContentEvidenceReference(uri="memory://no-oracle-policy", sha256=NO_ORACLE_POLICY_SHA256),
+            oracle_inventory=count_ref,
+            static_audit=count_ref,
+        ),
+    ).model_dump(mode="json")
+    accepted = OracleAdmittedReleaseReceipt.model_validate(raw)
+    assert accepted.filtration.admitted_count == 100 and parent.filtration.admitted_count == 101
+    assert accepted.filtration.oracle_filter == parent.filtration.oracle_filter
+    assert accepted.sample.review.records_path == parent.sample.review.records_path
+    monkeypatch.setattr(drift_bindings, "oracle_admitted_release_receipts", lambda: {base.source_id: accepted})
+    stale_count = accepted.ruled_subset.count_evidence.model_copy(update={"input": parent.actor.input})
+    current_counts = drift_bindings.current_count_evidence(
+        {base.source_id: accepted.actor.input}, {base.source_id: stale_count}
+    )
+    assert current_counts[base.source_id].input == accepted.actor.input
+    assert current_counts[base.source_id].static_audit == count_ref
+    assert stale_count.input.measured_tasks == 101
+    changed = json.loads(json.dumps(raw))
+    changed["filtration"]["oracle_filter"]["sha256"] = "9" * 64
+    with pytest.raises(ValueError, match="full original oracle ledger"):
+        OracleAdmittedReleaseReceipt.model_validate(changed)
+    changed = json.loads(json.dumps(raw))
+    changed["sample"]["review"]["records_sha256"] = "9" * 64
+    with pytest.raises(ValueError, match="physical SAMPLE"):
+        OracleAdmittedReleaseReceipt.model_validate(changed)
+    changed = json.loads(json.dumps(raw))
+    changed["lexical"]["eval_corpus_version"] = "foreign-corpus"
+    with pytest.raises(ValueError, match="frozen lexical corpus"):
+        OracleAdmittedReleaseReceipt.model_validate(changed)
 
 
 def test_native_filtered_pin_is_selectable_with_fresh_qualification(admitted_release):

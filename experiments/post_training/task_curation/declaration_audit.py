@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from finestore.rl.status_taxonomy import SourceStatus
+from pydantic import BaseModel
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.post_training.task_curation.ensure_current_projections import (
@@ -36,6 +37,7 @@ from experiments.post_training.task_curation.exclusion_registry import manual_ex
 from experiments.post_training.task_curation.family_supersession import FamilySupersession, committed_supersessions
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
+from experiments.post_training.task_curation.oracle_admitted_release import OracleAdmittedReleaseReceipt
 from experiments.post_training.task_curation.published_projection_audit import (
     PublishedProjectionAudit,
     audit_published_projections,
@@ -91,13 +93,14 @@ class RepairAdmissionLineage:
         return self.predecessor == release and self.output == selected
 
 
-def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLineage]:
-    """Read repair lineage only from checksum-verified pointers in the audited Git commit.
+@dataclass(frozen=True)
+class RuledSubsetLineage:
+    predecessor: DeclaredPin
+    output: ReleasePin
 
-    During atlas-push, HEAD is the committed landing candidate. Untracked or edited
-    admission pointers cannot establish a relation for that candidate.
-    """
-    directory = REGISTRATION_DIRECTORY.relative_to(Path(__file__).resolve().parents[3])
+
+def committed_receipt_family[T: BaseModel](checkout: Path, directory: Path, model: type[T], kind: str) -> dict[str, T]:
+    """Read checksum-verified receipts selected by HEAD, ignoring worktree edits and untracked pointers."""
     paths = subprocess.check_output(
         ["git", "ls-tree", "-r", "--name-only", "HEAD", "--", directory.as_posix()], cwd=checkout, text=True
     ).splitlines()
@@ -107,7 +110,13 @@ def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLine
             continue
         pointer = subprocess.check_output(["git", "show", f"HEAD:{path}"], cwd=checkout)
         documents[path] = read_registry_document(RegistryReference.model_validate_json(pointer))
-    records = receipts_from_documents(documents, IngestAdmission, "committed ingest admission")
+    return receipts_from_documents(documents, model, kind)
+
+
+def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLineage]:
+    """Read repair lineage only from checksum-verified pointers in the audited Git commit."""
+    directory = REGISTRATION_DIRECTORY.relative_to(Path(__file__).resolve().parents[3])
+    records = committed_receipt_family(checkout, directory, IngestAdmission, "committed ingest admission")
     result = {}
     for source_id, record in records.items():
         # A repair admission supersedes its measured predecessor; a first-time ingest
@@ -133,6 +142,25 @@ def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLine
     return result
 
 
+def committed_ruled_subsets(checkout: Path) -> dict[str, RuledSubsetLineage]:
+    """Only a committed, fully validated subset receipt supersedes per-pin parent evidence."""
+    directory = Path("experiments/post_training/task_curation/datasets/oracle_admitted_release_receipts")
+    receipts = committed_receipt_family(checkout, directory, OracleAdmittedReleaseReceipt, "committed ruled subset")
+    result = {}
+    for source_id, receipt in receipts.items():
+        if receipt.ruled_subset is None:
+            continue
+        parent = read_registry_document(receipt.ruled_subset.parent_receipt)[source_id]
+        actor = parent["actor"]["input"]
+        result[source_id] = RuledSubsetLineage(
+            predecessor=DeclaredPin(
+                source_id, actor["dataset_id"], actor["dataset_revision"], actor["converter_version"]
+            ),
+            output=ReleasePin(receipt.filtration.filtered_release.repo, receipt.filtration.filtered_release.revision),
+        )
+    return result
+
+
 @dataclass(frozen=True)
 class CanonicalLayer:
     """The declaration layer an audit measures receipts against."""
@@ -147,6 +175,7 @@ class CanonicalLayer:
     admitted_census_converters: dict[str, str] = field(default_factory=dict)
     repair_admissions: dict[str, RepairAdmissionLineage] = field(default_factory=dict)
     family_supersessions: tuple[FamilySupersession, ...] = ()
+    ruled_subsets: dict[str, RuledSubsetLineage] = field(default_factory=dict)
 
     def acknowledges(self, source_id: str) -> bool:
         return source_id in self.source_ids or source_id in self.retired
@@ -204,6 +233,16 @@ def audit_families(
                 )
                 continue
             if source_id in layer.retired:
+                continue
+            subset = layer.ruled_subsets.get(source_id)
+            if (
+                family in {"census receipts", "within-source dedup", "lexical receipts", "grading census receipts"}
+                and subset is not None
+                and subset.predecessor.source_id == source_id
+                and subset.predecessor.matches(pin)
+                and subset.output == layer.selected.get(source_id)
+            ):
+                notes.append(f"{family}: {source_id} superseded-by-ruled-subset")
                 continue
             supersession = (
                 common_input_supersession(
@@ -492,6 +531,7 @@ def canonical_layer() -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]]
         admitted_census_converters=admitted_census_converters,
         repair_admissions=committed_repair_admissions(Path(__file__).resolve().parents[3]),
         family_supersessions=committed_supersessions(Path(__file__).resolve().parents[3]),
+        ruled_subsets=committed_ruled_subsets(Path(__file__).resolve().parents[3]),
     )
     families = {
         "census receipts": census_rows,

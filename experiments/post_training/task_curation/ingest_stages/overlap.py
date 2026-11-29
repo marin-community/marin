@@ -17,7 +17,7 @@ from taskcompendium.source_fingerprints import DuplicateLabel, SourceIdentitySur
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
-from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.population import (
     PopulationFingerprint,
@@ -134,13 +134,13 @@ def fingerprint_overlap_stage(job: StageJob) -> dict[str, ArtifactRef]:
     )
     declarations = read_ref(job.inputs.artifacts["catalog-declarations"])
     survey, locations = baseline_survey(job, declarations)
-    outputs = review_population(job.execution, measured, survey, locations, job.output_root)
+    outputs = review_population(job.execution.artifact_root, measured, survey, locations, job.output_root)
     outputs["declaration-input"] = seal_manifest(declaration, prefix_join(job.output_root, "declaration-input.json"))
     return outputs
 
 
 def review_population(
-    execution: IngestExecution,
+    artifact_root: str,
     measured: PopulationFingerprint,
     survey: SourceIdentitySurvey,
     locations: PopulationLocations,
@@ -158,7 +158,7 @@ def review_population(
             "prepared": {key: value for key, value in locations.prepared.items() if key != source_id},
         }
     )
-    bucket = StoragePath(execution.artifact_root).bucket
+    bucket = StoragePath(artifact_root).bucket
     population_preflight(survey, locations, bucket)
     root = prefix_join(output_root, f"attempts/{uuid4().hex}")
     acknowledgements = load_acknowledgements(PACKAGE / "source_duplicate_acknowledgements.json")

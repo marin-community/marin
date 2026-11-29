@@ -214,7 +214,11 @@ def test_overlap_adapter_persists_only_sha_bound_regional_population_caches(meas
     )
     job = replace(measured_job, execution=measured_job.execution.model_copy(update={"artifact_root": root}))
     outputs = review_population(
-        job.execution, measured, survey, PopulationLocations(files={digest: str(baseline_path)}), root + "/overlap"
+        job.execution.artifact_root,
+        measured,
+        survey,
+        PopulationLocations(files={digest: str(baseline_path)}),
+        root + "/overlap",
     )
     reviewed = SourceIdentitySurvey.model_validate(read_ref(outputs["survey"]))
     locations = PopulationLocations.model_validate(read_ref(outputs["locators"]))

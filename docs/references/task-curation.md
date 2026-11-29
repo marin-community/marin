@@ -3788,6 +3788,35 @@ qualification pass can satisfy the hold only with a seal at the source's current
 input and CURRENT code, or a measured exclusion at that input. Task exclusion
 rulings remain cumulative across the catalog, including after that later pass.
 
+For a ruled `environment-build-failed` row in a fully oracle-qualified source,
+`ruled_subset_publication` publishes the exact parent rows minus the ruled IDs
+inside the registered regional CPU job. The request pins the canonical parent,
+active hold, registry snapshot, count-policy citations and landed producer.
+Every retained TaskSpec, runtime and public-text identity stays unchanged. The
+worker checks the original full oracle ledger, recounts the new population,
+recomputes fingerprints and overlap review, and carries the original zero-overlap
+marks and physical SAMPLE records only when their inputs and seeded panel still
+match. It makes no oracle or model requests. A changed panel or nonzero lexical
+measurement requires a separate qualification path.
+
+```bash
+uv run python -m experiments.post_training.task_curation.ruled_subset_publication seal \
+  --request publication-request.json --request-ref publication-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_publication submit \
+  --request-ref publication-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_landing \
+  --result-ref publication-result.ref.json --proposal subset-registry-update.json
+```
+
+The landing command stages complete immutable admitted-release and SAMPLE
+receipt families with the new fingerprint and locators. Review and commit these
+pointers, then pass the proposal to `atlas-push --registry-update`. Its lock
+compares both the registry pair and every original receipt-family part, refusing
+concurrent updates instead of dropping their rows. The declaration audit accepts
+the archived parent's per-pin receipts only through a committed, validated subset
+receipt at its exact selected output. The source remains held until a separately
+registered CURRENT re-seal qualifies the newly published pin.
+
 #### Targeted requalification after an approved harness change
 
 Static plans freeze their build route from the original producer summary or a

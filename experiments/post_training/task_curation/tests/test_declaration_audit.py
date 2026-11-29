@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.declaration_audit import (
     CanonicalLayer,
     DeclaredPin,
     ReleasePin,
+    RuledSubsetLineage,
     audit_families,
 )
 
@@ -218,6 +219,38 @@ def test_a_filtration_superseded_retained_receipt_binds():
     )
     assert findings == []
     assert notes == []
+
+
+@pytest.mark.parametrize("change", ["none", "source", "pin", "converter", "output"])
+def test_ruled_subset_archives_only_exact_parent_pin_and_converter_at_its_validated_output(change):
+    source_id = "Test:subset"
+    parent = pin(source_id, revision="2" * 40)
+    selected = release(repo="open-athena/subset", revision="3" * 40)
+    predecessor = parent
+    if change == "source":
+        predecessor = replace(parent, source_id="Test:foreign")
+    elif change == "pin":
+        predecessor = replace(parent, dataset_revision="4" * 40)
+    elif change == "converter":
+        predecessor = replace(parent, converter_version="foreign")
+    subset = layer(
+        source_ids=frozenset({source_id}),
+        declared={source_id: pin(source_id)},
+        selected={source_id: selected},
+        ruled_subsets={
+            source_id: RuledSubsetLineage(predecessor, release(revision="5" * 40) if change == "output" else selected)
+        },
+    )
+    families = {
+        family: {source_id: parent}
+        for family in ("census receipts", "within-source dedup", "lexical receipts", "grading census receipts")
+    }
+    findings, notes = audit_families(families, layer=subset)
+    if change == "none":
+        assert not findings
+        assert len(notes) == 4 and all("superseded-by-ruled-subset" in note for note in notes)
+    else:
+        assert len(findings) == 4
 
 
 def test_a_pending_source_retained_release_is_reported_staged_for_intake():

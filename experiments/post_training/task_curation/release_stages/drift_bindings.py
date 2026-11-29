@@ -8,11 +8,13 @@ import hashlib
 import json
 from pathlib import Path
 
+from finestore.rl.curation import ActorCensusInput
 from finestore.rl.status_taxonomy import ExclusionEvidence, ExclusionEvidenceKind
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.fingerprints import callable_identity
 
+from experiments.post_training.task_curation.datasets.oracle_admitted_releases import oracle_admitted_release_receipts
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.evaluation import EvalDataset
 from experiments.post_training.task_curation.grader_drift import head_revision
@@ -30,7 +32,22 @@ from experiments.post_training.task_curation.release_stages.recipe_identity impo
 from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources, configured_sources
-from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCountEvidence, SourceCounts
+
+
+def current_count_evidence(
+    inputs: dict[str, ActorCensusInput | None], previous: dict[str, SourceCountEvidence]
+) -> dict[str, SourceCountEvidence]:
+    """Select a ruled subset's full current scan instead of its parent's stale counts."""
+    counts = dict(previous)
+    for source_id, receipt in oracle_admitted_release_receipts().items():
+        if receipt.ruled_subset is None or inputs.get(source_id) is None:
+            continue
+        measured = receipt.ruled_subset.count_evidence
+        if measured.input != inputs[source_id]:
+            raise ValueError(f"Ruled subset count evidence differs from the selected actor input: {source_id}")
+        counts[source_id] = measured
+    return counts
 
 
 def callable_recipe(source: RlDataSource) -> tuple[str, str]:
@@ -193,7 +210,10 @@ def derive_drift_bindings(
         census_uri="derived-from-sealed-census-receipts",
         census_sha256=digest,
         unavailable=unavailable,
-        counts=cached_evidence.get("counts", {}),
+        counts=current_count_evidence(
+            {source.info.id: source.info.actor_census_input for source in sources.values()},
+            {key: SourceCountEvidence.model_validate(value) for key, value in cached_evidence.get("counts", {}).items()},
+        ),
         qualifications=qualifications,
         qualification_index=qualification_ref,
         reverification_demotions=reverification_demotions,
@@ -214,8 +234,16 @@ def main() -> None:
     configure_coreweave_s3()
     counts = SourceCounts.model_validate(read_ref(ArtifactRef.model_validate_json(args.counts.read_text())))
     census_ref = ArtifactRef.model_validate_json(args.census_ref.read_text()) if args.census_ref else None
-    evidence = derive_drift_bindings(all_sources(), Path(__file__).resolve().parents[4], census_ref=census_ref)
-    evidence = evidence.model_copy(update={"counts": {row.source_id: row for row in counts.sources}})
+    sources = all_sources()
+    evidence = derive_drift_bindings(sources, Path(__file__).resolve().parents[4], census_ref=census_ref)
+    evidence = evidence.model_copy(
+        update={
+            "counts": current_count_evidence(
+                {source.info.id: source.info.actor_census_input for source in sources.values()},
+                {row.source_id: row for row in counts.sources},
+            )
+        }
+    )
     args.output.write_text(evidence.model_dump_json(indent=2) + "\n")
 
 
