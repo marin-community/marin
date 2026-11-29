@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -171,6 +172,18 @@ def stage_qualification(
 RACE_ATTEMPTS = 3
 REBASE_CONFLICT_EXIT = 3
 REGISTRY_RACE_EXIT = 10
+RACE_MARKERS = (
+    "rebase onto origin/atlas-env-audit conflicts",
+    "Atlas qualification pointers moved; rebase and rebuild this proposal",
+    "Registry pointers moved; rebase and repeat the overlap survey",
+    "registry selection changed or would lose entries",
+)
+RACE_MARKERS = (
+    "rebase onto origin/atlas-env-audit conflicts",
+    "Atlas qualification pointers moved; rebase and rebuild this proposal",
+    "Registry pointers moved; rebase and repeat the overlap survey",
+    "registry selection changed or would lose entries",
+)
 
 
 class LandingRaceExceeded(RuntimeError):
@@ -261,10 +274,19 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
             cwd=checkout,
             env={**os.environ, "ATLAS_PUSH_LOG": str(landing_log)},
             check=False,
+            capture_output=True,
+            text=True,
         )
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
         if result.returncode == 0:
             return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
-        if result.returncode not in (REBASE_CONFLICT_EXIT, REGISTRY_RACE_EXIT):
+        raced = result.returncode in (REBASE_CONFLICT_EXIT, REGISTRY_RACE_EXIT) or any(
+            marker in (result.stdout + result.stderr) for marker in RACE_MARKERS
+        )
+        if not raced:
+            print(result.stdout, end="")
+            print(result.stderr, end="", file=sys.stderr)
             raise SystemExit(result.returncode)
         # The race path: the pointers moved while the gates ran. Discard the commit,
         # re-run the overlap survey against the refreshed head, rebuild the proposal.

@@ -156,8 +156,10 @@ def atlas_push_race(racing: int, calls: dict):
     def fake(command, **kwargs):
         if command and Path(str(command[0])).name == "atlas-push":
             calls["pushes"] += 1
-            code = landing.REBASE_CONFLICT_EXIT if calls["pushes"] <= racing else 0
-            return subprocess.CompletedProcess(command, code)
+            racing_now = calls["pushes"] <= racing
+            code = landing.REBASE_CONFLICT_EXIT if racing_now else 0
+            stdout = "ABORTED: rebase onto origin/atlas-env-audit conflicts\n" if racing_now else ""
+            return subprocess.CompletedProcess(command, code, stdout=stdout, stderr="")
         return real_run(command, **kwargs)
 
     return fake
@@ -234,3 +236,37 @@ def test_a_head_that_keeps_moving_fails_typed(tmp_path, landing_state, outputs, 
     monkeypatch.setattr(landing.subprocess, "run", atlas_push_race(landing.RACE_ATTEMPTS + 1, calls))
     with pytest.raises(landing.LandingRaceExceeded, match="moved through"):
         landing.commit_qualification(execution, report, checkout, tmp_path / "landings.jsonl")
+
+
+def test_a_license_index_race_inside_the_gates_resurveys(tmp_path, landing_state, outputs, report, monkeypatch):
+    """The proposal's expected-files check fails inside the --test command (exit 5)."""
+    execution, checkout = landing_state
+    calls = {"pushes": 0}
+    captured_stage: list = []
+    captured_resurvey: dict = {}
+    real_run = subprocess.run
+
+    def fake(command, **kwargs):
+        if command and Path(str(command[0])).name == "atlas-push":
+            calls["pushes"] += 1
+            if calls["pushes"] == 1:
+                return subprocess.CompletedProcess(
+                    command,
+                    5,
+                    stdout="ABORTED: tests failed on the landing head\n",
+                    stderr=("ValueError: Atlas qualification pointers moved; " "rebase and rebuild this proposal\n"),
+                )
+            return subprocess.CompletedProcess(command, 0)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, captured_stage))
+    monkeypatch.setattr(landing, "run_resurvey", passing_resurvey(tmp_path, execution, outputs, captured_resurvey))
+    monkeypatch.setattr(landing.subprocess, "run", fake)
+
+    landing.commit_qualification(execution, report, checkout, tmp_path / "landings.jsonl")
+    assert calls["pushes"] == 2
+    # The rebuild recomputes expected_files at the fresh head: the second stage call
+    # carries the resurveyed overrides and the refreshed pointers.
+    rebuilt = read_sealed(captured_stage[1]["overrides"]["fingerprint-reference"])
+    assert rebuilt["uri"].endswith("resurvey-survey-1.json")
+    assert captured_stage[1]["expected"] == pointers_at_revision(checkout, "origin/atlas-env-audit")
