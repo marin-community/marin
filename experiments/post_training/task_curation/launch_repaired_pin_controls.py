@@ -139,7 +139,9 @@ def submit(name: str, command: str, *, secret_values: Mapping[str, str], probe: 
     client = IrisClient.remote(controller_url, credentials=credentials)
     job = client.submit(
         entrypoint=(
-            Entrypoint.from_command("python", "-c", probe_script())
+            # The bare image's PATH python lacks the marin venv's packages (rigging);
+            # the image's /app/.venv carries them.
+            Entrypoint.from_command("/app/.venv/bin/python", "-c", probe_script())
             if probe
             else Entrypoint.from_command("bash", "-c", command)
         ),
