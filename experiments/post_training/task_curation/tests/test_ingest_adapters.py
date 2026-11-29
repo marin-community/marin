@@ -32,7 +32,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.runtime.staging import resource_files
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
@@ -67,6 +67,8 @@ from experiments.post_training.task_curation.local import local_client
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source_fingerprints import fingerprint_source
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
+from experiments.post_training.task_curation.tests.conversion import converted_task
+from experiments.post_training.task_curation.tests.test_tasktrove_code import RECIPES, SUM_PROMPT, archive
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
 
 
@@ -269,25 +271,17 @@ def test_retention_adapter_drops_only_training_overlap_after_quick_dedup(measure
     assert retention_plan(job, population, str(tmp_path / "retention")) == (plan, bound)
 
 
-def test_repair_preserves_contracts_but_refuses_floating_workspace_dependencies(measured_job):
-    population = SourceTextPopulation.model_validate(read_ref(measured_job.inputs.artifacts["dedup/population"]))
-    row = pq.read_table(next(Path(population.specs_output_dir).glob("*.parquet"))).to_pylist()[0]
-    original = TaskSpec.model_validate_json(row["task_spec"])
+def test_code_contests_repair_replays_the_campaign_conversion_and_retargets_identity():
+    cases = {"inputs": ["3 4\n"], "outputs": ["7\n"]}
+    data = archive(SUM_PROMPT, {"tests/test_data.json": json.dumps(cases).encode()})
+    parent = converted_task(RECIPES["tasktrove-code_contests"], data)
     context = ConversionContext(inputs={}, grader_environment=None)
-    raw = RawRow(id="repaired", source=original.source, data={"task_spec": original.model_dump_json()})
+    raw = RawRow(id="repaired", source=parent.source, data=data)
     converted = code_contests_repair.convert(raw, context)
-    assert converted.task.grader == original.grader and converted.task.resources == original.resources
-    assert {change.field for change in converted.changes} == {"id"}
-    floating = original.model_copy(
-        update={
-            "environment_requirements": original.environment_requirements.model_copy(
-                update={"setup_commands": ("python3 -m pip install requests",)}
-            )
-        }
-    )
-    raw = replace(raw, data={"task_spec": floating.model_dump_json()})
-    with pytest.raises(ValueError, match="hashed dependency locks"):
-        code_contests_repair.convert(raw, context)
+    assert isinstance(converted, NormalizedTask)
+    assert converted.task.grader == parent.grader and converted.task.resources == parent.resources
+    assert converted.task.id == "repaired"
+    assert converted.changes == ()
 
 
 def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor():
