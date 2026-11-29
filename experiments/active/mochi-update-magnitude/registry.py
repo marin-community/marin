@@ -246,6 +246,12 @@ LR3R_FINAL250 = _rl_ckpt(
     250,
     "LR-study ratio-preserving 3e-5 arm; final checkpoint (exists after the run ends)",
 )
+LR1R_STEP50 = _rl_ckpt(
+    "lr-1e-4r-step50",
+    f"{LR_STEPS}/lr-1e-4-ratio/2026.11.29.736/checkpoints/global_step_50/policy",
+    50,
+    "LR-study ratio-preserving 1e-4 arm (50 steps); final + best-checkpoint pin",
+)
 LR1E4_STEP50 = _rl_ckpt(
     "lr-1e-4-final",
     f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
@@ -302,6 +308,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LR1E4_STEP35,
         LR3R_STEP50,
         LR3R_FINAL250,
+        LR1R_STEP50,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -323,6 +330,11 @@ CONFIG_LRS_1E4 = "lr-1e-4: MuonH 1e-4 / Adam 2.307692307692308e-6 / constant / c
 CONFIG_LRS_3E5_RATIO = (
     "lr-3e-5-ratio: MuonH 3e-5 / Adam 6.923076923076923e-6 / constant / clip 0.5 / "
     "same init + pool as lr-s-150 (ratio-preserving: all rates x3 vs control)"
+)
+# LR-study ratio-preserving 1e-4 arm (50 steps): every group's rate scaled by the same factor.
+CONFIG_LRS_1E4_RATIO = (
+    "lr-1e-4-ratio: MuonH 1e-4 / Adam 2.307692307692308e-5 / constant / clip 0.5 / "
+    "same init + pool as lr-s-150 (ratio-preserving: all rates x10 vs control)"
 )
 
 PAIRS: list[Pair] = [
@@ -426,6 +438,17 @@ PAIRS: list[Pair] = [
         "ratio-preserving 3e-5 arm's first 50 updates; matched-window comparison against "
         "lrs-0to50 (1e-5) and lr-3e-5-0to50 (trunk-only 3e-5) separates trunk LR from "
         "group-balance effects on the ordinary-Adam groups",
+    ),
+    Pair(
+        "lr-1e-4r-0to50",
+        SFT_EXP3_EXPORT.id,
+        LR1R_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_1E4_RATIO,
+        "ratio-preserving 1e-4 arm's whole stage; matched-window comparison against "
+        "lrs-0to50 (1e-5) and lr-1e-4-0to25 (trunk-only 1e-4) tests whether the "
+        "ordinary-Adam movement excess was phase or ratio",
     ),
     Pair(
         "lr-1e-4-0to50",
