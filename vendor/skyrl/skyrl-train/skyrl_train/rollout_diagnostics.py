@@ -1,5 +1,7 @@
 """Small admission diagnostics that survive discarding a rollout's token payload."""
 
+import collections
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rigging.telemetry.serialization import MAX_STRING_LENGTH
@@ -84,3 +86,25 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
             )
         )
     return tuple(summaries)
+
+
+def baseline_exclusion_metrics(summaries: Sequence[TrajectorySummary]) -> dict[str, float]:
+    """Count a trained batch's rows excluded from their group's baseline by exception type, and compare lengths.
+
+    Excluded and included rows each report their mean response length when there are any. Summaries are recorded
+    only with ``trainer.rollout_spans``; without them nothing is reported, so a zero count is always a measured one.
+    """
+    if not summaries:
+        return {}
+    excluded = [summary for summary in summaries if not summary.baseline_eligible]
+    included = [summary for summary in summaries if summary.baseline_eligible]
+    reasons = collections.Counter(summary.exception_type or "_unknown" for summary in excluded)
+    metrics = {
+        "async/baseline_excluded_count": len(excluded),
+        **{f"async/baseline_excluded_count/{reason}": count for reason, count in sorted(reasons.items())},
+    }
+    for side, rows in (("excluded", excluded), ("included", included)):
+        if rows:
+            tokens = sum(row.response_tokens for row in rows)
+            metrics[f"async/baseline_{side}_response_tokens_mean"] = tokens / len(rows)
+    return metrics

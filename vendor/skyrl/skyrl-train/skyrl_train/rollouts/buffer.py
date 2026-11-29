@@ -31,6 +31,7 @@ from skyrl_train.rollout_diagnostics import (
     CONSUMED_DISPOSITION,
     GroupDisposition,
     TrajectorySummary,
+    baseline_exclusion_metrics,
     prompt_data_source,
     summarize_trajectories,
 )
@@ -720,6 +721,15 @@ class RolloutBuffer:
                     self._dispose(rollout, CONSUMED_DISPOSITION, batch_id=self._policy_step)
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
+                metrics.update(
+                    baseline_exclusion_metrics(
+                        [
+                            summary
+                            for rollout in self._admitted[self._policy_step]
+                            for summary in rollout.verdict.trajectory_summaries
+                        ]
+                    )
+                )
                 if self.config.groups_per_family:
                     counts = collections.Counter(
                         group.prompt[FAMILY_COLUMN] for group in self._admitted[self._policy_step]
