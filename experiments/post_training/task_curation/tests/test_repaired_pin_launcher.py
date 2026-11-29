@@ -27,7 +27,7 @@ def test_build_environment_carries_the_secret_names_and_isolates_the_bundle():
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(launcher, "require_secret", refuse)
-    monkeypatch.setattr(launcher, "resolve_secret_spec", refuse)
+    monkeypatch.setattr(launcher, "ghcr_auth_config", refuse)
     try:
         environment = build_environment({name: f"per-submission-value-for-{name}" for name in SECRET_REFERENCE_NAMES})
     finally:
@@ -50,7 +50,7 @@ def test_build_environment_resolves_nothing_itself():
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(launcher, "require_secret", refuse)
-    monkeypatch.setattr(launcher, "resolve_secret_spec", refuse)
+    monkeypatch.setattr(launcher, "ghcr_auth_config", refuse)
     try:
         build_environment({})
     finally:

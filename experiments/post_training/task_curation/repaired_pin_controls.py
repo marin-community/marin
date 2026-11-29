@@ -263,14 +263,19 @@ def prepare_disk_root(root: str) -> None:
     machine creation, so a missing or renamed helper reduces to ensuring the
     root directory exists.
     """
+    directory = Path(root)
     try:
         import cloud.iris.runtime_environment as runtime_environment  # noqa: PLC0415  # the container's optional runtime helper
     except ImportError:
-        Path(root).mkdir(parents=True, exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory.chmod(0o700)
         return
     setup = getattr(runtime_environment, "local_disk_setup_script", None)
     if setup is None:
-        Path(root).mkdir(parents=True, exist_ok=True)
+        # The verified pool requires the root root-owned and mode 0700; mkdir's
+        # mode applies only to new leaves, so chmod the pre-existing directory too.
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory.chmod(0o700)
         return
     subprocess.run(["bash", "-c", setup(root)], check=True)
 

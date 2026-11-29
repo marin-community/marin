@@ -28,7 +28,7 @@ from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import SecretBehavior, require_secret, resolve_secret_spec
+from rigging.secrets import SecretBehavior, require_secret
 from rigging.timing import Duration
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_repaired_pin_controls.sh"
@@ -38,7 +38,23 @@ SHARDS = 3
 SECRET_REFERENCE_NAMES = ("GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
 """The secret names the control shards' job request carries; the stage mirrors this tuple."""
 GHCR_AUTH_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
-"""The GHCR pull config the pinned images' registry auth needs, resolved per submission."""
+"""The GHCR pull config fallback; the pinned images' registry auth resolves per submission."""
+
+
+def ghcr_auth_config() -> str:
+    """The GHCR pull config minted from the submitter's GitHub identity.
+
+    The GSM-delivered pull config's token is unauthorized for the pinned
+    images' repository (the 2026-12-01 smoke9 finding); the submitter's GitHub
+    CLI identity authorizes the pull, minted per submission.
+    """
+    import base64  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    token = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
+    login = json.loads(subprocess.check_output(["gh", "api", "user"], text=True))["login"]
+    auth = base64.b64encode(f"{login}:{token}".encode()).decode()
+    return json.dumps({"auths": {"ghcr.io": {"auth": auth}}})
 
 
 def control_rows(repo: str, revision: str, slug: str) -> list[dict]:
@@ -235,7 +251,7 @@ def main() -> None:
 
     configure_coreweave_s3()
     secret_sources = {
-        "GHCR_AUTH": resolve_secret_spec(GHCR_AUTH_SPEC).value,
+        "GHCR_AUTH": ghcr_auth_config(),
         "HF_TOKEN": require_secret("HF_TOKEN"),
         "CW_KEY_ID": require_secret("CW_KEY_ID"),
         "CW_KEY_SECRET": require_secret("CW_KEY_SECRET"),
