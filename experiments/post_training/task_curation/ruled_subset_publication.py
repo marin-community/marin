@@ -112,9 +112,11 @@ def held_parent(request: RuledSubsetPublication, authority_ref: ArtifactRef) -> 
     authority = read_qualifications(authority_ref)
     if authority.deferrals.get(source_id) != request.deferral or source_id in authority.deferral_resolutions:
         raise ValueError("Ruled subset publication requires the exact unresolved qualification hold")
-    prefix = region_deployment(request.cluster).region_prefix.rstrip("/") + "/"
-    if request.region_prefix.rstrip("/") + "/" != prefix or not request.artifact_root.startswith(prefix):
+    prefix = StoragePath(region_deployment(request.cluster).region_prefix)
+    if StoragePath(request.region_prefix) != prefix:
         raise ValueError("Ruled subset artifacts must remain in the registered region")
+    if not StoragePath(request.artifact_root).relative_to(prefix):
+        raise ValueError("Ruled subset publication requires a dedicated regional artifact directory")
     parent = OracleAdmittedReleaseReceipt.model_validate(read_registry_document(request.parent)[source_id])
     if oracle_admitted_release_receipts().get(source_id) != parent:
         raise ValueError("Ruled subset request differs from the selected canonical parent")
