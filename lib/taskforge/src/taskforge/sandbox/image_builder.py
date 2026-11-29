@@ -65,8 +65,6 @@ import hashlib
 import json
 import logging
 import subprocess
-import tarfile
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -76,7 +74,7 @@ from urllib.request import parse_http_list, parse_keqv_list
 import httpx
 from iris.cli.connect import connect_controller
 from iris.client import IrisClient, Job
-from iris.client.workload import JobState, TaskOutputArchiveState
+from iris.client.workload import JobState, TaskOutputArchive, TaskOutputArchiveState
 from iris.cluster.client import get_job_info
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
@@ -274,46 +272,18 @@ def manifest_readback(credential: RegistryCredential, repository: str, tag: str)
     return digest
 
 
-def _coreweave_keys() -> tuple[str, str]:
-    """The submitter's CoreWeave storage keys, for reading a build job's outputs."""
-    key_id = get_secret("CW_KEY_ID")
-    key_secret = get_secret("CW_KEY_SECRET")
-    if key_id is None or key_secret is None:
-        raise ImageJobFailed("CoreWeave storage credentials are required to read a build job's outputs")
-    return key_id, key_secret
+def output_archive(job: Job) -> TaskOutputArchive:
+    """The uploaded output archive of a one-task job's single attempt.
 
-
-def build_manifest(job: Job) -> dict:
-    """The archived-image manifest from the build job's uploaded outputs.
-
-    The outputs archive is small now (the manifest only — the image tarball went to
-    object storage), so the submitter downloads and unpacks it here.
+    The archive carries only the image manifest now (the tarball went to object
+    storage); the push job — the only zstd-capable side — unpacks it there.
     """
     [attempt] = job.task(0).status().attempts
     archive = attempt.output_archive
     if archive is None or archive.state != TaskOutputArchiveState.UPLOADED:
         detail = "none" if archive is None else f"{archive.state}: {archive.error_message}"
         raise ImageJobFailed(f"build job {job.job_id} left no uploaded output archive ({detail})")
-    key_id, key_secret = _coreweave_keys()
-    with tempfile.TemporaryDirectory(prefix="build-manifest-") as directory:
-        outputs = Path(directory) / "outputs.tar.zst"
-        digest = image_archive.download_stream(archive.uri, outputs, key_id, key_secret)
-        if digest != archive.sha256:
-            raise ImageJobFailed(f"build job {job.job_id} output archive digest differs from the recorded one")
-        manifest_path = Path(directory) / image_build.MANIFEST_NAME
-        with tarfile.open(outputs, "r|zst") as tar:
-            for entry in tar:
-                if entry.name == image_build.MANIFEST_NAME:
-                    source = tar.extractfile(entry)
-                    assert source is not None
-                    manifest_path.write_bytes(source.read())
-                    break
-            else:
-                raise ImageJobFailed(f"build job {job.job_id} left no {image_build.MANIFEST_NAME} in its outputs")
-        manifest = json.loads(manifest_path.read_text())
-    if manifest.get("sha256") is None or manifest.get("uri") is None:
-        raise ImageJobFailed(f"build job {job.job_id} left an incomplete image manifest")
-    return manifest
+    return archive
 
 
 def submit_job(
@@ -513,8 +483,8 @@ class IrisImageBuilder:
                 logger.info("submitted build job %s for %s", build_job.job_id, destination)
                 wait_succeeded(build_job, BuildFailed, self.policy)
                 built = time.monotonic() - start
-                archive = build_manifest(build_job)
-                logger.info("build archive %s (%d bytes)", archive["uri"], archive["size"])
+                archive = output_archive(build_job)
+                logger.info("build archive %s (%d bytes)", archive.uri, archive.size_bytes)
                 push_job = submit_job(
                     client,
                     name=f"taskforge-image-push-{run_id}",
@@ -526,8 +496,8 @@ class IrisImageBuilder:
                     env={
                         image_push.CRANE_URL_ENV: CRANE_URL,
                         image_push.CRANE_SHA256_ENV: CRANE_SHA256,
-                        image_push.ARCHIVE_URI_ENV: archive["uri"],
-                        image_push.ARCHIVE_SHA256_ENV: archive["sha256"],
+                        image_push.OUTPUTS_URI_ENV: archive.uri,
+                        image_push.OUTPUTS_SHA256_ENV: archive.sha256,
                         image_push.DESTINATION_ENV: destination,
                     },
                     secrets={image_push.REGISTRY_AUTH_SECRET: credential.docker_config()},

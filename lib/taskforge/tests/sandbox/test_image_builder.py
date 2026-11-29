@@ -18,7 +18,7 @@ import httpx
 import pytest
 from iris.client import IrisClient, Job
 from iris.client.client import IrisContext, iris_ctx_scope
-from iris.client.workload import JobState
+from iris.client.workload import JobState, TaskOutputArchiveState
 from iris.cluster.client import ClusterClient, JobInfo, set_job_info
 from iris.cluster.secrets import task_secret_values
 from iris.cluster.types import Entrypoint, JobName
@@ -37,7 +37,7 @@ from taskforge.sandbox.image_builder import (
     submit_job,
     wait_succeeded,
 )
-from taskforge.sandbox.image_push import ARCHIVE_URI_ENV, REGISTRY_AUTH_SECRET, archive_request
+from taskforge.sandbox.image_push import OUTPUTS_URI_ENV, REGISTRY_AUTH_SECRET, archive_request
 from taskforge.sandbox.images import BUILD_LIMITS, docker_build_from_directory
 
 PASSWORD = "registry-password"
@@ -349,7 +349,7 @@ def test_archive_request_uses_the_coreweave_credentials_of_the_jobs_secret_files
     (tmp_path / "CW_KEY_ID").write_text("storage-id")
     (tmp_path / "CW_KEY_SECRET").write_text("storage-secret")
     monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
-    monkeypatch.setenv(ARCHIVE_URI_ENV, "s3://task-bucket/build/output.tar.zst")
+    monkeypatch.setenv(OUTPUTS_URI_ENV, "s3://task-bucket/build/output.tar.zst")
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL", "AWS_REGION"):
         monkeypatch.delenv(name, raising=False)
 
@@ -431,8 +431,13 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
         patcher.setattr("taskforge.sandbox.image_builder.wait_succeeded", lambda *a, **k: None)
         patcher.setattr("taskforge.sandbox.image_builder.is_job_finished", lambda *a, **k: True)
         patcher.setattr(
-            "taskforge.sandbox.image_builder.build_manifest",
-            lambda *a, **k: {"uri": "s3://bucket/key.tar", "sha256": "a" * 64, "size": 1},
+            "taskforge.sandbox.image_builder.output_archive",
+            lambda *a, **k: SimpleNamespace(
+                uri="s3://bucket/outputs/x.tar.zst",
+                sha256="a" * 64,
+                size_bytes=1,
+                state=TaskOutputArchiveState.UPLOADED,
+            ),
         )
         patcher.setattr("taskforge.sandbox.image_builder.manifest_readback", lambda *a, **k: "sha256:" + "b" * 64)
         published = builder.publish_with_timings(
