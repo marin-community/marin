@@ -257,13 +257,13 @@ def _is_relation_chain(value: Any) -> bool:
     return isinstance(value, And) and all(isinstance(arg, Relational) for arg in value.args)
 
 
-def _is_undefined(value: Any) -> bool:
+def _is_undefined(value: object) -> bool:
     from sympy import Basic, S  # noqa: PLC0415
 
     return isinstance(value, Basic) and value.has(S.NaN, S.ComplexInfinity)
 
 
-def _check_defined_reference(value: Any) -> None:
+def _check_defined_reference(value: object) -> None:
     if _is_undefined(value):
         raise InvalidTask(f"the reference parses to an undefined value: {value}")
 

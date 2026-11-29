@@ -67,6 +67,7 @@ Thousands separators require groups of three digits. Multiple literals such as `
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
+A single uppercase letter from A through E is read as a label.
 When symbolic parsing yields no expression, a partial expression, or an undefined value,
 the grader compares the choice value as text, ignoring whitespace and LaTeX spacing commands.
 It also removes outer math delimiters and a trailing period.
