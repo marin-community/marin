@@ -108,5 +108,5 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
     ]
     disk_root = OmegaConf.select(args.config, "skyrl.environment.task_sessions.local.disk_root")
     if disk_root is not None and not _is_checkpoint_export(args):
-        return ["bash", "-c", local_disk_setup_script(str(disk_root)) + "\nexec " + shlex.join(command)]
+        return ["bash", "-c", local_disk_setup_script() + "\nexec " + shlex.join(command)]
     return command

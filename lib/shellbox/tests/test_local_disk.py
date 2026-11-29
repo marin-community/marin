@@ -89,7 +89,7 @@ async def test_local_disk_ext4_image_cache_releases_cache_and_sandbox_allocation
     assert disk_state(cache_pool.root) == DiskState()
 
 
-async def test_local_disk_overlay_image_cache_rejection_reclaims_unstarted_sandbox(tmp_path, executable_oci_image):
+async def test_local_disk_overlay_image_cache_rejection_at_construction(tmp_path):
     cache_pool = LocalDiskPool(tmp_path / "cache-disks")
     cache_disk = cache_pool.create(128)
     root = tmp_path / "disks"
@@ -97,13 +97,13 @@ async def test_local_disk_overlay_image_cache_rejection_reclaims_unstarted_sandb
         lower = tmp_path / "cache-lower"
         lower.mkdir()
         cache = cache_disk.overlay(lower)
-        factory = LocalMachineFactory(disk_root=root, image_cache=cache / "images")
+        # The factory validates the image cache's filesystem at construction, before
+        # any disk allocation or guest creation.
         try:
-            machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
+            LocalMachineFactory(disk_root=root, image_cache=cache / "images")
         except UnsupportedMachineSpec:
             pass
         else:
-            await machine.close()
             pytest.fail("LOCAL quotas accepted an OverlayFS image cache")
         assert disk_state(root) == DiskState()
     finally:

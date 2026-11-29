@@ -11,7 +11,6 @@ from marinskyrl.task_machine_factories import task_machine_factories
 from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
-from cloud.iris.runtime_environment import local_disk_setup_script
 from cloud.iris.launch_config import LaunchTopology
 from cloud.iris.rl_config_translation import compose_skyrl_config, parse_rl_config
 
@@ -85,8 +84,8 @@ def test_empty_session_settings_preserve_published_limits_and_shell_timeout():
 
 def test_relative_disk_root_is_rejected_before_launcher_and_worker_cwds_diverge():
     config = composed_config({"local": {"disk_root": "cache"}})
-    # Provisioning precedes node_entrypoint's cd; factories are created after it.
-    with pytest.raises(ValueError):
-        local_disk_setup_script(config.environment.task_sessions.local.disk_root)
+    # Provisioning precedes node_entrypoint's cd; factories are created after it. The
+    # verified pool creates and validates the root at factory construction, whose
+    # absolute-path check rejects a relative root regardless of the worker's cwd.
     with pytest.raises(ValueError):
         task_machine_factories(config.environment.task_sessions)

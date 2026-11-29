@@ -15,7 +15,7 @@ from typing import cast
 
 from shellbox.backends.local import nix, sandbox
 from shellbox.backends.local.cgroup import check_cgroup_parent, delegated_cgroup_parent
-from shellbox.backends.local.disk import LocalDisk, verified_local_disk_pool
+from shellbox.backends.local.disk import LocalDisk, _verified_local_disk_pool, verified_local_disk_pool
 from shellbox.backends.local.guest_setup import (
     HostLayout,
     host_environment,
@@ -23,7 +23,12 @@ from shellbox.backends.local.guest_setup import (
     start_host_machine,
     start_image_machine,
 )
-from shellbox.backends.local.images import PreparedLocalImage, cached_local_image, prepare_local_image
+from shellbox.backends.local.images import (
+    PreparedLocalImage,
+    cached_local_image,
+    prepare_local_image,
+    require_native_image_cache,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.runtime import LocalMachine, _log_task_failure
 from shellbox.backends.local.sandbox_probe import _working_bwrap
@@ -157,6 +162,12 @@ class LocalMachineFactory:
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
+        if disk_root is not None:
+            # The storage admission decision runs at construction: the pool probe is
+            # identity-cached, so per-trial factories re-use the verified pool, and an
+            # unsupported image cache fails before any disk allocation or guest creation.
+            _verified_local_disk_pool(self.disk_root)
+            require_native_image_cache(self.image_cache)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]

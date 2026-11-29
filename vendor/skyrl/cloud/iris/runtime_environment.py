@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shlex
 from enum import StrEnum
-from pathlib import PurePosixPath
 
 
 MARINSKYRL_TASK_ROOT = "/app/vendor/skyrl"
@@ -45,15 +44,16 @@ def task_setup_command(profile: RuntimeProfile) -> str:
     return shlex.join(("bash", f"{MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh", profile.value))
 
 
-def local_disk_setup_script(disk_root: str) -> str:
-    """Return shell setup for ext4 tools and a new disk root; the pool validates existing roots."""
-    if not PurePosixPath(disk_root).is_absolute():
-        raise ValueError("LOCAL disk_root must be absolute")
-    return f"""set -euo pipefail
-[ "$(id -u)" -eq 0 ] || {{ echo 'LOCAL disk quotas require a privileged root worker' >&2; exit 1; }}
+def local_disk_setup_script() -> str:
+    """Return shell setup installing the ext4 tools the verified pool requires.
+
+    The pool creates and validates the disk root itself at factory construction
+    (absolute path, ownership, mode and mount propagation), so the script only
+    installs missing host tools.
+    """
+    return """set -euo pipefail
 if ! command -v mkfs.ext4 >/dev/null; then
   apt-get update
   apt-get install -y --no-install-recommends e2fsprogs
 fi
-mkdir -p -m 0700 -- {shlex.quote(disk_root)}
 """
