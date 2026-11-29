@@ -8,10 +8,15 @@ nodes, so every row's pinned arm64 image needs an amd64 twin. The twins build
 from the repair lane's staged, digest-keyed context tarballs — the exact
 contexts the v4 arm64 images were built from — through the landed Kaniko
 build-job pattern (the campaign's image-build route): one executor invocation
-per context at ``linux/amd64``, digest-pinned destination tags, the push
-credential only via the named ``config.json`` secret delivery, and the
+per context at ``linux/amd64``, digest-pinned destination tags, and the
 context-to-image bindings printed at job end for the caller to join against
 the release inventories.
+
+The push credential is the maintained ``GHCR_PUSH_DOCKER_CONFIG`` secret,
+delivered under its own name and read in-job from the mounted secret file.
+Both the submitter-side validation and the in-job preflight fail closed when
+it is absent or not a ghcr.io docker config — nothing builds or pushes
+without it.
 """
 
 import argparse
@@ -20,6 +25,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from rigging.secrets import resolve_secret_spec
+
 BUILDER = (
     "ghcr.io/marin-community/rl-data-openresearcher"
     "@sha256:9e4985160e33e3c448da42d4b2140807267961f426f88720381e2578377f0d60"
@@ -27,8 +34,17 @@ BUILDER = (
 CONTEXT_BUCKET_REGION = "US-EAST-08A"
 
 
+SECRET_MOUNT = "/run/rigging/secrets"
+PUSH_CONFIG_SECRET = "GHCR_PUSH_DOCKER_CONFIG"
+"""The mounted secret carrying the maintained push credential's docker config."""
+
+
 def build_command(entries: list[dict]) -> str:
-    """One kaniko invocation per context; bindings printed at job end."""
+    """One kaniko invocation per context; bindings printed at job end.
+
+    The preflight fails closed before any build: the mounted push config must
+    exist and carry a ghcr.io auth, and the CW credentials must be mounted.
+    """
     loop_lines = []
     for entry in entries:
         digest = entry["context"]
@@ -42,14 +58,50 @@ def build_command(entries: list[dict]) -> str:
             f'echo "{digest} {entry["package"]}@$(cat /tmp/{short}.digest)" >> /tmp/bindings.txt; '
             f'echo "BUILT {digest} {entry["package"]}@$(cat /tmp/{short}.digest)"'
         )
-    exports = (
-        "export AWS_ACCESS_KEY_ID=$(cat /run/rigging/secrets/CW_KEY_ID) "
-        "AWS_SECRET_ACCESS_KEY=$(cat /run/rigging/secrets/CW_KEY_SECRET); "
+    preflight = (
+        "set -eu; "
+        f'test -f {SECRET_MOUNT}/{PUSH_CONFIG_SECRET} || {{ echo "FAIL-CLOSED: the mounted '
+        f'{PUSH_CONFIG_SECRET} secret is absent at {SECRET_MOUNT}/{PUSH_CONFIG_SECRET}; refusing to build"; exit 3; }}; '
+        f'grep -q \'"auths"\' {SECRET_MOUNT}/{PUSH_CONFIG_SECRET} || {{ echo "FAIL-CLOSED: the mounted '
+        f'{PUSH_CONFIG_SECRET} secret is not a docker config"; exit 3; }}; '
+        f"grep -q 'ghcr.io' {SECRET_MOUNT}/{PUSH_CONFIG_SECRET} || {{ echo \"FAIL-CLOSED: the mounted "
+        f'{PUSH_CONFIG_SECRET} secret carries no ghcr.io auth"; exit 3; }}; '
+        "mkdir -p /tmp/push-config; "
+        f"cp {SECRET_MOUNT}/{PUSH_CONFIG_SECRET} /tmp/push-config/config.json; "
+        "export DOCKER_CONFIG=/tmp/push-config; "
+        f"test -f {SECRET_MOUNT}/CW_KEY_ID "
+        f'|| {{ echo "FAIL-CLOSED: the mounted CW_KEY_ID secret is absent"; exit 3; }}; '
+        f"test -f {SECRET_MOUNT}/CW_KEY_SECRET "
+        f'|| {{ echo "FAIL-CLOSED: the mounted CW_KEY_SECRET secret is absent"; exit 3; }}; '
+        f"export AWS_ACCESS_KEY_ID=$(cat {SECRET_MOUNT}/CW_KEY_ID) "
+        f"AWS_SECRET_ACCESS_KEY=$(cat {SECRET_MOUNT}/CW_KEY_SECRET); "
     )
-    return "set -eu; " + exports + "touch /tmp/bindings.txt; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
+    return preflight + "touch /tmp/bindings.txt; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
+
+
+def validate_credential(credential_source: str) -> None:
+    """Resolve and validate the push credential submitter-side, never printing it.
+
+    Fails closed before any submission: the source must resolve and the value
+    must be a docker config carrying a ghcr.io auth entry.
+    """
+    try:
+        value = resolve_secret_spec(credential_source).value
+    except Exception as error:
+        raise SystemExit(
+            f"FAIL-CLOSED: the push credential source {credential_source!r} does not resolve: "
+            f"{type(error).__name__}: {str(error)[:160]}"
+        ) from error
+    try:
+        config = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"FAIL-CLOSED: the push credential at {credential_source!r} is not JSON") from error
+    if not isinstance(config.get("auths"), dict) or not any("ghcr.io" in auth for auth in config["auths"]):
+        raise SystemExit(f"FAIL-CLOSED: the push credential at {credential_source!r} carries no ghcr.io auth")
 
 
 def submit_job(job_name: str, entries: list[dict], credential_source: str) -> None:
+    validate_credential(credential_source)
     command = build_command(entries)
     environment = {**os.environ}
     args_list = [
@@ -78,7 +130,7 @@ def submit_job(job_name: str, entries: list[dict], credential_source: str) -> No
         "--secret-behavior",
         "isolate",
         "--secret",
-        "config.json",
+        PUSH_CONFIG_SECRET,
         credential_source,
         "--secret",
         "CW_KEY_ID",
@@ -86,9 +138,6 @@ def submit_job(job_name: str, entries: list[dict], credential_source: str) -> No
         "--secret",
         "CW_KEY_SECRET",
         "env:CW_KEY_SECRET",
-        "-e",
-        "DOCKER_CONFIG",
-        "/run/rigging/secrets",
         "-e",
         "S3_ENDPOINT",
         "https://cwobject.com",
@@ -123,7 +172,10 @@ def main() -> None:
     parser.add_argument(
         "--credential-source",
         required=True,
-        help="The maintained push credential's secret source for config.json (e.g. env:GHCR_PUSH_DOCKER_CONFIG).",
+        help=(
+            f"The maintained push credential's secret source, delivered mounted as {PUSH_CONFIG_SECRET} "
+            "(e.g. gcp-secret://projects/hai-gcp-models/secrets/GHCR_PUSH_DOCKER_CONFIG/versions/latest)."
+        ),
     )
     parser.add_argument(
         "--repaired-digests",
