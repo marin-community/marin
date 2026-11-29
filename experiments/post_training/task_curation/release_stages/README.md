@@ -615,3 +615,8 @@ frozen sampled panel. Its oracle must pass and its physical noop must fail.
 A failed current control produces `recipe-drift`; a current infrastructure or
 unscored outcome remains `UNAVAILABLE`. A retry may reuse an old-runtime failure
 only when its source, actor input, definition and complete sample match exactly.
+
+A metadata-only Excluded declaration can retain its archived control-scope
+exclusion on a retry only while the same source remains Excluded and still
+carries every archived typed ruling. The archived actor input belongs to the
+original frozen plan; it creates no population binding for the metadata row.

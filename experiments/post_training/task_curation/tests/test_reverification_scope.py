@@ -121,3 +121,18 @@ def test_excluded_panel_is_reported_without_admitting_its_tasks(tmp_path, monkey
     assert result["states"] == {"MATCHED": 1}
     assert list(result["out_of_scope"]) == ["Marin:excluded"]
     assert result["out_of_scope"]["Marin:excluded"]["claims"] == rows["Marin:excluded"]["exclusion_claims"]
+
+
+def test_metadata_only_retry_preserves_the_exact_archived_exclusion_without_inventing_a_census(tmp_path):
+    plan, rows = scoped_plan(tmp_path)
+    archived = current_scope_exclusions(plan, rows)
+    del rows["Marin:excluded"]["actor_census_input"]
+    rows["Marin:excluded"]["dataset_revision"] = "current-unmeasured-metadata-pin"
+    assert current_scope_exclusions(plan, rows, archived) == archived
+    assert "actor_census_input" not in rows["Marin:excluded"]
+    # The archived ruling cannot authorize a new source after its reason is withdrawn.
+    rows["Marin:excluded"]["exclusion_claims"] = []
+    with pytest.raises(ValueError, match="still-current archived ruling"):
+        current_scope_exclusions(plan, rows, archived)
+    with pytest.raises(ValueError, match="still-current archived ruling"):
+        current_scope_exclusions(plan, rows)

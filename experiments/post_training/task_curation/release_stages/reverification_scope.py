@@ -37,9 +37,12 @@ def validate_scope_exclusions(plan: ReverificationPlan, records: dict) -> dict[s
     return result
 
 
-def current_scope_exclusions(plan: ReverificationPlan, declarations: dict[str, dict]) -> dict[str, dict]:
+def current_scope_exclusions(
+    plan: ReverificationPlan, declarations: dict[str, dict], prior_exclusions: dict | None = None
+) -> dict[str, dict]:
     """Snapshot only canonical Excluded decisions from the landed submission checkout."""
     excluded = {}
+    previous = validate_scope_exclusions(plan, prior_exclusions or {})
     for source in plan.sources:
         if source.mode != "controls":
             continue
@@ -48,10 +51,20 @@ def current_scope_exclusions(plan: ReverificationPlan, declarations: dict[str, d
             continue
         if current["status"] != "Excluded":
             raise ValueError(f"Control source lifecycle changed; derive a new plan: {source.source_id}")
+        actor = current.get("actor_census_input")
+        if actor is None:
+            archived = previous.get(source.source_id)
+            claims = tuple(ExclusionClaim.model_validate(row) for row in current.get("exclusion_claims") or ())
+            if archived is None or any(claim not in claims for claim in archived.claims):
+                raise ValueError(f"Metadata-only exclusion lacks its still-current archived ruling: {source.source_id}")
+            # This is the original plan's input provenance, not a new actor
+            # census for the source's current metadata-only declaration.
+            excluded[source.source_id] = archived.model_dump(mode="json")
+            continue
         excluded[source.source_id] = {
             "source_id": source.source_id,
             "status": current["status"],
-            "current_input": current["actor_census_input"],
+            "current_input": actor,
             "claims": current["exclusion_claims"],
         }
     return {

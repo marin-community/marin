@@ -182,13 +182,19 @@ def submit_controls(
     if prepared["plan"] != plan_ref.model_dump(mode="json"):
         raise ValueError("Physical submission requires the exact plan used by preparation")
     validate_control_retry(plan, preparation_ref, job_name, prior_controls)
+    current = {
+        source.info.id: {
+            **source.declaration.model_dump(mode="json"),
+            "exclusion_claims": [claim.model_dump(mode="json") for claim in source.exclusion_claims],
+        }
+        for source in all_sources().values()
+    }
+    previous_scope = read_ref(prior_controls).get("out_of_scope", {}) if prior_controls else {}
     driver = {
         "revision": revision,
         "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
         "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
-        "scope_exclusions": current_scope_exclusions(
-            plan, {source_id: source.declaration.model_dump(mode="json") for source_id, source in all_sources().items()}
-        ),
+        "scope_exclusions": current_scope_exclusions(plan, current, previous_scope),
         "daytona": endpoint.model_dump(mode="json"),
         "execution_job": job_name,
         "planned_job": plan.controls_job,
