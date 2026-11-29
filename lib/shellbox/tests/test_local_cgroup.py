@@ -4,22 +4,26 @@
 """Real resource enforcement and command containment inside delegated cgroups."""
 
 import asyncio
+import os
 import shutil
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from shellbox.backends.local.cgroup import CGROUP_ROOT, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import CGROUP_ROOT, MachineCgroup, cgroup_limits_applied, delegated_cgroup_parent
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.machine import Command, ExitReason, HostImage, MachineSpec, MachineTerminated
 from shellbox.task import ContainerSpec, ReadinessProbe, Task, TaskSpec, single_container_task
 
 pytestmark = [pytest.mark.manual, pytest.mark.asyncio]
+DYING_DESCENDANTS_KEY = "nr_dying_descendants"
+DYING_MEMORY_KEY = "nr_dying_subsys_memory"
 HTTP_CLIENT = "import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())"
 
 
@@ -435,3 +439,57 @@ async def test_local_cancelled_readiness_preserves_helper_until_owner_closes_it(
         if waiting is not None and not waiting.done():
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+
+@pytest.mark.timeout(60)
+async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
+    delegated_parent, tmp_path, record_property
+):
+    """Cached host files outlive machines; their charges must not pin N deleted memcgs."""
+    scope = delegated_parent / f"shellbox-reuse-test-{uuid4().hex}"
+    scope.mkdir()
+    cache = tmp_path / "cached-inputs"
+    cache.mkdir()
+    capacity = 4
+    maximum_dying = 2 * capacity
+    factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,), cgroup_pool_size=capacity)
+    try:
+        for index in range(32):
+            path = cache / f"input-{index}"
+            payload = bytes([index]) * 4096
+            with path.open("wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            memory_mb = 128 if index % 2 else 256
+            machine = await factory.create(MachineSpec(HostImage(), cpus=1, memory_mb=memory_mb))
+            try:
+                [boundary] = list(scope.glob("shellbox-*"))
+                assert cgroup_limits_applied(boundary, cpus=1, memory_mb=memory_mb)
+                result = await machine.run(Command(("cat", str(path))))
+                assert (result.exit_code, result.stdout) == (0, payload)
+            finally:
+                await machine.close()
+        # RCU can delay freeing command leaves after process/namespace teardown.
+        # Wait for a bounded quiescent count, keeping the file-cache inputs alive.
+        async with asyncio.timeout(10):
+            while True:
+                stats = {
+                    key: int(value)
+                    for key, value in (line.split() for line in (scope / "cgroup.stat").read_text().splitlines())
+                }
+                if stats[DYING_DESCENDANTS_KEY] <= maximum_dying:
+                    break
+                await asyncio.sleep(0.01)
+        record_property("dying_descendants_after_32_machines", stats[DYING_DESCENDANTS_KEY])
+        record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
+        if DYING_MEMORY_KEY in stats:
+            assert stats[DYING_MEMORY_KEY] <= capacity
+        boundaries = list(scope.glob("shellbox-*"))
+        assert 1 <= len(boundaries) <= capacity
+        assert all(not MachineCgroup(path).populated for path in boundaries)
+    finally:
+        for path in scope.glob("shellbox-*"):
+            await MachineCgroup(path).close()
+        scope.rmdir()

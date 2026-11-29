@@ -10,6 +10,7 @@ from omegaconf import DictConfig
 from rigging.secrets import require_secret
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.cgroup import LOCAL_CGROUP_POOL_SIZE
 from shellbox.backends.local.disk import LocalDiskPool
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -32,6 +33,7 @@ def task_machine_factories(task_sessions: DictConfig, *, phase: str = "train") -
         auth_secret = task_sessions.local.get("registry_auth_secret")
         factories[Backend.LOCAL] = LocalMachineFactory(
             disk_pool=None if root is None else LocalDiskPool(Path(root)),
+            cgroup_pool_size=LOCAL_CGROUP_POOL_SIZE,
             authfile=None if auth_secret is None else registry_authfile(auth_secret),
         )
     daytona = task_sessions.get("daytona")
