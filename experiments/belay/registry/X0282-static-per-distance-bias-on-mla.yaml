@@ -20,7 +20,8 @@ trials:
   batch: X0282
   date: '2026-11-29'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0282
-  wandb: []
+  wandb:
+  - belay-X0282-seed0
   settings:
     inkling_static_table: 'true'
   commit: 8f25dc8b5c
