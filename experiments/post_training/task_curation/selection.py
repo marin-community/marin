@@ -8,7 +8,7 @@ import io
 import json
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -197,6 +197,12 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
+    cross_source_manifest: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    """The cross-source dedup artifact's directory; its drops are excluded by task ID.
+
+    The fingerprint-omit metadata preserves the pre-field recipe digests for
+    campaigns that ran no cross-source dedup pass.
+    """
 
 
 @dataclass(frozen=True)
@@ -289,6 +295,7 @@ class SourceCounts:
     input: int = 0
     heldout_overlap: int = 0
     excluded: int = 0
+    cross_source_duplicate: int = 0
     duplicate: int = 0
     eligible: int = 0
     selected: int = 0
@@ -594,6 +601,21 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
+def read_cross_source_drops(cross_source_manifest: str | None) -> dict[str, set[str]]:
+    """Read the cross-source dedup artifact's drop task IDs, keyed by source ID."""
+    if cross_source_manifest is None:
+        return {}
+    directory = StoragePath(cross_source_manifest)
+    with (directory / "manifest.json").open("rt") as stream:
+        evidence = json.load(stream)
+    drops: dict[str, set[str]] = {}
+    for source_id, source in evidence["sources"].items():
+        with StoragePath(source["drop_manifest_uri"]).open("rb") as stream:
+            for batch in pq.ParquetFile(stream).iter_batches(columns=["task_id"]):
+                drops.setdefault(source_id, set()).update(batch.column("task_id").to_pylist())
+    return drops
+
+
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -601,6 +623,7 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
+    cross_source_drops: Mapping[str, set[str]] | None = None,
 ) -> dict[str, SourceCounts]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
@@ -639,6 +662,9 @@ def write_training(
                     excluded_digests and canonical_sha256(json.loads(task_json)) in excluded_digests
                 ):
                     source_counts.excluded += 1
+                    continue
+                if task.id in (cross_source_drops or {}).get(source.source_id, ()):
+                    source_counts.cross_source_duplicate += 1
                     continue
                 contract = deduplication_key(task)
                 if (
@@ -708,7 +734,12 @@ def prepare(config: SelectionConfig) -> None:
             else:
                 excluded.extend(tasks)
         counts = write_training(
-            config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
+            config,
+            selection.full,
+            tuple(excluded),
+            directory / TRAIN_FILENAME,
+            excluded_digests=frozenset(digests),
+            cross_source_drops=read_cross_source_drops(config.cross_source_manifest),
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
@@ -817,7 +848,9 @@ def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[Eva
     return tuple(canonical.values())
 
 
-def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
+def task_selection_step(
+    curated: dict[str, ArtifactStep], recipe: SelectionRecipe, cross_source: ArtifactStep | None = None
+) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
     limits = (
         {canonical_source_id(source_id): limit for source_id, limit in recipe.source_limits.items()}
@@ -857,13 +890,18 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             _resolved(ctx, recipe.heldout, heldout),
             ctx.output_path,
             _resolved(ctx, recipe.exclusions, exclusions),
+            cross_source_manifest=ctx.artifact_path(cross_source) if cross_source is not None else None,
         )
+
+    deps = (*inputs.values(), *heldout, *exclusions)
+    if cross_source is not None:
+        deps = (*deps, cross_source)
 
     return ArtifactStep(
         name=f"{SELECTION_PREFIX}/{recipe.name}",
         version=recipe.version,
         artifact_type=Artifact,
-        deps=(*inputs.values(), *heldout, *exclusions),
+        deps=deps,
         run=prepare,
         build_config=build_config,
     )

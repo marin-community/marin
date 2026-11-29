@@ -855,6 +855,7 @@ def main(
             order=tuple(source.info.id for source in selected.values() if source.intended_use is IntendedUse.TRAIN),
             max_workers=max_workers,
             worker_resources=worker_resources,
+            coordinator_resources=pool.coordinator_resources,
         )
         if cross_source is not None:
             cross_source_result = run(cross_source, max_concurrent=1)[0]

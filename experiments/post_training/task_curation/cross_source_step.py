@@ -44,6 +44,9 @@ class CrossSourceRequest:
     output_path: str
     max_workers: int
     worker_resources: ResourceConfig
+    # The coordinator launches this pass's privileged workers as child jobs, so Iris
+    # requires the launching parent to carry the same container profile.
+    coordinator_resources: ResourceConfig
 
 
 def cross_source_dedup_step(
@@ -52,6 +55,7 @@ def cross_source_dedup_step(
     order: tuple[str, ...],
     max_workers: int,
     worker_resources: ResourceConfig,
+    coordinator_resources: ResourceConfig,
 ) -> ArtifactStep[RlDataArtifact] | None:
     """The campaign's cross-source dedup artifact, or ``None`` with fewer than two sources.
 
@@ -84,6 +88,7 @@ def cross_source_dedup_step(
             output_path=ctx.output_path,
             max_workers=max_workers,
             worker_resources=worker_resources,
+            coordinator_resources=coordinator_resources,
         )
 
     return ArtifactStep(
@@ -104,6 +109,7 @@ def run_cross_source_dedup(request: CrossSourceRequest) -> RlDataArtifact:
             client=client,
             max_workers=request.max_workers,
             resources=request.worker_resources,
+            coordinator_resources=request.coordinator_resources,
             name="cross-source-dedup",
         ) as context:
             deduplicate_across_sources(request.sources, request.output_path, context=context)
