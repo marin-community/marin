@@ -1028,9 +1028,7 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
     if status is Status.INFRA_ERROR:
         assert len(fake_judge.requests) == 2
         second = fake_judge.requests[1]
-        corrective = (
-            second["messages"][-1]["content"] if isinstance(second.get("messages"), list) else second["input"]
-        )
+        corrective = second["messages"][-1]["content"] if isinstance(second.get("messages"), list) else second["input"]
         assert "CORRECT" in corrective and "INCORRECT" in corrective
         assert result.detail["strict_format_retry"] is True
     else:

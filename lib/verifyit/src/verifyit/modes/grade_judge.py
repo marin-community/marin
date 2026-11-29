@@ -270,9 +270,7 @@ def _scan_labels(answer: str, spec: JudgeSpec, labels: dict[str, float]) -> tupl
         final = answer.rsplit("\n", 1)[-1].strip()
         completed_lines = {line.strip() for line in answer.splitlines()}
         observed = {
-            label
-            for label in labels
-            if (label in completed_lines if spec.label_scan == "lines" else label in answer)
+            label for label in labels if (label in completed_lines if spec.label_scan == "lines" else label in answer)
         }
     if final not in labels or observed != {final}:
         return None
@@ -328,7 +326,9 @@ def _strict_label_retry(
     if completion.incomplete:
         retry_detail["strict_retry_incomplete"] = True
         return None, None, retry_detail
-    answer = _answer_text(completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning")
+    answer = _answer_text(
+        completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
+    )
     if spec.label_case == "upper":
         answer = answer.upper()
     scanned = _scan_labels(answer, spec, labels)
