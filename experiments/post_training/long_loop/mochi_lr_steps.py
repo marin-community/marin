@@ -47,6 +47,8 @@ class Arm(StrEnum):
     STEPS = "lr-s-150"
     LR3 = "lr-3e-5"
     LR10 = "lr-1e-4"
+    LR3_RATIO = "lr-3e-5-ratio"
+    LR10_RATIO = "lr-1e-4-ratio"
 
 
 def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
@@ -57,7 +59,18 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
     recipe = copy.deepcopy(control.rl.recipe)
     trainer = recipe["trainer"]
     optimizer = trainer["policy"]["optimizer_config"]
-    optimizer["lr"] = {Arm.STEPS: 1e-5, Arm.LR3: 3e-5, Arm.LR10: 1e-4}[arm]
+    optimizer["lr"] = {
+        Arm.STEPS: 1e-5,
+        Arm.LR3: 3e-5,
+        Arm.LR10: 1e-4,
+        Arm.LR3_RATIO: 3e-5,
+        Arm.LR10_RATIO: 1e-4,
+    }[arm]
+    if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO):
+        optimizer["optimizer_kwargs"]["adam_lr"] = {
+            Arm.LR3_RATIO: 6.923076923076923e-6,
+            Arm.LR10_RATIO: 2.307692307692308e-5,
+        }[arm]
     trainer["callbacks"] = [
         {**callback, "save_steps": 50} if callback["type"] == "hf_model_save" else callback
         for callback in trainer["callbacks"]
