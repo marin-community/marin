@@ -697,7 +697,7 @@ def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_confi
             grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
         ):
             stub = inference_pb2_grpc.InferenceStub(channel)
-            response = stub.Generate(request, timeout=30)
+            response = stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
             assert response.logprob_mode == inference_pb2.LOGPROB_MODE_POLICY
             assert not response.choices[0].behavior_logprobs
             np.testing.assert_allclose(
@@ -706,7 +706,7 @@ def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_confi
 
             request.expected_logprob_mode = inference_pb2.LOGPROB_MODE_BEHAVIOR
             with pytest.raises(grpc.RpcError) as mismatch:
-                stub.Generate(request, timeout=30)
+                stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
             assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     finally:
         server.shutdown()
