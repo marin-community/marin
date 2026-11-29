@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-nemotron-gym-instruction-following-multiturnch-4204a7e6-taskcompendium-20261112",
+    "revision": "fa863430ce6894ee333ddf5505ee87878a69fdbe",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.multiturn_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
