@@ -1,8 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import inspect
 import json
+import sys
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,7 +23,8 @@ def _render_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     validate = SkyRLSpec.__post_init__
 
     def record_producer(spec):
-        module = inspect.stack()[2].frame.f_globals["__name__"]
+        # Skip the dataclass constructor to reach the module that authored the spec.
+        module = sys._getframe(2).f_globals["__name__"]
         producers.add(module.replace(".", "/") + ".py")
         validate(spec)
 
