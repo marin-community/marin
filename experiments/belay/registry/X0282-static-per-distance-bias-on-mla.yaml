@@ -33,3 +33,9 @@ trials:
   steps: 3030
   baseline: belay-X0282-control 3.0443 (same commit, seed 0)
   step_time_change: -1%
+potential:
+  score: 3
+  rationale: +0.0002 at equal data (step time within 1%, so equal time); noise, no stage beyond ±0.005 → 3
+  model: claude-opus-5-5
+  date: '2026-11-29'
+  inputs_digest: e3eaa4d3cb9d
