@@ -235,19 +235,22 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     # binding is campaign_machines' exact construction: the enclosing job's
     # controller with the maintained job TTL and no secret env.
     from iris.cluster.client.job_info import get_job_info  # noqa: PLC0415
-    from iris.cluster.constraints import availability_constraint  # noqa: PLC0415
     from shellbox.backends.iris.machine import IrisMachineFactory  # noqa: PLC0415
 
     job = get_job_info()
     image_factory = (
-        # The rows' pinned images are arm64; the child sandboxes must schedule on
-        # the arm64 hosts — the GB200 nodes (the smoke16 finding: an unconstrained
-        # child landed on an x86 node and the container died at exec format).
+        # The rows' pinned images are arm64 (built for the GB200 fleet); the child
+        # sandboxes must schedule on the GB200 nodes, not the 4x x86 CPU nodes the
+        # cluster also runs (the smoke17 finding: a zone-level accelerator
+        # constraint left the child eligible on the x86 hosts and the container
+        # died at exec format). The workers carry pool attributes — pool=gb200 on
+        # the arm64 nodes — and the factory's pool parameter emits exactly that
+        # per-worker constraint.
         IrisMachineFactory(
             controller_url=job.controller_address,
             job_ttl=IMAGE_BACKEND_JOB_TTL,
             secret_env=None,
-            constraints=[availability_constraint("GB200")],
+            pool="gb200",
         )
         if job is not None and job.controller_address is not None
         else None
