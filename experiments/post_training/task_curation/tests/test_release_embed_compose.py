@@ -386,7 +386,8 @@ def test_compose_release_carries_lineage_and_totals(tmp_path):
     ("change", "refusal"),
     [
         ("review", None),
-        ("stale", "belongs to another source revision"),
+        ("ingest_pin", None),
+        ("foreign_source", "belongs to another source"),
         ("missing", "License evidence is missing"),
         ("restricted", "blocks ingest and admission"),
         ("task_count", "changed its census binding or task count"),
@@ -403,8 +404,10 @@ def test_compose_license_refresh_preserves_alignment_and_permission_checks(tmp_p
     current = compose.read_reference(document["current_target_declarations"])
     target = current[declaration["id"]]
     reviewed = receipt.model_copy(update={"resolved_at": "2026-11-26T00:00:00Z"})
-    if change == "stale":
-        reviewed = reviewed.model_copy(update={"revision": "2"})
+    if change == "ingest_pin":
+        reviewed = reviewed.model_copy(update={"dataset_id": "fixture/upstream", "revision": "2"})
+    if change == "foreign_source":
+        reviewed = reviewed.model_copy(update={"source_id": "Marin:foreign"})
     if change == "restricted":
         reviewed = reviewed.model_copy(
             update={

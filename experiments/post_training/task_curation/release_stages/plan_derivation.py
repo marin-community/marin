@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import SourceStatus
 from marin.execution.artifact import read_record, result_type_name
 from pydantic import BaseModel, Field
 from rigging.filesystem.storage_path import StoragePath
@@ -573,6 +574,46 @@ def _measure_grader_drift_reference(repo_root: Path, source_revision: str, decla
     return grader_drift.measure_grader_drift_reference(repo_root, source_revision=source_revision, declared=declared)
 
 
+class PayloadWithdrawals(BaseModel):
+    removed_sources: frozenset[str]
+    rows: dict[str, LifecycleRow]
+
+
+def payload_withdrawals(
+    catalog_ids: set[str],
+    payload_ids: set[str],
+    prior_ids: set[str],
+    requested_removals: set[str],
+    lifecycle: dict[str, LifecycleRow],
+) -> PayloadWithdrawals:
+    """Require catalog provenance for automatic withdrawals and preserve explicit removal checks."""
+    nonpayload = catalog_ids - payload_ids
+    missing = nonpayload - lifecycle.keys()
+    if missing:
+        raise ValueError(
+            "Non-payload sources must remain in the sealed lifecycle inventory: " + str(sorted(missing)[:5])
+        )
+    withdrawn = prior_ids & (
+        nonpayload | {row.id for row in lifecycle.values() if row.status is not SourceStatus.AVAILABLE}
+    )
+    removed = requested_removals | withdrawn
+    unknown = sorted(removed - prior_ids)
+    if unknown:
+        raise ValueError(f"removed sources the prior release never declared: {unknown[:5]}")
+    unplanned = sorted(prior_ids - payload_ids - removed)
+    if unplanned:
+        raise ValueError("prior sources absent from the frozen layer without a planned removal: " + str(unplanned[:5]))
+    present = sorted(removed & payload_ids)
+    if present:
+        raise ValueError(
+            "the frozen layer still carries planned removals; land their pending-measurement staging first: "
+            + str(present[:5])
+        )
+    return PayloadWithdrawals(
+        removed_sources=frozenset(removed), rows={source_id: lifecycle[source_id] for source_id in withdrawn}
+    )
+
+
 def derive_release_plan(
     config: ReleaseConfig,
     *,
@@ -611,28 +652,14 @@ def derive_release_plan(
     prior = prior_catalog_reader(deployment.catalog_root, query)
     prior_ids = set(prior.source_ids)
     lifecycle_by_id = {row.id: row for row in lifecycle}
-    nonpayload = set(catalog_declarations) - set(declared)
-    if nonpayload - lifecycle_by_id.keys():
-        raise ValueError(
-            "Non-payload sources must remain in the sealed lifecycle inventory: "
-            + str(sorted(nonpayload - lifecycle_by_id.keys())[:5])
-        )
-    withdrawn = prior_ids & (nonpayload | {row.id for row in lifecycle if row.status.value != "Available"})
-    removed_ids = {row.source_id for row in config.removed_sources} | withdrawn
-    unknown_removed = sorted(removed_ids - prior_ids)
-    if unknown_removed:
-        raise ValueError(f"removed sources the prior release never declared: {unknown_removed[:5]}")
-    unplanned_removals = sorted(prior_ids - set(declared_ids) - removed_ids)
-    if unplanned_removals:
-        raise ValueError(
-            "prior sources absent from the frozen layer without a planned removal: " + str(unplanned_removals[:5])
-        )
-    present_removals = sorted(removed_ids & set(declared_ids))
-    if present_removals:
-        raise ValueError(
-            "the frozen layer still carries planned removals; land their pending-measurement"
-            " staging first: " + str(present_removals[:5])
-        )
+    withdrawals = payload_withdrawals(
+        set(catalog_declarations),
+        set(declared_ids),
+        prior_ids,
+        {row.source_id for row in config.removed_sources},
+        lifecycle_by_id,
+    )
+    removed_ids, withdrawn = withdrawals.removed_sources, set(withdrawals.rows)
 
     prior_pins = _verify_prior_pins(config)
     prior_declarations = _verify_prior_pin(prior_pins["declarations"], "prior_release.declarations")

@@ -995,7 +995,7 @@ def test_snapshot_publication_witness_runs_the_real_check_path(tmp_path, frozen_
     """
     layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
     monkeypatch.setattr(snapshot_publication_stage, "all_sources", lambda: layer)
-    monkeypatch.setattr(snapshot_publication_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
     plan = fixture_plan(release_root=str(tmp_path / "release"), slice_output_root=str(tmp_path / "slice"))
     plan = plan.model_copy(
         update={
