@@ -1,0 +1,119 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""TaskTrove multiturn judge tasks re-declared on the in-process verifyit checklist rubric.
+
+The archived conversion delivered each multiturn transcript as the prompt and graded the final
+reply with rewardkit inside an environment the BackendSurvey measured as unresolvable (the
+unresolved Docker build context). The repair keeps the reply delivery and re-declares the
+grader: the verifyit checklist rubric asks one yes/no question per semantic criterion with the
+transcript as the judge's context file, graded in process on the served substitute judge (the
+source-judge-substitution ruling 2026-11-23). The source's judge configuration, criteria and
+transcript stay beside the grader for review.
+"""
+
+import json
+from dataclasses import replace
+
+from taskcompendium.convert.answers import source_defect, unsupported
+from taskcompendium.convert.delivery import rewritten_task
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    EnvironmentRequirements,
+    PlainText,
+    ResourceGroups,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.models import ImportRejection
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.spec import RUBRIC_CHECKLIST
+
+from experiments.post_training.task_curation.datasets.tasktrove.judged import (
+    REWRITE_REASON,
+    response_instruction,
+    substituted_judge_spec,
+)
+
+CONVERSATION_CONTEXT = "conversation.txt"
+"""The transcript resource the packaged checklist judge reads as its context file."""
+
+JUDGE_FILES = ("tests/judge.toml", "tests/semantic_criteria.json")
+"""The archived verifier files a multiturn judge repair re-declares on."""
+
+
+def multiturn_checklist_task(
+    task: TaskSpec, *, environment: EnvironmentRequirements | None = None
+) -> TaskSpec | ImportRejection:
+    """Re-declare an archived multiturn judge task on the in-process verifyit checklist rubric.
+
+    The archived verifier package carries the judge configuration, the semantic criteria and
+    the multiturn transcript; the prompt embeds the transcript and delivers to the response
+    file. Returns an ``ImportRejection`` when the package lacks its judge files, the criteria
+    are not YES/NO questions over a nonempty transcript, or the prompt's delivery or embedded
+    transcript cannot be rewritten exactly. ``environment`` selects grading in a fresh machine
+    that exports the judge endpoint; ``None`` grades in process.
+    """
+    files = {}
+    for resource in task.resources.verifier:
+        path = resource.path
+        if path in JUDGE_FILES or path.endswith("verifier_data.json"):
+            files[path] = resource_bytes(resource)
+    verifier_path = next((path for path in files if path.endswith("verifier_data.json")), None)
+    if "tests/judge.toml" not in files or verifier_path is None or "tests/semantic_criteria.json" not in files:
+        return unsupported("missing_judge_package", "The archived verifier package lacks the judge files")
+    try:
+        data = json.loads(files[verifier_path])
+        criteria_doc = json.loads(files["tests/semantic_criteria.json"])
+    except json.JSONDecodeError:
+        return source_defect("invalid_judge_package", "The archived judge files are not valid JSON")
+    conversation = data.get("conversation")
+    if not isinstance(conversation, str) or not conversation.strip():
+        return source_defect("missing_conversation", "The multiturn transcript is required")
+    criteria = tuple(
+        f"{entry['question']} Required verdict: {entry['expected']}."
+        for entry in criteria_doc
+        if isinstance(entry, dict)
+        and isinstance(entry.get("question"), str)
+        and entry.get("question").strip()
+        and entry.get("expected") in ("YES", "NO")
+    )
+    if not criteria or len(criteria) != len(criteria_doc):
+        return unsupported("invalid_criteria", "Every semantic criterion needs a question and a YES/NO expected verdict")
+    event = next((message for message in task.context.events if message.role == "user"), None)
+    if event is None:
+        return source_defect("missing_prompt", "The archived task's user prompt is required")
+    rewritten = response_instruction(event.content)
+    if "response.txt" in rewritten:
+        return unsupported("unrewritten_delivery", "The prompt still delivers to the response file after the rewrite")
+    preamble, marker, reply_request = rewritten.partition(conversation)
+    if not marker:
+        return unsupported("unembedded_conversation", "The prompt does not embed the transcript verbatim")
+    spec = replace(
+        substituted_judge_spec(),
+        rubric=RUBRIC_CHECKLIST,
+        criteria=criteria,
+        question=f"{preamble}{reply_request}",
+        context=CONVERSATION_CONTEXT,
+    )
+    package = verifyit_package(
+        spec,
+        (
+            inline_resource("source/judge.toml", files["tests/judge.toml"]),
+            inline_resource("source/verifier_data.json", files[verifier_path]),
+            inline_resource("source/semantic_criteria.json", files["tests/semantic_criteria.json"]),
+            inline_resource(CONVERSATION_CONTEXT, conversation.encode()),
+        ),
+        environment=environment,
+    )
+    repaired = task.model_copy(
+        update={
+            "context": task.context.model_copy(update={"events": (TextMessage(role="user", content=rewritten),)}),
+            "answer_type": AnswerType.TEXT,
+            "answer_format": PlainText(),
+            "grader": package.grader,
+            "resources": ResourceGroups(verifier=package.resources),
+        }
+    )
+    return rewritten_task(repaired, original=event.content, reason=REWRITE_REASON)

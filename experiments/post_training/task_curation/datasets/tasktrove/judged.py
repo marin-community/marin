@@ -77,7 +77,7 @@ JUDGE_SUBSTITUTION_PROTOCOL = (
 )
 
 
-def _substituted_judge_spec() -> JudgeSpec:
+def substituted_judge_spec() -> JudgeSpec:
     """The MEDIUM judge spec re-declared to the served substitute judge.
 
     The source-judge-substitution ruling (2026-11-23): a declared source judge we
@@ -628,7 +628,7 @@ def candidate_sources() -> list[RlDataSource[CurationRecipe]]:
                             else (
                                 JUDGE_TIERS[JudgeTier.MEDIUM].spec
                                 if source.name in TIERED_JUDGE_SOURCES - SUBSTITUTED_JUDGE_SOURCES
-                                else _substituted_judge_spec()
+                                else substituted_judge_spec()
                             )
                         ),
                     ),

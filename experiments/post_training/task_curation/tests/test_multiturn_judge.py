@@ -1,0 +1,218 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Multiturn judge repairs re-declare the archived rewardkit grader on the verifyit checklist."""
+
+import base64
+import json
+
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.models import ImportRejection
+from verifyit.spec import RUBRIC_CHECKLIST
+
+from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import (
+    CONVERSATION_CONTEXT,
+    multiturn_checklist_task,
+)
+
+SOURCE_ID = "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4"
+
+TRANSCRIPT = (
+    "[SYSTEM]: You are Carol Rainwater, a bailiff.\n\n"
+    "[USER]: Outline the emergency evacuation procedure for a high-profile trial.\n\n"
+    "[ASSISTANT]: 1 - The bailiff announces the directive over the courtroom PA system.\n\n"
+    "[USER]: Now, plan a one-day court schedule with hearings, security checks, and administrative tasks.\n"
+)
+
+PREAMBLE = (
+    "Below is a multi-turn conversation between a user and an AI assistant (system prompt + alternating "
+    "user/assistant turns). The conversation ENDS on a user message. Your job is to write the assistant's "
+    "FINAL response — the reply the assistant would give next.\n\n"
+)
+
+DELIVERY = (
+    "\n\n## Submitting your answer (IMPORTANT)\n"
+    "You are a terminal agent. Your chat reply is NOT graded — the grader only reads the file "
+    "`/app/response.txt` inside the sandbox. You MUST write your final response in the conversation to "
+    "`/app/response.txt` by RUNNING A SHELL COMMAND, e.g. a heredoc:\n\n"
+    "    cat > /app/response.txt <<'EOF'\n"
+    "    <your final response in the conversation here>\n"
+    "    EOF\n\n"
+    "Then confirm it with `cat /app/response.txt`. An empty or missing `/app/response.txt` scores 0 "
+    "regardless of what you wrote in your reply.\n"
+)
+
+PROMPT = PREAMBLE + TRANSCRIPT + DELIVERY
+
+CRITERIA = [
+    {"expected": "YES", "question": "Did the model maintain a neutral, professional, and structured tone?"},
+    {"expected": "NO", "question": "Did it overwrite the exactly three sentences constraint?"},
+    {"expected": "YES", "question": "Did it address the court scheduling request?"},
+    {"expected": "NO", "question": "Did it break character?"},
+]
+
+JUDGE_TOML = (
+    '[judge]\njudge = "together_ai/Qwen/Qwen3.5-9B"\nfiles = ["/app/response.txt"]\n'
+    'mode = "individual"\ntimeout = 300\nprompt_template = "semantic_prompt.md"\n'
+)
+
+
+def resource_document(path, content):
+    return {
+        "path": path,
+        "source": {"kind": "inline_file", "content_base64": base64.b64encode(content.encode()).decode()},
+    }
+
+
+def archived_task(files=None):
+    """An archived multiturn judge task carrying the source's verifier package."""
+    verifier_files = (
+        files
+        if files is not None
+        else {
+            "tests/judge.toml": JUDGE_TOML,
+            "tests/verifier_data.json": json.dumps(
+                {"conversation": TRANSCRIPT, "criteria": CRITERIA, "instruction": TRANSCRIPT}
+            ),
+            "tests/semantic_criteria.json": json.dumps(CRITERIA),
+        }
+    )
+    return TaskSpec.model_validate(
+        {
+            "id": "task-trove-laion-nemotron-gym-instruction-following-multiturnchat-v4-184fc0b2327",
+            "source": {
+                "dataset": (
+                    "open-athena/task-trove-laion-nemotron-gym-instruction-following-multiturnch"
+                    "-4204a7e6-taskcompendium-20261112"
+                ),
+                "revision": "fa863430ce6894ee333ddf5505ee87878a69fdbe",
+                "row": "0",
+                "importer_revision": "fa863430ce6894ee333ddf5505ee87878a69fdbe",
+            },
+            "context": {"events": [{"type": "message", "role": "user", "content": PROMPT}]},
+            "environment_requirements": {},
+            "resources": {"verifier": [resource_document(path, content) for path, content in verifier_files.items()]},
+            "answer_type": "workspace_state",
+            "answer_format": {"kind": "plain_text"},
+            "grader": {
+                "kind": "none",
+                "reason": "The archived conversion graded the response file in an unresolvable verifier environment",
+            },
+        }
+    )
+
+
+def test_repair_builds_the_checklist_task():
+    result = multiturn_checklist_task(archived_task())
+    assert not isinstance(result, ImportRejection)
+    repaired = result.task
+    parameters = repaired.grader.parameters
+    assert repaired.grader.mode == "judge"
+    assert parameters["rubric"] == RUBRIC_CHECKLIST
+    assert len(parameters["criteria"]) == 4
+    assert all("Required verdict:" in criterion for criterion in parameters["criteria"])
+    assert any(
+        "overwrite the exactly three sentences constraint? Required verdict: NO." in criterion
+        for criterion in parameters["criteria"]
+    )
+    assert parameters["context"] == CONVERSATION_CONTEXT
+    paths = {resource.path for resource in repaired.resources.verifier}
+    assert CONVERSATION_CONTEXT in paths
+    assert "source/judge.toml" in paths and "source/verifier_data.json" in paths
+    event = repaired.context.events[0]
+    assert "response.txt" not in event.content
+    assert TRANSCRIPT in event.content
+    assert event.content.endswith("Return your complete answer in the assistant response.")
+    assert repaired.answer_type.value == "text"
+
+
+def test_repair_refuses_missing_judge_files():
+    files = {"tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT})}
+    result = multiturn_checklist_task(archived_task(files=files))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "missing_judge_package"
+
+
+def test_repair_refuses_non_binary_criteria():
+    criteria = [{"expected": "MAYBE", "question": "Did the model maintain a neutral tone?"}]
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
+        "tests/semantic_criteria.json": json.dumps(criteria),
+    }
+    result = multiturn_checklist_task(archived_task(files=files))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "invalid_criteria"
+
+
+def test_repair_refuses_empty_transcript():
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": "  ", "instruction": ""}),
+        "tests/semantic_criteria.json": json.dumps(CRITERIA),
+    }
+    result = multiturn_checklist_task(archived_task(files=files))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "missing_conversation"
+    assert result.kind.value == "source_defect"
+
+
+def test_repair_refuses_unrewritten_delivery():
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
+        "tests/semantic_criteria.json": json.dumps(CRITERIA),
+    }
+    task = archived_task(files=files)
+    # A delivery footer that the family rewrite does not recognize leaves the response file
+    # wording in place; the repair refuses rather than mis-deliver.
+    event = task.context.events[0].model_copy(
+        update={"content": PREAMBLE + TRANSCRIPT + "\nWrite to /app/response.txt.\n"}
+    )
+    task = task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
+    result = multiturn_checklist_task(task)
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "unrewritten_delivery"
+
+
+def test_repair_refuses_transcript_outside_the_prompt():
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
+        "tests/semantic_criteria.json": json.dumps(CRITERIA),
+    }
+    task = archived_task(files=files)
+    event = task.context.events[0].model_copy(update={"content": PREAMBLE + DELIVERY})
+    task = task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
+    result = multiturn_checklist_task(task)
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "unembedded_conversation"
+
+
+def test_repair_refuses_missing_user_prompt():
+    files = {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": TRANSCRIPT, "instruction": TRANSCRIPT}),
+        "tests/semantic_criteria.json": json.dumps(CRITERIA),
+    }
+    task = archived_task(files=files)
+    task = task.model_copy(update={"context": task.context.model_copy(update={"events": ()})})
+    result = multiturn_checklist_task(task)
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "missing_prompt"
+    assert result.kind.value == "source_defect"
+
+
+def test_repair_keeps_the_source_judge_data_as_evidence():
+    result = multiturn_checklist_task(archived_task())
+    assert not isinstance(result, ImportRejection)
+    repaired = result.task
+    evidence = {
+        resource.path: base64.b64decode(resource.source.content_base64).decode()
+        for resource in repaired.resources.verifier
+        if resource.path.startswith("source/")
+    }
+    verifier_data = json.loads(evidence["source/verifier_data.json"])
+    assert verifier_data["conversation"] == TRANSCRIPT
+    assert verifier_data["criteria"] == CRITERIA
+    assert json.loads(evidence["source/semantic_criteria.json"]) == CRITERIA
