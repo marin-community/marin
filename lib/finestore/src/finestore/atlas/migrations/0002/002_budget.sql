@@ -4,6 +4,7 @@ ALTER TABLE atlas_ledger.run ADD FOREIGN KEY (work_item_id,execution_id)
     REFERENCES atlas_ledger.work_item (id,execution_id);
 ALTER TABLE atlas_ledger.dispatch_intent ADD FOREIGN KEY (run_id,execution_id)
     REFERENCES atlas_ledger.run (id,execution_id);
+ALTER TABLE atlas_ledger.dispatch_terminal_result ALTER COLUMN cost_microunits DROP NOT NULL;
 CREATE TABLE atlas_ledger.budget_reservation (
     intent_id UUID PRIMARY KEY REFERENCES atlas_ledger.dispatch_intent DEFERRABLE INITIALLY DEFERRED,
     execution_id UUID NOT NULL REFERENCES atlas_ledger.execution,
@@ -16,8 +17,36 @@ CREATE TABLE atlas_ledger.budget_reservation (
     FOREIGN KEY (run_id,execution_id) REFERENCES atlas_ledger.run (id,execution_id),
     FOREIGN KEY (run_id,work_item_id) REFERENCES atlas_ledger.run (id,work_item_id)
 );
+ALTER TABLE atlas_ledger.budget_reservation ADD UNIQUE (intent_id,run_id);
+ALTER TABLE atlas_ledger.run_usage ADD UNIQUE (id,run_id);
+CREATE TABLE atlas_ledger.metering_completion (
+    id UUID PRIMARY KEY,
+    contract_version INTEGER NOT NULL CHECK (contract_version=1),
+    intent_id UUID NOT NULL UNIQUE,
+    run_id UUID NOT NULL,
+    terminal_observation_id UUID NOT NULL UNIQUE REFERENCES atlas_ledger.dispatch_terminal_result,
+    provider TEXT NOT NULL CHECK (btrim(provider)<>''),
+    external_receipt_id TEXT NOT NULL CHECK (btrim(external_receipt_id)<>''),
+    actual_cost_microunits BIGINT NOT NULL CHECK (actual_cost_microunits>=0),
+    usage_event_count BIGINT NOT NULL CHECK (usage_event_count>0),
+    provider_completed_at TIMESTAMPTZ NOT NULL,
+    recorded_by TEXT NOT NULL CHECK (btrim(recorded_by)<>''),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (id,run_id),
+    UNIQUE (provider,external_receipt_id),
+    FOREIGN KEY (intent_id,run_id) REFERENCES atlas_ledger.budget_reservation (intent_id,run_id)
+);
+CREATE TABLE atlas_ledger.metering_completion_usage (
+    completion_id UUID NOT NULL,
+    usage_id UUID NOT NULL UNIQUE,
+    run_id UUID NOT NULL,
+    PRIMARY KEY (completion_id,usage_id),
+    FOREIGN KEY (completion_id,run_id) REFERENCES atlas_ledger.metering_completion (id,run_id),
+    FOREIGN KEY (usage_id,run_id) REFERENCES atlas_ledger.run_usage (id,run_id)
+);
 CREATE TABLE atlas_ledger.budget_settlement (
     intent_id UUID PRIMARY KEY REFERENCES atlas_ledger.budget_reservation,
+    metering_completion_id UUID NOT NULL UNIQUE REFERENCES atlas_ledger.metering_completion,
     terminal_observation_id UUID NOT NULL UNIQUE REFERENCES atlas_ledger.dispatch_terminal_result,
     actual_cost_microunits BIGINT NOT NULL CHECK (actual_cost_microunits>=0),
     actor TEXT NOT NULL CHECK (btrim(actor)<>''),
@@ -83,20 +112,16 @@ CREATE TRIGGER late_metering AFTER INSERT ON atlas_ledger.run_usage
 CREATE FUNCTION atlas_ledger.settle_budget() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
     reservation atlas_ledger.budget_reservation%ROWTYPE;
-    spent NUMERIC;
-    events BIGINT;
 BEGIN
     SELECT * INTO STRICT reservation FROM atlas_ledger.budget_reservation WHERE intent_id=NEW.intent_id;
     PERFORM 1 FROM atlas_ledger.execution WHERE id=reservation.execution_id FOR NO KEY UPDATE;
-    SELECT count(*),COALESCE(sum(cost_microunits),0) INTO events,spent
-        FROM atlas_ledger.run_usage WHERE run_id=reservation.run_id;
-    IF events=0 OR spent<>NEW.actual_cost_microunits OR NOT EXISTS (
-        SELECT 1 FROM atlas_ledger.dispatch_observation o
-        JOIN atlas_ledger.dispatch_terminal_result t ON t.observation_id=o.id
-        WHERE o.id=NEW.terminal_observation_id AND o.intent_id=NEW.intent_id AND o.outcome='terminal'
-            AND t.cost_microunits=NEW.actual_cost_microunits
+    IF NOT EXISTS (
+        SELECT 1 FROM atlas_ledger.metering_completion c
+        WHERE c.id=NEW.metering_completion_id AND c.intent_id=NEW.intent_id AND c.run_id=reservation.run_id
+            AND c.terminal_observation_id=NEW.terminal_observation_id
+            AND c.actual_cost_microunits=NEW.actual_cost_microunits
     ) THEN
-        RAISE EXCEPTION 'settlement requires matching final usage and terminal readback' USING ERRCODE='23514';
+        RAISE EXCEPTION 'settlement requires matching metering completion receipt' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
 END;
@@ -139,7 +164,8 @@ CREATE CONSTRAINT TRIGGER dispatch_contract AFTER INSERT ON atlas_ledger.dispatc
 DO $$
 DECLARE child TEXT;
 BEGIN
-    FOREACH child IN ARRAY ARRAY['budget_reservation','budget_settlement','budget_adjustment'] LOOP
+    FOREACH child IN ARRAY ARRAY['budget_reservation','budget_settlement','budget_adjustment',
+        'metering_completion','metering_completion_usage'] LOOP
         EXECUTE format('CREATE TRIGGER immutable_fact BEFORE UPDATE OR DELETE ON atlas_ledger.%I '
             'FOR EACH ROW EXECUTE FUNCTION atlas_ledger.reject_mutation()',child);
     END LOOP;

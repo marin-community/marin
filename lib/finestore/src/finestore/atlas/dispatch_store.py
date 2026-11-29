@@ -42,6 +42,7 @@ def register_dispatch_contract(connection: Connection, plan: DispatchPlan) -> No
         | {
             "intent": str(plan.intent_id),
             "version": plan.contract_version,
+            "scheduler_job": plan.scheduler_job_name,
             "workspace": str(plan.workspace_artifact_id),
             "environment": str(plan.environment_definition_id) if plan.environment_definition_id is not None else None,
             "cost": plan.maximum_cost_microunits,
@@ -50,11 +51,12 @@ def register_dispatch_contract(connection: Connection, plan: DispatchPlan) -> No
     connection.execute(
         text(
             "INSERT INTO atlas_ledger.dispatch_descriptor "
-            "(intent_id,contract_version,workspace_artifact_id,environment_definition_id,"
+            "(intent_id,contract_version,scheduler_job_name,workspace_artifact_id,environment_definition_id,"
             "cpu_millicores,memory_bytes,disk_bytes,"
             "gpu_count,gpu_kind,region,container_profile,network_mode,failure_retries,preemption_retries,"
             "max_task_failures,timeout_seconds,scheduling_timeout_seconds) VALUES "
-            "(:intent,:version,:workspace,:environment,:cpu_millicores,:memory_bytes,:disk_bytes,:gpu_count,:gpu_kind,"
+            "(:intent,:version,:scheduler_job,:workspace,:environment,:cpu_millicores,:memory_bytes,:disk_bytes,"
+            ":gpu_count,:gpu_kind,"
             ":region,:container_profile,:network_mode,:failure_retries,:preemption_retries,:max_task_failures,"
             ":timeout_seconds,:scheduling_timeout_seconds)"
         ),
@@ -124,6 +126,7 @@ def load_dispatch_contract(connection: Connection, intent_id: UUID) -> DispatchP
         contract_version=row["contract_version"],
         intent_id=intent_id,
         target_cluster=row["target_cluster"],
+        scheduler_job_name=row["scheduler_job_name"],
         entrypoint_definition_id=row["entrypoint_definition_id"],
         workspace_artifact_id=row["workspace_artifact_id"],
         environment_definition_id=row["environment_definition_id"],

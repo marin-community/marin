@@ -41,6 +41,7 @@ def seed_dispatch_plan(
         contract_version=1,
         intent_id=UUID(intent_id),
         target_cluster="fixture",
+        scheduler_job_name=f"/fixture/original-parent/atlas-{UUID(intent_id).hex}",
         entrypoint_definition_id=UUID(case.policy),
         workspace_artifact_id=UUID(workspace),
         environment_definition_id=None,
@@ -68,13 +69,18 @@ def seed_dispatch_plan(
     return plan
 
 
-def seed_dispatched_run(engine: Engine, case: AtlasFixture, *, maximum_cost_microunits: int) -> dict[str, str]:
+def seed_dispatched_run(
+    engine: Engine, case: AtlasFixture, *, maximum_cost_microunits: int, scheduler_job_name: str | None = None
+) -> dict[str, str]:
     take_over(engine, case)
     values = {name: str(uuid4()) for name in ("request", "intent", "observation", "event")}
     values |= {"work": case.work, "run": case.run, "execution": case.execution, "policy": case.policy}
     with engine.begin() as connection:
         plan = seed_dispatch_plan(connection, case, values["intent"], maximum_cost_microunits=maximum_cost_microunits)
+        if scheduler_job_name is not None:
+            plan = plan.model_copy(update={"scheduler_job_name": scheduler_job_name})
         values["plan_sha256"] = dispatch_plan_sha256(plan)
+        values["scheduler_job"] = plan.scheduler_job_name
         values["lease"] = str(
             connection.execute(
                 text(

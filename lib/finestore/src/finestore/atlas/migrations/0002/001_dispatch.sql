@@ -1,6 +1,7 @@
 CREATE TABLE atlas_ledger.dispatch_descriptor (
     intent_id UUID PRIMARY KEY REFERENCES atlas_ledger.dispatch_intent,
     contract_version INTEGER NOT NULL CHECK (contract_version=1),
+    scheduler_job_name TEXT NOT NULL CHECK (scheduler_job_name ~ '^/[^[:space:]/]+(/[^[:space:]/]+)+$'),
     workspace_artifact_id UUID NOT NULL REFERENCES atlas_ledger.artifact,
     environment_definition_id UUID REFERENCES atlas_ledger.environment_image_definition,
     cpu_millicores BIGINT NOT NULL CHECK (cpu_millicores>0),
@@ -16,7 +17,8 @@ CREATE TABLE atlas_ledger.dispatch_descriptor (
     max_task_failures INTEGER NOT NULL CHECK (max_task_failures>=0),
     timeout_seconds BIGINT NOT NULL CHECK (timeout_seconds>0),
     scheduling_timeout_seconds BIGINT NOT NULL CHECK (scheduling_timeout_seconds>0),
-    CHECK ((gpu_count=0 AND gpu_kind IS NULL) OR (gpu_count>0 AND gpu_kind IS NOT NULL AND btrim(gpu_kind)<>''))
+    CHECK ((gpu_count=0 AND gpu_kind IS NULL) OR (gpu_count>0 AND gpu_kind IS NOT NULL AND btrim(gpu_kind)<>'')),
+    CHECK (scheduler_job_name LIKE ('%/atlas-' || replace(intent_id::TEXT,'-','')))
 );
 CREATE TABLE atlas_ledger.dispatch_argument (
     intent_id UUID NOT NULL REFERENCES atlas_ledger.dispatch_descriptor,
@@ -49,3 +51,16 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+CREATE FUNCTION atlas_ledger.check_dispatch_job_identity() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE expected_job TEXT;
+BEGIN
+    SELECT scheduler_job_name INTO STRICT expected_job FROM atlas_ledger.dispatch_descriptor WHERE intent_id=NEW.intent_id;
+    IF NEW.scheduler_job IS NOT NULL AND NEW.scheduler_job<>expected_job THEN
+        RAISE EXCEPTION 'scheduler job identity differs from dispatch descriptor' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER dispatch_job_identity BEFORE INSERT ON atlas_ledger.dispatch_observation
+    FOR EACH ROW EXECUTE FUNCTION atlas_ledger.check_dispatch_job_identity();

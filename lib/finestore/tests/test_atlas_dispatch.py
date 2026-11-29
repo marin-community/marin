@@ -8,7 +8,7 @@ import pytest
 from finestore.atlas.dispatch_store import load_dispatch_contract
 from finestore.atlas.schema import MIGRATION_NAME, foundation_sql, install_schema
 from finestore.testing.atlas import AtlasFixture
-from finestore.testing.atlas_dispatch import seed_dispatched_run
+from finestore.testing.atlas_dispatch import seed_another_stage, seed_dispatched_run
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
@@ -48,6 +48,7 @@ def test_dispatch_can_be_reconstructed_without_requester_memory(atlas_engine: En
     with atlas_engine.connect() as connection:
         restored = load_dispatch_contract(connection, UUID(values["intent"]))
         assert restored.argv == ("python", "-m", "fixture.root", "--label", "exact spaces; $literal", "")
+        assert restored.scheduler_job_name == values["scheduler_job"]
         assert restored.maximum_cost_microunits == 30
         assert restored.resources.cpu_millicores == 1000
         assert restored.retries.timeout_seconds == 300
@@ -59,6 +60,22 @@ def test_dispatch_can_be_reconstructed_without_requester_memory(atlas_engine: En
                 "SELECT maximum_cost_microunits FROM atlas_ledger.budget_reservation"
             ).scalar_one()
             == 30
+        )
+
+
+def test_new_intent_cannot_claim_another_intents_scheduler_job(atlas_engine: Engine, atlas_case: AtlasFixture):
+    original = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    other = seed_another_stage(atlas_engine, atlas_case, stage_key="other")
+    with pytest.raises(DBAPIError) as error:
+        seed_dispatched_run(
+            atlas_engine, other, maximum_cost_microunits=30, scheduler_job_name=original["scheduler_job"]
+        )
+    assert error.value.orig.args[0]["C"] == "23514"
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 1
+        assert (
+            connection.exec_driver_sql("SELECT scheduler_job_name FROM atlas_ledger.dispatch_descriptor").scalar_one()
+            == original["scheduler_job"]
         )
 
 

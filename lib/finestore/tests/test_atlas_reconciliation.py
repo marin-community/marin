@@ -27,7 +27,7 @@ def reconcile(engine: Engine, values: dict[str, str], outcome: str, event: str) 
         connection.execute(
             text(
                 "INSERT INTO atlas_ledger.dispatch_observation (id,intent_id,outcome,scheduler_job,reason) "
-                "VALUES (:observation,:intent,'terminal','/fixture/root','scheduler terminal readback')"
+                "VALUES (:observation,:intent,'terminal',:scheduler_job,'scheduler terminal readback')"
             ),
             values,
         )
@@ -45,7 +45,7 @@ def reconcile(engine: Engine, values: dict[str, str], outcome: str, event: str) 
                 "(id,aggregate_type,aggregate_id,revision,expected_revision,previous_event_id,event,from_state,"
                 "to_state,fencing_token,actor,reason,scheduler_job,error_class,reconciliation_observation_id) "
                 "VALUES (:event,'work_item',:work,3,2,:lease,:terminal,'claimed',:terminal,2,"
-                "'service:reconciler','terminal scheduler reconciliation','/fixture/root','infra',:observation)"
+                "'service:reconciler','terminal scheduler reconciliation',:scheduler_job,'infra',:observation)"
             ),
             values | {"terminal": event},
         )
@@ -136,9 +136,9 @@ class SchedulerReadback:
         return self.state
 
 
-def terminal_root(outcome: RootOutcome) -> TerminalDispatch:
+def terminal_root(outcome: RootOutcome, scheduler_job: str) -> TerminalDispatch:
     return TerminalDispatch(
-        scheduler_job="/fixture/root",
+        scheduler_job=scheduler_job,
         outcome=outcome,
         error_class=None if outcome == RootOutcome.SUCCEEDED else ErrorClass.INFRA,
         reason_code="scheduler_terminal",
@@ -166,7 +166,7 @@ def completed_stage(engine: Engine, values: dict[str, str]) -> None:
 
 def test_pull_reconciliation_records_exhaustion_once_and_releases_work(atlas_engine: Engine, atlas_case: AtlasFixture):
     values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
-    scheduler = SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED))
+    scheduler = SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED, values["scheduler_job"]))
     first = reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
     again = reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
     assert tuple(map(str, first.terminal_intent_ids)) == (values["intent"],)
@@ -203,7 +203,7 @@ def test_ambiguous_dispatch_stays_unresolved_until_scheduler_readback(atlas_engi
             connection.exec_driver_sql("SELECT outcome FROM atlas_ledger.dispatch_observation").scalar_one()
             == "ambiguous"
         )
-    scheduler.state = terminal_root(RootOutcome.EXHAUSTED)
+    scheduler.state = terminal_root(RootOutcome.EXHAUSTED, values["scheduler_job"])
     reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
     with atlas_engine.connect() as connection:
         assert (
@@ -223,7 +223,9 @@ def test_scheduler_exit_zero_requires_committed_stage_receipt(
     if has_receipt:
         completed_stage(atlas_engine, values)
     reconcile_open_dispatches(
-        atlas_engine, SchedulerReadback(terminal_root(RootOutcome.SUCCEEDED)), actor="service:reconciler"
+        atlas_engine,
+        SchedulerReadback(terminal_root(RootOutcome.SUCCEEDED, values["scheduler_job"])),
+        actor="service:reconciler",
     )
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql(
@@ -265,7 +267,9 @@ def test_late_old_root_does_not_release_a_new_lease_holder(atlas_engine: Engine,
             values | {"id": claimed, "prior": released},
         )
     reconcile_open_dispatches(
-        atlas_engine, SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED)), actor="service:reconciler"
+        atlas_engine,
+        SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED, values["scheduler_job"])),
+        actor="service:reconciler",
     )
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql(
@@ -299,11 +303,11 @@ class LockCheckingScheduler:
                 ),
                 {"work": str(dispatch.work_item_id)},
             ).one()
-        return RunningDispatch(scheduler_job="/fixture/root")
+        return RunningDispatch(scheduler_job=dispatch.scheduler_job_name)
 
 
 def test_scheduler_lookup_does_not_hold_database_locks(atlas_engine: Engine, atlas_case: AtlasFixture):
-    seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
     scheduler: DispatchScheduler = LockCheckingScheduler(atlas_engine)
     reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
     with atlas_engine.connect() as connection:
@@ -311,7 +315,7 @@ def test_scheduler_lookup_does_not_hold_database_locks(atlas_engine: Engine, atl
             "SELECT outcome,scheduler_job FROM atlas_ledger.dispatch_observation"
         ).one() == (
             "reconciled",
-            "/fixture/root",
+            values["scheduler_job"],
         )
         assert (
             connection.exec_driver_sql(
@@ -319,3 +323,99 @@ def test_scheduler_lookup_does_not_hold_database_locks(atlas_engine: Engine, atl
             ).scalar_one()
             == "claimed"
         )
+
+
+@pytest.mark.parametrize("state", ["running", "terminal"])
+def test_wrong_scheduler_job_cannot_terminate_work(atlas_engine: Engine, atlas_case: AtlasFixture, state: str):
+    seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=80)
+    wrong_job = (
+        RunningDispatch(scheduler_job="/different/root")
+        if state == "running"
+        else terminal_root(RootOutcome.EXHAUSTED, "/different/root")
+    )
+    with pytest.raises(ValueError, match="scheduler job identity"):
+        reconcile_open_dispatches(atlas_engine, SchedulerReadback(wrong_job), actor="service:reconciler")
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_terminal_result").scalar_one() == 0
+        assert (
+            connection.exec_driver_sql(
+                "SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+            ).scalar_one()
+            == "claimed"
+        )
+
+
+def test_unknown_terminal_cost_releases_work_but_retains_reservation(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=80)
+    terminal = TerminalDispatch(
+        scheduler_job=values["scheduler_job"],
+        outcome=RootOutcome.EXHAUSTED,
+        error_class=ErrorClass.INFRA,
+        reason_code="final_root_retry",
+        failure_attempts=2,
+        preemption_attempts=0,
+        cost_microunits=None,
+    )
+    reconcile_open_dispatches(atlas_engine, SchedulerReadback(terminal), actor="service:reconciler")
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT state,owner FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+        ).one() == ("budget_exhausted", None)
+        assert (
+            connection.exec_driver_sql("SELECT cost_microunits FROM atlas_ledger.dispatch_terminal_result").scalar_one()
+            is None
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT maximum_cost_microunits FROM atlas_ledger.budget_reservation"
+            ).scalar_one()
+            == 80
+        )
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.budget_settlement").scalar_one() == 0
+
+
+class AddressedScheduler:
+    def __init__(self, jobs: dict[str, TerminalDispatch]):
+        self.jobs = jobs
+
+    def lookup(self, dispatch: OpenDispatch) -> TerminalDispatch:
+        return self.jobs[dispatch.scheduler_job_name]
+
+
+def test_replacement_caller_reconciles_original_parent_namespace(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=80)
+    original_job = values["scheduler_job"]
+    scheduler = AddressedScheduler({original_job: terminal_root(RootOutcome.EXHAUSTED, original_job)})
+    reconcile_open_dispatches(atlas_engine, scheduler, actor="service:replacement-parent")
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql("SELECT scheduler_job FROM atlas_ledger.dispatch_observation").scalar_one()
+            == original_job
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT actor FROM atlas_ledger.transition WHERE reconciliation_observation_id IS NOT NULL"
+            ).scalar_one()
+            == "service:replacement-parent"
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+            ).scalar_one()
+            == "budget_exhausted"
+        )
+
+
+def test_database_rejects_wrong_job_readback(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=80)
+    with pytest.raises(DBAPIError, match="scheduler job identity"):
+        with atlas_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.dispatch_observation (id,intent_id,outcome,scheduler_job,reason) "
+                    "VALUES (:observation,:intent,'terminal','/wrong/parent','mismatched readback')"
+                ),
+                values,
+            )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_observation").scalar_one() == 0

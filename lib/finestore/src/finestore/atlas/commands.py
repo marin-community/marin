@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed write contracts. Transaction handlers are implemented after foundation review."""
+"""Versioned input and result contracts for Atlas workflow commands."""
 
 from typing import ClassVar, Literal, Protocol
 from uuid import UUID

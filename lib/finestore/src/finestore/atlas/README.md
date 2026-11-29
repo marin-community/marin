@@ -3,17 +3,24 @@
 The `postgres` extra provides the isolated `atlas_ledger` schema, eight typed
 workflow command contracts, command transaction primitives and pull reconciliation.
 The contracts define the workflow write boundary. A complete `AtlasCommands` service and live
-workflow bindings remain under construction. The current catalog writer remains
-authoritative; these modules do not submit jobs or retire legacy files.
+workflow bindings remain under construction. Existing catalog publication and
+legacy lifecycle inputs remain in use; these modules do not submit jobs or retire files.
 
 ## Authority boundary
 
-The existing catalog loader remains the sole writer of `atlas_source_lifecycle`
-and advances `atlas_current` only after immutable readback. Its shared
-`finestore.rl.lifecycle.LifecycleRow` contract has landed separately. Importing the
-loader's immutable catalog loads and per-source counts is pending its integration.
-No draft source is imported from
-`infra/**` into this library.
+The maintained [catalog loader](../../../../../infra/marina/apps/rl_data_catalog/load.py)
+owns serving snapshots and advances `atlas_current`. Its proposed
+`atlas_source_lifecycle` and load/count provenance integration remain unlanded;
+those draft tables are not serving authority. The shared
+`finestore.rl.lifecycle.LifecycleRow` contract has landed separately. Its future
+adapter will import immutable loader output before an explicit authority switch.
+This library imports no code from `infra/**`.
+
+A source identifies a dataset. A source version fixes its upstream revision and
+converter, grader and environment definitions. A definition is an immutable,
+versioned behavior or configuration contract, such as a grader, image or review
+protocol. A population records exact task membership at one processing stage for
+one source version; task occurrences preserve original rows and multiplicity.
 
 `catalog_snapshot.legacy_load_id` records catalog import provenance. It does not
 identify a materialized data release. `catalog_entry` preserves Available,
@@ -28,8 +35,9 @@ preserves its version, evidence and legacy policy; import does not requalify it.
 Known Pending intake is catalog-known and cannot enter unknown-only ingest.
 
 An explicit, serialized cutover is required before any new lifecycle writer or
-frontend query uses the new ledger. During migration legacy files are generated
-exports, with hand edits rejected. Production placement, roles and credentials
+frontend query uses the new ledger. After each writer cuts over, its legacy files
+become generated exports with hand edits rejected. Until then its existing legacy
+inputs remain authoritative. Production placement, roles and credentials
 require explicit operational approval before provisioning.
 
 ## Schema installation
@@ -83,12 +91,15 @@ digest-registered payload artifacts. An evidence-only stage can complete with
 
 The schema models the following required backup protocol. Its private HF upload,
 scratch restore and finalize runtime remain unimplemented.
-Every seal, publication and phase cutover must prepare a backup intent. Seal/publish must
+Every release seal, release publication and phase cutover must prepare a backup
+intent. Per-fact `fact_seal` rows do not trigger backups. Seal/publish must
 freeze exact membership, take a consistent read-only snapshot for pg_dump and
 counts, upload to a private open-athena HF dataset, restore in scratch Postgres,
 then finalize in a short transaction. Finalize checks current authority, matching
 prepared/sealed membership and code identity, the verified dump, non-empty restored
 counts/invariants, compatible evidence destination and all live eligibility again.
+`CodeIdentity` pins the full repository revision and execution code-tree SHA256.
+Its `clean` flag must be true, and finalize must match the prepared identity.
 `authority_head` is one global revision for decisions, claim applications, source
 and measurement selections, definition retirement, invalidations and blocking
 privacy evidence. Each prepare records that revision. Finalize locks the head;
@@ -132,23 +143,33 @@ dispatches before entering. Eligibility and work-fence checks remain the handler
 responsibility. This primitive alone does not authorize a workflow.
 
 `dispatch_store` persists and reconstructs an exact, versioned dispatch plan:
-ordered arguments, workspace artifact, resources, retry limits, timeouts and
-secret references. Its digest is checked against the immutable intent on write
+ordered arguments, the full canonical scheduler job name, workspace artifact,
+resources, retry limits, timeouts and secret references. The job name includes
+its original user/parent namespace and ends with the intent's UUID-derived
+correlation name. Its digest is checked against the immutable intent on write
 and read. Secret resolution and scheduler calls happen outside transactions.
 An intent cannot commit without its descriptor, contiguous arguments, verified
 workspace and matching cost reservation. Its inputs are sealed at commit.
 
-Budget reservations serialize within each execution. Unknown in-flight cost stays
-reserved until a terminal readback and recorded usage support settlement. Future
-capacity counts actual usage and outstanding reservations. Late metering preserves
-the settlement, appends a typed adjustment and updates remaining capacity.
+Budget reservations serialize within each execution. Terminal cost can remain
+unknown: exhaustion releases the work lease immediately and retains its cost
+reservation. Settlement requires a separate versioned metering-completion receipt
+from an authenticated provider binding. The receipt cites the terminal observation,
+exact usage-event rows, final cost, provider receipt identity and completion time.
+PostgreSQL checks subjects, counts and totals, then seals those links. An explicit
+zero-cost usage event can support a zero-cost receipt; missing cost stays NULL.
+Future capacity counts actual usage and outstanding reservations. Late usage
+before or after settlement preserves the receipt, appends a typed adjustment and
+updates remaining capacity.
 Output contracts declare permitted artifact, evidence and measurement roles with
 minimum and maximum counts. Completion rejects missing, extra or unknown roles
 and invalidated artifact candidates; verification locks serialize invalidation
 against completion.
 
 `reconciliation.reconcile_open_dispatches` reads the scheduler by deterministic
-correlation identity before taking database locks. It records exhaustion and
+persisted full job name before taking database locks. A mismatched readback is
+refused before recording terminal state, including at the database write boundary.
+Reconciliation records exhaustion and
 releases work, preserves newer lease holders, and retains ambiguous readbacks for
 later reconciliation. Exit zero requires a matching committed stage receipt;
 otherwise it records an integration failure. Real PostgreSQL tests exercise this
@@ -207,8 +228,9 @@ The execution candidate is the [maintained in-region release root](../../../../.
 specifically `_submit_root` and `_root_command`, with bounded failure/preemption retries. Its database dispatch
 and recovery integration is not implemented. Persist intent before scheduler
 calls; lookup by correlation ID before retrying an ambiguous submission. A
-terminal root failure is reconciled by the next execution-touching command
-(including a new request, build and seal) or root startup. Every such entry point
+terminal root failure must be reconciled by the next `AtlasCommands` write command
+(including evidence and decision writes, a new request, build and seal) or root
+startup. Every such entry point must
 first reconciles all open dispatch intents against deterministic Iris job names,
 records terminal exhaustion and releases its work lease. Scheduler exit zero is
 insufficient for completion without the matching committed stage receipt. No Iris
@@ -226,7 +248,7 @@ root-death gate must prove this recovery before any writer cuts over.
 | Scheduler accept interrupted | Kill dispatcher after remote accept but before job-ID recording | Correlation lookup reattaches the accepted job; no duplicate submission |
 | Ambiguous scheduler lookup | Lookup cannot determine whether submit succeeded | Persist typed unresolved state; bounded retry/backoff; never blindly submit another job |
 | CLI and root termination | Terminate CLI, then kill the root mid-stage | Maintained backend restart recovers from stored inputs; CLI presence is unnecessary |
-| Final root retry dies | Kill the final root attempt, then invoke any command | Correlation lookup records exhaustion and releases its work item before the command proceeds |
+| Final root retry dies | Kill the final root attempt, then invoke any `AtlasCommands` write command | Correlation lookup records exhaustion and releases its work item before the command proceeds |
 | Retry/cost budget exhausted | Exhaust configured budget across all attempts, including infra failures | Terminal typed event; no further submissions; work lease released |
 | Sealed artifact invalidated | Delete or corrupt one dependency after completion | Exact verification fails; only affected descendants rerun; unaffected siblings remain reusable |
 | Wrong workflow input | Ingest known/Pending source or repair unknown/unpinned/non-Excluded/reasonless source | Refused before dispatch or cost reservation |
@@ -239,6 +261,11 @@ HF dump/restore validation in phase 4. A corrupt dump or row-count/invariant
 mismatch blocks the release; a drift between backup and finalize leaves it
 unexposed and requires a new backup. A phase passes only after its implementation and
 automated assertions exist; this plan is not evidence that recovery works.
+
+The phase-3 evidence-restore gate restores a consistent database dump into scratch
+PostgreSQL with S3 access disabled. It must reproduce all lifecycle states, reasons,
+decisions and their typed evidence using database rows alone. Bulk payload bytes
+remain external and are not required to reconstruct those decisions.
 
 The cutovers follow these boundaries after the full schema is installed:
 

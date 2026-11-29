@@ -42,6 +42,7 @@ class DispatchPlan(Record):
     contract_version: Literal[1]
     intent_id: UUID
     target_cluster: str = Field(pattern=r".*\S.*")
+    scheduler_job_name: str = Field(pattern=r"^/[^/\s]+(?:/[^/\s]+)+$")
     entrypoint_definition_id: UUID
     workspace_artifact_id: UUID
     environment_definition_id: UUID | None

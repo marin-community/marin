@@ -27,10 +27,7 @@ class OpenDispatch(Record):
     work_item_id: UUID
     fencing_token: int
     target_cluster: str
-
-    @property
-    def correlation_id(self) -> str:
-        return f"atlas-{self.id.hex}"
+    scheduler_job_name: str
 
 
 class UnresolvedDispatch(Record):
@@ -48,7 +45,7 @@ class TerminalDispatch(Record):
     reason_code: str = Field(pattern=r".*\S.*")
     failure_attempts: int = Field(ge=0)
     preemption_attempts: int = Field(ge=0)
-    cost_microunits: int = Field(ge=0)
+    cost_microunits: int | None = Field(ge=0)
 
 
 class DispatchScheduler(Protocol):
@@ -84,8 +81,9 @@ def reconcile_open_dispatches(engine: Engine, scheduler: DispatchScheduler, *, a
             OpenDispatch.model_validate(dict(row))
             for row in connection.execute(
                 text(
-                    "SELECT i.id,i.execution_id,i.run_id,i.work_item_id,i.fencing_token,i.target_cluster "
-                    "FROM atlas_ledger.dispatch_intent i WHERE NOT EXISTS "
+                    "SELECT i.id,i.execution_id,i.run_id,i.work_item_id,i.fencing_token,i.target_cluster,"
+                    "d.scheduler_job_name FROM atlas_ledger.dispatch_intent i "
+                    "LEFT JOIN atlas_ledger.dispatch_descriptor d ON d.intent_id=i.id WHERE NOT EXISTS "
                     "(SELECT 1 FROM atlas_ledger.dispatch_observation o "
                     "JOIN atlas_ledger.dispatch_terminal_result t ON t.observation_id=o.id WHERE o.intent_id=i.id) "
                     "ORDER BY i.id"
@@ -95,6 +93,8 @@ def reconcile_open_dispatches(engine: Engine, scheduler: DispatchScheduler, *, a
     terminal, unresolved = [], []
     for intent in intents:
         observation = scheduler.lookup(intent)
+        if not isinstance(observation, UnresolvedDispatch) and observation.scheduler_job != intent.scheduler_job_name:
+            raise ValueError("scheduler job identity differs from the persisted dispatch")
         _record_dispatch_observation(engine, intent, observation, actor=actor)
         if isinstance(observation, TerminalDispatch):
             terminal.append(intent.id)
