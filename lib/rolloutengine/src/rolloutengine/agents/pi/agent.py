@@ -689,7 +689,9 @@ class PiAgent:
             f"{runtime_prelude}"
             f". {endpoint_path}; {self.register_provider_command()}; rm -f {endpoint_path}; "
         )
-        cli_flags += f"--extension {extension_path} "
+        # Unlike Harbor, end Pi's options before the instruction: Pi rejects an instruction that starts with "-" as
+        # an unknown option and exits before its first request.
+        cli_flags += f"--extension {extension_path} -- "
         try:
             await self.exec_as_agent(
                 command=(
