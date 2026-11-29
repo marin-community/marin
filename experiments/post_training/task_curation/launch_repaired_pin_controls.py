@@ -23,7 +23,7 @@ from huggingface_hub import hf_hub_download
 from iris.cli.connect import _resolve_controller_url, client_credentials
 from iris.client.client import IrisClient
 from iris.cluster.config import load_config
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
+from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -185,7 +185,10 @@ def submit(name: str, command: str, *, secret_values: Mapping[str, str], revisio
         timeout = Duration.from_seconds(600)
     else:
         entrypoint = Entrypoint.from_command("bash", "-c", command)
-        resources_spec = ResourceSpec(cpu=8, memory="32GB", disk="200GB", device=gpu_device("GB200", 1))
+        # The parent only orchestrates (the child jobs carry the tasks), so it is
+        # CPU-only: the 2026-12-02 ruling keeps it out of the training quota's
+        # scheduling path entirely.
+        resources_spec = ResourceSpec(cpu=8, memory="32GB", disk="200GB")
         timeout = Duration.from_seconds(21600)
     config = load_config(CLUSTER_CONFIG)
     resources = ExitStack()
