@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read logical evaluation trials, coverage and benchmark scores from a single archive snapshot."""
+"""Read logical evaluation trials, coverage and benchmark scores from an archive snapshot, and compare two archives."""
 
 import json
 import math
@@ -56,13 +56,20 @@ def logical_samples(reader: ReadView, *, task: str | None = None) -> Iterator[di
             yield row
 
 
+_TrialRows = tuple[dict[tuple[str, str, int], dict], dict[tuple[str, str], dict]]
+"""The latest finished attempt of each logical trial, and the logical samples by trial and document."""
+
+
+def _trial_rows(reader: ReadView) -> _TrialRows:
+    return terminal_attempts(reader), {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+
+
 def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     """Count declared, selected and scored trials without enlarging denominators on retry."""
     payload = reader.read_blob(RUN_OBJECT)
     assert payload is not None
     run = json.loads(payload)
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    attempts, samples = _trial_rows(reader)
     selected = defaultdict(set)
     for row in reader.iter_rows(SELECTIONS_TABLE):
         if row["status"] == "selected":
@@ -128,6 +135,35 @@ def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, floa
     return {f"{prefix}length_stop_count": count, f"{prefix}length_stop_fraction": count / len(stop_reasons)}
 
 
+@dataclass(frozen=True)
+class _ScoredTrial:
+    """A scored terminal attempt with its sample and metric values."""
+
+    attempt: dict
+    sample: dict
+    values: dict[str, float]
+
+
+def _scored_trials(
+    protocol: EvaluationProtocol,
+    datasets: list[str],
+    attempts: dict[tuple[str, str, int], dict],
+    samples: dict[tuple[str, str], dict],
+) -> Iterator[_ScoredTrial]:
+    """Yield each scored terminal attempt of one benchmark with its sample and metric values."""
+    for attempt in attempts.values():
+        if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
+            continue
+        sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
+        observed = dict(sample["metrics"] or {})
+        if protocol.primary_metric not in observed:
+            score = (sample["grading"] or {}).get("score")
+            if score is None:
+                continue
+            observed[protocol.primary_metric] = score
+        yield _ScoredTrial(attempt, sample, observed)
+
+
 def _benchmark_summary(
     protocol: EvaluationProtocol,
     datasets: list[str],
@@ -151,36 +187,27 @@ def _benchmark_summary(
     group_values = defaultdict(lambda: defaultdict(list))
     stop_reasons: list[str | None] = []
     group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
-    for attempt in attempts.values():
-        if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
-            continue
-        sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
-        observed = dict(sample["metrics"] or {})
-        if protocol.primary_metric not in observed:
-            score = (sample["grading"] or {}).get("score")
-            if score is None:
-                continue
-            observed[protocol.primary_metric] = score
+    for trial in _scored_trials(protocol, datasets, attempts, samples):
         weights = {}
         if protocol.summary is SummaryKind.WEIGHTED_MEAN:
-            grade = json.loads(sample["grading"]["detail"])
+            grade = json.loads(trial.sample["grading"]["detail"])
             weights = grade["detail"].get("metric_weights", {})
-        sample_groups = json.loads(sample["doc"] or "{}").get("groups", {})
+        sample_groups = json.loads(trial.sample["doc"] or "{}").get("groups", {})
         # Result roots written before attempts recorded stop reasons have no such column.
-        stop_reason = attempt.get("stop_reason")
+        stop_reason = trial.attempt.get("stop_reason")
         stop_reasons.append(stop_reason)
         for group, label in sample_groups.items():
             group_stop_reasons[f"{group}={label}"].append(stop_reason)
         for metric in protocol.metrics:
-            if metric.name not in observed:
+            if metric.name not in trial.values:
                 continue
-            value = observed[metric.name]
+            value = trial.values[metric.name]
             if not math.isfinite(value):
                 raise ValueError(f"Non-finite metric {metric.name} in {results_path}")
             weight = weights.get(metric.name, 1) if protocol.summary is SummaryKind.WEIGHTED_MEAN else 1
             if weight <= 0:
                 raise ValueError(f"Non-positive metric weight for {metric.name}")
-            datum = (attempt["dataset"] + ":" + attempt["source_row"], value, weight)
+            datum = (trial.attempt["dataset"] + ":" + trial.attempt["source_row"], value, weight)
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
@@ -295,8 +322,7 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
         entry["dataset"]: EvaluationProtocol.model_validate(entry["protocol"])
         for entry in json.loads(payload)["datasets"]
     }
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    attempts, samples = _trial_rows(reader)
     coverage = evaluation_coverage(reader)
     groups = defaultdict(list)
     for dataset, protocol in protocols.items():
@@ -355,3 +381,66 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
             ),
         }
     )
+
+
+@dataclass(frozen=True)
+class TrialChanges:
+    """How one metric's values moved across the logical trials of two archives."""
+
+    paired: int
+    """Trials with a value for the metric in both archives."""
+    increased: int
+    decreased: int
+    before_only: int
+    """Trials with a value in the first archive only."""
+    after_only: int
+    """Trials with a value in the second archive only."""
+
+
+@dataclass(frozen=True)
+class ScoreComparison:
+    """One benchmark's scores in two archives and the trial changes of each metric declared in either."""
+
+    before: BenchmarkScores | None
+    after: BenchmarkScores | None
+    changes: dict[str, TrialChanges]
+
+
+def compare_scores(before: ReadView, after: ReadView) -> dict[str, ScoreComparison]:
+    """Compare two archives' scores and count trials, paired by source row and trial, whose metric values changed."""
+    before_scores, after_scores = benchmark_scores(before), benchmark_scores(after)
+    before_trials, after_trials = _trial_values(before, before_scores), _trial_values(after, after_scores)
+    comparisons = {}
+    for name in dict.fromkeys([*before_scores, *after_scores]):
+        sides = [scores[name] for scores in (before_scores, after_scores) if name in scores]
+        changes = {}
+        for metric in dict.fromkeys(metric.name for side in sides for metric in side.protocol.metrics):
+            old = {trial: values[metric] for trial, values in before_trials.get(name, {}).items() if metric in values}
+            new = {trial: values[metric] for trial, values in after_trials.get(name, {}).items() if metric in values}
+            paired = old.keys() & new.keys()
+            changes[metric] = TrialChanges(
+                paired=len(paired),
+                increased=sum(new[trial] > old[trial] for trial in paired),
+                decreased=sum(new[trial] < old[trial] for trial in paired),
+                before_only=len(old.keys() - paired),
+                after_only=len(new.keys() - paired),
+            )
+        comparisons[name] = ScoreComparison(before_scores.get(name), after_scores.get(name), changes)
+    return comparisons
+
+
+def _trial_values(
+    reader: ReadView, scores: dict[str, BenchmarkScores]
+) -> dict[str, dict[tuple[str, int], dict[str, float]]]:
+    """Each benchmark's metric values by source row and trial, from the scored terminal attempt of each trial."""
+    attempts, samples = _trial_rows(reader)
+    values = {}
+    for name, score in scores.items():
+        trials: dict[tuple[str, int], dict[str, float]] = {}
+        for trial in _scored_trials(score.protocol, list(score.datasets), attempts, samples):
+            key = (trial.attempt["source_row"], trial.attempt["trial"])
+            if key in trials:
+                raise ValueError(f"Two corpora of {name} in {reader.root} share source row {key[0]}, trial {key[1]}")
+            trials[key] = trial.values
+        values[name] = trials
+    return values
