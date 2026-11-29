@@ -3,7 +3,7 @@ track: competitive-d1280
 runs:
   seed0:
     seed: 0
-    variant: X0250 + head_logit_mult (d/512)^0.17 = 1.169
+    variant: X0250 + fixed logit mult c=(d/512)^0.17=1.1686 at d1280
     flags:
     - --opt-set
     - muonc_anneal_decay=0.2
@@ -14,7 +14,7 @@ runs:
     - --opt-set
     - muonc_anneal_decay_lr_steps=145.16257629560624
     - --model-set
-    - head_logit_mult=1.169
+    - head_logit_mult=1.168556731376536
   control:
     seed: 0
     variant: competitive-d1280 control
