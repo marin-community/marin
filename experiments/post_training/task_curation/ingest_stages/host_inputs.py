@@ -32,7 +32,14 @@ from experiments.post_training.task_curation.exclusion_registry import manual_ex
 from experiments.post_training.task_curation.metadata_exclusions import METADATA_EXCLUSIONS
 sources = list(all_sources().values())
 catalog = {s.info.id: s.declaration.model_dump(mode='json') for s in sources}
-starting = {s.info.id: {**catalog[s.info.id], 'dataset_url': s.dataset.url if s.dataset else None} for s in sources}
+starting = {
+    s.info.id: {
+        **catalog[s.info.id],
+        'dataset_url': s.dataset.url if s.dataset else None,
+        'data_restriction': s.info.data_restriction.value,
+    }
+    for s in sources
+}
 for source in pending_measurement_sources():
     source_id = source.info.id
     if source_id in starting:
