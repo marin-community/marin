@@ -62,6 +62,9 @@ COHORT_CONFIGS = {
     "open-athena/task-trove-laion-mix-h8-original-tests-v2-5693c617-retained-20261116-v1": (
         "laion__mix_h8_original_tests-v2"
     ),
+    "open-athena/task-trove-laion-mix-h8-original-tests-v2-0a779549-taskcompendium-20261112": (
+        "laion__mix_h8_original_tests-v2"
+    ),
 }
 """The retained dataset pin each binding's rows carry, mapped to its TaskTrove config
 name: the key the compiled actor and grader locks are stored under."""

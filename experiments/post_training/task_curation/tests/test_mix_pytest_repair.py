@@ -181,4 +181,8 @@ def test_binding_declares_the_repair_contract() -> None:
     assert INGEST_CONVERTER.task_format.value == "taskspec"
     assert INGEST_CONVERTER.grader is None
     assert INGEST_CONVERTER.controls.golden is None
-    assert set(mix_pytest_repair.COHORT_CONFIGS) == {MIX11_REPO, MIX8_REPO}
+    assert set(mix_pytest_repair.COHORT_CONFIGS) == {
+        MIX11_REPO,
+        MIX8_REPO,
+        "open-athena/task-trove-laion-mix-h8-original-tests-v2-0a779549-taskcompendium-20261112",
+    }
