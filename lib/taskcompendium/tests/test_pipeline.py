@@ -17,9 +17,9 @@ import pytest
 from fray.types import ResourceConfig
 from pydantic import JsonValue
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import Constraint, ExactSpec
+from verifyit.spec import Constraint, ExactSpec, MathProfile, MathSpec
 
-from taskcompendium.convert.answers import ifeval_task
+from taskcompendium.convert.answers import answer_task, ifeval_task, math_answer_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
@@ -638,6 +638,67 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         ("perturbed", CheckStatus.PASS),
     ]
     assert task.model_dump(mode="json") == original
+
+
+def math_task(spec: MathSpec) -> TaskSpec:
+    source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+    return answer_task(RawRow("math", source, {}), prompt="What is six times seven?", spec=spec)
+
+
+def test_math_controls_grade_a_plain_number_boxed_and_as_a_sentence():
+    assert [(check.check, check.status) for check in verify_task(math_task(MathSpec(expected="42")))] == [
+        ("empty", CheckStatus.PASS),
+        ("reference", CheckStatus.PASS),
+        ("perturbed", CheckStatus.PASS),
+        ("unboxed_reference", CheckStatus.PASS),
+        ("unboxed_perturbed", CheckStatus.PASS),
+    ]
+
+
+@pytest.mark.parametrize("expected", ["\\[\n383\n\\]", "\\[\n\\frac{16}{5}\n\\]"], ids=["integer", "fraction"])
+def test_math_sentence_control_holds_a_reference_written_over_several_lines(expected):
+    assert [(check.check, check.status) for check in verify_task(math_task(MathSpec(expected=expected)))] == [
+        ("empty", CheckStatus.PASS),
+        ("reference", CheckStatus.PASS),
+        ("unboxed_reference", CheckStatus.PASS),
+    ]
+
+
+@pytest.mark.parametrize(
+    "spec,checks",
+    [
+        # R\sqrt{3} is certain to be wrong only for a nonzero number without an additive constant.
+        (MathSpec(expected=r"\frac{3}{4}"), ["empty", "reference", "unboxed_reference"]),
+        (MathSpec(expected="0"), ["empty", "reference", "unboxed_reference"]),
+        (MathSpec(expected="6", allow_additive_constant=True), ["empty", "reference", "unboxed_reference"]),
+        # The boxed and raw profiles read no final claim from an unboxed sentence.
+        (MathSpec(expected="6", profile=MathProfile.BOXED), ["empty", "reference", "perturbed"]),
+        (MathSpec(expected="6", profile=MathProfile.RAW), ["empty", "reference", "perturbed"]),
+    ],
+)
+def test_math_controls_skip_answers_a_correct_grader_could_pay(spec, checks):
+    assert [(check.check, check.status) for check in verify_task(math_task(spec))] == [
+        (name, CheckStatus.PASS) for name in checks
+    ]
+
+
+def convert_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    return math_answer_task(row, prompt=row.data["problem"], answer=row.data["answer"])
+
+
+def test_math_task_with_an_undefined_reference_is_rejected_before_review(tmp_path):
+    rows = [
+        {"problem": "What is six times seven?", "answer": "42"},
+        {"problem": "What is one divided by zero?", "answer": r"\frac{1}{0}"},
+    ]
+    reviewer = BatchReviewer(BatchService(), "model", "deployment")
+    manifest = run_stages(fixture_recipe(convert_math), rows, output_path=tmp_path, limit=2, reviewer=reviewer)
+    assert manifest["reviewed_rows"] == 1
+    audit = stage_table(tmp_path).to_pylist()
+    assert [(row["filter_status"], row["filter_reasons"], row["grader_readiness"]) for row in audit] == [
+        ("keep", [], "ready"),
+        ("reject", ["check:reference", "check:unboxed_reference"], "failed"),
+    ]
 
 
 def convert_instruction(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

@@ -48,8 +48,11 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    only the drawn rows; its ledger has no `raw_input_sha256` for the others.
 2. **Normalize and prepare.** Convert the sample and run cheap structural checks
    (`verify_task`): resource layout, answer-format compatibility, and
-   reference/wrong-answer checks for in-process numeric, MCQ, exact and action
-   graders. The driver deduplicates the checked panel and saves its review
+   reference/wrong-answer checks for in-process numeric, MCQ, exact, math and
+   action graders. A math task's wrong answer is `R\sqrt{3}`, graded only for a
+   plain nonzero reference `R` without an additive-constant allowance; the
+   anchored profile also grades the reference and the wrong answer as an unboxed
+   final sentence. The driver deduplicates the checked panel and saves its review
    batches.
 3. **Review.** With a rubric, the GLM reviewer judges the sample. These reviews
    are the only model reviews of the source: more than 50% known defects reject

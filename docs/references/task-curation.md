@@ -661,7 +661,13 @@ run with the task's worker and oracle files in a fresh machine of the task's age
 image, whose tools and directories the oracle expects. A task without an agent
 image, such as a conversation task, runs its oracle in the grader's machine. The
 oracle's output is then graded like any other submission. In-process numeric,
-MCQ, exact and action graders are also checked per task during preparation.
+MCQ, exact, math and action graders are also checked per task during preparation.
+A math task with reference `R` grades the empty reply and `\boxed{R}` and, when
+`R` is a plain nonzero number and the task allows no additive constant, the wrong
+value `\boxed{R\sqrt{3}}`. The anchored profile also grades the unboxed sentences
+`The answer is R.` and, where the wrong value applies, `The answer is R\sqrt{3}.`
+A control that does not score as required rejects the row with reason
+`check:<name>`, so verification never samples it.
 
 Judge controls require an explicit `JudgeConnection`. The recipe settings' API
 key and base URL configure it even when the recipe has no review rubric. A

@@ -8,6 +8,7 @@ import importlib
 import json
 import logging
 import math
+import re
 import sys
 import traceback
 from collections.abc import Callable, Sequence
@@ -41,6 +42,7 @@ DEFAULT_LOGS_DIR = "/logs/verifier"
 REWARD_JSON = "reward.json"
 REWARD_TXT = "reward.txt"
 VERDICT_JSON = "verdict.json"
+PLAIN_DECIMAL = re.compile(r"[+-]?\d+(?:\.\d+)?")
 
 logger = logging.getLogger("verifyit")
 
@@ -292,6 +294,15 @@ def negative_candidate(spec: Spec) -> str | None:
                 return f"\\boxed{{{candidate}}}"
         # If both perturbations exceed literal bounds, use a malformed submission as the negative control.
         return r"\boxed{not a number}"
+    if isinstance(spec, MathSpec) and not spec.allow_additive_constant:
+        value = spec.expected.strip()
+        while len(value) >= 2 and value.startswith("$") and value.endswith("$"):
+            value = value[1:-1].strip()
+        # R\sqrt{3} differs from every nonzero number R and keeps R inside the wrong value. Other references
+        # can hold a zero member, and an additive-constant grader accepts R\sqrt{3}, which is R plus a constant.
+        if PLAIN_DECIMAL.fullmatch(value) and Fraction(value) != 0:
+            return f"\\boxed{{{value}\\sqrt{{3}}}}"
+        return None
     if isinstance(spec, ExactSpec) and len(spec.expected) > 1 and spec.ordered:
         return "\n".join(reversed(spec.expected))
     return None

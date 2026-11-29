@@ -15,7 +15,7 @@ import sympy
 from math_verify.errors import TimeoutException
 from verifyit.candidate import grade_candidate
 from verifyit.execution.worker import call_bounded
-from verifyit.grade import GradingInfraError, InvalidTask, Status, run, write_reward
+from verifyit.grade import GradingInfraError, InvalidTask, Status, negative_candidate, run, write_reward
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_math
 from verifyit.modes.grade_exact import grade_exact_candidate
@@ -203,6 +203,15 @@ def test_math_reward_detail_carries_the_extracted_expression(tmp_path):
     _answer(tmp_path, "after simplifying, \\boxed{\\frac{3}{4}}\n")
     detail = grade_math.grade(MathSpec(expected="0.75"), tmp_path, tmp_path).detail
     assert detail["extracted"] == "\\frac{3}{4}"
+
+
+@pytest.mark.parametrize("expected", ["42", "$-3.5$", "+7"])
+def test_math_negative_candidate_for_a_plain_number_scores_zero(tmp_path, expected):
+    spec = MathSpec(expected=expected)
+    candidate = negative_candidate(spec)
+    assert candidate is not None
+    _answer(tmp_path, candidate)
+    assert grade_math.grade(spec, tmp_path, tmp_path).reward == 0.0
 
 
 @pytest.mark.parametrize("expected", ["", "   "])

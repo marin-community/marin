@@ -7,7 +7,7 @@ import json
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
-from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
+from verifyit.spec import ExactSpec, JsonSchemaSpec, MathProfile, MathSpec, McqSpec, NumericSpec, PredictedActionSpec
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -105,6 +105,8 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
             *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
             CheckResult(check="reference", status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"),
         ]
+    if isinstance(verifier, MathSpec):
+        return _math_checks(task, verifier)
     if isinstance(verifier, NumericSpec):
         perturbed = negative_candidate(verifier)
         assert perturbed is not None
@@ -153,6 +155,22 @@ def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) 
             status = CheckStatus.UNSUPPORTED
         results.append(CheckResult(check=name, status=status, detail=f"{result.status}: reward={result.reward}"))
     return results
+
+
+def _math_checks(task: TaskSpec, verifier: MathSpec) -> list[CheckResult]:
+    reference = positive_candidate(verifier)
+    assert reference is not None
+    perturbed = negative_candidate(verifier)
+    controls = [("empty", "", 0.0), ("reference", reference, 1.0)]
+    if perturbed is not None:
+        controls.append(("perturbed", perturbed, 0.0))
+    if verifier.profile is MathProfile.ANCHORED:
+        # Only this profile reads a final claim from an unboxed last line, so R goes on one line.
+        one_line = " ".join(verifier.expected.split())
+        controls.append(("unboxed_reference", f"The answer is {one_line}.", 1.0))
+        if perturbed is not None:
+            controls.append(("unboxed_perturbed", f"The answer is {extract_boxed(perturbed)}.", 0.0))
+    return answer_checks(task, tuple(controls))
 
 
 def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckResult]:
