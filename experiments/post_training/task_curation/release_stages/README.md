@@ -580,3 +580,16 @@ Count projection reads license receipts from the exact selected catalog load.
 It validates those canonical inputs while preserving the public API's withheld
 quotations in the expected baseline; public redaction is never treated as
 missing admission evidence or copied back from the canonical receipt.
+
+### Published projection audit
+
+The declaration audit resolves the immutable `atlas_publication_current` manifest,
+then checks that manifest's pinned catalog checksums and full curriculum rows.
+An active `atlas_current` load that differs from the published load is reported as
+in flight. It does not redefine the published baseline or change selection timing.
+Post-cut declarations retain their own receipt-family and admission checks and are
+reported as **pending next build**, without projection waivers. A mismatch within
+the published cut always fails. The sole catalog loader retains lifecycle writer
+authority. The explicit refresh-seal command requires the selected load to have
+completed publication; it cannot seal an in-flight load using another cut's proof.
+Waiver expiry ends an exception; inclusion obligations remain separate rulings.

@@ -9,7 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from finestore.rl.curation import ActorCensusInput, PipelineReference
+from finestore.rl.curation import QualifiedSourceDeclaration
 from finestore.rl.status_taxonomy import SourceStatus
 
 from experiments.post_training.task_curation import declaration_audit, ensure_current_projections
@@ -303,8 +303,13 @@ def waived_audit_cli(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(declaration_audit, "atlas_contract_receipts", lambda: {})
-    monkeypatch.setattr(declaration_audit, "atlas_curriculum_rows", lambda: {})
-    monkeypatch.setattr(declaration_audit, "served_declaration_pins", lambda selection: [])
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda sources, selection, contracts: declaration_audit.PublishedProjectionAudit(
+            (), (), (), "lagging", "lagging"
+        ),
+    )
     return declaration_audit.main
 
 
@@ -314,72 +319,45 @@ def test_projection_waivers_cannot_clear_declaration_drift(waived_audit_cli, cap
     assert "but the canonical layer declares" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("gap", [None, "served-catalog", "derived-contract", "curriculum", "unmeasured"])
-def test_a_remeasured_pin_clears_archived_retention_drift_only_through_current_projections(
-    waived_audit_cli, monkeypatch, capsys, gap
-):
-    source_id = "Test:declared-source"
-    actor = ActorCensusInput(
-        dataset_id="open-athena/example-source",
-        dataset_revision="1" * 40,
-        converter_version="2026.11.13.1",
-        converter_revision="2" * 40,
-        measured_tasks=10,
-        task_specs_sha256="c" * 64,
-        evidence_url="memory://current-census",
-    )
-    old_actor = actor.model_copy(update={"dataset_revision": "9" * 40})
-    pipeline = PipelineReference(
-        name="example",
-        version=actor.converter_version,
-        source=actor.dataset_id,
-        revision=actor.dataset_revision,
-        files=[],
-    )
-    source = SimpleNamespace(
-        info=SimpleNamespace(id=source_id, actor_census_input=None if gap == "unmeasured" else actor, count=10),
-        dataset=SimpleNamespace(name=actor.dataset_id, revision=actor.dataset_revision),
-        pipeline_reference=pipeline,
-        status=SourceStatus.AVAILABLE,
-    )
-    served = ensure_current_projections.DeclarationPin(
-        source_id, actor.dataset_id, actor.dataset_revision, pipeline.model_dump(mode="json"), actor
-    )
-    if gap == "served-catalog":
-        served = replace(served, dataset_revision=old_actor.dataset_revision, actor_binding=old_actor)
-    contracts = {source_id: [SimpleNamespace(input=old_actor if gap == "derived-contract" else actor, summary={})]}
-    curriculum = {
-        source_id: {
-            "declaration": {
-                "dataset_id": actor.dataset_id,
-                "dataset_revision": old_actor.dataset_revision if gap == "curriculum" else actor.dataset_revision,
-                "pipeline": pipeline.model_dump(mode="json"),
-            },
-            "has_alignment": True,
-        }
-    }
-    monkeypatch.setattr(sys, "argv", ["declaration_audit"])
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_post_cut_declarations_are_pending_without_projection_waivers(waived_audit_cli, monkeypatch, capsys, in_flight):
     families = {
         name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
     }
-    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {source_id: source}))
-    monkeypatch.setattr(declaration_audit, "audit_replacement_links", lambda: [])
-    monkeypatch.setattr(declaration_audit, "atlas_contract_receipts", lambda: contracts)
-    monkeypatch.setattr(declaration_audit, "atlas_curriculum_rows", lambda: curriculum)
-    monkeypatch.setattr(declaration_audit, "served_declaration_pins", lambda selection: [served])
-    monkeypatch.setattr(sources_module, "RETAINED_BINDING_DRIFTS", {source_id: old_actor.dataset_revision})
-    monkeypatch.setattr("experiments.post_training.task_curation.sample_qc_binding.SAMPLE_BINDING_DRIFTS", {})
-    if gap is None:
-        waived_audit_cli()
-    else:
-        with pytest.raises(SystemExit, match="1 mismatches"):
-            waived_audit_cli()
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit(
+            (), (), ("Test:new-source",), "published" if in_flight else "lagging", "lagging"
+        ),
+    )
+    waived_audit_cli()
     result = json.loads(capsys.readouterr().out)
-    expected_projection = "served-catalog" if gap == "unmeasured" else gap
-    assert len(result["findings"]) == (0 if gap is None else 1)
-    if gap is not None:
-        assert f"serving projection {expected_projection}/stale-pin:" in result["findings"][0]
+    assert result["pending_next_build"] == ["Test:new-source"]
+    assert result["in_flight"] is in_flight
     assert result["projection_waivers"] == []
+    assert result["waived_projection_count"] == 0
+    assert result["state"] == "ok-pending-next-build"
+
+
+def test_published_mismatch_cannot_be_waived(waived_audit_cli, monkeypatch, capsys):
+    families = {
+        name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
+    }
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit(
+            ("published catalog source_checksum differs from its sealed verification",), (), (), "lagging", "lagging"
+        ),
+    )
+    with pytest.raises(SystemExit, match="1 mismatches"):
+        waived_audit_cli()
+    result = json.loads(capsys.readouterr().out)
+    assert result["projection_waivers"] == []
+    assert result["waived_projection_count"] == 0
 
 
 def test_typed_status_audit_reports_each_violation(monkeypatch):
@@ -585,3 +563,34 @@ def test_registry_index_gaps_pass_when_every_declared_source_is_covered():
         }
     }
     assert declaration_audit.registry_index_gaps(frozenset({"Test:one", "Test:two"}), index) == []
+
+
+def test_post_cut_available_source_without_qualification_is_blocking(monkeypatch):
+    # A typed current declaration alone cannot qualify a newly admitted source.
+    declaration = QualifiedSourceDeclaration.model_construct(
+        id="Test:new-source",
+        status=SourceStatus.AVAILABLE,
+        dataset_id="open-athena/test",
+        intended_use=None,
+        actor_census_input=None,
+    )
+    cut = SimpleNamespace(
+        reference="selected", release=SimpleNamespace(canonical=SimpleNamespace(declarations="sealed"))
+    )
+    monkeypatch.setattr(declaration_audit, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(declaration_audit, "atlas_applet_query", lambda: None)
+    monkeypatch.setattr(declaration_audit, "read_current_publication", lambda *args: cut)
+    monkeypatch.setattr(declaration_audit, "read_ref", lambda ref: {})
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_published_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit((), (), (declaration.id,), "published", "in-flight"),
+    )
+    result = declaration_audit.audit_serving_projections(
+        {declaration.id: SimpleNamespace(declaration=declaration)},
+        SimpleNamespace(applet_id="preview", load_id="in-flight"),
+        {},
+    )
+    assert len(result.findings) == 1
+    assert result.findings[0].startswith("current qualification Test:new-source:")
+    assert result.pending_next_build == ()

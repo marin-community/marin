@@ -162,7 +162,7 @@ def projected_duplicate_inventory(data: dict[str, Any], query: SqlQuery, load_id
 
 def stored_duplicate_groups(query: SqlQuery, load_id: str) -> list[dict[str, Any]]:
     rows = query(
-        "SELECT DISTINCT duplicate_group FROM atlas_sources " "WHERE load_id=:load_id AND duplicate_group IS NOT NULL",
+        "SELECT DISTINCT duplicate_group FROM atlas_sources WHERE load_id=:load_id AND duplicate_group IS NOT NULL",
         {"load_id": load_id},
     )["rows"]
     return sorted(
@@ -205,6 +205,30 @@ def retained_confidence_checksums(query: SqlQuery) -> list[dict[str, Any]]:
     return checksums
 
 
+def catalog_load_evidence(query: SqlQuery, load_id: str) -> dict[str, Any]:
+    """Read one immutable catalog import using the release checker's checksum contract."""
+    return query(
+        "SELECT :load_id AS load_id, "
+        "(SELECT COUNT(*) FROM atlas_sources s WHERE s.load_id=:load_id) AS sources, "
+        "(SELECT md5(COALESCE(string_agg(md5(s.declaration::text),'' ORDER BY s.id),'')) "
+        "FROM atlas_sources s WHERE s.load_id=:load_id) AS source_checksum, "
+        "(SELECT md5(COALESCE(string_agg(md5(jsonb_build_object('fingerprint',s.source_fingerprint,"
+        "'group',s.duplicate_group)::text),'' ORDER BY s.id),'')) "
+        "FROM atlas_sources s WHERE s.load_id=:load_id) AS identity_source_checksum, "
+        "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(i)::text),'' ORDER BY i.survey_id),'')) "
+        "FROM atlas_identity_surveys i WHERE i.load_id=:load_id) AS identity_survey_checksum, "
+        "(SELECT md5(COALESCE(string_agg(md5(r.review::text),'' ORDER BY r.left_source,r.right_source),'')) "
+        "FROM atlas_duplicate_reviews r WHERE r.load_id=:load_id) AS duplicate_review_checksum, "
+        "(SELECT COUNT(*) FROM atlas_assessments a WHERE a.load_id=:load_id) AS assessments, "
+        "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(a)::text),'' ORDER BY a.pipeline_key),'')) "
+        "FROM atlas_assessments a WHERE a.load_id=:load_id) AS assessment_checksum, "
+        "(SELECT COUNT(*) FROM atlas_packets p WHERE p.load_id=:load_id) AS packets, "
+        "(SELECT md5(COALESCE(string_agg(md5(p.packet),'' ORDER BY p.pipeline_key,p.task_id),'')) "
+        "FROM atlas_packets p WHERE p.load_id=:load_id) AS packet_checksum",
+        {"load_id": load_id},
+    )["rows"][0]
+
+
 def catalog_state(query: SqlQuery) -> dict[str, Any]:
     """Snapshot selected pointers and every retained load's assessment/packet contents."""
 
@@ -216,7 +240,7 @@ def catalog_state(query: SqlQuery) -> dict[str, Any]:
             raise RuntimeError(f"Catalog history readback failed: {details}: {error}") from error
 
     current = read(
-        "SELECT c.load_id,l.snapshot_id FROM atlas_current c JOIN atlas_loads l USING(load_id) " "WHERE c.name='latest'",
+        "SELECT c.load_id,l.snapshot_id FROM atlas_current c JOIN atlas_loads l USING(load_id) WHERE c.name='latest'",
         {},
     )["rows"]
     if len(current) != 1:
@@ -226,31 +250,10 @@ def catalog_state(query: SqlQuery) -> dict[str, Any]:
     # timeout once the history grew past the r21 volume. Per-load execution
     # keeps the identical row shape, ordering and checksum semantics (each
     # original correlated subquery was already scoped to one load).
-    archives = []
-    for load_row in read("SELECT load_id FROM atlas_loads ORDER BY load_id", {})["rows"]:
-        load_id = load_row["load_id"]
-        archives.append(
-            read(
-                "SELECT :load_id AS load_id, "
-                "(SELECT COUNT(*) FROM atlas_sources s WHERE s.load_id=:load_id) AS sources, "
-                "(SELECT md5(COALESCE(string_agg(md5(s.declaration::text),'' ORDER BY s.id),'')) "
-                "FROM atlas_sources s WHERE s.load_id=:load_id) AS source_checksum, "
-                "(SELECT md5(COALESCE(string_agg(md5(jsonb_build_object('fingerprint',s.source_fingerprint,"
-                "'group',s.duplicate_group)::text),'' ORDER BY s.id),'')) "
-                "FROM atlas_sources s WHERE s.load_id=:load_id) AS identity_source_checksum, "
-                "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(i)::text),'' ORDER BY i.survey_id),'')) "
-                "FROM atlas_identity_surveys i WHERE i.load_id=:load_id) AS identity_survey_checksum, "
-                "(SELECT md5(COALESCE(string_agg(md5(r.review::text),'' ORDER BY r.left_source,r.right_source),'')) "
-                "FROM atlas_duplicate_reviews r WHERE r.load_id=:load_id) AS duplicate_review_checksum, "
-                "(SELECT COUNT(*) FROM atlas_assessments a WHERE a.load_id=:load_id) AS assessments, "
-                "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(a)::text),'' ORDER BY a.pipeline_key),'')) "
-                "FROM atlas_assessments a WHERE a.load_id=:load_id) AS assessment_checksum, "
-                "(SELECT COUNT(*) FROM atlas_packets p WHERE p.load_id=:load_id) AS packets, "
-                "(SELECT md5(COALESCE(string_agg(md5(p.packet),'' ORDER BY p.pipeline_key,p.task_id),'')) "
-                "FROM atlas_packets p WHERE p.load_id=:load_id) AS packet_checksum",
-                {"load_id": load_id},
-            )["rows"][0]
-        )
+    archives = [
+        catalog_load_evidence(read, row["load_id"])
+        for row in read("SELECT load_id FROM atlas_loads ORDER BY load_id", {})["rows"]
+    ]
     assessments = read(
         "WITH records AS (SELECT DISTINCT pipeline_key,md5((to_jsonb(a)-'load_id')::text) AS digest "
         "FROM atlas_assessments a) SELECT pipeline_key,COUNT(*) AS records,"

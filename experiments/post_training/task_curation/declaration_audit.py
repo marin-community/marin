@@ -18,32 +18,37 @@ import argparse
 import json
 import logging
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from finestore.rl.status_taxonomy import SourceStatus
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.post_training.task_curation.ensure_current_projections import (
     PROJECTION_WAIVER_CONFIG,
-    DeclarationPin,
-    ProjectionGap,
     ProjectionWaivers,
-    apply_projection_waivers,
+    atlas_applet_query,
     atlas_catalog_selection,
     atlas_contract_receipts,
-    atlas_curriculum_rows,
-    projection_gaps,
     record_projection_refresh_seal,
-    served_declaration_pins,
-    served_pin_map,
 )
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
+from experiments.post_training.task_curation.published_projection_audit import (
+    PublishedProjectionAudit,
+    audit_published_projections,
+)
 from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
 from experiments.post_training.task_curation.registry import (
     RegistryReference,
     read_registry_document,
     read_registry_json,
+)
+from experiments.post_training.task_curation.release_stages.manifest import read_ref
+from experiments.post_training.task_curation.release_stages.published_release import read_current_publication
+from infra.marina.apps.rl_data_catalog.server.admission import (
+    require_available_lexical_clearance,
+    require_declaration_admission,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -573,6 +578,50 @@ def registry_index_gaps(declared_ids: frozenset[str], index: dict) -> list[str]:
     return sorted(declared_ids - set(sources))
 
 
+def audit_serving_projections(sources: dict, selection, contract_receipts: dict) -> PublishedProjectionAudit:
+    """Check the published cut and current qualifications as separate authorities."""
+    configure_coreweave_s3()
+    query = atlas_applet_query()
+    cut = read_current_publication(query, selection.applet_id)
+    published = read_ref(cut.release.canonical.declarations)
+    current = {source_id: source.declaration.model_dump(mode="json") for source_id, source in sources.items()}
+    invalid = set()
+    qualification_findings = []
+    binding_fields = (
+        "dataset_id",
+        "dataset_revision",
+        "pipeline",
+        "actor_census_input",
+        "intended_use",
+        "license_receipt",
+        "within_source_dedup",
+        "grading_environment",
+        "consumer_receipt",
+        "consumer_decision",
+    )
+    for source_id, row in current.items():
+        previous = published.get(source_id)
+        changed = previous is None or any(row.get(key) != previous.get(key) for key in binding_fields)
+        newly_available = previous is not None and previous.get("status") != "Available"
+        if row["status"] != "Available" or not (changed or newly_available):
+            continue
+        try:
+            require_declaration_admission(sources[source_id].declaration)
+            if previous is None or newly_available:
+                require_available_lexical_clearance(sources[source_id].declaration)
+        except ValueError as error:
+            invalid.add(source_id)
+            qualification_findings.append(f"current qualification {source_id}: {error}")
+    result = audit_published_projections(cut, query, current, contract_receipts, selection.load_id)
+    if read_current_publication(query, selection.applet_id).reference != cut.reference:
+        raise ValueError("Published selection changed during declaration audit; retry")
+    return replace(
+        result,
+        findings=(*result.findings, *qualification_findings),
+        pending_next_build=tuple(source_id for source_id in result.pending_next_build if source_id not in invalid),
+    )
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -623,77 +672,22 @@ def main() -> None:
     # status beside the link.
     findings.extend(audit_replacement_links())
 
-    # The serving projections (the Atlas grader and curriculum-area columns) must also bind
-    # every current pin: a derived-contract census receipt and a curriculum alignment at the
-    # exact pin, served through a catalog whose declarations carry the same binding.
-
-    projection_pins = [
-        DeclarationPin(
-            source_id=source_id,
-            dataset_id=source.dataset.name if source.dataset else None,
-            dataset_revision=source.dataset.revision if source.dataset else None,
-            pipeline=(
-                source.pipeline_reference.model_dump(mode="json") if source.pipeline_reference is not None else None
-            ),
-            actor_binding=source.info.actor_census_input,
-        )
-        for source_id, source in sources.items()
-    ]
-    # Ruling 2026-11-26: a source that is Excluded with an empty retained population has
-    # no derived-contract or curriculum projection to bind, so the audit raises no actor
-    # census demand for it; every other unmeasured source (Available, Pending, or any
-    # source with tasks) still reports and the audit keeps failing closed on real gaps.
     selection = atlas_catalog_selection()
-    projection_findings, projection_notes = projection_gaps(
-        projection_pins,
-        atlas_contract_receipts(),
-        atlas_curriculum_rows(),
-        served_pins=served_pin_map(served_declaration_pins(selection)),
-        exempt_unmeasured=exempt_unmeasured_sources(sources),
-    )
-    if atlas_catalog_selection() != selection:
-        raise ValueError("Catalog selection changed during declaration audit; retry")
-    from experiments.post_training.task_curation.sample_qc_binding import SAMPLE_BINDING_DRIFTS  # noqa: PLC0415
-    from experiments.post_training.task_curation.sources import RETAINED_BINDING_DRIFTS  # noqa: PLC0415
-
-    # Once the current actor census is bound, projection_gaps checks its served pin,
-    # derived contract and curriculum directly. An archived retention drift must not
-    # add a permanent failure after those projections have been refreshed. Without
-    # that census, preserve the explicit drift finding (ruling 2026-11-19).
-    measured_sources = {pin.source_id for pin in projection_pins if pin.measured}
-    projection_findings.extend(
-        ProjectionGap(
-            source_id=source_id,
-            projection="served-catalog",
-            state="stale-pin",
-            last_computed_revision=pinned_revision,
-        )
-        for source_id, pinned_revision in sorted(RETAINED_BINDING_DRIFTS.items())
-        if source_id not in measured_sources
-    )
-    projection_findings.extend(
-        ProjectionGap(
-            source_id=source_id,
-            projection="served-catalog",
-            state="stale-pin",
-            last_computed_revision=pinned_revision,
-        )
-        for source_id, pinned_revision in sorted(SAMPLE_BINDING_DRIFTS.items())
-        if source_id not in measured_sources
-    )
-    waiver_result = apply_projection_waivers(
-        projection_findings,
-        waivers,
-        selection,
-        declarations.drift_sources,
-    )
-    projection_blocking = waiver_result.blocking
+    projections = audit_serving_projections(sources, selection, atlas_contract_receipts())
+    findings.extend(projections.findings)
     findings.extend(
-        f"serving projection {gap.projection}/{gap.state}: {gap.source_id}"
-        + (f" (last computed at {gap.last_computed_revision})" if gap.last_computed_revision else "")
-        for gap in projection_blocking
+        f"published serving projection {gap.projection}/{gap.state}: {gap.source_id}"
+        for gap in projections.contract_gaps
     )
-    notes.extend(projection_notes)
+    pending_next_build = [
+        source_id for source_id in projections.pending_next_build if source_id not in declarations.drift_sources
+    ]
+    notes.extend(f"pending next build: {source_id}" for source_id in pending_next_build)
+    if projections.in_flight:
+        notes.append(
+            f"in-flight catalog selection: {projections.active_load_id}; "
+            f"published cut remains {projections.published_load_id}"
+        )
 
     summary = {
         "sources": len(layer.source_ids),
@@ -704,19 +698,24 @@ def main() -> None:
         "retained_release_receipts": len(release_rows),
         "registry_index_missing": registry_gaps,
         "findings": findings,
-        "projection_waivers": [
-            {"source_projection": record.key, **record.model_dump(mode="json")} for record in waiver_result.waived
+        "projection_waivers": [],
+        "waiver_notes": [
+            "Published projections are exact; post-cut qualifications await the next build without waivers"
         ],
-        "waiver_notes": waiver_result.notes,
         "declaration_drift_sources": sorted(declarations.drift_sources),
-        "waived_projection_count": len(projection_findings) - len(projection_blocking),
+        "waived_projection_count": 0,
         "waiver_scope": waivers.model_dump(mode="json") if waivers else None,
-        "catalog_load_id": selection.load_id,
+        "catalog_load_id": projections.published_load_id,
+        "active_catalog_load_id": selection.load_id,
+        "in_flight": projections.in_flight,
+        "pending_next_build": pending_next_build,
         "refresh_sealed": selection.refresh_sealed,
         "staged_for_intake": notes,
-        "state": "mismatched" if findings else "ok-with-waivers" if projection_findings else "ok",
+        "state": "mismatched" if findings else "ok-pending-next-build" if pending_next_build else "ok",
     }
     if args.seal_refresh and not findings:
+        if projections.in_flight:
+            raise ValueError("Cannot seal an in-flight load against another published cut")
         scope = ProjectionWaivers.model_validate_json(PROJECTION_WAIVER_CONFIG.read_bytes())
         selection = record_projection_refresh_seal(selection, scope, summary)
         summary["refresh_sealed"] = selection.refresh_sealed
