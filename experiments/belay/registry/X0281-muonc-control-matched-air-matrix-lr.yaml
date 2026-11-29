@@ -37,3 +37,9 @@ trials:
   steps: 3030
   baseline: belay-X0281-control 3.0442 (same commit, seed 0)
   step_time_change: 0%
+potential:
+  score: 7
+  rationale: −0.0193 at equal data = equal time (step time within 1%); ladder and MFU not run → 7
+  model: claude-opus-5-5
+  date: '2026-11-29'
+  inputs_digest: abc963566ffd
