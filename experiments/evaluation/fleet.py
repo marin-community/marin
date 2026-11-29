@@ -9,7 +9,10 @@ from marin.evaluation.hardware import GpuProfile, HardwarePolicy
 
 MARIN_EVAL_HARDWARE = HardwarePolicy(
     utilization=0.85,
-    tpu_slices=("v5litepod-4", "v5litepod-8", "v6e-4", "v6e-8", "v5p-8"),
+    # Preference order: a model gets the first slice whose usable HBM fits. v5p-8 (380 GB) precedes v6e-8
+    # (256 GB) because v6e-8 places only in europe-west4, where its preemptible capacity is scarce;
+    # v6e-8 stays selectable with --accelerator.
+    tpu_slices=("v5litepod-4", "v5litepod-8", "v6e-4", "v5p-8", "v6e-8"),
     tpu_family_regions=MappingProxyType(
         {
             "v4": "us-central2",

@@ -467,6 +467,16 @@ def test_gpu_required_model_rejects_types_absent_from_fleet():
         MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
 
 
+def test_tpu_budget_above_v6e_4_serves_on_v5p_8_and_v6e_8_stays_selectable():
+    model = ModelConfig(name="portable", location="org/model", resource_hint=ResourceHint(hbm_gb=190))
+
+    selected = MARIN_EVAL_HARDWARE.select(model, Platform.TPU, override=None)
+    assert (selected.label, selected.region) == ("v5p-8", "us-central1")
+
+    overridden = MARIN_EVAL_HARDWARE.select(model, Platform.TPU, override="v6e-8")
+    assert (overridden.label, overridden.region) == ("v6e-8", "europe-west4")
+
+
 def test_explicit_gpu_override_respects_fleet_limits():
     model = ModelConfig(name="portable", location="org/model", resource_hint=ResourceHint(hbm_gb=20))
 
