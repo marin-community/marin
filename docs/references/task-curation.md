@@ -3690,10 +3690,10 @@ After validating the original seal, the build records the worker's imported
 distributions and their locked runtime dependencies for Linux/Python 3.12.
 Physical controls also bind Harbor's isolated `runtime` extra. Each typed
 comparison preserves both lock hashes and compares package names, versions,
-sources and artifact hashes inside those closures. Dependency changes outside
-the closures, dev groups and uninstalled extras do not invalidate a seal.
-Unresolved imports or interpreter markers block reuse. Executable code and
-TaskSpec identity remain separate checks.
+sources and artifact hashes inside those closures. Changes confined to dev
+groups, uninstalled extras or packages outside these closures do not invalidate
+a seal. Imports or interpreter markers that cannot be resolved block reuse.
+Executable code and TaskSpec identity remain separate checks.
 If the replacement's build fails, the pass stops for coordinator review; it cannot
 trigger another substitution.
 
