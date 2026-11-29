@@ -110,6 +110,11 @@ def multiturn_checklist_task(
         # The grading controls require a judge-graded task's empty control to reach the
         # judge for a remote verdict: a local zero gate refuses the control.
         empty_output=EmptyOutputPolicy.GRADE,
+        # The substitute judge reasons over the full transcript before its verdict; the
+        # inherited 2048-token budget filled with reasoning alone and the retry had no
+        # larger budget to fall back to.
+        max_completion_tokens=16384,
+        incomplete_retry_tokens=32768,
     )
     package = verifyit_package(
         spec,
