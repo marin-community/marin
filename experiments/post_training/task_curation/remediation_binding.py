@@ -276,6 +276,7 @@ def release_lexical_evidence(publication: PublicationReceipt) -> LexicalContamin
         retained_tasks=plan.retained_count,
         dropped_tasks=plan.unique_lexical_count,
         duplicate_dropped_tasks=plan.within_source_duplicates,
+        ruled_dropped_tasks=plan.ruled_drop_count,
         release=DecontaminatedRelease(
             private=True,
             format="taskcompendium",

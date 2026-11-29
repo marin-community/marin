@@ -32,7 +32,12 @@ def source_lexical_use(source: RlDataSource) -> LexicalUse:
 
 
 def measurement_for_use(evidence: LexicalContaminationEvidence, use: LexicalUse) -> LexicalContaminationEvidence:
-    """Benchmarks retain every task; training measurements wait for release readback."""
+    """Benchmarks retain every task; training measurements wait for release readback.
+
+    This measurement-time receipt describes the un-remediated population: the
+    publication path (retention_plan) re-binds the eval receipt at the served
+    pin, subtracting any coordinator-ruled rows dropped from the selection.
+    """
     if evidence.receipt is not None:
         raise ValueError("Use policy requires a raw measurement without a release receipt")
     if use is LexicalUse.TRAIN:

@@ -213,13 +213,15 @@ def retention_plan(
     measured = LexicalContaminationEvidence.model_validate(report.measurements[population.source_id])
     use = LexicalUse(job.execution.policy.intended_use[0].value)
     if use is LexicalUse.EVAL:
+        ruled_count = len(load_ruled_exclusions(job.execution.policy.source_id))
         measured = measured.model_copy(
             update={
                 "receipt": LexicalReceipt(
                     use=use,
                     status=DeconReceiptStatus.BENCHMARK_MEASURED,
-                    retained_tasks=population.task_count,
+                    retained_tasks=population.task_count - ruled_count,
                     dropped_tasks=0,
+                    ruled_dropped_tasks=ruled_count,
                     release=None,
                 )
             }

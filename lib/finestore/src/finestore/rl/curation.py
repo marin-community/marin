@@ -778,6 +778,9 @@ class LexicalReceipt(CatalogRecord):
     retained_tasks: int = Field(ge=0)
     dropped_tasks: int = Field(ge=0)
     duplicate_dropped_tasks: int = Field(default=0, ge=0)
+    ruled_dropped_tasks: int = Field(default=0, ge=0)
+    """Coordinator-ruled task exclusions dropped beside the lexical and duplicate
+    drops; zero on receipts written before the ruled category existed."""
     release: DecontaminatedRelease | None
 
     @model_validator(mode="after")
@@ -859,7 +862,13 @@ class LexicalContaminationEvidence(CatalogRecord):
         receipt = self.receipt
         if receipt is None:
             return self
-        if receipt.retained_tasks + receipt.dropped_tasks + receipt.duplicate_dropped_tasks != self.measured_tasks:
+        if (
+            receipt.retained_tasks
+            + receipt.dropped_tasks
+            + receipt.duplicate_dropped_tasks
+            + receipt.ruled_dropped_tasks
+            != self.measured_tasks
+        ):
             raise ValueError("Decontamination receipt does not conserve the measured population")
         if receipt.duplicate_dropped_tasks:
             release = receipt.release

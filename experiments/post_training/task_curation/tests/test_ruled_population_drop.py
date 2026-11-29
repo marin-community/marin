@@ -16,7 +16,14 @@ import pathlib
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.curation import RuledTaskExclusion
+from finestore.rl.curation import (
+    DeconReceiptStatus,
+    DecontaminatedRelease,
+    LexicalContaminationEvidence,
+    LexicalReceipt,
+    LexicalUse,
+    RuledTaskExclusion,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.ingest_stages.publication import ruled_plan_drop
@@ -155,3 +162,62 @@ def test_the_selection_refuses_a_ruled_id_sitting_in_the_combined_manifest(tmp_p
     retained = tmp_path / "retained-refused.parquet"
     with pytest.raises(ValueError, match="does not match plan"):
         filter_population(plan, str(population.specs_output_dir), retained, None)
+
+
+def _lexical_evidence(measured_tasks: int, retained: int, ruled: int):
+    """Lexical evidence wrapping a training receipt whose accounting includes
+    the ruled drop term."""
+    return LexicalContaminationEvidence(
+        version=1,
+        input_dataset_id="open-athena/retained-fixture",
+        input_dataset_revision="d" * 40,
+        converter_revision="b" * 40,
+        text_renderer_version="test",
+        measured_tasks=measured_tasks,
+        contaminated_tasks=0,
+        contaminated_fraction=0.0,
+        max_overlap=0.0,
+        mean_max_overlap=0.0,
+        p95_max_overlap=0.0,
+        matched_evals={},
+        eval_corpus_version="aa-index-v4.1.1-v3",
+        eval_bloom_uri="s3://bloom/example",
+        eval_hash_index_uri="s3://bloom/example/_bloom/eval_hash_index.parquet",
+        feature_filter_version=4,
+        ngram_length=13,
+        overlap_threshold=0.5,
+        min_matched_features=2,
+        drop_set_uris=["s3://drops/example"],
+        task_flags_uri="s3://flags/example",
+        evidence_url="s3://lexical/example/.artifact.json",
+        receipt=LexicalReceipt(
+            use=LexicalUse.TRAIN,
+            status=DeconReceiptStatus.CLEAN,
+            retained_tasks=retained,
+            dropped_tasks=0,
+            duplicate_dropped_tasks=0,
+            ruled_dropped_tasks=ruled,
+            release=DecontaminatedRelease(
+                private=True,
+                format="taskcompendium",
+                dataset_id="open-athena/retained-fixture",
+                dataset_revision="d" * 40,
+                drop_manifest_uri="s3://drops/combined.parquet",
+                original_private_dataset_id="upstream/fixture",
+                original_private_dataset_revision="a" * 40,
+            ),
+        ),
+    )
+
+
+def test_the_lexical_receipt_conserves_with_ruled_drops():
+    """The decontamination receipt conserves the measured population with the
+    ruled-drop term: raw == retained + lexical + duplicate + ruled."""
+    assert _lexical_evidence(measured_tasks=6665, retained=6662, ruled=3)
+
+
+def test_the_lexical_receipt_refuses_a_missing_ruled_term():
+    """A receipt that drops the ruled rows from retained but records no ruled
+    drop term no longer accounts for the measured population."""
+    with pytest.raises(ValueError, match="does not conserve the measured population"):
+        _lexical_evidence(measured_tasks=6665, retained=6662, ruled=0)
