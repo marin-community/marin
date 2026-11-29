@@ -30,7 +30,13 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from shellbox.backends.local import launch, nix
-from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import (
+    LOCAL_CGROUP_POOL_SIZE,
+    MachineCgroup,
+    check_cgroup_parent,
+    delegated_cgroup_parent,
+    process_cgroup_pool,
+)
 from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
@@ -500,6 +506,7 @@ class LocalMachine:
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_parent: Path | None = None,
+        cgroup_pool_size: int | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -508,6 +515,7 @@ class LocalMachine:
         self.image = image
         self._bundle = bundle
         self._cgroup_parent = cgroup_parent
+        self._cgroup_pool_size = cgroup_pool_size
         self._cgroup: MachineCgroup | None = None
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
@@ -536,7 +544,13 @@ class LocalMachine:
 
     async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
         if self._cgroup_parent is not None:
-            self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+            if self._cgroup_pool_size is None:
+                self._cgroup = MachineCgroup.create(
+                    self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb
+                )
+            else:
+                pool = process_cgroup_pool(self._cgroup_parent, self._cgroup_pool_size)
+                self._cgroup = await pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -1212,10 +1226,12 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        cgroup_pool_size: int | None = LOCAL_CGROUP_POOL_SIZE,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
         self.ttl = ttl
+        self.cgroup_pool_size = cgroup_pool_size
         self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
@@ -1370,6 +1386,7 @@ class LocalMachineFactory:
             mounts=mounts,
             environment=environment,
             cgroup_parent=self.cgroup_parent,
+            cgroup_pool_size=self.cgroup_pool_size,
         )
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
@@ -1413,6 +1430,7 @@ class LocalMachineFactory:
                 image=image,
                 bundle=parent,
                 cgroup_parent=self.cgroup_parent,
+                cgroup_pool_size=self.cgroup_pool_size,
             )
             await machine._start_keeper(peer)
             if aliases is not None:
