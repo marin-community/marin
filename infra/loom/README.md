@@ -366,14 +366,17 @@ runbook session that drains the queue only when events wait. Turning dispatch of
 Belay app's admin page pauses it without a Loom deploy.
 
 The [PR review reminder watch](watches/pr-review-reminders.md) runs at 10:00
-Pacific each weekday. Loom posts a digest to `#marin-eng`. Each entry links the PR, gives its title,
-and shows how long since its last update and how long each reviewer has been
-waiting. Ages show elapsed calendar time. A request is due
-when it predates the same time on the previous weekday and the reviewer has
-had no activity since then. A new request, discussion or inline comment,
-review, or commit by that reviewer restarts the clock. Weekends are excluded
-and holidays count as weekdays. Drafts, PRs last updated over seven days ago,
-and PRs by bots or people without repository write access are skipped.
+Pacific each weekday. The digest in `#marin-eng` links the review applet and
+shows one line per PR with its title, last-update age, and each overdue
+reviewer's wait. Ages show elapsed calendar time. A request is due when it
+predates the same time on the previous weekday and the reviewer has had no
+activity since then. A new request or human comment, review, or commit by
+that reviewer restarts the clock. The digest skips a PR when its latest human
+comment, review, or commit came from a requested or previous reviewer.
+Commits without a linked GitHub identity count as updates from the PR author.
+Weekends are excluded and holidays count as weekdays. The digest also skips
+drafts, PRs last updated over seven days ago, and PRs by bots or people without
+repository write access.
 
 Preview the messages locally with an authenticated `gh` CLI:
 
