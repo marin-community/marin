@@ -3,6 +3,7 @@
 
 """Machine contract shared by local and remote task runtimes."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -90,6 +91,20 @@ class ShellSession(Protocol):
     async def interrupt(self) -> None: ...
 
     async def close(self) -> None: ...
+
+
+def process_opener(machine: "Machine") -> "Callable[[Command], Awaitable[ProcessSession]]":
+    """Return the machine's persistent-process opener, refusing machines that lack one.
+
+    Machine ownership treats persistent processes as a uniform surface: callers ask through
+    here instead of branching on the machine's concrete type, and a machine without the
+    capability raises one typed refusal.
+    """
+
+    opener = getattr(machine, "open_process", None)
+    if opener is None:
+        raise UnsupportedMachineSpec("The selected machine provides no persistent process pipes")
+    return opener
 
 
 @runtime_checkable
@@ -329,14 +344,20 @@ class MachineFactory(Protocol):
 
 
 class FactoryLifecycle:
-    """Async context-manager support for factories that implement ``close``."""
+    """Async context-manager support for factories.
+
+    ``close`` releases nothing by default; factories that own machines, spawned tasks or caches
+    override it. ``__aexit__`` calls ``close`` so callers can scope a factory's ownership.
+    """
+
+    async def close(self) -> None:
+        return None
 
     async def __aenter__(self) -> "FactoryLifecycle":
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
-        await self.close()  # type: ignore[attr-defined]
-
+        await self.close()
 
 
 @runtime_checkable

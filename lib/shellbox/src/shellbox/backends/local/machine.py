@@ -36,15 +36,15 @@ from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, r
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, process_image_cache
 from shellbox.machine import (
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
+    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
-    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     ExecutionRequirements,
     ExitReason,
     FactoryLifecycle,
     HostImage,
-    LINUX_PROCESS_CAPABILITIES,
     MachineSpec,
     MachineTerminated,
     Mount,

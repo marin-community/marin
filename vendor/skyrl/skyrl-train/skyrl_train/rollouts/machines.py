@@ -15,6 +15,7 @@ from shellbox.machine import (
     MachineSpec,
     ProcessSession,
     Result,
+    process_opener,
 )
 
 _PASSTHROUGH_ERRORS = (TypeError, ValueError, AttributeError, LookupError, AssertionError)
@@ -27,7 +28,6 @@ class MachineOperation(StrEnum):
     UPLOAD = "upload"
     DOWNLOAD = "download"
     CLOSE = "close"
-    OPEN_PROCESS = "open_process"
 
 
 class TaskMachineError(RuntimeError):
@@ -95,13 +95,9 @@ class _OwnedMachine:
     async def open_process(self, command: Command) -> ProcessSession:
         """Open the machine's persistent process, whatever concrete type it provides."""
         try:
-            opener = getattr(self.machine, "open_process")
-        except AttributeError as error:
-            raise TaskMachineError(
-                "Task machine provides no persistent processes", MachineOperation.OPEN_PROCESS
-            ) from error
-        try:
-            return await opener(command)
+            return await process_opener(self.machine)(command)
+        except UnsupportedMachineSpec:
+            raise
         except _PASSTHROUGH_ERRORS:
             raise
         except Exception as error:

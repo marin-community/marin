@@ -23,10 +23,11 @@ from pathlib import Path, PurePosixPath
 import shellsim
 
 from shellbox.machine import (
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
+    SHELL_SIMULATOR_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
-    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     ExecutionRequirements,
     ExitReason,
     FactoryLifecycle,
@@ -38,7 +39,6 @@ from shellbox.machine import (
     PackageSpec,
     ProcessScope,
     Result,
-    SHELL_SIMULATOR_CAPABILITIES,
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,

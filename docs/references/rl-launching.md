@@ -505,8 +505,7 @@ memory in colocated-role capacity estimates.
 For tasks with `openresearcher-bm25:v1`, the caller must enter
 `marin.rl.retrieval_service.retrieval_service` once per RL run and pass its
 endpoint to the worker configuration. Keep the context open until every rollout
-and check that calls retrieval finishes. Long-loop launch wiring is a separate
-follow-up. Build a
+and check that calls retrieval finishes. Build a
 `RetrievalServiceLaunch` with explicit CPU, RAM, disk, concurrency, startup
 timeout and lifetime. Set the lifetime longer than that entire interval. Leave
 `target_cluster` unset so the child inherits the run cluster. CoreWeave CPU

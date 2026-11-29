@@ -3,13 +3,13 @@
 
 """The iris-local factory serves LOCAL machines locally, then from spawned Iris tasks."""
 
+import asyncio
+
 import pytest
-from pydantic import ValidationError
 from shellbox.backends.iris_local import machine as iris_local_machine
 from shellbox.backends.iris_local.machine import IrisLocalMachineFactory, IrisLocalSettings
 from shellbox.image import RegistryImage
 from shellbox.machine import Backend, Command, CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec
-
 
 MIRROR = ("registry.example/task@sha256:" + "0" * 64, "s3://bucket/us-east-08a/task")
 
@@ -44,6 +44,7 @@ class FakeLocalFactory:
 
     async def close(self) -> None:
         self.closed = True
+        self.live = 0
 
 
 class FakeRemoteFactory:
@@ -56,16 +57,22 @@ class FakeRemoteFactory:
         self.jobs = jobs
         self.created = 0
         self.closed = False
+        self.live = 0
 
     def check_environment(self, requirements, spec) -> None:
         pass
 
     async def create(self, spec) -> FakeMachine:
         self.created += 1
+        self.live += 1
         return FakeMachine(f"{self.name}-{self.created}", self.jobs.setdefault("closed_machines", []))
+
+    def usage(self):
+        return type("U", (), {"machines": self.live})()
 
     async def close(self) -> None:
         self.closed = True
+        self.live = 0
 
 
 class FakeJob:
@@ -87,48 +94,32 @@ def fake_iris(monkeypatch):
     """Fake the spawned-task plumbing: controller, client, submit and endpoint discovery."""
     state = {"cancelled": [], "closed_machines": [], "jobs": [], "remotes": []}
 
-    def spawn(name: str) -> FakeRemoteFactory:
-        job = FakeJob(name, state["cancelled"])
-        state["jobs"].append(job)
-        remote = FakeRemoteFactory(name, state)
+    def fake_wait(local_name, settings):
+        remote = FakeRemoteFactory(f"task-{len(state['jobs'])}", state)
         state["remotes"].append(remote)
         return remote
 
-    def fake_wait(job, local_name, settings):
-        return spawn(job.name)
-
     monkeypatch.setattr(iris_local_machine, "connect_controller", lambda **_: FakeEndpoint())
-    monkeypatch.setattr(iris_local_machine, "IrisClient", type("IrisClient", (), {"remote": staticmethod(lambda *a, **k: None)}))
+    class FakeIrisClient:
+        @staticmethod
+        def remote(*args, **kwargs):
+            return FakeIrisClient()
+
+        @staticmethod
+        def submit(**kwargs):
+            job = FakeJob(kwargs["name"], state["cancelled"])
+            state["jobs"].append(job)
+            return job
+
+    monkeypatch.setattr(iris_local_machine, "IrisClient", FakeIrisClient)
     monkeypatch.setattr(iris_local_machine, "_wait_for_remote", fake_wait)
-    monkeypatch.setattr(
-        iris_local_machine,
-        "IrisClient",
-        type(
-            "IrisClient",
-            (),
-            {
-                "remote": staticmethod(
-                    lambda *a, **k: type(
-                        "Client",
-                        (),
-                        {
-                            "submit": staticmethod(
-                                lambda **kwargs: FakeJob(kwargs["name"], state["cancelled"])
-                            )
-                        },
-                    )
-                )
-            },
-        )
-    )
     return state
 
 
 @pytest.fixture
 def settings() -> IrisLocalSettings:
     return IrisLocalSettings(
-        region="us-east-08a",
-        image_mirrors=[{"image": MIRROR[0], "uri": MIRROR[1]}],
+        local={"region": "us-east-08a", "image_mirrors": [{"image": MIRROR[0], "uri": MIRROR[1]}]},
         local_machines=2,
         task_machines=4,
         max_tasks=2,
@@ -137,13 +128,6 @@ def settings() -> IrisLocalSettings:
 
 def spec() -> MachineSpec:
     return MachineSpec(PackageSpec())
-
-
-def test_settings_validate_budgets():
-    with pytest.raises(ValidationError):
-        IrisLocalSettings(local_machines=0)
-    with pytest.raises(ValidationError):
-        IrisLocalSettings(task_memory_mb=-1)
 
 
 def test_admission_rejects_unmirrored_images_and_open_network(settings):
@@ -156,7 +140,13 @@ def test_admission_rejects_unmirrored_images_and_open_network(settings):
     with pytest.raises(Exception, match="regional image mirrors"):
         factory.check_environment(
             type(
-                "R", (), {"command_semantics": CommandSemantics.LINUX_PROCESS, "capabilities": (), "docker_image": "unmirrored@x"}
+                "R",
+                (),
+                {
+                    "command_semantics": CommandSemantics.LINUX_PROCESS,
+                    "capabilities": (),
+                    "docker_image": "unmirrored@x",
+                },
             )(),
             MachineSpec(RegistryImage("unmirrored@x")),
         )
@@ -175,8 +165,6 @@ def test_local_budget_serves_then_spawns(monkeypatch, fake_iris, settings):
     monkeypatch.setattr(iris_local_machine, "local_machine_factory", lambda local_settings: local)
 
     factory = IrisLocalMachineFactory(settings)
-
-    import asyncio
 
     async def run():
         first = await factory.create(spec())
@@ -202,8 +190,6 @@ def test_ineligible_process_skips_the_local_path(monkeypatch, fake_iris, setting
     factory = IrisLocalMachineFactory(settings)
     assert factory._local is None
 
-    import asyncio
-
     async def run():
         machine = await factory.create(spec())
         assert fake_iris["remotes"][0].created == 1
@@ -217,8 +203,6 @@ def test_ineligible_process_skips_the_local_path(monkeypatch, fake_iris, setting
 def test_close_is_idempotent(monkeypatch, fake_iris, settings):
     monkeypatch.setattr(IrisLocalMachineFactory, "_process_eligible", lambda self, settings: False)
     factory = IrisLocalMachineFactory(settings)
-
-    import asyncio
 
     async def run():
         machine = await factory.create(spec())

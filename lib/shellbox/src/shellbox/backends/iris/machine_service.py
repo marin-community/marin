@@ -18,7 +18,6 @@ from uuid import uuid4
 import cloudpickle
 from iris.actor.client import ActorClient
 from iris.actor.resolver import Resolver
-from pydantic import BaseModel, ConfigDict, Field
 
 from shellbox.backends.local.transfers import _guest_member, unpack_local_archive
 from shellbox.image import RegistryImage
@@ -38,6 +37,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    process_opener,
 )
 from shellbox.process_session import acquire_owned, await_cleanup, finish_owned, own_cleanup
 
@@ -58,18 +58,6 @@ class MachineServiceContract:
     region: str
     architecture: str
     host_network_namespace: str | None = None
-
-
-class MachineServiceBinding(BaseModel):
-    """A private endpoint and the identities its advertised contract must match."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    address: str
-    actor_name: str
-    region: str
-    images: tuple[str, ...]
-    rpc_timeout: float = Field(gt=0)
 
 
 def check_service_spec(contract: MachineServiceContract, spec: MachineSpec) -> RegistryImage:
@@ -416,10 +404,7 @@ class MachineService:
 
     async def _open_process(self, owner: str, machine: str, identifier: str, command: Command) -> None:
         selected = self._machine(owner, machine)
-        opener = getattr(selected, "open_process", None)
-        if opener is None:
-            raise UnsupportedMachineSpec("The selected machine provides no persistent process pipes")
-        process = await acquire_owned(asyncio.create_task(opener(command)))
+        process = await acquire_owned(asyncio.create_task(process_opener(selected)(command)))
         self._owners[owner].processes[identifier] = machine, process
 
     async def _process_read(self, owner: str, identifier: str, maximum: int) -> ProcessRead:
@@ -516,6 +501,10 @@ class RemoteMachineFactory(FactoryLifecycle):
     @property
     def backend(self) -> Backend:
         return self.contract.backend
+
+    def usage(self) -> MachineServiceUsage:
+        """The spawned service's live ownership counts, for capacity-aware selection."""
+        return cast(MachineServiceUsage, self.client.usage())
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         source = check_service_spec(self.contract, spec)
@@ -627,10 +616,7 @@ class RemoteMachine:
         try:
             await self.factory._call(Operation.OPEN_PROCESS, self.identifier, identifier, command)
         except BaseException as error:
-            try:
-                await finish_owned(own_cleanup(self.factory._call(Operation.PROCESS_CLOSE, identifier)))
-            except BaseException as cleanup_error:
-                error.add_note(f"Machine service late-process cleanup failed: {cleanup_error}")
+            await self.factory._late_cleanup(error, Operation.PROCESS_CLOSE, identifier, "late-process")
             raise
         return RemoteProcess(self.factory, identifier)
 
@@ -639,10 +625,7 @@ class RemoteMachine:
         try:
             await self.factory._call(Operation.OPEN_SCOPE, self.identifier, identifier)
         except BaseException as error:
-            try:
-                await finish_owned(own_cleanup(self.factory._call(Operation.SCOPE_TERMINATE, identifier)))
-            except BaseException as cleanup_error:
-                error.add_note(f"Machine service late-scope cleanup failed: {cleanup_error}")
+            await self.factory._late_cleanup(error, Operation.SCOPE_TERMINATE, identifier, "late-scope")
             raise
         return RemoteProcessScope(self.factory, identifier)
 

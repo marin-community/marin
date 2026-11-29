@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
+    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
@@ -19,7 +20,6 @@ from shellbox.machine import (
     ExecutionRequirements,
     ExitReason,
     FactoryLifecycle,
-    LINUX_PROCESS_CAPABILITIES,
     MachineSpec,
     NetworkPolicy,
     ProcessScope,

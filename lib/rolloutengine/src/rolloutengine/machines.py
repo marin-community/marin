@@ -26,6 +26,7 @@ from shellbox.machine import (
     ProcessSession,
     Result,
     UnsupportedMachineSpec,
+    process_opener,
 )
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskResource, TaskSpec
 from taskcompendium.runtime.environment import prepare_machine_spec
@@ -51,11 +52,7 @@ class _UserMachine:
 
     async def open_process(self, command: Command) -> ProcessSession:
         """Open the machine's persistent process for its user, whatever concrete type it provides."""
-        try:
-            opener = getattr(self.machine, "open_process")
-        except AttributeError as error:
-            raise UnsupportedMachineSpec("The selected machine provides no persistent processes") from error
-        return await opener(self._command(command))
+        return await process_opener(self.machine)(self._command(command))
 
     async def upload(self, source: Path, target: str) -> None:
         await self.machine.upload(source, target)
@@ -65,8 +62,6 @@ class _UserMachine:
 
     async def close(self) -> None:
         await self.machine.close()
-
-
 
 
 def _verifier_view(machine: Machine) -> Machine:
@@ -237,17 +232,10 @@ class _OwnedMachine:
 
     async def close(self) -> None:
         pass
+
     async def open_process(self, command: Command) -> ProcessSession:
         """Open the machine's persistent process, whatever concrete type it provides."""
-        try:
-            opener = getattr(self.machine, "open_process")
-        except AttributeError as error:
-            raise TaskMachineError(
-                "Task machine provides no persistent processes", MachineOperation.OPEN_PROCESS
-            ) from error
-        return await opener(command)
-
-
+        return await process_opener(self.machine)(command)
 
 
 @dataclass(frozen=True)

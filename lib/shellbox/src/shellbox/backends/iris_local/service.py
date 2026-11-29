@@ -17,8 +17,9 @@ from iris.actor.server import ActorServer
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from shellbox.backends.iris.machine_service import MachineService, MachineServiceContract
+
 from shellbox.backends.iris.local_images import LocalMachineSettings, local_machine_factory
+from shellbox.backends.iris.machine_service import MachineService, MachineServiceContract
 from shellbox.backends.local.machine import local_process_capabilities
 from shellbox.machine import Backend, CommandSemantics
 

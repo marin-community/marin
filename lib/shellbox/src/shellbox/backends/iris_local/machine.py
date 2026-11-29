@@ -6,11 +6,13 @@
 One factory owns both acquisition paths. A machine runs locally, in the calling process's
 bubblewrap runtime, while that process supports the task and the in-process budget has room; once
 the budget is exhausted the factory spawns an Iris CPU task that hosts further machines behind a
-machine service, and monitors the tasks it spawned. Closing the factory closes every machine and
-terminates every spawned task, so a rollout that tears its factories down leaves nothing running.
+machine service, caps how many tasks are in flight, and watches each spawned task's status so a
+dead task stops receiving machines. Closing the factory closes every machine and terminates every
+spawned task, so a rollout that tears its factories down leaves nothing running.
 """
 
 import asyncio
+import logging
 import os
 import platform
 import time
@@ -21,24 +23,32 @@ from iris.actor.resolver import FixedResolver
 from iris.cli.connect import connect_controller
 from iris.client import IrisClient
 from iris.client.client import iris_ctx
+from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.resources.state import TaskState
 from iris.rpc import job_pb2
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.secrets import COREWEAVE_SECRET_NAMES
 from rigging.timing import Duration
-from shellbox.backends.iris.local_images import LocalImageMirror, LocalMachineSettings, local_machine_factory
+
+from shellbox.backends.iris.local_images import LocalMachineSettings, local_machine_factory
 from shellbox.backends.iris.machine_service import RemoteMachineFactory
 from shellbox.backends.iris_local.service import serve_iris_local_machines
 from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
     CommandSemantics,
     ExecutionRequirements,
     FactoryLifecycle,
+    HostImage,
     Machine,
     MachineSpec,
     NetworkPolicy,
+    PackageSpec,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    process_opener,
 )
 
 LOCAL_CAPABILITIES = frozenset({"shell", "filesystem", "python", "process", "network", "git_repository"})
@@ -47,11 +57,12 @@ LOCAL_CAPABILITIES = frozenset({"shell", "filesystem", "python", "process", "net
 DEFAULT_STARTUP_TIMEOUT = 600.0
 DEFAULT_RPC_TIMEOUT = 120.0
 DEFAULT_TASK_DISK_MB = 20480
-DEFAULT_TASK_LIFETIME_SECONDS = 0.0
-"""A spawned task inherits the run's own lifetime when zero."""
+DEFAULT_TASK_LIFETIME_SECONDS = 7 * 24 * 3600
+"""A spawned task's lifetime when the settings do not name one."""
 
-_FORWARDED_ENV_NAMES = ("CW_KEY_ID", "CW_KEY_SECRET")
-"""The CoreWeave storage credentials a spawned service needs for its regional mirrors."""
+logger = logging.getLogger(__name__)
+
+_MONITOR_INTERVAL_SECONDS = 30.0
 
 
 class IrisLocalSettings(BaseModel):
@@ -59,8 +70,8 @@ class IrisLocalSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    region: str | None = None
-    image_mirrors: tuple[LocalImageMirror, ...] = ()
+    local: LocalMachineSettings = LocalMachineSettings()
+    """Worker placement and the prepared regional images both acquisition paths serve."""
     local_machines: int = Field(default=4, gt=0)
     """Machines the calling process may host before the factory spawns a task."""
     task_machines: int = Field(default=4, gt=0)
@@ -82,8 +93,9 @@ class _SpawnedTask:
 
     job_name: str
     remote: RemoteMachineFactory
+    capacity: int
     job: object = field(compare=False)
-    closed: bool = False
+    monitor: asyncio.Task | None = field(default=None, compare=False)
 
 
 class IrisLocalMachineFactory(FactoryLifecycle):
@@ -98,9 +110,8 @@ class IrisLocalMachineFactory(FactoryLifecycle):
         self._spawned: dict[str, _SpawnedTask] = {}
         self._closing = False
         self._lock = asyncio.Lock()
-        local_settings = LocalMachineSettings(region=settings.region, image_mirrors=settings.image_mirrors)
-        if self._process_eligible(local_settings):
-            self._local = local_machine_factory(local_settings)
+        if self._process_eligible(settings.local):
+            self._local = local_machine_factory(settings.local)
 
     def _process_eligible(self, local_settings: LocalMachineSettings) -> bool:
         """Whether the calling process can host LOCAL machines for this configuration."""
@@ -110,10 +121,7 @@ class IrisLocalMachineFactory(FactoryLifecycle):
             info = _current_job_info()
             if info is None or info.worker_region is None:
                 return False
-            if (
-                local_settings.region is not None
-                and info.worker_region.casefold() != local_settings.region.casefold()
-            ):
+            if local_settings.region is not None and info.worker_region.casefold() != local_settings.region.casefold():
                 return False
         return True
 
@@ -125,8 +133,10 @@ class IrisLocalMachineFactory(FactoryLifecycle):
             raise UnsupportedMachineSpec("Iris-local machines do not provide GPU allocation")
         if spec.network is not NetworkPolicy.DENY:
             raise UnsupportedMachineSpec("Iris-local machines run with a denied sandbox network")
-        image = getattr(spec.source, "reference", None)
-        mirrored = {mirror.image for mirror in self.settings.image_mirrors}
+        if not isinstance(spec.source, HostImage | PackageSpec | RegistryImage):
+            raise UnsupportedMachineSpec("Iris-local machines serve declared software or a registry image")
+        image = spec.source.reference if isinstance(spec.source, RegistryImage) else None
+        mirrored = {mirror.image for mirror in self.settings.local.image_mirrors}
         if requirements.docker_image is not None and image not in mirrored:
             raise UnsupportedMachineSpec("Iris-local machines serve the run's prepared regional image mirrors")
         check_execution_requirements(
@@ -145,17 +155,42 @@ class IrisLocalMachineFactory(FactoryLifecycle):
                 machine = await self._local.create(spec)
                 self._local_live.add(machine)
                 return _BudgetedMachine(machine, self)
-            if self._spawned:
-                # A full task queues the acquisition on its slot semaphore instead of failing.
-                return await next(iter(self._spawned.values())).remote.create(spec)
-            if len(self._spawned) >= self.settings.max_tasks:
-                raise UnsupportedMachineSpec(
-                    f"Iris-local capacity is exhausted: {self.settings.max_tasks} spawned tasks are in flight"
-                )
-            # The lock stays held so concurrent creations spawn exactly one task.
-            task = await self._spawn_service_task()
-            self._spawned[task.job_name] = task
-            return await task.remote.create(spec)
+            # Prefer a spawned task with a free slot; queue on the first one only once the cap
+            # is reached, so every new machine lands on capacity that actually has room.
+            for task in self._spawned.values():
+                if task.remote.usage().machines < task.capacity:
+                    return await task.remote.create(spec)
+            if len(self._spawned) < self.settings.max_tasks:
+                # The lock stays held so concurrent creations spawn exactly one task.
+                task = await self._spawn_service_task()
+                self._spawned[task.job_name] = task
+                self._monitor(task)
+                return await task.remote.create(spec)
+        return await next(iter(self._spawned.values())).remote.create(spec)
+
+    def _monitor(self, task: _SpawnedTask) -> None:
+        """Watch one spawned task's status; a terminal task stops receiving machines."""
+
+        async def watch() -> None:
+            while not self._closing and task.job_name in self._spawned:
+                await asyncio.sleep(_MONITOR_INTERVAL_SECONDS)
+                try:
+                    status = await asyncio.to_thread(task.job.task(0).status)
+                except Exception as error:  # a lost probe is retried; a persistent one is logged
+                    logger.bind(job=task.job_name, error=str(error)).warning(
+                        "Spawned LOCAL machine service status probe failed"
+                    )
+                    continue
+                if status.state not in (TaskState.PENDING, TaskState.BUILDING, TaskState.ASSIGNED, TaskState.RUNNING):
+                    async with self._lock:
+                        dead = self._spawned.pop(task.job_name, None)
+                    if dead is not None:
+                        logger.bind(job=task.job_name, state=status.state.value).error(
+                            "Spawned LOCAL machine service terminated; its machines fail on their next operation"
+                        )
+                    return
+
+        task.monitor = asyncio.ensure_future(watch())
 
     async def _spawn_service_task(self) -> _SpawnedTask:
         """Spawn one Iris CPU task hosting the machine service, and wait for its private endpoint."""
@@ -166,13 +201,7 @@ class IrisLocalMachineFactory(FactoryLifecycle):
         job_name = f"shellbox-iris-local-{uuid.uuid4().hex}"
         entrypoint = Entrypoint.from_callable(
             serve_iris_local_machines,
-            args=(
-                LocalMachineSettings(region=settings.region, image_mirrors=settings.image_mirrors),
-                local_name,
-                settings.task_machines,
-                settings.task_cpus,
-                settings.task_memory_mb,
-            ),
+            args=(settings.local, local_name, settings.task_machines, settings.task_cpus, settings.task_memory_mb),
         )
         job = client.submit(
             entrypoint=entrypoint,
@@ -186,14 +215,12 @@ class IrisLocalMachineFactory(FactoryLifecycle):
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             egress_policy=job_pb2.EGRESS_POLICY_INTERNET,
             scheduling_timeout=Duration.from_seconds(settings.startup_timeout),
-            timeout=Duration.from_seconds(settings.lifetime_seconds)
-            if settings.lifetime_seconds
-            else Duration.from_seconds(7 * 24 * 3600),
+            timeout=Duration.from_seconds(settings.lifetime_seconds),
             max_retries_failure=0,
             max_retries_preemption=0,
         )
-        remote = await asyncio.to_thread(_wait_for_remote, job, local_name, settings)
-        return _SpawnedTask(job_name=job_name, remote=remote, job=job)
+        remote = await asyncio.to_thread(_wait_for_remote, local_name, settings)
+        return _SpawnedTask(job_name=job_name, remote=remote, capacity=settings.task_machines, job=job)
 
     async def close(self) -> None:
         """Close every machine, spawned service and Iris task the factory owns. Idempotent."""
@@ -205,21 +232,20 @@ class IrisLocalMachineFactory(FactoryLifecycle):
         if self._local is not None:
             try:
                 await self._local.close()
-            except Exception as error:  # noqa: BLE001 — every failure still terminates the tasks
+            except Exception as error:
                 failures.append(error)
             self._local = None
         self._local_live.clear()
         for task in self._spawned.values():
-            if task.closed:
-                continue
-            task.closed = True
+            if task.monitor is not None:
+                task.monitor.cancel()
             try:
                 await task.remote.close()
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:
                 failures.append(error)
             try:
                 await asyncio.to_thread(task.job.cancel)
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:
                 failures.append(error)
         self._spawned.clear()
         if failures:
@@ -231,10 +257,25 @@ class _BudgetedMachine:
     """A locally created machine that returns its budget slot to the factory on close."""
 
     machine: Machine
-    factory: IrisLocalMachineFactory
+    factory: "IrisLocalMachineFactory"
 
-    def __getattr__(self, name: str):
-        return getattr(self.machine, name)
+    async def run(self, command):
+        return await self.machine.run(command)
+
+    async def upload(self, source, target: str) -> None:
+        await self.machine.upload(source, target)
+
+    async def download(self, source: str, target) -> None:
+        await self.machine.download(source, target)
+
+    async def open_process(self, command):
+        return await process_opener(self.machine)(command)
+
+    async def reset(self) -> None:
+        reset = getattr(self.machine, "reset", None)
+        if reset is None:
+            raise UnsupportedMachineSpec("The selected machine cannot reset between uses")
+        await reset()
 
     async def close(self) -> None:
         try:
@@ -245,10 +286,10 @@ class _BudgetedMachine:
 
 def _forwarded_coreweave_env() -> dict[str, str]:
     """Forward the parent's CoreWeave storage credentials to the spawned service."""
-    return {name: value for name in _FORWARDED_ENV_NAMES if (value := os.environ.get(name))}
+    return {name: value for name in COREWEAVE_SECRET_NAMES if (value := os.environ.get(name))}
 
 
-def _wait_for_remote(job: object, local_name: str, settings: IrisLocalSettings) -> RemoteMachineFactory:
+def _wait_for_remote(local_name: str, settings: IrisLocalSettings) -> RemoteMachineFactory:
     """Wait for the spawned service to register its actor endpoint and bind a verified client."""
     actor_name = f"{iris_ctx().namespace}/{local_name}"
     deadline = time.monotonic() + settings.startup_timeout
@@ -261,16 +302,14 @@ def _wait_for_remote(job: object, local_name: str, settings: IrisLocalSettings) 
                 FixedResolver({actor_name: endpoints[0].address}), actor_name, rpc_timeout=settings.rpc_timeout
             )
             contract = remote.contract
-            expected = tuple(mirror.image for mirror in settings.image_mirrors)
+            expected = tuple(mirror.image for mirror in settings.local.image_mirrors)
             if contract.backend is not Backend.LOCAL or contract.architecture != "x86_64":
                 raise RuntimeError("Spawned LOCAL service advertises the wrong backend or architecture")
-            if contract.region.casefold() != (settings.region or "").casefold() or contract.images != expected:
+            if contract.region.casefold() != (settings.local.region or "").casefold() or contract.images != expected:
                 raise RuntimeError("Spawned LOCAL service region or prepared images differ from the run settings")
             return remote
         time.sleep(2)
 
 
 def _current_job_info():
-    from iris.cluster.client.job_info import get_job_info  # noqa: PLC0415 — iris is an optional extra
-
     return get_job_info()

@@ -37,6 +37,7 @@ from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
 from shellbox.image import RegistryImage
 from shellbox.machine import (
+    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutcomeUnknown,
@@ -47,7 +48,6 @@ from shellbox.machine import (
     FactoryLifecycle,
     GuestHelperFailed,
     GuestPathError,
-    LINUX_PROCESS_CAPABILITIES,
     MachineCancelled,
     MachineResourceExhausted,
     MachineSpec,
