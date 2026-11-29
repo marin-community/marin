@@ -103,7 +103,7 @@ Run, with a known difference:
 | Terminal-Bench 2.1, OT-TBLite, BixBench, DS-1000, BFCL | every agent 1,800 s and verifier 300 s | each package's own limits: up to 12,000 s on Terminal-Bench 2.1, 600–3,600 s on OT-TBLite, 3,600 s on BixBench, 900 s on DS-1000, 300 s on BFCL |
 | BixBench | MiniMax-M3 judge served beside the candidate | Together `openai/gpt-oss-120b` |
 | GPQA Diamond, MRCR, IFBench, OlympiadBench and the other chat benchmarks of [#12221](https://github.com/marin-community/marin/pull/12221) | reasoning and answer graded together | final answer graded |
-| GSM8K | 0-shot "Answer:" prompt, thinking off | 8-shot chain of thought with the examples as chat turns, at the thinking-on setting |
+| GSM8K | 0-shot "Answer:" prompt, thinking off | lm-eval's gsm8k_cot_llama: 8-shot chain of thought as chat turns, each asking for "The final answer is N", at the thinking-on setting |
 | NUPA | thinking left to the model, replies up to the window | thinking off, as the benchmark specifies; replies up to 16,384 tokens for models that still reason |
 | OlympiadBench | 30 Evalchemy items, 14 of them multimodal physics without their figures, 10 trials, replies up to 32,768 tokens | OE_TO_maths_en_COMP (675 text-only math problems), 1 trial, replies up to 65,536; a multi-part answer needs every part |
 | SimpleQA Verified | replies up to 2,048 tokens | up to 16,384, for models that reason with thinking off |

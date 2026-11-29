@@ -79,12 +79,11 @@ evaluations:
     benchmark: math500
     run:
       max_tokens: 65536
-  # lm-eval's gsm8k_cot as instruct models are reported (chat template, few-shot as turns), at each model's
-  # thinking-on setting: a bare 0-shot "Answer:" prompt left the answer format to the model, and the text-completion
-  # form confused chat models.
+  # lm-eval's chat-model task gsm8k_cot_llama (each turn asks for "The final answer is N"), few-shot as chat turns, at
+  # each model's thinking-on setting: gsm8k_cot, a base-model completion task, left the answer format to the model.
   gsm8k-cot-8shot:
     benchmark: gsm8k
-    protocol: cot-chat
+    protocol: cot-llama
     num_fewshot: 8
     run:
       max_tokens: 65536
