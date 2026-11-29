@@ -188,6 +188,23 @@ def resolve_live_pairs() -> list[Pair]:
     return pairs
 
 
+# LR-study arms (mochi-lr-steps family). Same initializer export and same data
+# pool content (digest 159291aa) as L3; MuonH lr is the only config difference.
+LR_STEPS = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/mochi-lr-steps"
+
+LRS_STEP50 = _rl_ckpt(
+    "lrs-150-step50",
+    f"{LR_STEPS}/lr-s-150/2026.11.28.731/checkpoints/global_step_50/policy",
+    50,
+    "LR-study 1e-5 arm (150 steps); step-50 pin is protected as the best checkpoint",
+)
+LRS_STEP75 = _rl_ckpt(
+    "lrs-150-step75",
+    f"{LR_STEPS}/lr-s-150/2026.11.28.731/checkpoints/global_step_75/policy",
+    75,
+    "LR-study 1e-5 arm; rolling checkpoint, pruned when step 100 lands",
+)
+
 RL_403_1 = _rl_ckpt(
     "rl-403-step1",
     f"{LOOP}/long-loop/anchor-mochi-acceptance/2026.11.20.403/checkpoints/global_step_1/policy",
@@ -227,6 +244,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         RL_129_25,
         RL_717_25,
         RL_717_30,
+        LRS_STEP50,
+        LRS_STEP75,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -238,6 +257,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
 CONFIG_131 = "131: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.5"
 # .123/.403 track/anchor arms differ only in the clip.
 CONFIG_131_NOCLIP = "131-noclip: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.0"
+# LR-study 1e-5 arm (same config as .131, new pool).
+CONFIG_LRS_1E5 = "lr-s-150: MuonH 1e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-3e-5"
 
 PAIRS: list[Pair] = [
     # --- RL, .131 config -----------------------------------------------------
@@ -253,6 +274,31 @@ PAIRS: list[Pair] = [
     Pair("rl-131-33to34", RL_131_33.id, RL_131_34.id, 1, "rl", CONFIG_131, "single update, original .131 run"),
     Pair("rl-129-24to25", RL_129_24.id, RL_129_25.id, 1, "rl", CONFIG_131, "single update"),
     Pair("rl-717-25to30", RL_717_25.id, RL_717_30.id, 5, "rl", CONFIG_131, "campaign row"),
+    # --- LR study, matched windows at 1e-5 ------------------------------------
+    # L3 (3e-5, .732) retains only its final step-50 checkpoint, so no short
+    # window exists inside L3. The 1e-5 arm (lr-s-150, .731) shares L3's
+    # initializer export and data-pool content, so its windows are the
+    # like-for-like controls for L3's init->50 stage net.
+    Pair(
+        "lrs-0to50",
+        SFT_EXP3_EXPORT.id,
+        LRS_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_1E5,
+        "matched-window 1e-5 control for lr-3e-5's init->50 pair: same side-A export, "
+        "same pool digest (159291aa), same 50 updates; ratio cancels window-cancellation bias",
+    ),
+    Pair(
+        "lrs-50to75",
+        LRS_STEP50.id,
+        LRS_STEP75.id,
+        25,
+        "rl",
+        CONFIG_LRS_1E5,
+        "native-native 25-step window at 1e-5; net-per-step here vs the 1-5-step campaign "
+        "windows quantifies how much direction cancellation compresses net movement",
+    ),
     # --- RL anchored at the hero SFT final -----------------------------------
     Pair(
         "rl-400407-to-403s1",
