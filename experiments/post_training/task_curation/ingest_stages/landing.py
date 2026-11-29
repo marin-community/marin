@@ -48,7 +48,21 @@ from experiments.post_training.task_curation.source_population_cache import Popu
 
 # The canonical CI environment (pyproject.toml documents the marin-lint job syncing
 # exactly this shape); ephemeral ingest worktrees sync it themselves at their heads.
-LANDING_ENVIRONMENT_SYNC = ("uv", "sync", "--all-packages", "--extra=cpu", "--no-default-groups")
+# The canonical CI environment shapes: the lint job syncs --all-packages --extra=cpu
+# --no-default-groups and the pytest catalog runs add --extra dedup --group test
+# (pytest-xdist). The gates run both, so the worktree syncs the pytest shape.
+LANDING_ENVIRONMENT_SYNC = (
+    "uv",
+    "sync",
+    "--all-packages",
+    "--no-default-groups",
+    "--extra",
+    "cpu",
+    "--extra",
+    "dedup",
+    "--group",
+    "test",
+)
 
 
 def prepare_landing_environment(target: Path) -> None:

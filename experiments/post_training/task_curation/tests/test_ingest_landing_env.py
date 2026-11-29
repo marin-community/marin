@@ -12,9 +12,20 @@ from experiments.post_training.task_curation.ingest_stages.landing import (
     prepare_landing_environment,
 )
 
-# The canonical CI environment shape (pyproject.toml documents the marin-lint job
-# syncing exactly this); pinned literally so a drift away from it fails here.
-CANONICAL_SYNC = ("uv", "sync", "--all-packages", "--extra=cpu", "--no-default-groups")
+# The canonical CI pytest environment shape (all-packages, no default groups, cpu+dedup
+# extras, the test group for pytest-xdist); pinned literally so a drift fails here.
+CANONICAL_SYNC = (
+    "uv",
+    "sync",
+    "--all-packages",
+    "--no-default-groups",
+    "--extra",
+    "cpu",
+    "--extra",
+    "dedup",
+    "--group",
+    "test",
+)
 
 
 def test_landing_worktree_builds_its_own_environment(monkeypatch, tmp_path):
