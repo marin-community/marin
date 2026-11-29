@@ -29,7 +29,7 @@ import string
 import time
 import unicodedata
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -316,26 +316,60 @@ def _judge_labels(
     labels = _case_normalized(spec, spec.label_scores)
     label_metrics = _case_normalized(spec, spec.label_metrics)
     parse_history = []
-    for parse_attempt in range(spec.parse_attempts):
+    for parse_attempt in range(1, spec.parse_attempts + 1):
         answer, detail = _judged_answer(
             spec,
             client,
             model,
             messages,
-            attempt_detail={"parse_attempt": parse_attempt + 1, "previous_parse_attempts": list(parse_history)},
+            attempt_detail={"parse_attempt": parse_attempt, "previous_parse_attempts": list(parse_history)},
             temperature=spec.sampling.temperature,
         )
         final = _reply_label(spec, answer, labels)
+        if final is not None:
+            break
+        parse_history.append({"attempt": parse_attempt, "completion": detail["completion"]})
+    else:
+        # Responses without a system prompt sends the content of the sole user message.
+        correction = _label_format_correction(spec)
+        user_message: ChatCompletionMessageParam = {
+            "role": "user",
+            "content": f"{messages[-1]['content']}\n\n{correction}",
+        }
+        attempt_detail = {
+            "parse_attempt": spec.parse_attempts + 1,
+            "previous_parse_attempts": parse_history,
+            "strict_format_retry": True,
+        }
+        try:
+            answer, detail = _judged_answer(
+                replace(spec, incomplete_retry_tokens=0),
+                client,
+                model,
+                [*messages[:-1], user_message],
+                attempt_detail=attempt_detail,
+                temperature=spec.sampling.temperature,
+            )
+        except GradingInfraError as error:
+            raise GradingInfraError(str(error), **(attempt_detail | error.detail)) from error
+        final = _reply_label(spec, answer, labels)
         if final is None:
-            if parse_attempt + 1 < spec.parse_attempts:
-                parse_history.append({"attempt": parse_attempt + 1, "completion": detail["completion"]})
-                continue
             raise GradingInfraError("judge returned malformed or contradictory verdict labels", **detail)
-        detail.update(verdict=final, reasoning=_reasoning(answer))
-        if label_metrics:
-            detail["metrics"] = label_metrics[final]
-        return scored(float(labels[final]), **detail)
-    raise RuntimeError("judge exhausted parse attempts")
+    detail.update(verdict=final, reasoning=_reasoning(answer))
+    if label_metrics:
+        detail["metrics"] = label_metrics[final]
+    return scored(float(labels[final]), **detail)
+
+
+def _label_format_correction(spec: JudgeSpec) -> str:
+    labels = ", ".join(spec.label_scores)
+    prefix = "Your previous reply did not contain a valid verdict."
+    if spec.label_scan == "json":
+        field = json.dumps(spec.label_field)
+        return f"{prefix} Return only a JSON object in the requested format with one of {labels} in the {field} field."
+    if spec.label_scan == "pattern":
+        return f"{prefix} Use the requested verdict format and report exactly one of these labels: {labels}."
+    return f"{prefix} Return exactly one of these labels on a single line, with no explanation: {labels}."
 
 
 def _label_cased(spec: JudgeSpec, text: str) -> str:

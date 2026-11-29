@@ -550,6 +550,30 @@ def test_configured_judge_labels_on_real_http_boundary(tmp_path, fake_judge, rep
     ]
 
 
+@pytest.mark.parametrize(("api", "parse_attempts"), [("chat_completions", 2), ("responses", 1)])
+@pytest.mark.parametrize(
+    ("retry_reply", "expected_status"),
+    [("[[A=B]]", Status.SCORED), ("[[A!=B]]\n[[A=B]]", Status.INFRA_ERROR)],
+)
+def test_malformed_label_judge_gets_one_corrective_request(
+    tmp_path, fake_judge, api, parse_attempts, retry_reply, expected_status
+):
+    fake_judge.replies = ["The answers look equivalent."] * parse_attempts + [retry_reply]
+    spec = _label_spec(api=api, parse_attempts=parse_attempts, system_prompt="")
+    path = tmp_path / "verifier.toml"
+    path.write_text(render_spec(spec))
+    result = run(path, _workspace(tmp_path, "candidate"))
+
+    prompt = "A: reference answer\nB: candidate"
+    assert fake_judge.prompts[:-1] == [prompt] * parse_attempts
+    assert fake_judge.prompts[-1].startswith(prompt)
+    correction = fake_judge.prompts[-1][len(prompt) :]
+    assert "[[A=B]]" in correction and "[[A!=B]]" in correction
+    assert result.status is expected_status
+    assert result.reward == (1.0 if expected_status is Status.SCORED else 0.0)
+    assert result.detail["strict_format_retry"] is True
+
+
 @pytest.mark.parametrize("finish_reason", ["stop", "length"])
 def test_label_parse_retry_preserves_context_and_attempt_diagnostics(fake_judge, finish_reason):
     fake_judge.replies = ["unclear", "[[A=B]]"]
@@ -915,14 +939,13 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
     path.write_text(render_spec(spec))
     result = run(path, _workspace(tmp_path, "candidate text"))
     assert (result.reward, result.status) == (reward, status)
-    assert fake_judge.requests == [
-        {
-            "model": "fake/judge-9b",
-            "input": "A: reference answer\nB: candidate text",
-            "max_output_tokens": 1024,
-            "reasoning": {"effort": "low"},
-        }
-    ]
+    assert fake_judge.requests[0] == {
+        "model": "fake/judge-9b",
+        "input": "A: reference answer\nB: candidate text",
+        "max_output_tokens": 1024,
+        "reasoning": {"effort": "low"},
+    }
+    assert len(fake_judge.requests) == (2 if status is Status.INFRA_ERROR else 1)
 
 
 @pytest.mark.parametrize(
