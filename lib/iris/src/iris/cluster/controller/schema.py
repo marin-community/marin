@@ -224,6 +224,18 @@ class JSONDict(TypeDecorator):
 
 metadata = MetaData()
 
+# Admission receipts outlive the jobs they describe; intentionally no job FK.
+submission_receipts_table = Table(
+    "submission_receipts",
+    metadata,
+    Column("caller_scope", String, primary_key=True),
+    Column("request_id", String, primary_key=True),
+    Column("request_sha256", String, nullable=False),
+    Column("admission_id", String, nullable=False, unique=True),
+    Column("job_id", String, nullable=False),
+    Column("submitted_at_ms", Integer, nullable=False),
+)
+
 
 schema_migrations_table = Table(
     "schema_migrations",
