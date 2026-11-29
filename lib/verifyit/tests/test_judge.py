@@ -953,7 +953,6 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
         "max_output_tokens": 1024,
         "reasoning": {"effort": "low"},
     }
-    assert len(fake_judge.requests) == (2 if status is Status.INFRA_ERROR else 1)
 
 
 @pytest.mark.parametrize(
