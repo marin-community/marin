@@ -1218,6 +1218,86 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
+    # The 2026-11-29 -qa keeper ruling (coordinator, repair-env-grader-lexical): each
+    # tasktrove-math_*-qa cohort re-publishes its parent campaign's admitted population as
+    # the repaired canonical TaskSpec form (the pinned cohort re-validated task-by-task).
+    # The fingerprint-overlap measurement of the openreasoning rebuild flagged the pair at
+    # 1.0/1.0 content overlap; the coordinator ruled the TaskSpec-converted, repaired form
+    # is the keeper and the parent closes as duplicate-of-source, so the parent population
+    # does not ship twice. Clears when a replacement ruling restores the parent.
+    "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=(
+                    "Coordinator ruling (2026-11-29): the tasktrove-math_openreasoning-qa "
+                    "cohort re-publishes this parent's admitted population as the repaired "
+                    "canonical TaskSpec form, and the rebuild's fingerprint-overlap "
+                    "measurement flagged the pair at duplicate 1.0/1.0 content overlap; "
+                    "the TaskSpec-converted, repaired form is the keeper, so this parent "
+                    "closes as duplicate-of-source and its population does not ship twice. "
+                    "Clears when a replacement ruling restores this parent."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/ingest/f3f47601bd6e6369cb4b37669aa083e4b9e8cc5c5b4dca1b1a4c79315066c2f0/525ec2e47ef8c918745f846f82c7c7602c210527/atlas-ingest/e06c75277d17029b9a4c273cc0233724d25d12c803258e8f5e558c17a24d3645/fingerprint-overlap/2026.11.29.1211/attempts/3851004cd5474e52893616d3690279ff/unresolved.json",
+                sha256="598d5bf09786b408cd0a4b8c57c270ce902c50b42a5db4c986be8e13c6c3e485",
+            ),
+        ),
+    ),
+    "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.NOTE,
+                message=(
+                    "Coordinator ruling (2026-11-29): the tasktrove-math_oracle-qa cohort "
+                    "re-publishes this parent's admitted population as the repaired "
+                    "canonical TaskSpec form, the same shape as the measured "
+                    "openreasoning pair (duplicate 1.0/1.0 content overlap between the "
+                    "-qa cohort and its parent); the TaskSpec-converted, repaired form is "
+                    "the keeper, so this parent closes as duplicate-of-source and its "
+                    "population does not ship twice. Clears when a replacement ruling "
+                    "restores this parent."
+                ),
+            ),
+        ),
+    ),
+    "TaskTrove:laion__nemo-prism-math-v3": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.NOTE,
+                message=(
+                    "Coordinator ruling (2026-11-29): the tasktrove-math_prism-qa cohort "
+                    "re-publishes this parent's admitted population as the repaired "
+                    "canonical TaskSpec form, the same shape as the measured "
+                    "openreasoning pair (duplicate 1.0/1.0 content overlap between the "
+                    "-qa cohort and its parent); the TaskSpec-converted, repaired form is "
+                    "the keeper, so this parent closes as duplicate-of-source and its "
+                    "population does not ship twice. Clears when a replacement ruling "
+                    "restores this parent."
+                ),
+            ),
+        ),
+    ),
+    "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.NOTE,
+                message=(
+                    "Coordinator ruling (2026-11-29): the tasktrove-math_stack-qa cohort "
+                    "re-publishes this parent's admitted population as the repaired "
+                    "canonical TaskSpec form, the same shape as the measured "
+                    "openreasoning pair (duplicate 1.0/1.0 content overlap between the "
+                    "-qa cohort and its parent); the TaskSpec-converted, repaired form is "
+                    "the keeper, so this parent closes as duplicate-of-source and its "
+                    "population does not ship twice. Clears when a replacement ruling "
+                    "restores this parent."
+                ),
+            ),
+        ),
+    ),
 }
 
 NEEDS_RULING_SOURCES: frozenset[str] = frozenset()
