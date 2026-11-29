@@ -59,8 +59,11 @@ _LOCK_FILE_SUFFIX = ".__lock"
 # Orders manifest commits across processes. TensorStore's lock excludes writers but does not
 # refresh another client's cached directory entry, so a commit can rename over a newer manifest.
 _COMMIT_ORDER_LOCK_NAME = ".commit-order.lock"
-# The wait deadline restarts each time the commit-order lock changes hands.
+# The holder refreshes the lock file every _COMMIT_ORDER_REFRESH while its commit runs, which can last
+# as long as the whole save. A waiter gives up once the file has gone _COMMIT_ORDER_TIMEOUT_S without a
+# refresh or a new holder, so only a holder that died or hung times out.
 _COMMIT_ORDER_TIMEOUT_S = 600
+_COMMIT_ORDER_REFRESH = 30
 # A live save refreshes this file. The next save removes lock files only after it is gone or stale.
 _WRITER_LEASE_NAME = ".writer-lease"
 # Bounds the total wait to acquire a writer lease.
@@ -514,15 +517,26 @@ def _revalidate_directory(directory: str) -> None:
 
 
 class _HeldCommit:
+    """A hold of the commit-order lock, whose file a thread refreshes until it is released."""
+
     def __init__(self, path: str, fd: int):
         self.path = path
         self._fd: int | None = fd
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._refresh, args=(fd,), daemon=True)
+        self._thread.start()
+
+    def _refresh(self, fd: int) -> None:
+        while not self._stop.wait(_COMMIT_ORDER_REFRESH):
+            os.utime(fd)
 
     def release(self) -> None:
         fd = self._fd
         if fd is None:
             return
         self._fd = None
+        self._stop.set()
+        self._thread.join()
         os.close(fd)
         try:
             os.unlink(self.path)
@@ -542,7 +556,7 @@ class _CommitOrder:
         self._path = os.path.join(directory, _COMMIT_ORDER_LOCK_NAME)
 
     def _holder(self) -> tuple[int, int] | None:
-        """Identifies one hold of the lock: each holder creates a new file."""
+        """Changes when a new holder creates the file or the current one refreshes it."""
         try:
             stat = os.stat(self._path)
         except FileNotFoundError:
@@ -563,8 +577,8 @@ class _CommitOrder:
                     deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
                 elif time.monotonic() >= deadline:
                     raise TimeoutError(
-                        f"Timed out waiting to commit {self.directory}; one commit has held {self._path} "
-                        f"for {_COMMIT_ORDER_TIMEOUT_S} s"
+                        f"Timed out waiting to commit {self.directory}; {self._path} has had no new holder "
+                        f"or refresh for {_COMMIT_ORDER_TIMEOUT_S} s"
                     )
                 time.sleep(0.02)
         os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
