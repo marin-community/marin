@@ -115,10 +115,10 @@ def definition_digest(
 def code_archive(repo: Path, revision: str, root: str, *, write: bool) -> ArtifactRef:
     """Stage code only; task populations are never read by this host operation."""
     with tempfile.TemporaryFile() as archive:
-        subprocess.run(["git", "archive", "--format=tar", revision], cwd=repo, stdout=archive, check=True)
+        subprocess.run(["git", "archive", "--format=tar.gz", revision], cwd=repo, stdout=archive, check=True)
         archive.seek(0)
         digest = hashlib.file_digest(archive, "sha256").hexdigest()
-        reference = ArtifactRef(uri=f"{root}/code/{revision}.tar", sha256=digest)
+        reference = ArtifactRef(uri=f"{root}/code/{revision}.tar.gz", sha256=digest)
         if write:
             target = StoragePath(reference.uri)
             if target.exists():

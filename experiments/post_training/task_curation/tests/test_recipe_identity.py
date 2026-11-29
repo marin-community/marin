@@ -4,11 +4,14 @@
 """Grader identity follows executable dependencies, not source registration prose."""
 
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
 
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
+from experiments.post_training.task_curation.release_stages.reverification_evidence import stage_verified
+from experiments.post_training.task_curation.release_stages.reverification_plan import code_archive
 
 MODULE = "experiments.post_training.task_curation.datasets.fixture"
 FOLDER = Path("experiments/post_training/task_curation/datasets")
@@ -44,6 +47,23 @@ def test_catalog_owner_and_shadowed_global_changes_do_not_demote_a_grader(recipe
     git(repo, "commit", "-q", "-m", "Update catalog metadata")
     identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
     assert identity.sealed_sha256 == identity.main_sha256
+
+
+def test_compressed_definition_archive_replays_the_frozen_tree_after_checkout_changes(recipe_repo, tmp_path):
+    repo, sealed = recipe_repo
+    source = repo / FOLDER / "fixture.py"
+    original = source.read_text()
+    source.write_text(original.replace("config = 1", "config = 2"))
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Change the executable converter")
+    reference = code_archive(repo, sealed, str(tmp_path / "artifacts"), write=True)
+    staged = stage_verified(reference, tmp_path / "worker/download.tar")
+    restored = tmp_path / "worker/code"
+    with tarfile.open(staged) as bundle:
+        bundle.extractall(restored, filter="data")
+    assert (restored / FOLDER / "fixture.py").read_text() == original
+    current = code_archive(repo, git(repo, "rev-parse", "HEAD"), str(tmp_path / "artifacts"), write=True)
+    assert current.sha256 != reference.sha256
 
 
 def test_grader_helper_change_is_detected_even_when_the_converter_file_is_unchanged(recipe_repo):
