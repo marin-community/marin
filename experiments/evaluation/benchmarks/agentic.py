@@ -253,7 +253,7 @@ DS_1000_INSTRUCTION_END = "- Hidden tests evaluate the submitted file after the 
 DS_1000_RUN_NOTE = (
     "Your file is run after the setup code shown above, with that code's variables already set to the test inputs;"
     " do not redefine them. Write only the code that follows `BEGIN SOLUTION`; where the prompt gives a function"
-    " header, write only its body."
+    " header, write only its body, indented as it would be inside that function."
 )
 # DS-1000's grader runs each problem's hidden setup code and then the agent's solution.py, as DS-1000 runs a
 # completion. The packages' instructions keep DS-1000's prompt but ask for a file without saying how it runs, so
@@ -276,7 +276,7 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.28",
+    version="2026.11.29",
     count=200,
     edits=DS_1000_EDITS,
 )
