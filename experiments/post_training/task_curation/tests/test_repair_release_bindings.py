@@ -61,13 +61,17 @@ def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
         repair_releases.verify_cohort_receipts(receipts)
 
 
+@pytest.mark.manual
 def test_verify_cohort_receipts_passes_on_the_bound_hashes():
-    # the six receipts fetch and hash-match (the load-time network read the
-    # pending intake's first call performs by design)
+    """The gated live verification: the six s3 receipts fetch and hash-match.
+
+    Run by hand on demand (never by CI): the landing-time check's own probe.
+    """
     repair_releases.verify_cohort_receipts(repair_releases.SWE_REBENCH_SEALED_RECEIPTS)
 
 
-def test_bindings_derive_from_the_verified_bytes():
+def test_pinned_bindings_carry_the_verified_values():
+    """The pinned structured fields (no network at load) carry the verified receipt values."""
     bindings = repair_releases.swe_rebench_sealed_bindings()
     census_input = bindings["actor_census_input"]
     assert census_input.dataset_id == "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
