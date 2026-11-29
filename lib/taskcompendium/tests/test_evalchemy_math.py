@@ -15,6 +15,7 @@ from verifyit.spec import RUBRIC_LABELS, JudgeSpec
 from taskcompendium.importers.evalchemy.grader import DEPENDENCIES, scorer_files
 from taskcompendium.importers.evalchemy.scorers import minerva
 from taskcompendium.importers.evalchemy.scorers.amc import grade_amc
+from taskcompendium.importers.evalchemy.scorers.gsm8k_llama import grade_gsm8k_cot_llama
 from taskcompendium.importers.evalchemy.scorers.harness_generation import grade_harness_generation_candidate
 from taskcompendium.importers.evalchemy.scorers.main import score
 from taskcompendium.importers.evalchemy.scorers.math import grade_boxed_math
@@ -77,6 +78,32 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
     )
     metrics = verdict.detail["metrics"]
     assert (metrics["exact_match,strict-match"], metrics["exact_match,flexible-extract"]) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("response", "extracted", "strict", "flexible"),
+    [
+        ("8 * 8 = 64. The final answer is 64", ("64", "64"), 1, 1),
+        ("The final answer is 64.", ("64.", "64."), 1, 1),
+        # Strict takes the last final-answer phrase; flexible takes the last number, here a recap.
+        ("The final answer is 64. That is 8 boxes of 8, so 2 rows.", ("64.", "2"), 1, 0),
+        ("Earlier I wrote The final answer is 60. The final answer is 64", ("64", "64"), 1, 1),
+        ("So she has $64 left.", ("[invalid]", "$64"), 0, 1),
+        ("the final answer is 1,064", ("[invalid]", "1,064"), 0, 0),
+        # The task's ``until`` truncates the final answer at a new question.
+        ("The final answer is 64\nQ: How many is 63?", ("64", "64"), 1, 1),
+    ],
+)
+def test_gsm8k_cot_llama_strict_and_flexible_filters(response, extracted, strict, flexible):
+    verdict = grade_gsm8k_cot_llama({"answer": "Eight boxes of eight.\n#### 64"}, response)
+    assert (verdict.detail["extracted"]["strict-match"], verdict.detail["extracted"]["flexible-extract"]) == extracted
+    assert verdict.detail["metrics"] == {"exact_match,strict-match": strict, "exact_match,flexible-extract": flexible}
+    assert verdict.reward == strict
+
+
+def test_gsm8k_cot_llama_ignores_thousands_separators_and_currency():
+    verdict = grade_gsm8k_cot_llama({"answer": "#### 1200"}, "The final answer is $1,200.")
+    assert verdict.detail["metrics"]["exact_match,strict-match"] == 1
 
 
 @pytest.mark.parametrize("threaded", [False, True])

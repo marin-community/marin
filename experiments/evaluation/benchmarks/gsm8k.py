@@ -4,11 +4,17 @@
 """GSM8K source data and standard/chain-of-thought evaluation configurations.
 
 ``cot`` is lm-eval's ``gsm8k_cot`` as a raw completion; ``cot-chat`` sends its demonstrations as chat turns,
-as lm-eval's ``--apply_chat_template --fewshot_as_multiturn`` does, and grades the final answer.
+as lm-eval's ``--apply_chat_template --fewshot_as_multiturn`` does, and grades the final answer. ``cot-llama`` does
+the same for lm-eval's chat-model task ``gsm8k_cot_llama``; lm-eval applies that task's ``until`` to the response
+after removing reasoning, so it is applied by the scorer rather than sent as stop sequences.
 """
 
 from taskcompendium.evaluation.spec import Sampling
-from taskcompendium.importers.evalchemy.math import gsm8k_cot_multiturn_template, gsm8k_cot_template
+from taskcompendium.importers.evalchemy.math import (
+    gsm8k_cot_llama_multiturn_template,
+    gsm8k_cot_multiturn_template,
+    gsm8k_cot_template,
+)
 from taskcompendium.importers.evalchemy.scorers.harness_generation import GSM8K_REQUEST_STOPS
 from taskcompendium.pipeline.inputs import SourceFormat
 
@@ -91,5 +97,29 @@ def benchmarks() -> list[EvaluationBenchmark]:
             ],
             "cot-chat",
             {"gsm8k_cot_chat": "gsm8k"},
+        ),
+        *fixed_benchmarks(
+            [
+                multiturn_generation_evaluation(
+                    name="gsm8k_cot_llama",
+                    benchmark="gsm8k_cot_llama",
+                    source=GSM8K_SOURCE,
+                    population=1319,
+                    template=gsm8k_cot_llama_multiturn_template(),
+                    metrics=("exact_match,strict-match", "exact_match,flexible-extract"),
+                    sampling=Sampling(
+                        temperature=None,
+                        top_p=None,
+                        top_k=None,
+                        max_tokens=None,
+                        stop=(),
+                        chat_template_kwargs={},
+                    ),
+                    scorer="gsm8k_cot_llama",
+                    grader=MATH_GRADER,
+                ),
+            ],
+            "cot-llama",
+            {"gsm8k_cot_llama": "gsm8k"},
         ),
     ]
