@@ -813,10 +813,9 @@ def _prepare_job_slot(
     needs_drain = False
     record_tombstone = not launch.received_handoff
     with dependencies.db.transaction() as cur:
-        if launch.submission is not None:
-            receipt = submissions.find_receipt(cur, launch.submission)
-            if receipt is not None:
-                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
+        replay = submissions.replay_response(cur, launch.submission)
+        if replay is not None:
+            return replay
         existing_state = reads.get_job_state(cur, launch.job_id)
         if existing_state is None:
             return None
@@ -967,10 +966,9 @@ def _insert_local_job(
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
-        if launch.submission is not None:
-            receipt = submissions.find_receipt(cur, launch.submission)
-            if receipt is not None:
-                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
+        replay = submissions.replay_response(cur, launch.submission)
+        if replay is not None:
+            return replay
         if reads.get_job_state(cur, launch.job_id) is not None:
             if launch.received_handoff and launch.submission is None:
                 replay = _admit_federated_resubmit(cur, launch.job_id, request)
@@ -1124,6 +1122,7 @@ def get_job_status(
     return controller_pb2.Controller.GetJobStatusResponse(
         job=proto_job_status,
         request=redact_request_env_vars(reconstructed_request),
+        admission_id=job.admission_id,
     )
 
 

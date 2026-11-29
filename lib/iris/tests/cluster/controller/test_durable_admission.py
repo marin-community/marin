@@ -15,6 +15,8 @@ from rigging.server_auth import VerifiedIdentity, identity_scope
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+ADMISSION_FAULT = "disk fault"
+
 
 def request(name="durable"):
     result = make_direct_job_request(name, replicas=1)
@@ -41,13 +43,17 @@ def test_pruned_submission_replay_does_not_attach_to_a_replacement(controller_se
     with state._db.transaction() as tx:
         writes.delete_job(tx, JobName.from_wire(receipt.job_id))
     replacement = request()
-    newer = controller_service.submit_job(replacement, None)
+    replacement.submission_id = submitted.submission_id
+    with identity_scope(VerifiedIdentity(user_id="replacement-owner", role="admin")):
+        newer = controller_service.submit_job(replacement, None)
     assert newer.admission_id != receipt.admission_id
     assert controller_service.submit_job(submitted, None) == receipt
     current = controller_service.get_job_status(
         controller_pb2.Controller.GetJobStatusRequest(job_id=receipt.job_id), None
     )
     assert current.request.submission_id == replacement.submission_id
+    assert current.admission_id == newer.admission_id
+    assert current.admission_id != receipt.admission_id
 
 
 def test_conflict_and_caller_scope_do_not_reuse_another_receipt(controller_service):
@@ -79,9 +85,12 @@ def test_task_insert_failure_rolls_back_both_job_and_receipt(controller_service,
     submitted = request()
     with state._db.transaction() as tx:
         tx.execute(
-            text("CREATE TRIGGER fail_admission BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'disk fault'); END")
+            text(
+                "CREATE TRIGGER fail_admission BEFORE INSERT ON tasks BEGIN "
+                f"SELECT RAISE(ABORT, '{ADMISSION_FAULT}'); END"
+            )
         )
-    with pytest.raises(IntegrityError, match="disk fault"):
+    with pytest.raises(IntegrityError, match=ADMISSION_FAULT):
         controller_service.submit_job(submitted, None)
     with pytest.raises(ConnectError) as absent:
         controller_service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=submitted.name), None)

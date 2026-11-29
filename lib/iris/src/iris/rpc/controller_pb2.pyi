@@ -157,12 +157,14 @@ class Controller(_message.Message):
         job_id: str
         def __init__(self, job_id: _Optional[str] = ...) -> None: ...
     class GetJobStatusResponse(_message.Message):
-        __slots__ = ("job", "request")
+        __slots__ = ("job", "request", "admission_id")
         JOB_FIELD_NUMBER: _ClassVar[int]
         REQUEST_FIELD_NUMBER: _ClassVar[int]
+        ADMISSION_ID_FIELD_NUMBER: _ClassVar[int]
         job: _job_pb2.JobStatus
         request: Controller.LaunchJobRequest
-        def __init__(self, job: _Optional[_Union[_job_pb2.JobStatus, _Mapping]] = ..., request: _Optional[_Union[Controller.LaunchJobRequest, _Mapping]] = ...) -> None: ...
+        admission_id: str
+        def __init__(self, job: _Optional[_Union[_job_pb2.JobStatus, _Mapping]] = ..., request: _Optional[_Union[Controller.LaunchJobRequest, _Mapping]] = ..., admission_id: _Optional[str] = ...) -> None: ...
     class GetJobStateRequest(_message.Message):
         __slots__ = ("job_ids",)
         JOB_IDS_FIELD_NUMBER: _ClassVar[int]
