@@ -10,3 +10,5 @@ def migrate(raw_conn) -> None:
         raw_conn.execute("ALTER TABLE job_config ADD COLUMN submission_id TEXT NOT NULL DEFAULT ''")
     if "submission_scope" not in columns:
         raw_conn.execute("ALTER TABLE job_config ADD COLUMN submission_scope TEXT NOT NULL DEFAULT ''")
+    if "admission_id" not in columns:
+        raw_conn.execute("ALTER TABLE job_config ADD COLUMN admission_id TEXT NOT NULL DEFAULT ''")

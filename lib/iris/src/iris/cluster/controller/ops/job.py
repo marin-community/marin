@@ -274,6 +274,7 @@ def insert_job_and_config(
         name=job_name_lower,
         cluster=cluster,
     )
+    receipt = record_receipt(cur, submission, job_id, Timestamp.from_ms(effective_submission_ms)) if submission else None
     writes.insert_job_config(
         cur,
         job_id=job_id,
@@ -307,9 +308,8 @@ def insert_job_and_config(
         fail_if_exists=bool(request.fail_if_exists),
         submission_id=request.submission_id,
         submission_scope=submission.caller_scope if submission is not None else "",
+        admission_id=receipt.admission_id if receipt is not None else "",
     )
-    if submission is not None:
-        record_receipt(cur, submission, job_id, Timestamp.from_ms(effective_submission_ms))
     observability_rows.record_job_submit(cur, job_id)
 
     workdir_files = dict(request.entrypoint.workdir_files)

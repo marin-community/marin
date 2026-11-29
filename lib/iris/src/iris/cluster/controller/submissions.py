@@ -92,8 +92,8 @@ def record_receipt(
 ) -> SubmissionReceipt:
     """Insert a receipt inside the transaction that admits its job.
 
-    Receipts have no job foreign key and no expiry. Pruning a job must never
-    make its submission identity reusable. They contain no request payload.
+    Receipts never expire when job history is pruned. They contain only
+    identities and digests, without the submitted payload.
     """
     receipt = SubmissionReceipt(
         request_id=submission.request_id,
@@ -113,3 +113,13 @@ def record_receipt(
         )
     )
     return receipt
+
+
+def replay_response(tx: Tx, submission: SubmissionIdentity | None) -> controller_pb2.Controller.LaunchJobResponse | None:
+    """Recover a completed admission at a read or serialized write boundary."""
+    if submission is None:
+        return None
+    receipt = find_receipt(tx, submission)
+    if receipt is None:
+        return None
+    return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)

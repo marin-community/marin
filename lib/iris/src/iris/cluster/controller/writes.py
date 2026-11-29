@@ -292,6 +292,7 @@ def insert_job_config(
     coscheduling_group_sizes: Sequence[int] = (),
     submission_id: str = "",
     submission_scope: str = "",
+    admission_id: str = "",
 ) -> None:
     """Insert one row into ``job_config``."""
     tx.execute(
@@ -299,6 +300,7 @@ def insert_job_config(
             job_id=job_id,
             submission_id=submission_id,
             submission_scope=submission_scope,
+            admission_id=admission_id,
             name=name,
             res_cpu_millicores=res_cpu_millicores,
             res_memory_bytes=res_memory_bytes,

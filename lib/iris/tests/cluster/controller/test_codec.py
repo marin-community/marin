@@ -19,8 +19,6 @@ from rigging.timing import Timestamp
 
 # The only LaunchJobRequest fields the job store deliberately does not keep.
 NOT_PERSISTED = {
-    # Wire contract only in this unit; durable admission persists it next.
-    "submission_id",
     # Uploaded to the bundle store at submit; survives as ``bundle_id``.
     "bundle_blob",
     # Describes the client of the hop that submitted the request: the parent gates the
