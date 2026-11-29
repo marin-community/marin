@@ -320,8 +320,6 @@ def test_default_attention_selects_pallas_flash_on_amd_instinct_when_supported(m
     assert pallas_triton_flash_supported(q_ok, k_ok, v_ok, AttentionMask.causal(sliding_window=64))
     assert not pallas_triton_flash_supported(q_ok[:, :32], k_ok[:, :32], v_ok[:, :32], AttentionMask.causal())
     assert not pallas_triton_flash_supported(q_ok, k_ok, v_ok, AttentionMask(is_causal=False))
-    assert not pallas_triton_flash_supported(q_ok, k_ok, v_ok, jnp.ones((1, 128, 128), jnp.bool_))
-    assert not pallas_triton_flash_supported(q_ok, k_ok, v_ok, None)
 
     # Sharded sequence dimension is unsupported and must fall back.
     with use_test_devices(2) as devices:

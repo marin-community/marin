@@ -82,55 +82,62 @@ def _is_power_of_two(x: int) -> bool:
     return x > 0 and (x & (x - 1)) == 0
 
 
-def _validate(q: jax.Array, k: jax.Array, v: jax.Array, block_sizes: TritonFlashBlockSizes) -> None:
+def _unsupported_error(
+    q: jax.Array,
+    k: jax.Array,
+    v: jax.Array,
+    mask: AttentionMask,
+    block_sizes: TritonFlashBlockSizes,
+) -> Exception | None:
+    if not mask.is_causal:
+        return NotImplementedError("gpu_pallas_triton_flash supports causal self-attention only")
+    if mask.sliding_window is not None and mask.sliding_window <= 0:
+        return ValueError(f"sliding_window must be positive, got {mask.sliding_window}")
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        return ValueError(
+            f"gpu_pallas_triton_flash needs 4D self-attention tensors, got q={q.shape} k={k.shape} v={v.shape}"
+        )
     batch, seq_len, num_q_heads, head_dim = q.shape
-    if k.shape != v.shape or k.shape[0] != batch or k.shape[1] != seq_len or k.shape[3] != head_dim:
-        raise ValueError(
+    if seq_len <= 0 or k.shape != v.shape or k.shape[0] != batch or k.shape[1] != seq_len or k.shape[3] != head_dim:
+        return ValueError(
             f"gpu_pallas_triton_flash needs self-attention shapes, got q={q.shape} k={k.shape} v={v.shape}"
         )
     num_kv_heads = k.shape[2]
-    if num_q_heads % num_kv_heads != 0:
-        raise ValueError(f"gpu_pallas_triton_flash needs Hq divisible by Hkv, got Hq={num_q_heads} Hkv={num_kv_heads}")
+    if num_kv_heads <= 0 or num_q_heads % num_kv_heads != 0:
+        return ValueError(
+            f"gpu_pallas_triton_flash needs Hq divisible by Hkv, got Hq={num_q_heads} Hkv={num_kv_heads}"
+        )
     if not _is_power_of_two(head_dim) or head_dim < 16:
-        raise ValueError(f"gpu_pallas_triton_flash needs a power-of-two head_dim >= 16, got {head_dim}")
+        return ValueError(f"gpu_pallas_triton_flash needs a power-of-two head_dim >= 16, got {head_dim}")
     for name, size in dataclasses.asdict(block_sizes).items():
         if name.startswith("block_") and (not _is_power_of_two(size) or seq_len % size != 0):
-            raise ValueError(f"{name}={size} must be a power of two dividing the sequence length {seq_len}")
+            return ValueError(f"{name}={size} must be a power of two dividing the sequence length {seq_len}")
+    mesh = get_abstract_mesh()
+    if mesh is not None and not mesh.empty:
+        q_dims = partitioned_dims(q, mesh)
+        if q_dims[1] or q_dims[3]:
+            return ValueError(
+                f"gpu_pallas_triton_flash needs unsharded sequence and head_dim, got {partition_spec_of(q)}"
+            )
+        for name, x in (("k", k), ("v", v)):
+            if partitioned_dims(x, mesh) != q_dims:
+                return ValueError(
+                    f"gpu_pallas_triton_flash needs {name} sharded like q, got q={partition_spec_of(q)} "
+                    f"{name}={partition_spec_of(x)}"
+                )
+    return None
 
 
 def pallas_triton_flash_supported(
     q: jax.Array,
     k: jax.Array,
     v: jax.Array,
-    mask: AttentionMask | jax.Array | None,
+    mask: AttentionMask,
     *,
     block_sizes: TritonFlashBlockSizes = TritonFlashBlockSizes(),
 ) -> bool:
     """Whether ``pallas_triton_flash_attention`` can run ``(q, k, v, mask)`` on the active mesh."""
-    if not isinstance(mask, AttentionMask) or not mask.is_causal:
-        return False
-    if mask.sliding_window is not None and mask.sliding_window <= 0:
-        return False
-    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
-        return False
-    batch, seq_len, num_q_heads, head_dim = q.shape
-    if seq_len <= 0 or k.shape != v.shape or k.shape[0] != batch or k.shape[1] != seq_len or k.shape[3] != head_dim:
-        return False
-    if k.shape[2] <= 0 or num_q_heads % k.shape[2] != 0:
-        return False
-    if not _is_power_of_two(head_dim) or head_dim < 16:
-        return False
-    for name, size in dataclasses.asdict(block_sizes).items():
-        if name.startswith("block_") and (not _is_power_of_two(size) or seq_len % size != 0):
-            return False
-    mesh = get_abstract_mesh()
-    if mesh is not None and not mesh.empty:
-        q_dims = partitioned_dims(q, mesh)
-        if q_dims[1] or q_dims[3]:
-            return False
-        if partitioned_dims(k, mesh) != q_dims or partitioned_dims(v, mesh) != q_dims:
-            return False
-    return True
+    return _unsupported_error(q, k, v, mask, block_sizes) is None
 
 
 def _key_lower_bounds(mask: AttentionMask, *, batch: int, seq_len: int) -> Int[Array, "B S"]:
@@ -475,7 +482,8 @@ def pallas_triton_flash_attention(
     """
     if not interpret and jax.default_backend() != "gpu":
         raise RuntimeError("gpu_pallas_triton_flash requires the JAX GPU backend")
-    _validate(q, k, v, block_sizes)
+    if (error := _unsupported_error(q, k, v, mask, block_sizes)) is not None:
+        raise error
     batch, seq_len = q.shape[:2]
     lower = _key_lower_bounds(mask, batch=batch, seq_len=seq_len)
     run = functools.partial(_flash, block_sizes=block_sizes, interpret=interpret)
@@ -484,14 +492,6 @@ def pallas_triton_flash_attention(
     if mesh is None or mesh.empty:
         return run(q, k, v, lower)
     q_dims = partitioned_dims(q, mesh)
-    if q_dims[1] or q_dims[3]:
-        raise ValueError(f"gpu_pallas_triton_flash needs unsharded sequence and head_dim, got {partition_spec_of(q)}")
-    for name, x in (("k", k), ("v", v)):
-        if partitioned_dims(x, mesh) != q_dims:
-            raise ValueError(
-                f"gpu_pallas_triton_flash needs {name} sharded like q, got q={partition_spec_of(q)} "
-                f"{name}={partition_spec_of(x)}"
-            )
     # pallas_call rejects operands whose type names any Explicit mesh axis, even one of size 1, and Grug's meshes keep
     # length-1 axes in every spec, so only skip shard_map when q's spec names no axis at all.
     if not any(q_dims) and not any(jax.typeof(q).sharding.spec):

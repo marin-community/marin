@@ -28,7 +28,7 @@ def test_convergence_gate_passes_healthy_training_curve():
 
 
 def test_convergence_gate_rejects_stalled_plateau_and_zloss_runaway():
-    # Mirrors the broken trainer signature: loss stalls around 8.2 while router z-loss explodes.
+    # Reject a run whose loss stalls on a high plateau while router z-loss grows past the ceiling.
     losses = [(step, 11.8 if step < 10 else 8.2) for step in range(110)]
     z_losses = [(step, 30.0 if step < 40 else 2500.0) for step in range(110)]
     gate = ConvergenceGate(min_steps=110, max_min_loss=6.5, max_router_z_loss=500.0)

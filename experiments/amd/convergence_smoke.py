@@ -21,7 +21,6 @@ import dataclasses
 import importlib
 import logging
 import math
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -35,16 +34,15 @@ from levanter.distributed import DistributedConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.tracker.tracker import NoopTracker, Tracker, TrackerConfig
 from levanter.trainer import TrainerConfig
+from rigging.filesystem.storage_path import prefix_join
 from rigging.log_setup import configure_logging
 
-from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic
-from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
-from experiments.june_tpu_67b_a2b.moe.optimizer import GrugMoeMuonHConfig
 from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRAINER = "experiments.june_tpu_67b_a2b.moe.train"
+DEFAULT_HEURISTIC_MODULE = "experiments.june_tpu_67b_a2b.moe.heuristic_muonh"
 DEFAULT_TRAIN_CACHE = "snowball_phase0"
 DEFAULT_HIDDEN_DIM = 768
 DEFAULT_SEQ_LEN = 8192
@@ -202,27 +200,15 @@ class MetricRecorder:
             self.router_z_losses.append((int(step), float(metrics["train/router/router_z_loss"])))
 
 
-class RecordingTracker(Tracker):
+class RecordingTracker(NoopTracker):
     name: str = "convergence_smoke_recorder"
 
     def __init__(self, recorder: MetricRecorder):
         self._recorder = recorder
 
-    def log_hyperparameters(self, hparams: dict[str, Any]) -> None:
-        del hparams
-
     def log(self, metrics: Mapping[str, Any], *, step: int | None, commit: bool | None = None) -> None:
         del commit
         self._recorder.record(metrics, step)
-
-    def log_summary(self, metrics: dict[str, Any]) -> None:
-        del metrics
-
-    def log_artifact(self, artifact_path, *, name: str | None = None, type: str | None = None) -> None:
-        del artifact_path, name, type
-
-    def finish(self) -> None:
-        pass
 
 
 @dataclass
@@ -237,6 +223,7 @@ class RecordingTrackerConfig(TrackerConfig):
 
 
 def build_model_config(
+    heuristic: Any,
     *,
     hidden_dim: int,
     seq_len: int,
@@ -244,8 +231,7 @@ def build_model_config(
     attention_implementation: str | None,
     moe_implementation: str,
     pooled_transport_capacity_factor: float,
-) -> GrugModelConfig:
-    heuristic = MoeMuonHHeuristic(min_lr_ratio=DEFAULT_MIN_LR_RATIO)
+) -> Any:
     base = heuristic.build_model_config(hidden_dim, seq_len=seq_len)
     return dataclasses.replace(
         base,
@@ -260,14 +246,14 @@ def build_model_config(
 
 
 def build_optimizer_config(
+    heuristic: Any,
     *,
     hidden_dim: int,
     seq_len: int,
     batch_size: int,
     horizon_steps: int,
     lr_scale: float,
-) -> GrugMoeMuonHConfig:
-    heuristic = MoeMuonHHeuristic(min_lr_ratio=DEFAULT_MIN_LR_RATIO)
+) -> Any:
     base = heuristic.build_muonh_config(batch_size, float(horizon_steps * batch_size * seq_len), hidden_dim, seq_len)
     return dataclasses.replace(
         base,
@@ -280,7 +266,7 @@ def build_optimizer_config(
 def build_data_config(data_root: str, train_cache: str) -> LmDataConfig:
     component = DatasetComponent(
         source=None,
-        cache_dir=os.path.join(data_root, train_cache),
+        cache_dir=prefix_join(data_root, train_cache),
         format=TextLmDatasetFormat(),
         tags=[train_cache],
         flat_cache=True,
@@ -299,6 +285,8 @@ def run_smoke(args: argparse.Namespace) -> ConvergenceSummary | None:
     if args.gpus_per_node is not None:
         DistributedConfig(local_device_ids=list(range(args.gpus_per_node))).initialize()
     trainer_module = importlib.import_module(args.trainer)
+    heuristic_module = importlib.import_module(DEFAULT_HEURISTIC_MODULE)
+    heuristic = heuristic_module.MoeMuonHHeuristic(min_lr_ratio=DEFAULT_MIN_LR_RATIO)
     recorder = MetricRecorder()
     trainer = TrainerConfig(
         id=args.run_id,
@@ -315,6 +303,7 @@ def run_smoke(args: argparse.Namespace) -> ConvergenceSummary | None:
     )
     config = trainer_module.GrugRunConfig(
         model=build_model_config(
+            heuristic,
             hidden_dim=args.hidden_dim,
             seq_len=args.seq_len,
             sliding_window=args.sliding_window,
@@ -325,6 +314,7 @@ def run_smoke(args: argparse.Namespace) -> ConvergenceSummary | None:
         data=build_data_config(args.data_root, args.train_cache),
         resources=ResourceConfig(),
         optimizer=build_optimizer_config(
+            heuristic,
             hidden_dim=args.hidden_dim,
             seq_len=args.seq_len,
             batch_size=args.batch_size,
@@ -358,9 +348,11 @@ def run_smoke(args: argparse.Namespace) -> ConvergenceSummary | None:
         summary.min_loss,
         summary.min_loss_step,
         summary.final_window_loss,
-        f"{summary.max_router_z_loss:.2f} (step {summary.max_router_z_loss_step})"
-        if summary.max_router_z_loss is not None
-        else "n/a",
+        (
+            f"{summary.max_router_z_loss:.2f} (step {summary.max_router_z_loss_step})"
+            if summary.max_router_z_loss is not None
+            else "n/a"
+        ),
     )
     return summary
 
@@ -386,7 +378,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gpus-per-node", type=int, default=None, help="Bind local device IDs 0..N-1 for Slurm.")
     parser.add_argument("--attention", default=None, help="Attention implementation (None uses backend default).")
     parser.add_argument("--moe-impl", default=DEFAULT_MOE_IMPLEMENTATION)
-    parser.add_argument("--pooled-transport-capacity-factor", type=float, default=DEFAULT_POOLED_TRANSPORT_CAPACITY_FACTOR)
+    parser.add_argument(
+        "--pooled-transport-capacity-factor", type=float, default=DEFAULT_POOLED_TRANSPORT_CAPACITY_FACTOR
+    )
     parser.add_argument("--max-min-loss", type=float, default=DEFAULT_MAX_MIN_LOSS)
     parser.add_argument("--max-final-loss", type=float, default=None)
     parser.add_argument("--final-window", type=int, default=DEFAULT_FINAL_WINDOW)
