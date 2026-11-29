@@ -545,15 +545,7 @@ def audit_declarations(
 
 
 def audit_typed_status() -> list[str]:
-    """Audit the typed status contract over the plain-JSON extras rows.
-
-    The registry layer's declarations validate through the typed models —
-    ``SourceStatus``/``SourceUse``/``TaskFormat`` typing plus the declaration
-    conformance validator refuse a Pending source without a stage, an Excluded
-    source without a reason, or any value outside its enum before the audit
-    could see them. The extras artifact is plain JSON with no model, so the
-    audit measures its rows here.
-    """
+    """Audit maintained intake and remediation records before lifecycle rows load."""
     from finestore.rl.curation import SourceUse  # noqa: PLC0415
     from finestore.rl.status_taxonomy import (  # noqa: PLC0415
         PendingStage,
@@ -561,24 +553,28 @@ def audit_typed_status() -> list[str]:
         SourceStatus,
     )
 
-    from experiments.post_training.task_curation.source_status import status_extras  # noqa: PLC0415
+    from experiments.post_training.task_curation.source_status import (  # noqa: PLC0415
+        metadata_rows,
+        pending_rows,
+        remediation_rows,
+    )
 
-    extras = status_extras()
+    rows = [*pending_rows(), *remediation_rows(), *metadata_rows()]
     statuses = {status.value for status in SourceStatus}
     stages = {stage.value for stage in PendingStage}
     uses = {use.value for use in SourceUse}
     methods = {method.value for method in SourceMethod}
     findings: list[str] = []
-    for row in [*extras["pending"], *extras["remediation_queue"], *extras["metadata_exclusions"]]:
+    for row in rows:
         if row["status"] not in statuses:
-            findings.append(f"extras status {row['status']!r} is outside SourceStatus: {row['id']}")
+            findings.append(f"lifecycle status {row['status']!r} is outside SourceStatus: {row['id']}")
         if row.get("stage") and row["stage"] not in stages:
-            findings.append(f"extras stage {row['stage']!r} is outside PendingStage: {row['id']}")
+            findings.append(f"lifecycle stage {row['stage']!r} is outside PendingStage: {row['id']}")
         if row.get("use") is not None and row["use"] not in uses:
-            findings.append(f"extras Use {row['use']!r} is outside SourceUse: {row['id']}")
+            findings.append(f"lifecycle Use {row['use']!r} is outside SourceUse: {row['id']}")
         for tag in row.get("method_tags") or []:
             if tag not in methods:
-                findings.append(f"extras Method tag {tag!r} is outside SourceMethod: {row['id']}")
+                findings.append(f"lifecycle Method tag {tag!r} is outside SourceMethod: {row['id']}")
     return findings
 
 

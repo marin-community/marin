@@ -361,12 +361,7 @@ def test_published_mismatch_cannot_be_waived(waived_audit_cli, monkeypatch, caps
 
 
 def test_typed_status_audit_reports_each_violation(monkeypatch):
-    """The typed status audit measures the plain-JSON extras rows.
-
-    The registry layer validates through the typed models, so this fixture
-    polices the strings the extras artifact publishes: every status, stage,
-    Use, Format and Method value must come from its enum.
-    """
+    """Invalid lifecycle values are caught without consulting retired side-file states."""
     from experiments.post_training.task_curation import declaration_audit as audit_module  # noqa: PLC0415
 
     extras = {
@@ -430,12 +425,23 @@ def test_typed_status_audit_reports_each_violation(monkeypatch):
             },
         ],
     }
-    monkeypatch.setattr("experiments.post_training.task_curation.source_status.status_extras", lambda: extras)
+
+    def retired_side_file():
+        raise AssertionError("Lifecycle audit must not read status extras")
+
+    monkeypatch.setattr("experiments.post_training.task_curation.source_status.status_extras", retired_side_file)
+    monkeypatch.setattr("experiments.post_training.task_curation.source_status.pending_rows", lambda: extras["pending"])
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.source_status.remediation_rows", lambda: extras["remediation_queue"]
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.source_status.metadata_rows", lambda: extras["metadata_exclusions"]
+    )
     findings = audit_module.audit_typed_status()
-    assert "extras stage 'Hand-entered' is outside PendingStage: Test:free-stage" in findings
-    assert "extras Use 'unknown' is outside SourceUse: Test:free-use" in findings
-    assert "extras Method tag 'distillation' is outside SourceMethod: Test:free-method" in findings
-    assert "extras status 'Not selectable' is outside SourceStatus: Test:free-status" in findings
+    assert "lifecycle stage 'Hand-entered' is outside PendingStage: Test:free-stage" in findings
+    assert "lifecycle Use 'unknown' is outside SourceUse: Test:free-use" in findings
+    assert "lifecycle Method tag 'distillation' is outside SourceMethod: Test:free-method" in findings
+    assert "lifecycle status 'Not selectable' is outside SourceStatus: Test:free-status" in findings
     assert len(findings) == 4
 
 
