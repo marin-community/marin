@@ -148,6 +148,7 @@ INGEST_CONVERTER = RowConverterBinding(
 ACTOR_REQUIREMENTS = ("pytest", "pytest-timeout")
 """The archive Dockerfile's floating install, pinned by the compiled actor lock."""
 GRADER_REQUIREMENTS = (
+    "pytest-json-report",
     "requests",
     "numpy",
     "pandas",

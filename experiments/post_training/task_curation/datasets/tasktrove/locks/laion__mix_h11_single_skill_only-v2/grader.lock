@@ -170,7 +170,7 @@ aiohttp==3.14.5 \
     --hash=sha256:fbdc5ec49f9ca3cd24955cf3520b10a4d4c901ba2572094c84274e9e7eb30534 \
     --hash=sha256:fce9523df31cea6284f3e2c479876750d7687cf671d7b25d32b19effc0e86441 \
     --hash=sha256:ff75a7537413a86e7cafe98e0e1d6e3dc4b15c6349896e7d5c6b881bfdb6d550
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 aiosignal==1.4.0 \
     --hash=sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e \
     --hash=sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7
@@ -269,7 +269,7 @@ bcrypt==5.0.0 \
     --hash=sha256:f748f7c2d6fd375cc93d3fba7ef4a9e3a092421b8dbf34d8d4dc06be9492dfdd \
     --hash=sha256:f8429e1c410b4073944f03bd778a9e066e7fad723564a52ff91841d278dfc822 \
     --hash=sha256:fc746432b951e92b58317af8e0ca746efe93e66555f1b40888865ef5bf56446b
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 blinker==1.9.0 \
     --hash=sha256:b4ce2265a7abece45e7cc896e98dbebe6cead56bcf805a3d23136d145f5445bf \
     --hash=sha256:ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc
@@ -688,7 +688,7 @@ cryptography==50.0.2 \
     --hash=sha256:f9f6143a8c75945eb960d9eb98905a441394abfa24afaae239d514ffb2586480 \
     --hash=sha256:fa8f5efb344d6908a1ce62f4a24e2e5780f825d6f53f5f50ec5ffacac72936cb \
     --hash=sha256:fdd28f912fccfec1846a94e2e1e8f9b0012f557f0c46fe4f3eb0d7a87afcf90b
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 cuda-bindings==13.4.4 \
     --hash=sha256:03a8fd2a25530dbae26ecd4462d418156028e35b3f3b081440ff6368506e10eb \
     --hash=sha256:0c3f4cc887eac0d5edb5d7396cc78b336bee151a97e2ba7acf59e8b9380132d0 \
@@ -786,7 +786,7 @@ ddtrace==4.15.6 \
     --hash=sha256:fc35805f2c5b64bd7a29304a5c54932792a47b1436d2550354c051870cd706b4 \
     --hash=sha256:fd2f67f58752096198b55514bdfa2f7f6ef905fa53ad5bb669021ed00679882f \
     --hash=sha256:fef3cdf314eee555c5f6b831aeeb826a7eec147e3e1ab85591154a0ad96828f9
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 ddtrace-internal==0.1.0 \
     --hash=sha256:7390721276ab5f174cb103088be7d0de22d452f2817c949e8bde1182ff5b961e \
     --hash=sha256:8eeac4a812e003cebafc8be35ef05103ae2b132893dfbcee00a67f4af81404a2
@@ -794,7 +794,7 @@ ddtrace-internal==0.1.0 \
 django==5.2.18 \
     --hash=sha256:461c5dd06d2ea16bd5ca37d3f46e4def1d6b0fe7588c6f4e2119517bb0af8b2d \
     --hash=sha256:92ed81d500be6408ecd704d7bd1366c534f30427bffcc63c5fefb129561aec7c
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 envier==0.6.1 \
     --hash=sha256:3309a01bb3d8850c9e7a31a5166d5a836846db2faecb79b9cb32654dd50ca9f9 \
     --hash=sha256:73609040a76be48bbcb97074d9969666484aa0de706183a6e9ef773156a8a6a9
@@ -809,11 +809,11 @@ exceptiongroup==1.3.1 \
 faker==40.43.0 \
     --hash=sha256:02fae4327c03a4a6315e1b428a3878f435bfc276c93435ea349b95c0c9372361 \
     --hash=sha256:9dd7c0ddfaf30c842b05502d3cf641c135e0120a3a19047008ba8525b72953ed
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 fastapi==0.143.1 \
     --hash=sha256:4cafaab64df8534758bf0fce61947f5e27e6cd512798ccbbaad5425086c3b664 \
     --hash=sha256:687beb445804e4c4dbe2a76fd83c25e9b973ac48c267defb86f791e099baecc4
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 filelock==4.1.0 \
     --hash=sha256:2ce9818e3e2d8f284c1a964414447ef148d42a5fd5e2a477a7118e574b293ec1 \
     --hash=sha256:ad7f724afef953e731b1cc39bcd3a09166d72ed7fcdf29e6e88b1c3235c6715d
@@ -821,7 +821,7 @@ filelock==4.1.0 \
 flask==3.1.3 \
     --hash=sha256:0ef0e52b8a9cd932855379197dd8f94047b359ca0a78695144304cb45f87c9eb \
     --hash=sha256:f4bcbefc124291925f1a26446da31a5178f9483862233b23c0c96a20701f670c
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 flatbuffers==25.12.19 \
     --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
     # via tensorflow
@@ -1144,7 +1144,7 @@ httpcore==1.0.9 \
 httpx==0.28.1 \
     --hash=sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc \
     --hash=sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 hypothesis==6.168.5 \
     --hash=sha256:01a4d3773f285e75551eeef12df058e6316b666bcc3ec187c5eb52a893fbb015 \
     --hash=sha256:0333aa5129ba3019a83fb81a7f0fc238180e415a9edddd9a15101f8deaaa517e \
@@ -1231,7 +1231,7 @@ hypothesis==6.168.5 \
     --hash=sha256:f66b02c9e95e916a2c58f725a92377ec988146ed7b5aeccd5e78ceecac1eae6f \
     --hash=sha256:f8a387d9ee7f804e830b31f2e2e339ab5731665e922cfda4f6f6fbdb05e191b4 \
     --hash=sha256:ffbde24430dcd73231fd03324a934e0f638f7c0899fc566f3ef8c851534f8030
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 idna==3.20 \
     --hash=sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
@@ -1262,7 +1262,7 @@ keras==3.12.4 \
     --hash=sha256:4b192bc123854d5b70ccd07c79a77119fe20deb79ddd02c4c73f821bd838b1b3 \
     --hash=sha256:5570a3136a202ce1ea3956a697f3b085d2ab22e1102742cb22a3c6039c8db38e
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   tensorflow
 kiwisolver==1.5.1 \
     --hash=sha256:007a5553dfc4f4e8d184f588a0200e2cd4b63a59cc8796df3c39909e679dc7a0 \
@@ -1636,7 +1636,7 @@ matplotlib==3.10.9 \
     --hash=sha256:f76e640a5268850bfda54b5131b1b1941cc685e42c5fa98ed9f2d64038308cba \
     --hash=sha256:fd66508e8c6877d98e586654b608a0456db8d7e8a546eb1e2600efd957302358
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   seaborn
 mdurl==0.1.2 \
     --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8 \
@@ -1930,7 +1930,7 @@ numpy==2.2.6 \
     --hash=sha256:fe27749d33bb772c80dcd84ae7e8df2adc920ae8297400dabec45f0dedb3f6de \
     --hash=sha256:fee4236c876c4e8369388054d02d0e9bb84821feb1a64dd59e137e6511a551f8
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   contourpy
     #   h5py
     #   keras
@@ -2226,7 +2226,7 @@ pandas==2.3.3 \
     --hash=sha256:f086f6fe114e19d92014a1966f43a3e62285109afe874f067f5abbdcbb10e59c \
     --hash=sha256:f8bfc0e12dc78f777f323f55c58649591b2cd0c43534e8355c51d3fede5f4dee
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   seaborn
 pillow==12.3.0 \
     --hash=sha256:00808c5e14ef63ac5161091d242999076604ff74b883423a11e5d7bbb38bf756 \
@@ -2317,7 +2317,7 @@ pillow==12.3.0 \
     --hash=sha256:fe3cca2e4e8a592be0f269a1ca4835c25199d9f3ce815c8491048f785b0a0198 \
     --hash=sha256:ffd0c5368496f41b0944be820fcb7a838aa6e623d250b01acf2643939c3f99d7
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   matplotlib
 pluggy==1.6.0 \
     --hash=sha256:7dcc130b76258d33b90f61b658791dede3486c3e6bfb003ee5c9bfb396dd22f3 \
@@ -2483,7 +2483,7 @@ pydantic==2.14.1 \
     --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454 \
     --hash=sha256:94f478203dd03404682a1ada216965651dd74b1d2d5ffd62e00e0837caab5c26
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   fastapi
 pydantic-core==2.50.1 \
     --hash=sha256:0036473f5583e6a60e50b8b21651511564277a3f05cc5dab8cf579f552cd5f6c \
@@ -2637,11 +2637,22 @@ pyparsing==3.3.3 \
 pytest==9.1.1 \
     --hash=sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313 \
     --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c
-    # via pytest-mock
+    # via
+    #   pytest-json-report
+    #   pytest-metadata
+    #   pytest-mock
+pytest-json-report==1.5.0 \
+    --hash=sha256:2dde3c647851a19b5f3700729e8310a6e66efb2077d674f27ddea3d34dc615de \
+    --hash=sha256:9897b68c910b12a2e48dd849f9a284b2c79a732a8a9cb398452ddd23d3c8c325
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
+pytest-metadata==3.1.1 \
+    --hash=sha256:c8e0844db684ee1c798cfa38908d20d67d0463ecb6137c72e91f418558dd5f4b \
+    --hash=sha256:d2a29b0355fbc03f168aa96d41ff88b1a3b44a3b02acbe491801c98a048017c8
+    # via pytest-json-report
 pytest-mock==3.16.0 \
     --hash=sha256:007cfeb257801d88d9c0b2a7b5a15a15e73b71968dfd72e7bf8c4a2f8393aec8 \
     --hash=sha256:5a8395528b8f498205f3718f575228d0edaed7425fff638f87d1a6c3e0383636
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 python-dateutil==2.9.0.post0 \
     --hash=sha256:37dd54208da7e1cd875388217d5e00ebd4179249f90fb72437e91a35459a0ad3 \
     --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
@@ -2652,7 +2663,7 @@ pytz==2026.5 \
     --hash=sha256:e658af3757f9e26a9d25dd2aff38335acd92bc9104f890a894b2c1ba28311b03 \
     --hash=sha256:fa23724b9c486543b9ff54a327ee7569ac83ade54bb9afd0fc18676620401c86
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   pandas
 pyyaml==6.0.3 \
     --hash=sha256:00c4bdeba853cc34e7dd471f16b4114f4162dc03e6b7afcc2128711f0eca823c \
@@ -2728,18 +2739,18 @@ pyyaml==6.0.3 \
     --hash=sha256:f7057c9a337546edc7973c0d3ba84ddcdf0daa14533c2065749c9075001090e6 \
     --hash=sha256:fa160448684b4e94d80416c0fa4aac48967a969efe22931448d853ada8baf926 \
     --hash=sha256:fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   requests-mock
     #   tensorflow
 requests-mock==1.12.1 \
     --hash=sha256:b1e37054004cdd5e56c84454cc7df12b25f90f382159087f4b6915aaeef39563 \
     --hash=sha256:e9e12e333b525156e82a3c852f22016b9158220d2f47454de9cae8a77d371401
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 rich==15.0.0 \
     --hash=sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb \
     --hash=sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36
@@ -2776,7 +2787,7 @@ scikit-learn==1.7.2 \
     --hash=sha256:e5bf3d930aee75a65478df91ac1225ff89cd28e9ac7bd1196853a9229b6adb0b \
     --hash=sha256:f95dc55b7902b91331fa4e5845dd5bde0580c9cd9612b1b2791b7e80c3d32615 \
     --hash=sha256:fa8f63940e29c82d1e67a45d5297bdebbcb585f5a5a50c4914cc2e852ab77f33
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 scipy==1.15.3 \
     --hash=sha256:05dc6abcd105e1a29f95eada46d4a3f251743cfd7d3ae8ddb4088047f24ea477 \
     --hash=sha256:06efcba926324df1696931a57a176c80848ccd67ce6ad020c810736bfd58eb1c \
@@ -2825,12 +2836,12 @@ scipy==1.15.3 \
     --hash=sha256:ed7284b21a7a0c8f1b6e5977ac05396c0d008b89e05498c8b7e8f4a1423bba0e \
     --hash=sha256:f77f853d584e72e874d87357ad70f44b437331507d1c311457bed8ed2b956126
     # via
-    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    #   -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
     #   scikit-learn
 seaborn==0.13.2 \
     --hash=sha256:636f8336facf092165e27924f223d3c62ca560b1f2bb5dff7ab7fad265361987 \
     --hash=sha256:93e60a40988f4d65e9f4885df477e2fdaff6b73a9ded434c1ab356dd57eefff7
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 setuptools==84.0.0 \
     --hash=sha256:51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670 \
     --hash=sha256:f4695c21257f0d9b537ec2692c941d02ee143b7cc1276941349a546573b2ef73
@@ -2878,7 +2889,7 @@ tensorflow==2.21.0 \
     --hash=sha256:b07d15737406533898e36c7ef7944b1be18e9028dc521b9229952c537bbc5552 \
     --hash=sha256:b3b95643c4e70eb925839938fb35cbe142f317ec84af6844ee61513713bb13c0 \
     --hash=sha256:e9d8da8dcab9650efb45f032ba70af2f016f907e6e0c6bda29dd101bba945406
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 termcolor==3.3.0 \
     --hash=sha256:348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af7979521c5 \
     --hash=sha256:cf642efadaf0a8ebbbf4bc7a31cec2f9b5f21a9f726f4ccbb08192c9c26f43a5
@@ -2979,7 +2990,7 @@ torch==2.14.1 \
     --hash=sha256:e65d5fe136e533b23c2d134377f7f126721c7c78dd75b3dbb735af082a8aeb85 \
     --hash=sha256:ef1276fd07adb8d463ac402a24ea7482e45c9a42df8ebdac211aa757779200ba \
     --hash=sha256:f68f5476e2bc0e8f60b74f7ca21acda885c4477af6392f8977e4f0d1ea1aa162
-    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpub0us57j/requirements.in
+    # via -r /var/folders/3g/pksxg6gs6l91cs73d4c9pys00000gn/T/tmpgj4xysv9/requirements.in
 triton==3.8.0 \
     --hash=sha256:1b84e7d512490ba529111260fa6f7cad8b254a6bb5fbdf41d5ef9a5e57f52d0a \
     --hash=sha256:1f0497218e26b7d79773ad9c2a3fa3b539ee69f587a13fac2e552b1d322a8015 \
