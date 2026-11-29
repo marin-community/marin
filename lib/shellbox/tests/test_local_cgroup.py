@@ -473,17 +473,24 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
                 await machine.close()
         # RCU can delay freeing command leaves after process/namespace teardown.
         # Wait for a bounded quiescent count, keeping the file-cache inputs alive.
-        async with asyncio.timeout(10):
-            while True:
-                stats = {
-                    key: int(value)
-                    for key, value in (line.split() for line in (scope / "cgroup.stat").read_text().splitlines())
-                }
-                if stats[DYING_DESCENDANTS_KEY] <= maximum_dying:
-                    break
-                await asyncio.sleep(0.01)
-        record_property("dying_descendants_after_32_machines", stats[DYING_DESCENDANTS_KEY])
-        record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
+        stats = {}
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    stats = {
+                        key: int(value)
+                        for key, value in (line.split() for line in (scope / "cgroup.stat").read_text().splitlines())
+                    }
+                    if stats[DYING_DESCENDANTS_KEY] <= maximum_dying:
+                        break
+                    await asyncio.sleep(0.01)
+        except TimeoutError as error:
+            error.add_note(f"Cgroup counters after 32 machine lifetimes: {stats}")
+            raise
+        finally:
+            record_property("cgroup_counters_after_32_machines", stats)
+            record_property("dying_descendants_after_32_machines", stats.get(DYING_DESCENDANTS_KEY))
+            record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
         if DYING_MEMORY_KEY in stats:
             assert stats[DYING_MEMORY_KEY] <= capacity
         boundaries = list(scope.glob("shellbox-*"))
