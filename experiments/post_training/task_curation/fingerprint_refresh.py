@@ -19,7 +19,9 @@ import argparse
 import json
 from pathlib import Path
 
+from huggingface_hub import HfApi
 from pydantic import BaseModel, ConfigDict
+from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
     FINGERPRINT_POINTER,
@@ -29,7 +31,6 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
     read_fingerprints,
     stage_update,
 )
-from experiments.post_training.task_curation.registry import RegistryReference
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source_duplicate_ci import (
@@ -38,7 +39,6 @@ from experiments.post_training.task_curation.source_duplicate_ci import (
     source_declarations,
 )
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
-from taskcompendium.identity import canonical_sha256
 
 PROPOSAL_DIRECTORY = Path("experiments/post_training/task_curation/ingest_stages/landing_proposals")
 
@@ -69,7 +69,7 @@ def _survey_path(reference: FingerprintReference) -> str:
     marker = "registry-objects/"
     if marker not in path:
         raise ValueError(f"fingerprint artifact is not a registry object: {reference.uri}")
-    return path[path.index(marker):]
+    return path[path.index(marker) :]
 
 
 def on_disk_pointers(checkout: Path) -> RegistryPointers:
@@ -142,8 +142,6 @@ def refresh_fingerprints(source_ids: tuple[str, ...], checkout: Path, proposal: 
 
 
 def _registry_head(pointers: RegistryPointers) -> str:
-    from huggingface_hub import HfApi
-
     return HfApi().repo_info(pointers.fingerprints.repo, repo_type="dataset").sha
 
 

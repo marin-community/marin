@@ -4,19 +4,21 @@
 """The fingerprint refresh rebinds one entry to the current declaration projection."""
 
 import json
-from pathlib import Path
 
 import pytest
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.fingerprint_refresh import (
-    RefreshPlan,
     on_disk_pointers,
     refresh_plan,
 )
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
     FINGERPRINT_POINTER,
     LOCATOR_POINTER,
+)
+from experiments.post_training.task_curation.source_duplicate_ci import (
+    FingerprintReference,
+    fingerprint_input,
 )
 
 SOURCE = "TaskTrove:fixture-stale-fingerprint-v1"
@@ -53,8 +55,6 @@ def stale_declaration() -> dict:
 
 
 def test_refresh_plan_binds_the_current_projection(tmp_path, checkout, monkeypatch):
-    from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference
-
     survey = {"fingerprints": {SOURCE: {"version": 1, "seed": 0}}}
     monkeypatch.setattr("experiments.post_training.task_curation.fingerprint_refresh.read_ref", lambda ref: survey)
     monkeypatch.setattr(
@@ -75,7 +75,9 @@ def test_refresh_plan_binds_the_current_projection(tmp_path, checkout, monkeypat
         __import__(
             "experiments.post_training.task_curation.source_duplicate_ci",
             fromlist=["fingerprint_input"],
-        ).fingerprint_input(stale_declaration()).model_dump(mode="json")
+        )
+        .fingerprint_input(stale_declaration())
+        .model_dump(mode="json")
     )
     assert plan.survey_uri.endswith("registry-objects/fixture.json")
     assert plan.survey_sha256 == SURVEY_SHA
@@ -87,12 +89,6 @@ def test_refresh_plan_refuses_an_current_entry(tmp_path, checkout, monkeypatch):
         "experiments.post_training.task_curation.fingerprint_refresh.source_declarations",
         lambda checkout: {SOURCE: stale_declaration()},
     )
-    # The index map already binds the projection the current declaration produces.
-    from experiments.post_training.task_curation.source_duplicate_ci import (
-        FingerprintReference,
-        fingerprint_input,
-    )
-
     current = canonical_sha256(fingerprint_input(stale_declaration()).model_dump(mode="json"))
     monkeypatch.setattr(
         "experiments.post_training.task_curation.fingerprint_refresh.read_fingerprints",
