@@ -156,6 +156,29 @@ def test_http_capability_rejects_malformed_guest_body_before_host_dispatch(body)
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(("readiness", "error_type"), [("", HttpServiceEnded), ("invalid ready frame\n", ValueError)])
+def test_http_capability_reports_guest_stderr_on_startup_failure(readiness, error_type):
+    diagnostic = "guest could not start its listener"
+
+    class FailingGuestMachine(ProcessMachine):
+        async def open_process(self, command):
+            script = f"import sys; sys.stderr.write({diagnostic!r}); sys.stdout.write({readiness!r}); sys.exit(7)"
+            return await super().open_process(replace(command, argv=("python3", "-u", "-c", script)))
+
+    async def check():
+        async def handler(request: HttpRequest) -> HttpResponse:
+            pytest.fail("The host handler ran before the guest was ready")
+
+        with pytest.RaisesGroup(pytest.RaisesExc(error_type, match=diagnostic)):
+            async with (
+                asyncio.TaskGroup() as service_tasks,
+                serve_http(FailingGuestMachine(), handler, task_group=service_tasks, port=available_port()),
+            ):
+                pytest.fail("The guest should fail before the HTTP service starts")
+
+    asyncio.run(check())
+
+
 def test_http_capability_helper_exit_interrupts_idle_context_and_reaps_process():
     async def check():
         machine = ProcessMachine()

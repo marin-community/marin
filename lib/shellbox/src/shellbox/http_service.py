@@ -25,7 +25,7 @@ MAX_PATH = http_service_guest.MAX_PATH
 WIRE_LIMIT = http_service_guest.WIRE_LIMIT
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
-ENDED_STDERR_BYTES = 2048
+SERVICE_STDERR_BYTES = 2048
 
 
 class HttpServiceEnded(ConnectionError):
@@ -85,9 +85,13 @@ class _Frames:
                 raise ValueError("Sandbox HTTP frame exceeds its limit")
             data = await self.session.read(min(65536, WIRE_LIMIT - len(self.buffer)))
             if not data:
-                stderr = self.session.stderr[-ENDED_STDERR_BYTES:].decode(errors="replace")
-                raise HttpServiceEnded(f"Sandbox HTTP service process ended; stderr: {stderr!r}")
+                raise HttpServiceEnded("Sandbox HTTP service process ended")
             self.buffer.extend(data)
+
+
+def _note_service_stderr(error: Exception, session: ProcessSession) -> None:
+    if stderr := session.stderr[-SERVICE_STDERR_BYTES:]:
+        error.add_note(f"Sandbox HTTP service stderr: {stderr.decode(errors='replace')!r}")
 
 
 async def _response(handler: Callable[[HttpRequest], Awaitable[HttpResponse]], request: _RequestFrame) -> _ResponseFrame:
@@ -148,6 +152,9 @@ async def _pump(frames: _Frames, handler: Callable[[HttpRequest], Awaitable[Http
                     raise ValueError("Duplicate sandbox HTTP request or pending request limit exceeded")
                 pending[request.id] = asyncio.create_task(_response(handler, request))
                 receive = asyncio.create_task(frames.receive())
+    except HttpServiceEnded as error:
+        _note_service_stderr(error, frames.session)
+        raise
     finally:
         await finish_owned(own_cleanup(_cancel({receive, *pending.values()})))
 
@@ -206,6 +213,10 @@ async def serve_http(
             if primary is None:
                 raise
             primary.add_note(f"HTTP service cleanup interrupted or failed ({type(error).__name__})")
+        finally:
+            if pump is None and isinstance(primary, Exception):
+                # stdout can close before the stderr reader finishes draining.
+                _note_service_stderr(primary, session)
 
 
 @asynccontextmanager

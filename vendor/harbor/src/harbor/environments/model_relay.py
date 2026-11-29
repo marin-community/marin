@@ -67,7 +67,7 @@ async def start_model_relays(
                     )
                 )
             except Exception as exc:
-                raise RuntimeServiceError("Model relay failed to start") from exc
+                raise RuntimeServiceError(f"Model relay failed to start (relay port {port})") from exc
 
 
 class ModelRelay:
