@@ -116,6 +116,10 @@ def build_environment(secret_values: Mapping[str, str]) -> EnvironmentSpec:
         env_vars={},
         secrets=dict(secret_values),
         secret_behavior=SecretBehavior.ISOLATE,
+        # The jobs run the fetched revision's stage under the image's own
+        # runtime: no workspace bundle, no setup sync (the CLI path's --no-sync).
+        setup_scripts=[],
+        sync_packages=[],
     )
 
 

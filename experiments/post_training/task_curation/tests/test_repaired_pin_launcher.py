@@ -38,6 +38,7 @@ def test_build_environment_carries_the_secret_names_and_isolates_the_bundle():
         assert environment.secrets[name] == f"per-submission-value-for-{name}"
     assert environment.secret_behavior is launcher.SecretBehavior.ISOLATE
     assert not environment.env_vars
+    assert environment.setup_scripts == [] and environment.sync_packages == []
 
 
 def test_build_environment_resolves_nothing_itself():
