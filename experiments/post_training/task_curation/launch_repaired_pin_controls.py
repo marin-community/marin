@@ -22,11 +22,13 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import require_secret
+from rigging.secrets import require_secret, resolve_secret_spec
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_repaired_pin_controls.sh"
 CLUSTER = "cw-us-east-08a"
 SHARDS = 3
+GHCR_AUTH_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
+"""The GHCR pull config the pinned images' registry auth needs, resolved per submission."""
 
 
 def control_rows(repo: str, revision: str, slug: str) -> list[dict]:
@@ -149,6 +151,7 @@ def submit_argv(name: str, command: str) -> list[str]:
     same name, the pattern the repair lane's proofs validated.
     """
     daytona_key = require_secret("DAYTONA_RL_API_KEY")
+    ghcr_auth = resolve_secret_spec(GHCR_AUTH_SPEC).value
     return [
         "uv",
         "run",
@@ -189,12 +192,12 @@ def submit_argv(name: str, command: str) -> list[str]:
         "--secret",
         "CW_KEY_SECRET",
         "env:CW_KEY_SECRET",
-        "--secret",
-        "GHCR_AUTH",
-        "env:GHCR_AUTH",
         "--env-vars",
         "DAYTONA_RL_API_KEY",
         daytona_key,
+        "--env-vars",
+        "GHCR_AUTH",
+        ghcr_auth,
         "--",
         "bash",
         "-c",
