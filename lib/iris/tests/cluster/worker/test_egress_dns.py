@@ -135,21 +135,21 @@ def _resolves(address: tuple[str, int], name: str, transport: str = "udp") -> bo
 
 def test_filter_port_skips_tcp_collision_and_serves_both_protocols(request, monkeypatch):
     udp, tcp = _bind_upstream()
-    occupied_port = udp.server_address[1]
+    host, occupied_port = udp.server_address
     udp.server_close()
     bind = socket.socket.bind
     candidates = iter([occupied_port])
 
     def bind_candidate(sock, address):
         # Reproduce the OS selecting a UDP-free port already held by TCP.
-        if sock.type == socket.SOCK_DGRAM and address == ("127.0.0.1", 0):
+        if sock.type == socket.SOCK_DGRAM and address == (host, 0):
             address = (address[0], next(candidates, 0))
         return bind(sock, address)
 
     with tcp:
         monkeypatch.setattr(socket.socket, "bind", bind_candidate)
         port = request.getfixturevalue("filter_port")
-        resolver = DnsFilter("127.0.0.1", port, DomainAllowlist([], []), ("127.0.0.1", occupied_port))
+        resolver = DnsFilter(host, port, DomainAllowlist([], []), (host, occupied_port))
         resolver.start()
         try:
             for transport in ("udp", "tcp"):
