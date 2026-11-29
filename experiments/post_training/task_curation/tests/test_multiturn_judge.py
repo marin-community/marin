@@ -4,16 +4,24 @@
 """Multiturn judge repairs re-declare the archived rewardkit grader on the verifyit checklist."""
 
 import base64
+import hashlib
 import json
 
-from taskcompendium.models import TaskSpec
-from taskcompendium.pipeline.models import ImportRejection
+import pytest
+from taskcompendium.models import Source, TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import RUBRIC_CHECKLIST
 
+from experiments.post_training.task_curation.datasets.tasktrove import multiturn_repair
 from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import (
     CONVERSATION_CONTEXT,
     multiturn_checklist_task,
 )
+from experiments.post_training.task_curation.tests.conversion import FIXTURE_GRADER_ENVIRONMENT
+
+REPO = "open-athena/task-trove-laion-nemotron-gym-instruction-following-multiturnch-4204a7e6-taskcompendium-20261112"
+REVISION = "fa863430ce6894ee333ddf5505ee87878a69fdbe"
 
 SOURCE_ID = "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4"
 
@@ -216,3 +224,37 @@ def test_repair_keeps_the_source_judge_data_as_evidence():
     assert verifier_data["conversation"] == TRANSCRIPT
     assert verifier_data["criteria"] == CRITERIA
     assert json.loads(evidence["source/semantic_criteria.json"]) == CRITERIA
+
+
+def repair_row(serialized: str) -> RawRow:
+    return RawRow(
+        "task-trove-laion-nemotron-gym-instruction-following-multiturnchat-v4-repair-0",
+        Source(dataset=REPO, revision=REVISION, row="0", importer_revision=REVISION),
+        {
+            "task_spec": serialized,
+            "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+            "path": "part-00000.parquet",
+        },
+    )
+
+
+def test_binding_converts_a_row_through_the_checklist_repair():
+    result = multiturn_repair.convert(
+        repair_row(archived_task().model_dump_json()), ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT)
+    )
+    assert not isinstance(result, ImportRejection)
+    repaired = result.task
+    assert repaired.grader.mode == "judge"
+    assert repaired.grader.parameters["rubric"] == RUBRIC_CHECKLIST
+    assert repaired.grader.environment is not None
+    assert repaired.id == "task-trove-laion-nemotron-gym-instruction-following-multiturnchat-v4-repair-0"
+    assert repaired.source.dataset == REPO
+    assert "response.txt" not in repaired.context.events[0].content
+    assert repaired.answer_type.value == "text"
+
+
+def test_binding_refuses_a_row_that_differs_from_its_content_hash():
+    row = repair_row(archived_task().model_dump_json())
+    row = RawRow(row.id, row.source, {**row.data, "task_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="recorded content hash"):
+        multiturn_repair.convert(row, ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT))
