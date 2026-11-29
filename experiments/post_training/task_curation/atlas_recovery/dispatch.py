@@ -13,9 +13,8 @@ from finestore.atlas.dispatch import DispatchPlan
 from finestore.atlas.execution_budget import CapacityExceeded, CapacityKind
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.submission import DispatchSubmitter, PreparedDispatch, submit_once
-from sqlalchemy import Engine, text
+from sqlalchemy import text
 
-from experiments.post_training.task_curation.atlas_recovery.control import acquire_permit
 from experiments.post_training.task_curation.atlas_recovery.manifest import Case, GateManifest
 from experiments.post_training.task_curation.atlas_recovery.subjects import ACTOR, identity, start_request
 
@@ -46,17 +45,13 @@ class FaultPrepared:
 
 
 @dataclass(frozen=True)
-class BoundedSubmitter:
+class FaultSubmitter:
     native: DispatchSubmitter
-    engine: Engine
-    manifest: GateManifest
     mode: DispatchMode
 
     @contextmanager
     def prepare(self, plan: DispatchPlan) -> Iterator[PreparedDispatch]:
         with self.native.prepare(plan) as prepared:
-            if self.mode != DispatchMode.BUDGET_REFUSAL:
-                acquire_permit(self.engine, self.manifest, plan.scheduler_job_name)
             yield FaultPrepared(prepared, self.mode)
 
 
@@ -89,7 +84,7 @@ def dispatch_caller(
                 ),
                 {"id": str(identity(manifest, "synthetic-budget-usage")), "run": str(request.stage.run_id)},
             )
-    guarded = BoundedSubmitter(native, engine, manifest, mode)
+    guarded = FaultSubmitter(native, mode)
     try:
         submit_once(engine, execution.scheduler, guarded, request.dispatch.intent_id, actor=ACTOR)
     except CapacityExceeded as error:

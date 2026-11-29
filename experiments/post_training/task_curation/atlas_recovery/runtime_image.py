@@ -38,7 +38,8 @@ RUN uv python install {PYTHON_VERSION} \\
     && uv sync --frozen --no-dev --no-editable --inexact --package marin-finestore --extra postgres \\
     && uv sync --frozen --no-dev --no-editable --inexact --package marin-taskcompendium \\
     && uv cache clean
-RUN python -c "import pg8000, pyarrow, finestore.atlas.schema, iris.client, taskcompendium.models" \\
+RUN python -c "import cryptography, pg8000, pyarrow, finestore.atlas.schema, iris.client, taskcompendium.models" \\
+    && command -v gosu \\
     && postgres --version | grep -E '^postgres \\(PostgreSQL\\) 16\\.'
 RUN mkdir /workspace
 WORKDIR /workspace

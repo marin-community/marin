@@ -5,10 +5,14 @@
 
 from enum import StrEnum
 
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from finestore.atlas.types import Record
+from iris.client import IrisClient
+from iris.cluster.types import JobName
 from sqlalchemy import Engine, text
 
-from experiments.post_training.task_curation.atlas_recovery.manifest import Case, GateManifest, intent_id
+from experiments.post_training.task_curation.atlas_recovery.manifest import Case, GateManifest, intent_id, jobs
 from experiments.post_training.task_curation.atlas_recovery.subjects import identity
 
 
@@ -36,6 +40,40 @@ def count_check(key: str, observed: int, expected: int, case: Case | None = None
         expected_count=expected,
         intent_id=str(intent_id(case)) if case is not None else None,
     )
+
+
+def verify_refused_job(client: IrisClient) -> GateCheck:
+    """Require an explicit provider NOT_FOUND; outages never establish absence."""
+    job = next(job for job in jobs() if job.case == Case.BUDGET_REFUSAL)
+    try:
+        status = client.job_status(JobName.from_wire(job.name))
+    except ConnectError as error:
+        if error.code != Code.NOT_FOUND:
+            raise
+        return count_check("budget-refusal/provider_absent", 0, 0, Case.BUDGET_REFUSAL).model_copy(
+            update={"reason_code": "iris_not_found"}
+        )
+    if str(status.job_id) != job.name:
+        raise ValueError("provider refusal witness returned a different job identity")
+    return count_check("budget-refusal/provider_absent", 1, 0, Case.BUDGET_REFUSAL).model_copy(
+        update={"reason_code": "iris_job_exists"}
+    )
+
+
+def verify_fresh_attachment(reader: Engine, manifest: GateManifest) -> GateCheck:
+    case = Case.ACCEPTED_UNRECORDED
+    job = next(job for job in jobs() if job.case == case)
+    with reader.connect() as connection:
+        observed = connection.execute(
+            text(
+                "SELECT CASE WHEN EXISTS "
+                "(SELECT 1 FROM atlas_ledger.dispatch_observation WHERE intent_id=:intent "
+                "AND scheduler_job=:job AND outcome IN ('accepted','reconciled')) AND NOT EXISTS "
+                "(SELECT 1 FROM atlas_ledger.stage_completion WHERE run_id=:run) THEN 1 ELSE 0 END"
+            ),
+            {"intent": str(intent_id(case)), "job": job.name, "run": str(identity(manifest, f"run/{case.value}"))},
+        ).scalar_one()
+    return count_check("accepted-unrecorded/attachment_before_completion", observed, 1, case)
 
 
 def verify_case(reader: Engine, manifest: GateManifest, case: Case) -> tuple[GateCheck, ...]:
@@ -71,7 +109,7 @@ def verify_case(reader: Engine, manifest: GateManifest, case: Case) -> tuple[Gat
                     "JOIN atlas_ledger.aggregate_head h ON h.aggregate_type='work_item' "
                     "AND h.aggregate_id=i.work_item_id "
                     "WHERE o.intent_id=:intent AND t.outcome='failed' AND t.error_class='integration' "
-                    "AND t.cost_microunits IS NULL AND h.state='failed' AND h.owner IS NULL "
+                    "AND t.failure_attempts=2 AND t.cost_microunits IS NULL AND h.state='failed' AND h.owner IS NULL "
                     "AND h.lease_expires_at IS NULL AND NOT EXISTS "
                     "(SELECT 1 FROM atlas_ledger.budget_settlement s WHERE s.intent_id=i.id)"
                 ),
@@ -136,6 +174,8 @@ def required_check_keys() -> frozenset[str]:
             *(f"{case.value}/{key}" for case in Case for key in ("intents", "markers", "completions", "registrations")),
             "intent-committed/before_marker",
             "accepted-unrecorded/before_reconciliation",
+            "accepted-unrecorded/attachment_before_completion",
+            "budget-refusal/provider_absent",
             "application-failure/failed_unknown_cost_released",
             "budget-refusal/reservation_retained",
             *(f"no-production-facts/{table}" for table in ("source_version", "source_selection", "release_publication")),

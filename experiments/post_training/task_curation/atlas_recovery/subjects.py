@@ -257,7 +257,7 @@ def start_request(manifest: GateManifest, case: Case, *, manifest_uri: str) -> S
         retries=DispatchRetries(
             failure_retries=job.failure_retries,
             preemption_retries=0,
-            max_task_failures=0,
+            max_task_failures=job.failure_retries,
             timeout_seconds=job.timeout,
             scheduling_timeout_seconds=120,
         ),

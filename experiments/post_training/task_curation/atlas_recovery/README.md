@@ -25,6 +25,9 @@ The direct controller is `cw-us-east-02a`, region `US-EAST-02A`.
 The recovery allocation is capped at 6 CPU and 10 GiB RAM concurrently. A persisted
 45-minute deadline bounds retries. PostgreSQL retains immutable CPU reservations
 and concurrency permits; provider absence or unknown usage never releases them.
+A scratch-only database trigger commits the dispatch marker and its matching permit
+in one transaction. A pre-marker validation or quota refusal commits neither; there
+is no special bypass for the budget-refusal fixture.
 All recovery jobs use the default container profile and `CLUSTER` egress, with no
 runtime dependency installation. Native task identity and secret-file mounting are
 preserved. Only the scratch PostgreSQL job receives its bootstrap password and TLS
@@ -112,13 +115,17 @@ and competing completion calls run inside one workload allocation, preserving th
 dispatch owner and fencing token granted by `start_work`. The accepted worker
 waits on a database barrier so it cannot record acceptance before the killed
 submitter's missing observation is checked. A real application failure through its
-one configured retry records `FAILED`/`integration`, releases its lease and retains its
+one configured retry must record exactly two failed attempts and `FAILED`/`integration`, releases its lease and retains its
 unknown monetary reservation. A synthetic over-budget execution must refuse before
-both the dispatch marker and workload RPC.
+both the dispatch marker and workload RPC. The gate also requires the exact refused
+job to return native `NOT_FOUND`; a lookup outage does not establish absence. The
+accepted-job case must record the recovered attachment before releasing its worker
+to complete the stage.
 
 Typed `atlas_recovery` rows contain the manifest identity, bounds, permits, provider
 terminal observations, CPU attempt observations, image-build provenance and gate
-assertions. Native output-registration and completion receipts remain in
+assertions. Live PostgreSQL/control root attempts are sampled before the report;
+their unfinished lifetimes remain explicitly partial. Native output-registration and completion receipts remain in
 `atlas_ledger`. The control root exports `recovery-gate.json` to `IRIS_OUTPUT_DIR`;
 its assertions are derived from read-only SQL. The PostgreSQL root reserves its final
 minute for a consistent `pg_dump` with per-table counts and SHA-256 in its output

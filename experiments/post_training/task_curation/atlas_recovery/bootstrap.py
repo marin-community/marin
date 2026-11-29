@@ -71,7 +71,7 @@ def bootstrap_request(
         existing_job_policy=job_pb2.EXISTING_JOB_POLICY_ERROR,
         max_retries_failure=job.failure_retries,
         max_retries_preemption=0,
-        max_task_failures=0,
+        max_task_failures=job.failure_retries,
         priority_band=job_pb2.PRIORITY_BAND_INHERIT,
         task_image=manifest.runtime_image,
         container_profile=job_pb2.CONTAINER_PROFILE_DEFAULT,

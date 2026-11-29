@@ -35,6 +35,8 @@ from experiments.post_training.task_curation.atlas_recovery.verification import 
     record_checks,
     required_check_keys,
     verify_case,
+    verify_fresh_attachment,
+    verify_refused_job,
 )
 
 MODULE = "experiments.post_training.task_curation.atlas_recovery"
@@ -84,6 +86,16 @@ def _observe(engine: Engine, client: IrisClient, case: Case) -> None:
         record_cpu_observation(engine, **attempt.model_dump())
 
 
+def sample_infrastructure_metering(engine: Engine, client: IrisClient) -> None:
+    """Persist live root attempt lifetimes; unfinished allocations stay unknown."""
+    for job in jobs():
+        if job.kind not in (JobKind.POSTGRES, JobKind.CONTROL):
+            continue
+        metering = read_metering(client, job_name=job.name, cpu_millicores=job.cpu_millicores)
+        for attempt in metering.attempts:
+            record_cpu_observation(engine, **attempt.model_dump())
+
+
 def _run_case(
     writer: Engine,
     reader: Engine,
@@ -114,11 +126,12 @@ def _run_case(
             )
     if case == Case.BUDGET_REFUSAL:
         _caller(manifest, uri, digest, case, DispatchMode.BUDGET_REFUSAL, CAPACITY_EXIT)
-        record_checks(writer, manifest, verify_case(reader, manifest, case))
+        record_checks(writer, manifest, (*verify_case(reader, manifest, case), verify_refused_job(client)))
         return
     _caller(manifest, uri, digest, case, DispatchMode.SUBMIT, 0)
     job = next(job for job in jobs() if job.case == case)
     if case == Case.ACCEPTED_UNRECORDED:
+        record_checks(writer, manifest, (verify_fresh_attachment(reader, manifest),))
         # The accepted worker waits before issuing any execution command, so the
         # first fresh caller can prove recovery rather than winning a race.
         with writer.begin() as connection:
@@ -281,6 +294,7 @@ def run_control(manifest: GateManifest, *, uri: str, digest: str) -> None:
                 try:
                     with absolute_deadline(manifest.deadline - timedelta(seconds=75)):
                         _cleanup_workloads(writer, client, manifest)
+                        sample_infrastructure_metering(writer, client)
                 finally:
                     _report(reader, manifest)
     finally:

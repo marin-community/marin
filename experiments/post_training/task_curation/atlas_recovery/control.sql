@@ -122,6 +122,27 @@ END $$;
 CREATE TRIGGER bounded_permit BEFORE INSERT ON atlas_recovery.permit
     FOR EACH ROW EXECUTE FUNCTION atlas_recovery.check_permit();
 
+-- Install only in this disposable gate DB. Existing pre-marker validation runs
+-- first; marker and quota are committed together or both are rolled back.
+CREATE FUNCTION atlas_recovery.reserve_dispatch_permit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE requested atlas_recovery.job; config atlas_recovery.run;
+BEGIN
+    SELECT j.* INTO STRICT requested FROM atlas_recovery.job j
+        JOIN atlas_ledger.dispatch_descriptor d ON d.scheduler_job_name=j.name
+        WHERE d.intent_id=NEW.intent_id;
+    SELECT * INTO STRICT config FROM atlas_recovery.run WHERE id=requested.run_id FOR UPDATE;
+    IF clock_timestamp()>=config.deadline OR requested.kind<>'workload'
+        OR EXISTS (SELECT 1 FROM atlas_recovery.terminal WHERE job_name=requested.name) THEN
+        RAISE EXCEPTION 'recovery dispatch is expired, refused or terminal' USING ERRCODE='23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM atlas_recovery.permit WHERE job_name=requested.name) THEN
+        INSERT INTO atlas_recovery.permit(job_name) VALUES(requested.name);
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER zz_recovery_dispatch_permit BEFORE INSERT ON atlas_ledger.dispatch_attempt
+    FOR EACH ROW EXECUTE FUNCTION atlas_recovery.reserve_dispatch_permit();
+
 CREATE TABLE atlas_recovery.runtime_build (
     run_id UUID PRIMARY KEY REFERENCES atlas_recovery.run,
     code_revision TEXT NOT NULL,

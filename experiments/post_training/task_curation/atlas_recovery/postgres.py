@@ -6,10 +6,14 @@
 import os
 import pwd
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import BinaryIO
 
 from finestore.atlas.schema import install_schema
 from iris.client.client import iris_ctx
@@ -103,6 +107,157 @@ def _local_engine(socket: Path, port: int, database: str) -> Engine:
     )
 
 
+@dataclass(frozen=True)
+class PostgresFiles:
+    data: Path
+    socket: Path
+    certificate: str
+
+
+@dataclass(frozen=True)
+class PostgresServer:
+    files: PostgresFiles
+    port: int
+    process: subprocess.Popen[bytes]
+    admin: Engine
+    database: Engine
+
+
+def initialize_cluster(root: Path, output: BinaryIO) -> PostgresFiles:
+    account = pwd.getpwnam("postgres")
+    os.chown(root, account.pw_uid, account.pw_gid)
+    data, socket = root / "data", root / "socket"
+    socket.mkdir(mode=0o700)
+    os.chown(socket, account.pw_uid, account.pw_gid)
+    password_file = root / "bootstrap-password"
+    _private_file(password_file, require_secret(BOOTSTRAP_PASSWORD), account.pw_uid, account.pw_gid)
+    subprocess.run(
+        [
+            "gosu",
+            "postgres",
+            str(POSTGRES_BIN / "initdb"),
+            "-D",
+            str(data),
+            "-U",
+            "postgres",
+            "--pwfile",
+            str(password_file),
+            "--auth-local=trust",
+            "--auth-host=reject",
+        ],
+        check=True,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        timeout=60,
+    )
+    password_file.unlink()
+    certificate = require_secret(TLS_CERTIFICATE)
+    _private_file(data / "server.crt", certificate, account.pw_uid, account.pw_gid)
+    _private_file(data / "server.key", require_secret(TLS_PRIVATE_KEY), account.pw_uid, account.pw_gid)
+    with (data / "postgresql.conf").open("a") as config:
+        config.write(
+            "\nlisten_addresses='0.0.0.0'\nssl=on\npassword_encryption='scram-sha-256'\n"
+            "max_connections=32\nshared_buffers='64MB'\nlog_statement='none'\n"
+        )
+    (data / "pg_hba.conf").write_text(
+        "local all postgres trust\n"
+        "hostssl atlas_recovery_r1 atlas_gate_command 0.0.0.0/0 scram-sha-256\n"
+        "hostssl atlas_recovery_r1 atlas_gate_reader 0.0.0.0/0 scram-sha-256\n"
+        "host all all 0.0.0.0/0 reject\n"
+        "host all all ::/0 reject\n"
+    )
+    return PostgresFiles(data, socket, certificate)
+
+
+def wait_ready(server: PostgresServer) -> None:
+    def ready() -> bool:
+        if server.process.poll() is not None:
+            raise RuntimeError("scratch PostgreSQL exited before readiness")
+        try:
+            with server.admin.connect() as connection:
+                return connection.exec_driver_sql("SELECT 1").scalar_one() == 1
+        except DBAPIError:
+            return False
+
+    ExponentialBackoff().wait_until_or_raise(
+        ready, timeout=Duration.from_seconds(60), error_message="scratch PostgreSQL did not become ready"
+    )
+    with server.admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        connection.exec_driver_sql("CREATE DATABASE atlas_recovery_r1")
+
+
+@contextmanager
+def postgres_server(root: Path, manifest: GateManifest, port: int) -> Iterator[PostgresServer]:
+    with (root / "postgres.log").open("wb") as output:
+        files = initialize_cluster(root, output)
+        process = subprocess.Popen(
+            [
+                "gosu",
+                "postgres",
+                str(POSTGRES_BIN / "postgres"),
+                "-D",
+                str(files.data),
+                "-k",
+                str(files.socket),
+                "-p",
+                str(port),
+            ],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        admin = _local_engine(files.socket, port, "postgres")
+        engine = _local_engine(files.socket, port, manifest.database_name)
+        try:
+            server = PostgresServer(files, port, process, admin, engine)
+            wait_ready(server)
+            yield server
+        finally:
+            admin.dispose()
+            engine.dispose()
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def seed_database(engine: Engine, manifest: GateManifest) -> None:
+    workspace = read_versioned(
+        manifest.workspace.uri, maximum_bytes=25 * 1024**2, expected_version=manifest.workspace.object_version
+    )
+    lockfile_text = Path("uv.lock").read_text()
+    runtime = read_build_evidence(manifest)
+    if sha256(lockfile_text.encode()).hexdigest() != runtime.context.uv_lock_sha256:
+        raise ValueError("runtime and submitted workspace lock bytes differ")
+    with engine.begin() as connection:
+        seed_gate(connection, manifest, workspace=workspace, lockfile_text=lockfile_text)
+        seed_runtime_evidence(connection, manifest, runtime)
+
+
+def export_database(server: PostgresServer, manifest: GateManifest) -> None:
+    remaining = (manifest.deadline - datetime.now(UTC)).total_seconds() - 10
+    if remaining <= 0:
+        raise TimeoutError("scratch export has no remaining deadline budget")
+    dump_database(
+        server.database,
+        manifest,
+        Path(os.environ["IRIS_OUTPUT_DIR"]),
+        command=(
+            str(POSTGRES_BIN / "pg_dump"),
+            "--host",
+            str(server.files.socket),
+            "--port",
+            str(server.port),
+            "--username",
+            "postgres",
+            manifest.database_name,
+        ),
+        environment={"LANG": "C"},
+        timeout=min(40, remaining),
+    )
+
+
 def run_postgres(manifest: GateManifest) -> None:
     """Serve only the registered private scratch endpoint until cancellation or deadline."""
     info, context = get_job_info(), iris_ctx()
@@ -110,147 +265,32 @@ def run_postgres(manifest: GateManifest) -> None:
     if info is None or str(info.job_id) != postgres_job.name or info.worker_region != REGION or context.client is None:
         raise ValueError("scratch PostgreSQL requires the registered in-region root and native task identity")
     with absolute_deadline(manifest.deadline), TemporaryDirectory(prefix="atlas-recovery-pg-") as temporary:
-        root = Path(temporary)
-        account = pwd.getpwnam("postgres")
-        os.chown(root, account.pw_uid, account.pw_gid)
-        data, socket = root / "data", root / "socket"
-        socket.mkdir(mode=0o700)
-        os.chown(socket, account.pw_uid, account.pw_gid)
-        password_file = root / "bootstrap-password"
-        _private_file(password_file, require_secret(BOOTSTRAP_PASSWORD), account.pw_uid, account.pw_gid)
-        with (root / "postgres.log").open("wb") as output:
-            subprocess.run(
-                [
-                    "gosu",
-                    "postgres",
-                    str(POSTGRES_BIN / "initdb"),
-                    "-D",
-                    str(data),
-                    "-U",
-                    "postgres",
-                    "--pwfile",
-                    str(password_file),
-                    "--auth-local=trust",
-                    "--auth-host=reject",
-                ],
-                check=True,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                timeout=60,
-            )
-            certificate = require_secret(TLS_CERTIFICATE)
-            _private_file(data / "server.crt", certificate, account.pw_uid, account.pw_gid)
-            _private_file(data / "server.key", require_secret(TLS_PRIVATE_KEY), account.pw_uid, account.pw_gid)
-            with (data / "postgresql.conf").open("a") as config:
-                config.write(
-                    "\nlisten_addresses='0.0.0.0'\nssl=on\npassword_encryption='scram-sha-256'\n"
-                    "max_connections=32\nshared_buffers='64MB'\nlog_statement='none'\n"
-                )
-            (data / "pg_hba.conf").write_text(
-                "local all postgres trust\n"
-                "hostssl atlas_recovery_r1 atlas_gate_command 0.0.0.0/0 scram-sha-256\n"
-                "hostssl atlas_recovery_r1 atlas_gate_reader 0.0.0.0/0 scram-sha-256\n"
-                "host all all 0.0.0.0/0 reject\n"
-                "host all all ::/0 reject\n"
-            )
-            port = context.get_port("postgres")
-            process = subprocess.Popen(
-                [
-                    "gosu",
-                    "postgres",
-                    str(POSTGRES_BIN / "postgres"),
-                    "-D",
-                    str(data),
-                    "-k",
-                    str(socket),
-                    "-p",
-                    str(port),
-                ],
-                stdout=output,
-                stderr=subprocess.STDOUT,
-            )
-            admin = _local_engine(socket, port, "postgres")
-            engine = _local_engine(socket, port, manifest.database_name)
+        with postgres_server(Path(temporary), manifest, context.get_port("postgres")) as server:
             initialized = False
             try:
-
-                def ready() -> bool:
-                    if process.poll() is not None:
-                        raise RuntimeError("scratch PostgreSQL exited before readiness")
-                    try:
-                        with admin.connect() as connection:
-                            return connection.exec_driver_sql("SELECT 1").scalar_one() == 1
-                    except DBAPIError:
-                        return False
-
-                ExponentialBackoff().wait_until_or_raise(
-                    ready,
-                    timeout=Duration.from_seconds(60),
-                    error_message="scratch PostgreSQL did not become ready",
-                )
-                with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-                    connection.exec_driver_sql("CREATE DATABASE atlas_recovery_r1")
                 bootstrap_roles(
-                    engine,
+                    server.database,
                     manifest,
                     command_password=require_secret(COMMAND_PASSWORD),
                     reader_password=require_secret(READER_PASSWORD),
                 )
                 initialized = True
-                workspace = read_versioned(
-                    manifest.workspace.uri,
-                    maximum_bytes=25 * 1024**2,
-                    expected_version=manifest.workspace.object_version,
-                )
-                lockfile_text = Path("uv.lock").read_text()
-                runtime = read_build_evidence(manifest)
-                if sha256(lockfile_text.encode()).hexdigest() != runtime.context.uv_lock_sha256:
-                    raise ValueError("runtime and submitted workspace lock bytes differ")
-                with engine.begin() as connection:
-                    seed_gate(connection, manifest, workspace=workspace, lockfile_text=lockfile_text)
-                    seed_runtime_evidence(connection, manifest, runtime)
-                acquire_permit(engine, manifest, postgres_job.name)
+                seed_database(server.database, manifest)
+                acquire_permit(server.database, manifest, postgres_job.name)
                 with context.registry.registered(
                     "postgres",
-                    f"{info.advertise_host}:{port}",
-                    metadata={"manifest_id": str(manifest.id), "tls_sha256": sha256(certificate.encode()).hexdigest()},
+                    f"{info.advertise_host}:{server.port}",
+                    metadata={
+                        "manifest_id": str(manifest.id),
+                        "tls_sha256": sha256(server.files.certificate.encode()).hexdigest(),
+                    },
                 ):
-                    # Reserve the final minute for a consistent dump while PG is alive.
                     try:
-                        process.wait(timeout=max(1, (manifest.deadline - datetime.now(UTC)).total_seconds() - 60))
+                        server.process.wait(timeout=max(1, (manifest.deadline - datetime.now(UTC)).total_seconds() - 60))
                     except subprocess.TimeoutExpired:
-                        pass
-                if process.returncode not in (None, 0):
+                        pass  # The final minute is reserved for a consistent dump.
+                if server.process.returncode not in (None, 0):
                     raise RuntimeError("scratch PostgreSQL stopped unexpectedly")
             finally:
-                try:
-                    if initialized and process.poll() is None:
-                        remaining = (manifest.deadline - datetime.now(UTC)).total_seconds() - 10
-                        if remaining <= 0:
-                            raise TimeoutError("scratch export has no remaining deadline budget")
-                        dump_database(
-                            engine,
-                            manifest,
-                            Path(os.environ["IRIS_OUTPUT_DIR"]),
-                            command=(
-                                str(POSTGRES_BIN / "pg_dump"),
-                                "--host",
-                                str(socket),
-                                "--port",
-                                str(port),
-                                "--username",
-                                "postgres",
-                                manifest.database_name,
-                            ),
-                            environment={"LANG": "C"},
-                            timeout=min(40, remaining),
-                        )
-                finally:
-                    admin.dispose()
-                    engine.dispose()
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                if initialized and server.process.poll() is None:
+                    export_database(server, manifest)
