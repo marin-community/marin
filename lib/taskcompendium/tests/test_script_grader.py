@@ -473,6 +473,21 @@ async def test_captured_files_cannot_replace_host_reply_status():
     assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
 
 
+@pytest.mark.asyncio
+async def test_empty_control_delivers_host_reply_status_to_script_grader():
+    path = "/app/answer_status.json"
+    grader = ScriptGrader(
+        argv=("jq", 'if .origin == "control" and .truncated == false then 0 else 1 end', path),
+        environment=GRADER_ENVIRONMENT,
+        reply_status_path=path,
+    )
+    task = arithmetic_task(grader).model_copy(update={"completion_protocol": "tool_free_single"})
+
+    result = await grade_empty_in_sandbox(task, FixtureImageFactory(), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
+
+
 NUMBER_FILE = (RewardFile(path=REWARD_TXT, format=RewardFileFormat.NUMBER),)
 JSON_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON),)
 DETAIL = {"cases": [{"passed": True}]}

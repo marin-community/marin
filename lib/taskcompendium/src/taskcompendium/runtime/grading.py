@@ -26,6 +26,7 @@ from shellbox.machine import Command, ExitReason, Machine, MachineFactory, Machi
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection, JudgeEndpointLocation
 from verifyit.spec import Spec, render_spec
 
+from taskcompendium.chat import CONTROL_REPLY_STATUS
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
@@ -558,7 +559,10 @@ async def grade_empty_in_sandbox(
     else:
         assert grading.spec is not None
         answer_file = verifyit_answer_file(grading.spec)
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))),
+        reply_status=CONTROL_REPLY_STATUS if task.completion_protocol == "tool_free_single" else None,
+    )
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
         task,
