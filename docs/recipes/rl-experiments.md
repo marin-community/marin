@@ -189,8 +189,8 @@ Snowball's short presets use eight H100s. On Reno, `speed-medium` and `speed-lon
 the `p16-r16` layout, with 16 learner GPUs, Adam state in host memory, two eight-GPU rollout
 engines, and up to 64 concurrent rollout groups. `learning-medium` and `data-medium` use
 `p40`, with 32 learner GPUs and one eight-GPU rollout engine.
-`learning-medium` projects 1,024 tokens at a time in the policy output layer to bound
-the vocabulary gradient allocation on H100s.
+`learning-medium` and `data-medium` project 1,024 tokens at a time in the policy output layer
+to bound the vocabulary gradient allocation on H100s.
 
 Quick-loop training uses 128 prompts × four answers, a 24,576-token context window, a maximum
 staleness of two updates, and truncated importance sampling (TIS). Natural replies allow up to
