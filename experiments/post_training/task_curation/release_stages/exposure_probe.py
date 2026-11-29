@@ -198,6 +198,11 @@ def verify_inapplicable_grants(http: HttpGet, base: str, historical: tuple[dict,
 def seal(path: str, value: dict) -> ArtifactRef:
     """Write-once seal with byte-identical readback; returns the artifact reference."""
     raw = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+    return seal_bytes(path, raw)
+
+
+def seal_bytes(path: str, raw: bytes) -> ArtifactRef:
+    """Preserve the original digest when archiving an already sealed artifact."""
     target = StoragePath(path)
     if target.exists():
         if target.read_bytes() != raw:

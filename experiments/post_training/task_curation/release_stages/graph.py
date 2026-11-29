@@ -63,13 +63,13 @@ import re
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 from fray.types import GpuConfig, ResourceConfig
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import secret_path
 
@@ -136,6 +136,7 @@ from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
 from experiments.post_training.task_curation.release_stages import publication_census as publication_census_stage
+from experiments.post_training.task_curation.release_stages import published_release as published_release_stage
 from experiments.post_training.task_curation.release_stages import (
     qc_browse as qc_browse_stage,
 )
@@ -197,6 +198,16 @@ class ReleasePins(BaseModel):
     source_counts: ArtifactRef
     exposure_input_check: ArtifactRef | None = None
     parity_receipt: ArtifactRef | None = None
+    prior_publication: ArtifactRef | None = None
+    prior_census: ArtifactRef | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_publication_pins(self, handler):
+        document = handler(self)
+        for name in ("prior_publication", "prior_census"):
+            if getattr(self, name) is None:
+                document.pop(name, None)
+        return document
 
 
 class ServicePins(BaseModel):
@@ -468,6 +479,10 @@ def _coerce_ref(value: Any, hint: Any) -> Any:
     if value is None:
         return None
     origin = get_origin(hint)
+    if origin is Literal:
+        if value not in get_args(hint):
+            raise ValueError(f"typed-input value {value!r} differs from {hint!r}")
+        return value
     if origin is dict:
         args = [arg for arg in get_args(hint) if arg is not type(None)]
         value_hint = args[1] if len(args) == 2 else None
@@ -486,6 +501,8 @@ def _coerce_ref(value: Any, hint: Any) -> Any:
         raise ValueError(f"unsupported typed-input hint {hint!r}")
     if hint is ArtifactRef:
         return ArtifactRef(**value)
+    if isinstance(hint, type) and issubclass(hint, BaseModel):
+        return hint.model_validate(value)
     return value
 
 
@@ -715,6 +732,12 @@ def _execute_exposure_probe(config: dict) -> dict:
     return exposure_probe_stage.run_exposure_probe(inputs, dry_run=False)
 
 
+def _execute_published_release(config: dict) -> dict:
+    inputs = typed_inputs(published_release_stage.PublishedReleaseInputs, config)
+    query = open_paced_query(inputs.service_url, inputs.public.applet_id, RetryControl())
+    return published_release_stage.run_published_release(inputs, dry_run=False, query=query)
+
+
 def _execute_main_source_sync(config: dict) -> dict:
     inputs = typed_inputs(main_source_sync_stage.MainSourceSyncInputs, config)
     return main_source_sync_stage.run_main_source_sync(inputs, dry_run=False)
@@ -754,6 +777,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "marina_release": _execute_marina_release,
     "hosted_check": _execute_hosted_check,
     "exposure_probe": _execute_exposure_probe,
+    "published_release": _execute_published_release,
     "main_source_sync": _execute_main_source_sync,
     "main_grader_drift": _execute_main_grader_drift,
 }
@@ -1189,6 +1213,25 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         "exposure_probe",
         exposure_probe_stage.__name__,
         ("declarations", "marina_release", "hosted_check", "release_check_postpublish", "strict_audit_after"),
+        False,
+    ),
+    "published_release": StageSpec(
+        "published_release",
+        "published_release",
+        published_release_stage.__name__,
+        (
+            "declarations",
+            "census",
+            "identity_backend_compose",
+            "curriculum_compose",
+            "catalog_load",
+            "package_preview",
+            "release_check_preflight",
+            "release_check_hosted",
+            "strict_audit_after",
+            "release_check_postpublish",
+            "exposure_probe",
+        ),
         False,
     ),
     # The main-source sync is a plan-gated leaf: it never joins another stage's
@@ -2463,6 +2506,63 @@ def _exposure_probe_step(
 # ---------------------------------------------------------------------------
 
 
+def _published_release_step(plan: ReleasePlan, stages: dict[str, ArtifactStep]) -> ArtifactStep[StageReceipt]:
+    names = _STAGE_SPECS["published_release"].depends_on
+    inputs = {name: stages["publication_census" if name == "census" and plan.recut else name] for name in names}
+
+    def build_inputs(ctx: StepContext) -> dict:
+        package = _resolved_receipt(ctx, inputs["package_preview"])
+        package_document = read_ref(ArtifactRef.model_validate(package))
+        documents = _resolved_proof(ctx, inputs["identity_backend_compose"])["documents"]
+        composed = _resolved_proof(ctx, inputs["curriculum_compose"])
+        exposure = _resolved_proof(ctx, inputs["exposure_probe"])
+        lifecycle = _resolved_proof(ctx, inputs["catalog_load"]).get("lifecycle")
+        return {
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "snapshot_id": plan.snapshot_id,
+            "catalog_root": plan.catalog_root,
+            "lifecycle_schema_version": 1 if lifecycle is not None else 0,
+            "canonical": {
+                "declarations": _resolved_receipt(ctx, inputs["declarations"]),
+                "census": _resolved_receipt(ctx, inputs["census"]),
+                "source_counts": package_document["source_counts"],
+                "identity": documents["identity_survey"],
+                "backend": documents["backend_map"],
+                "composed_release": {key: composed["release"][key] for key in ("uri", "sha256")},
+                "composed_coverage": {key: composed["coverage"][key] for key in ("uri", "sha256")},
+                "lifecycle": lifecycle,
+            },
+            "public": {"root": exposure["root"], "revision": exposure["revision"], "applet_id": plan.service.applet_id},
+            "checks": {
+                name: _resolved_receipt(ctx, inputs[node])
+                for name, node in (
+                    ("preflight", "release_check_preflight"),
+                    ("hosted", "release_check_hosted"),
+                    ("strict_after", "strict_audit_after"),
+                    ("postpublish", "release_check_postpublish"),
+                    ("exposure", "exposure_probe"),
+                )
+            },
+            "package": package,
+            "output_root": stage_output_root(plan, "published-release"),
+            "service_url": plan.service.service_url,
+            "prior_published": _ref_dict(plan.pins.prior_publication),
+        }
+
+    return _stage_step(
+        plan,
+        "published_release",
+        _STAGE_SPECS["published_release"],
+        tuple(inputs.values()),
+        build_inputs=build_inputs,
+        identity=_identity_fields(
+            plan, "release_id", "source_revision", "snapshot_id", "catalog_root", "pins", "service"
+        ),
+        inputs_type=published_release_stage.PublishedReleaseInputs,
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class ReleaseGraph:
     """The lowered release graph: one handle per node plus the terminal stage."""
@@ -2474,7 +2574,7 @@ class ReleaseGraph:
     stages: dict[str, ArtifactStep]
     """Graph-keyed stage handles (tail phases keyed with their phase suffix)."""
     terminal: ArtifactStep[StageReceipt]
-    """The exposure probe; running it transitively builds every stage."""
+    """The verified publication manifest; running it transitively builds every stage."""
 
     def handle(self, stage: str) -> ArtifactStep:
         return self.stages[stage]
@@ -2627,16 +2727,15 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
         "release_check_postpublish",
         _release_check_step(plan, "postpublish", None, check_preflight, check_hosted, marina),
     )
-    exposure = stage(
-        "exposure_probe", _exposure_probe_step(plan, declarations, marina, hosted, check_postpublish, audit_after)
-    )
+    stage("exposure_probe", _exposure_probe_step(plan, declarations, marina, hosted, check_postpublish, audit_after))
+    published = stage("published_release", _published_release_step(plan, stages))
     return ReleaseGraph(
         plan=plan,
         plan_handle=plan_handle,
         census_inputs_handle=census_inputs,
         compose_manifest_handle=compose_manifest,
         stages=stages,
-        terminal=exposure,
+        terminal=published,
     )
 
 

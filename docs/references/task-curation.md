@@ -405,6 +405,25 @@ until its current-pin admission receipt exists.
   for every task-curation landing and as `python -m
   experiments.post_training.task_curation.declaration_audit`.
 
+  The release graph ends with `published_release`. It records an immutable
+  manifest only after the full census, package, hosted browser sweep, strict
+  audit, preservation checks and anonymous attribution checks pass. The manifest
+  binds the actual catalog and curriculum load IDs read back by verification,
+  independently of a later in-flight `atlas_current` selection. Catalog load IDs
+  identify catalog imports, including non-payload sources; they do not assert
+  admitted payload membership. `atlas_published_releases` stores the manifests,
+  and `atlas_publication_current` selects one per applet with a compare-and-swap
+  against the previous published manifest. This selection does not advance
+  `atlas_current` or `curriculum_current`.
+
+  Validate a frozen release's completed receipts and actual imports without
+  artifact or SQL writes:
+
+  ```bash
+  uv run python -m experiments.post_training.task_curation.release_stages \
+    --version RELEASE_ID --plan FROZEN_PLAN_JSON publication-check
+  ```
+
   The serving audit reads only the active `atlas_current.latest` load. Staged
   and historical declarations cannot satisfy it. A derived-contract receipt
   must match all six actor census input fields used by the serving projection;

@@ -79,6 +79,7 @@ EXPECTED_NODES = (
     "marina_release",
     "hosted_check",
     "exposure_probe",
+    "published_release",
 )
 
 # Document and package schemas retain separate artifact names for earlier seals.
@@ -139,7 +140,7 @@ def test_registry_covers_every_stage_and_the_terminal_closure():
     assert {handle.name for handle in built.stages.values()} == expected_names
     # The lowered graph adds the sealed plan document ahead of every stage.
     assert {node["name"] for node in graph_nodes(built)} == expected_names | {"atlas-release-testrelease-plan"}
-    assert built.terminal is built.stages["exposure_probe"]
+    assert built.terminal is built.stages["published_release"]
 
 
 @pytest.mark.parametrize("refuse_upstream", [False, True])
@@ -163,7 +164,7 @@ def test_selected_document_stage_gates_its_dependencies(tmp_path, monkeypatch, r
 
     monkeypatch.setattr(release_graph_module, "_execute_stage", execute)
     built = release_graph(plan, preflight=PreflightPolicy(ensure=ensure))
-    assert built.terminal is built.stages["exposure_probe"]
+    assert built.terminal is built.stages["published_release"]
     assert graph_nodes(built) == graph_nodes(release_graph(plan))
     if refuse_upstream:
         with pytest.raises(RuntimeError, match="step\\(s\\) failed"):

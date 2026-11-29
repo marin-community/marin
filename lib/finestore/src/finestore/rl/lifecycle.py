@@ -3,9 +3,10 @@
 
 """Typed catalog lifecycle rows, independent of admitted payload releases."""
 
-from typing import Any
+from collections import Counter
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from finestore.rl.curation import ConsumerReason, SourceUse
 from finestore.rl.status_taxonomy import (
@@ -54,3 +55,24 @@ class LifecycleRow(BaseModel):
             "stage": self.stage.value if self.stage else None,
             "record": record,
         }
+
+
+class LifecycleInventory(BaseModel):
+    """Immutable catalog import provenance, including source-scoped rows without pins."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    load_id: str
+    input_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sources: tuple[LifecycleRow, ...]
+    counts: dict[SourceStatus, StrictInt]
+
+    @model_validator(mode="after")
+    def conserved_counts(self) -> "LifecycleInventory":
+        if len({row.id for row in self.sources}) != len(self.sources):
+            raise ValueError("Catalog lifecycle inventory repeats a source ID")
+        observed = Counter(row.status for row in self.sources)
+        if self.counts != {status: observed[status] for status in SourceStatus}:
+            raise ValueError("Catalog lifecycle counts differ from the immutable row inventory")
+        return self

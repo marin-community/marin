@@ -56,7 +56,7 @@ from iris.cli.connect import connect_controller
 from iris.client.client import IrisClient
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
-from marin.execution.lazy import lower
+from marin.execution.lazy import StepContext, lower
 from marin.execution.lazy import run as run_handles
 from marin.execution.step_runner import StepRunner
 from rigging.filesystem.cluster_config import marin_prefix
@@ -69,7 +69,12 @@ from experiments.post_training.task_curation.atlas_deployment import ATLAS_SERVI
 from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
-from experiments.post_training.task_curation.release_stages import guard, preflight_slices, publication_census
+from experiments.post_training.task_curation.release_stages import (
+    guard,
+    preflight_slices,
+    publication_census,
+    published_release,
+)
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
@@ -82,6 +87,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     load_plan,
     materialize_job_credentials,
     release_graph,
+    typed_inputs,
 )
 from experiments.post_training.task_curation.release_stages.guard import (
     assert_submission_allowed,
@@ -359,6 +365,20 @@ def mode_stage_prior_census(args) -> int:
         args.census_file, args.sha256, f"{plan.release_root}/prior-census", plan.prior_curriculum_load_id
     )
     print(f"STAGED_PRIOR_CENSUS {artifact.model_dump_json()}")
+    return 0
+
+
+def mode_publication_check(args) -> int:
+    """Validate the complete publication cut with read-only SQL and no artifact writes."""
+    configure_coreweave_s3()
+    plan = _plan_document(args)
+    handle = release_graph(plan).stages["published_release"]
+    prefix = marin_prefix()
+    context = StepContext.for_run(output_path=handle.path(prefix), prefix=prefix, deps=handle.deps)
+    inputs = typed_inputs(published_release.PublishedReleaseInputs, handle.build_config(context))
+    query = open_paced_query(inputs.service_url, inputs.public.applet_id, RetryControl())
+    proof = published_release.run_published_release(inputs, dry_run=True, query=query)
+    print(json.dumps(proof, indent=2, sort_keys=True))
     return 0
 
 
@@ -650,7 +670,7 @@ def _submit_root(args) -> int:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-MODES = ("plan", "release", "preflight", "run", "status", "submit", "stage-prior-census")
+MODES = ("plan", "release", "preflight", "run", "status", "submit", "stage-prior-census", "publication-check")
 # Flags that consume the following token (so the selection scan does not read a
 # flag's value as the stage selection).
 _VALUE_FLAGS = ("--version", "--plan", "--source-revision", "--watchdog-feed", "--landing-log")
@@ -732,6 +752,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("plan", help="Print the lowered graph; I/O-free")
+    modes.add_parser("publication-check", help="Validate the complete published cut; no SQL or artifact writes")
     prior_parser = modes.add_parser("stage-prior-census", help="Stage SHA-pinned prior census metadata for a re-cut")
     prior_parser.add_argument("--census-file", type=Path, required=True)
     prior_parser.add_argument(
@@ -795,6 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         "status": mode_status,
         "submit": mode_submit,
         "stage-prior-census": mode_stage_prior_census,
+        "publication-check": mode_publication_check,
     }
     try:
         materialize_job_credentials()

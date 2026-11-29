@@ -134,6 +134,20 @@ CREATE TABLE IF NOT EXISTS atlas_sources (
     reason TEXT, curation JSONB, diagnostics JSONB NOT NULL,
     PRIMARY KEY (load_id, id)
 );
+CREATE TABLE IF NOT EXISTS atlas_published_releases (
+    manifest_sha256 TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL,
+    applet_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    catalog_load_id TEXT NOT NULL,
+    curriculum_load_id TEXT NOT NULL,
+    manifest_ref JSONB NOT NULL,
+    UNIQUE(applet_id,revision)
+);
+CREATE TABLE IF NOT EXISTS atlas_publication_current (
+    applet_id TEXT PRIMARY KEY,
+    manifest_sha256 TEXT NOT NULL
+);
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS backend_verification_pending JSONB;
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS sample_pin_stale JSONB;
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS method_variants JSONB;
