@@ -65,6 +65,8 @@ import hashlib
 import json
 import logging
 import subprocess
+import tarfile
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -74,7 +76,7 @@ from urllib.request import parse_http_list, parse_keqv_list
 import httpx
 from iris.cli.connect import connect_controller
 from iris.client import IrisClient, Job
-from iris.client.workload import JobState, TaskOutputArchive, TaskOutputArchiveState
+from iris.client.workload import JobState, TaskOutputArchiveState
 from iris.cluster.client import get_job_info
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
@@ -83,7 +85,7 @@ from iris.rpc import job_pb2
 from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, get_secret
 from rigging.timing import Duration
 
-from taskforge.sandbox import image_push
+from taskforge.sandbox import image_archive, image_build, image_push
 from taskforge.sandbox.images import (
     BUILD_LIMITS,
     REPOSITORY,
@@ -99,13 +101,12 @@ logger = logging.getLogger(__name__)
 SECRET_PROJECT = "hai-gcp-models"
 SECRET_NAME = "capability-registry-publisher"
 SECRET_VERSION = "1"
+# python:3.14-slim-bookworm, linux/amd64 manifest; both jobs run stdlib-only python
+# drivers (the build archives its image tar to object storage, the push uploads it).
 BUILD_IMAGE = (
-    "docker.io/library/bash:5.2-alpine3.22@sha256:a54fb4422b18f05dd3107c36f39d67b26334fda7ec89f4126052b45e228e2f15"
-)
-# python:3.14-slim-bookworm, linux/amd64 manifest. 3.14 for stdlib zstd.
-PUSH_IMAGE = (
     "docker.io/library/python:3.14-slim-bookworm@sha256:d1e795fbdab8a4744432467f32f348c6baa99f07abc05ffde710913f65c8261d"
 )
+PUSH_IMAGE = BUILD_IMAGE
 # v1.26.1-debug, linux/amd64 manifest
 KANIKO_IMAGE = "ghcr.io/osscontainertools/kaniko@sha256:5403600dff8ed44de5d643b07e4962dfed1078d188dcc52f8719f79ae6a4d482"
 CRANE_URL = (
@@ -114,9 +115,13 @@ CRANE_URL = (
 CRANE_SHA256 = "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
 TARGET_CLUSTER = "cw-us-east-02a"
 CONTEXT_FILE = "context.tar.gz"
+BUILD_SOURCE = Path(image_build.__file__)
+"""``image_build``, shipped to the build job as a workdir file: its pinned image has no Taskforge."""
 PUSH_SOURCE = Path(image_push.__file__)
 """``image_push``, shipped to the push job as a workdir file: its pinned image has no Taskforge."""
-BUILD_SETUP_FAILED_EXIT = 125
+ARCHIVE_BUCKET = "marin-us-east-02a"
+"""The in-region CoreWeave bucket the build job archives its image tar into, matching the
+target cluster's region; the object key is content-addressed by the tar's sha256."""
 POLL_INTERVAL = 5.0
 MANIFEST_TYPES = (
     "application/vnd.oci.image.manifest.v1+json",
@@ -130,27 +135,6 @@ REGISTRY_CREDENTIAL_SOURCE = f"gcp-secret://projects/{SECRET_PROJECT}/secrets/{S
 
 # Runs under bash in BUILD_IMAGE. kaniko replaces the container's root filesystem while it builds,
 # so it is exec'd last; its exit code is the job's. The EXIT trap marks failures before exec.
-BUILD_SCRIPT = r"""
-set -euo pipefail
-# The job's diagnostic captures stdout only; merge stderr so a kaniko or Go-runtime
-# fatal (a silent OOM exits 2 with its message on stderr) lands in the captured log.
-exec 2>&1
-trap 'exit "$BUILD_SETUP_FAILED_EXIT"' EXIT
-K=/kaniko
-mkdir -p "$K/context" /tmp/kroot "$IRIS_OUTPUT_DIR"
-wget -q -O /tmp/crane.tgz "$CRANE_URL"
-echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c - > /dev/null
-tar xzf /tmp/crane.tgz -C /tmp crane
-/tmp/crane export "$KANIKO_IMAGE" - | tar x -C /tmp/kroot kaniko
-cp -a /tmp/kroot/kaniko/. "$K/"
-mkdir -p "$K/ssl/certs"
-cp /etc/ssl/certs/ca-certificates.crt "$K/ssl/certs/"
-tar xzf "/app/$CONTEXT_FILE" -C "$K/context"
-# /kaniko is excluded from cleanup; the source context must survive bootstrap removal.
-SSL_CERT_DIR="$K/ssl/certs" exec "$K/executor" --context "dir://$K/context" --dockerfile "$K/context/$DOCKERFILE" \
-  --pre-cleanup --destination "$DESTINATION" --no-push --tar-path "$IRIS_OUTPUT_DIR/image.tar" \
-  --custom-platform linux/amd64
-"""
 
 
 @dataclass(frozen=True)
@@ -287,14 +271,46 @@ def manifest_readback(credential: RegistryCredential, repository: str, tag: str)
     return digest
 
 
-def output_archive(job: Job) -> TaskOutputArchive:
-    """The uploaded output archive of a one-task job's single attempt."""
+def _coreweave_keys() -> tuple[str, str]:
+    """The submitter's CoreWeave storage keys, for reading a build job's outputs."""
+    key_id = get_secret("CW_KEY_ID")
+    key_secret = get_secret("CW_KEY_SECRET")
+    if key_id is None or key_secret is None:
+        raise ImageJobFailed("CoreWeave storage credentials are required to read a build job's outputs")
+    return key_id, key_secret
+
+
+def build_manifest(job: Job) -> dict:
+    """The archived-image manifest from the build job's uploaded outputs.
+
+    The outputs archive is small now (the manifest only — the image tarball went to
+    object storage), so the submitter downloads and unpacks it here.
+    """
     [attempt] = job.task(0).status().attempts
     archive = attempt.output_archive
     if archive is None or archive.state != TaskOutputArchiveState.UPLOADED:
         detail = "none" if archive is None else f"{archive.state}: {archive.error_message}"
         raise ImageJobFailed(f"build job {job.job_id} left no uploaded output archive ({detail})")
-    return archive
+    key_id, key_secret = _coreweave_keys()
+    with tempfile.TemporaryDirectory(prefix="build-manifest-") as directory:
+        outputs = Path(directory) / "outputs.tar.zst"
+        digest = image_archive.download_stream(archive.uri, outputs, key_id, key_secret)
+        if digest != archive.sha256:
+            raise ImageJobFailed(f"build job {job.job_id} output archive digest differs from the recorded one")
+        manifest_path = Path(directory) / image_build.MANIFEST_NAME
+        with tarfile.open(outputs, "r|zst") as tar:
+            for entry in tar:
+                if entry.name == image_build.MANIFEST_NAME:
+                    source = tar.extractfile(entry)
+                    assert source is not None
+                    manifest_path.write_bytes(source.read())
+                    break
+            else:
+                raise ImageJobFailed(f"build job {job.job_id} left no {image_build.MANIFEST_NAME} in its outputs")
+        manifest = json.loads(manifest_path.read_text())
+    if manifest.get("sha256") is None or manifest.get("uri") is None:
+        raise ImageJobFailed(f"build job {job.job_id} left an incomplete image manifest")
+    return manifest
 
 
 def submit_job(
@@ -407,18 +423,21 @@ class IrisImageBuilder:
                     client,
                     name=f"taskforge-image-build-{run_id}",
                     entrypoint=Entrypoint(
-                        command=["bash", "-c", BUILD_SCRIPT],
-                        workdir_files={CONTEXT_FILE: build_context_archive(build)},
+                        command=["python3", "-m", BUILD_SOURCE.stem],
+                        workdir_files={
+                            CONTEXT_FILE: build_context_archive(build),
+                            BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                        },
                     ),
                     image=BUILD_IMAGE,
                     env={
                         "CRANE_URL": CRANE_URL,
                         "CRANE_SHA256": CRANE_SHA256,
                         "KANIKO_IMAGE": KANIKO_IMAGE,
-                        "CONTEXT_FILE": CONTEXT_FILE,
-                        "DOCKERFILE": "Dockerfile",
-                        "BUILD_SETUP_FAILED_EXIT": str(BUILD_SETUP_FAILED_EXIT),
-                        "DESTINATION": destination,
+                        image_build.CONTEXT_FILE_ENV: CONTEXT_FILE,
+                        image_build.DOCKERFILE_ENV: "Dockerfile",
+                        image_build.DESTINATION_ENV: destination,
+                        image_build.BUCKET_ENV: ARCHIVE_BUCKET,
                     },
                     secrets={},
                     target_cluster=self.target_cluster,
@@ -463,18 +482,21 @@ class IrisImageBuilder:
                     client,
                     name=f"taskforge-image-build-{run_id}",
                     entrypoint=Entrypoint(
-                        command=["bash", "-c", BUILD_SCRIPT],
-                        workdir_files={CONTEXT_FILE: build_context_archive(build)},
+                        command=["python3", "-m", BUILD_SOURCE.stem],
+                        workdir_files={
+                            CONTEXT_FILE: build_context_archive(build),
+                            BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                        },
                     ),
                     image=BUILD_IMAGE,
                     env={
                         "CRANE_URL": CRANE_URL,
                         "CRANE_SHA256": CRANE_SHA256,
                         "KANIKO_IMAGE": KANIKO_IMAGE,
-                        "CONTEXT_FILE": CONTEXT_FILE,
-                        "DOCKERFILE": "Dockerfile",
-                        "BUILD_SETUP_FAILED_EXIT": str(BUILD_SETUP_FAILED_EXIT),
-                        "DESTINATION": destination,
+                        image_build.CONTEXT_FILE_ENV: CONTEXT_FILE,
+                        image_build.DOCKERFILE_ENV: "Dockerfile",
+                        image_build.DESTINATION_ENV: destination,
+                        image_build.BUCKET_ENV: ARCHIVE_BUCKET,
                     },
                     secrets={},
                     target_cluster=self.target_cluster,
@@ -486,8 +508,8 @@ class IrisImageBuilder:
                 logger.info("submitted build job %s for %s", build_job.job_id, destination)
                 wait_succeeded(build_job, BuildFailed, self.policy)
                 built = time.monotonic() - start
-                archive = output_archive(build_job)
-                logger.info("build archive %s (%d bytes)", archive.uri, archive.size_bytes)
+                archive = build_manifest(build_job)
+                logger.info("build archive %s (%d bytes)", archive["uri"], archive["size"])
                 push_job = submit_job(
                     client,
                     name=f"taskforge-image-push-{run_id}",
@@ -499,8 +521,8 @@ class IrisImageBuilder:
                     env={
                         image_push.CRANE_URL_ENV: CRANE_URL,
                         image_push.CRANE_SHA256_ENV: CRANE_SHA256,
-                        image_push.ARCHIVE_URI_ENV: archive.uri,
-                        image_push.ARCHIVE_SHA256_ENV: archive.sha256,
+                        image_push.ARCHIVE_URI_ENV: archive["uri"],
+                        image_push.ARCHIVE_SHA256_ENV: archive["sha256"],
                         image_push.DESTINATION_ENV: destination,
                     },
                     secrets={image_push.REGISTRY_AUTH_SECRET: credential.docker_config()},
@@ -546,6 +568,6 @@ def wait_succeeded(job: Job, failed: type[BuildFailed | ImageJobFailed], policy:
         return
     # The controller's JobStatus carries aggregate counts only: no per-task statuses and a job-level
     # exit code of 0, so the build's exit code is read from its one task.
-    host_failed = status.state in HOST_JOB_STATES or job.task(0).status().exit_code == BUILD_SETUP_FAILED_EXIT
+    host_failed = status.state in HOST_JOB_STATES
     error = ImageJobFailed if host_failed else failed
     raise error(f"job {job.job_id} ended {status.state}: {status.error_message}")

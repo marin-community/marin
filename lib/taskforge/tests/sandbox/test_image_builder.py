@@ -6,6 +6,7 @@
 import contextlib
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -26,8 +27,6 @@ from rigging.secrets import COREWEAVE_SECRET_NAMES, SECRETS_DIR_ENV
 from rigging.timing import Duration
 
 from taskforge.sandbox.image_builder import (
-    BUILD_SCRIPT,
-    BUILD_SETUP_FAILED_EXIT,
     REGISTRY_CREDENTIAL_ENV,
     BuildFailed,
     ImageJobFailed,
@@ -278,24 +277,6 @@ def test_a_job_that_ran_and_failed_raises_the_callers_failure(failed):
         wait_succeeded(cast(Job, EndedJob(JobState.FAILED)), failed, POLICY)
 
 
-def test_build_bootstrap_failure_is_a_host_failure(tmp_path):
-    mkdir = tmp_path / "mkdir"
-    mkdir.write_text("#!/bin/sh\nexit 42\n")
-    mkdir.chmod(0o755)
-    result = subprocess.run(
-        ["/bin/bash", "-c", BUILD_SCRIPT],
-        env={
-            "PATH": str(tmp_path),
-            "IRIS_OUTPUT_DIR": str(tmp_path / "output"),
-            "BUILD_SETUP_FAILED_EXIT": str(BUILD_SETUP_FAILED_EXIT),
-        },
-        capture_output=True,
-        check=False,
-    )
-    with pytest.raises(ImageJobFailed):
-        wait_succeeded(cast(Job, EndedJob(JobState.FAILED, result.returncode)), BuildFailed, POLICY)
-
-
 @pytest.mark.parametrize("failure", [401, 404, 503, "transport", "malformed"])
 def test_registry_readback_failure_is_a_host_failure(monkeypatch, failure):
     def respond(request):
@@ -441,7 +422,6 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
         entered.append(SimpleNamespace(**kwargs))
         yield SimpleNamespace(url="http://controller.example", credentials=None)
 
-    archive = SimpleNamespace(uri="https://example.test/archive", size_bytes=1, sha256="a" * 64)
     with monkeypatch.context() as patcher:
         patcher.setattr("taskforge.sandbox.image_builder.connect_controller", fake_connect)
         patcher.setattr(
@@ -450,7 +430,10 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
         )
         patcher.setattr("taskforge.sandbox.image_builder.wait_succeeded", lambda *a, **k: None)
         patcher.setattr("taskforge.sandbox.image_builder.is_job_finished", lambda *a, **k: True)
-        patcher.setattr("taskforge.sandbox.image_builder.output_archive", lambda *a, **k: archive)
+        patcher.setattr(
+            "taskforge.sandbox.image_builder.build_manifest",
+            lambda *a, **k: {"uri": "s3://bucket/key.tar", "sha256": "a" * 64, "size": 1},
+        )
         patcher.setattr("taskforge.sandbox.image_builder.manifest_readback", lambda *a, **k: "sha256:" + "b" * 64)
         published = builder.publish_with_timings(
             build, "example/repo", memory_bytes=32 * 1024**3, disk_bytes=80 * 1024**3
@@ -465,14 +448,28 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
     assert published.image.endswith("@sha256:" + "b" * 64)
 
 
-def test_the_build_script_merges_stderr_into_the_captured_log():
-    """kaniko and Go runtime fatals write stderr; the job's diagnostic captures stdout,
-    so the build script must merge the streams for a silent OOM to say so."""
-    assert "exec 2>&1" in BUILD_SCRIPT
+def test_the_build_driver_reports_failures_on_stdout(tmp_path):
+    """The job's diagnostic captures stdout only, so a failing build driver prints its
+    traceback there."""
     result = subprocess.run(
-        ["bash", "-c", "set -euo pipefail\nexec 2>&1\necho kaniko-fatal >&2"], capture_output=True, text=True
+        ["python3", "-m", "taskforge.sandbox.image_build"],
+        env={
+            **os.environ,
+            "CRANE_URL": "file:///nonexistent/crane.tgz",
+            "CRANE_SHA256": "0" * 64,
+            "KANIKO_IMAGE": "ghcr.io/osscontainertools/kaniko@sha256:" + "0" * 64,
+            "CONTEXT_FILE": "context.tar.gz",
+            "DOCKERFILE": "Dockerfile",
+            "DESTINATION": "registry.example/example/repo:1",
+            "ARCHIVE_BUCKET": "marin-us-east-02a",
+            "IRIS_OUTPUT_DIR": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
     )
-    assert "kaniko-fatal" in result.stdout and result.stderr == ""
+    assert result.returncode == 1
+    assert "Traceback" in result.stdout
+    assert result.stderr == ""
 
 
 def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:

@@ -5,15 +5,15 @@
 
 The builder ships this file alone to the job's working directory and runs ``python3 -m image_push``.
 
-Nothing the build produced runs here. The job downloads the build job's Iris output archive from
-the cluster object store, checks it against the sha256 Iris recorded, extracts ``image.tar``,
-fetches and sha256-checks ``crane``, and pushes. The registry credential arrives as a docker config
-in the Iris secret file ``REGISTRY_AUTH_SECRET``; it is copied to a private config directory that
-only ``crane`` reads, and removed afterwards. The CoreWeave storage credentials that read the
+Nothing the build produced runs here. The job downloads the image tarball the build job archived in
+the cluster object store, checks it against the digest the build recorded, fetches and sha256-checks
+``crane``, pushes, and deletes the archived tarball. The registry credential arrives as a docker
+config in the Iris secret file ``REGISTRY_AUTH_SECRET``; it is copied to a private config directory
+that only ``crane`` reads, and removed afterwards. The CoreWeave storage credentials that read the
 archive are Iris secret files as well.
 
 Standard library only (no ``rigging``), so secret files are read from ``$RIGGING_SECRETS_DIR``, which
-Iris sets whenever a job has secrets. Python 3.14 is required for zstd (Iris archives are ``.tar.zst``).
+Iris sets whenever a job has secrets. Python 3.14 matches the build job's pinned image.
 """
 
 import datetime
@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -55,8 +56,10 @@ def _hmac(key: bytes, message: str) -> bytes:
     return hmac.new(key, message.encode(), hashlib.sha256).digest()
 
 
-def s3_get_request(uri: str, endpoint: str, region: str, key_id: str, secret: str) -> urllib.request.Request:
-    """A SigV4-signed, virtual-hosted GET for ``s3://bucket/key`` (CoreWeave accepts no path style)."""
+def s3_request(
+    method: Literal["GET", "DELETE"], uri: str, endpoint: str, region: str, key_id: str, secret: str
+) -> urllib.request.Request:
+    """A SigV4-signed, virtual-hosted request for ``s3://bucket/key`` (CoreWeave accepts no path style)."""
     parsed = urllib.parse.urlparse(uri)
     assert parsed.scheme == "s3", uri
     endpoint_url = urllib.parse.urlparse(endpoint)
@@ -67,7 +70,7 @@ def s3_get_request(uri: str, endpoint: str, region: str, key_id: str, secret: st
     scope = f"{amz_date[:8]}/{region}/s3/aws4_request"
     canonical = "\n".join(
         (
-            "GET",
+            method,
             path,
             "",
             f"host:{host}\nx-amz-content-sha256:{UNSIGNED_PAYLOAD}\nx-amz-date:{amz_date}\n",
@@ -82,6 +85,7 @@ def s3_get_request(uri: str, endpoint: str, region: str, key_id: str, secret: st
     signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
     return urllib.request.Request(
         f"{endpoint_url.scheme}://{host}{path}",
+        method=method,
         headers={
             "x-amz-content-sha256": UNSIGNED_PAYLOAD,
             "x-amz-date": amz_date,
@@ -119,14 +123,34 @@ def extract_member(archive: Path, name: str, target: Path, mode: Literal["r|gz",
 
 
 def archive_request() -> urllib.request.Request:
-    """A signed GET request for the Iris output archive at ``$ARCHIVE_URI``, with the submitter's CoreWeave keys."""
-    return s3_get_request(
+    """A signed GET for the image tar at ``$ARCHIVE_URI``, with the submitter's CoreWeave keys."""
+    return s3_request(
+        "GET",
         os.environ[ARCHIVE_URI_ENV],
         "https://cwobject.com",
         "auto",
         secret("CW_KEY_ID"),
         secret("CW_KEY_SECRET"),
     )
+
+
+def delete_archive() -> None:
+    """Delete the image-tar object at ``$ARCHIVE_URI`` after a verified push."""
+    try:
+        urllib.request.urlopen(
+            s3_request(
+                "DELETE",
+                os.environ[ARCHIVE_URI_ENV],
+                "https://cwobject.com",
+                "auto",
+                secret("CW_KEY_ID"),
+                secret("CW_KEY_SECRET"),
+            ),
+            timeout=300,
+        )
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
 
 
 def main() -> None:
@@ -139,14 +163,11 @@ def main() -> None:
     extract_member(crane_archive, "crane", crane, "r|gz")
     crane.chmod(0o700)
 
-    archive = work / "outputs.tar.zst"
-    request = archive_request()
-    archive_sha256 = download(request, archive)
-    if archive_sha256 != os.environ[ARCHIVE_SHA256_ENV]:
-        raise ValueError(f"build archive sha256 {archive_sha256} != the {os.environ[ARCHIVE_SHA256_ENV]} Iris recorded")
     image = work / IMAGE_MEMBER
-    extract_member(archive, IMAGE_MEMBER, image, "r|zst")
-    archive.unlink()
+    request = archive_request()
+    archive_sha256 = download(request, image)
+    if archive_sha256 != os.environ[ARCHIVE_SHA256_ENV]:
+        raise ValueError(f"image tarball sha256 {archive_sha256} != the {os.environ[ARCHIVE_SHA256_ENV]} recorded")
     print(f"image tarball {image.stat().st_size} bytes", flush=True)
 
     config_dir = work / "docker"
@@ -159,6 +180,7 @@ def main() -> None:
         subprocess.run((str(crane), "push", str(image), os.environ[DESTINATION_ENV]), env=env, check=True)
     finally:
         config.unlink()
+    delete_archive()
     print("pushed", flush=True)
 
 
