@@ -216,6 +216,12 @@ LR1E4_STEP25 = _rl_ckpt(
     25,
     "LR-study 1e-4 arm; exists only while the run is live (finalization prunes non-best)",
 )
+LR1E4_STEP5 = _rl_ckpt(
+    "lr-1e-4-step5",
+    f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_5/policy",
+    5,
+    "LR-study 1e-4 arm; 5-step save cadence (keep-2), so this window is transient",
+)
 LR1E4_STEP50 = _rl_ckpt(
     "lr-1e-4-final",
     f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
@@ -267,6 +273,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LR3_STEP50,
         LR1E4_STEP25,
         LR1E4_STEP50,
+        LR1E4_STEP5,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -343,6 +350,16 @@ PAIRS: list[Pair] = [
         CONFIG_LRS_1E4,
         "LR-study 1e-4 arm's first 25 updates; step-25 checkpoint exists only while the "
         "run is live (L3's finalization pruned its step-25 save), so measure promptly",
+    ),
+    Pair(
+        "lr-1e-4-0to5",
+        SFT_EXP3_EXPORT.id,
+        LR1E4_STEP5.id,
+        5,
+        "rl",
+        CONFIG_LRS_1E4,
+        "LR-study 1e-4 arm's first 5 updates; the save cadence is 5 steps with keep-2, "
+        "so step-5 is transient (pruned when step 15 lands) — measured on first catch",
     ),
     Pair(
         "lr-1e-4-0to50",
