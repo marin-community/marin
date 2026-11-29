@@ -18,11 +18,11 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.atlas_recovery.context_equivalence import prove_runtime_equivalence
 from experiments.post_training.task_curation.atlas_recovery.desktop import (
+    capture_recovery_history,
     completed_build_metering,
     controller,
     prior_build_window,
 )
-from experiments.post_training.task_curation.atlas_recovery.history import read_recovery_history
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
     CLUSTER,
@@ -31,8 +31,9 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import (
     GateManifest,
     RuntimeBuildBinding,
     Workspace,
-    planned_cpu_milliseconds,
+    build_and_recovery_cpu_milliseconds,
 )
+from experiments.post_training.task_curation.atlas_recovery.runtime_allocation import read_runtime_allocation
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimePublished
 from experiments.post_training.task_curation.atlas_recovery.runtime_image import write_context
 from experiments.post_training.task_curation.atlas_recovery.sealed_objects import ROOT, read_versioned
@@ -105,7 +106,8 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     code = reviewed_code(repository)
     prior = prior_build_window()
     completed = completed_build_metering()
-    if planned_cpu_milliseconds(prior, completed) > CPU_BUDGET_MILLISECONDS:
+    history = capture_recovery_history()
+    if build_and_recovery_cpu_milliseconds(prior, completed, history) > CPU_BUDGET_MILLISECONDS:
         raise ValueError("prior native allocation bounds and this build exceed the CPU-hour cap")
     destination.mkdir(parents=True, exist_ok=False)
     workspace = seal_workspace(repository)
@@ -116,7 +118,7 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     now = datetime.now(UTC)
     receipt_uri = f"{ROOT}/runtime-build/{code.revision}/{uuid4().hex}/receipt.json"
     spec = ImageBuildSpec(
-        contract_version=3,
+        contract_version=4,
         code=code,
         context=context,
         context_uri=archive_uri,
@@ -126,6 +128,7 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
         deadline=now + timedelta(seconds=ABSOLUTE_TIMEOUT),
         prior_build=prior,
         completed_build=completed,
+        history=history,
     )
     data = json_bytes(spec.model_dump(mode="json"))
     digest = sha256(data).hexdigest()
@@ -156,6 +159,7 @@ def prepare_gate(repository: Path, plan: BuildPlan, receipt_ref: RuntimeBuildBin
         receipt.context != spec.context
         or receipt.prior_build != spec.prior_build
         or receipt.completed_build != spec.completed_build
+        or receipt.history != spec.history
     ):
         raise ValueError("runtime receipt differs from its sealed context or prior allocation bound")
     if receipt_ref.uri != plan.receipt_uri or spec.code != plan.code:
@@ -165,16 +169,17 @@ def prepare_gate(repository: Path, plan: BuildPlan, receipt_ref: RuntimeBuildBin
     workspace = seal_workspace(repository)
     with controller() as endpoint:
         with IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials) as client:
-            history = read_recovery_history(client)
+            current_runtime = read_runtime_allocation(client, receipt)
     now = datetime.now(UTC)
     run_id = uuid4()
     manifest = GateManifest(
-        contract_version=5,
+        contract_version=6,
         id=run_id,
         code=code,
         image_producer=receipt.code,
         runtime_equivalence=equivalence,
-        history=history,
+        history=receipt.history,
+        current_runtime=current_runtime,
         runtime_image=receipt.image,
         workspace=workspace,
         runtime_build=receipt_ref,

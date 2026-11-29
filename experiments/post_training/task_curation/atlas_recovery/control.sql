@@ -16,7 +16,7 @@ CREATE TABLE atlas_recovery.run (
     payload_root TEXT NOT NULL,
     started_at TIMESTAMPTZ NOT NULL,
     deadline TIMESTAMPTZ NOT NULL,
-    cpu_budget_milliseconds BIGINT NOT NULL CHECK (cpu_budget_milliseconds BETWEEN 1 AND 21600000),
+    cpu_budget_milliseconds BIGINT NOT NULL CHECK (cpu_budget_milliseconds BETWEEN 1 AND 22644000),
     prior_build_job_name TEXT NOT NULL,
     prior_build_attempt_uid TEXT NOT NULL CHECK (btrim(prior_build_attempt_uid)<>''),
     prior_build_submitted_at TIMESTAMPTZ NOT NULL,
@@ -32,9 +32,21 @@ CREATE TABLE atlas_recovery.run (
     runtime_cpu_milliseconds BIGINT NOT NULL CHECK (runtime_cpu_milliseconds>=0),
     failed_recovery_cpu_milliseconds BIGINT NOT NULL CHECK (failed_recovery_cpu_milliseconds>=0),
     metered_failure_cpu_milliseconds BIGINT NOT NULL CHECK (metered_failure_cpu_milliseconds>=0),
+    fresh_image_cpu_milliseconds BIGINT NOT NULL CHECK (fresh_image_cpu_milliseconds>=0),
+    image_root_job_name TEXT NOT NULL,
+    image_build_job_name TEXT NOT NULL,
+    image_push_job_name TEXT NOT NULL,
+    CHECK (image_root_job_name='/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r4'),
+    CHECK (image_build_job_name LIKE image_root_job_name || '/taskforge-image-build-%'
+        AND substring(image_build_job_name from length(image_root_job_name)+2) NOT LIKE '%/%'),
+    CHECK (image_push_job_name LIKE image_root_job_name || '/taskforge-image-push-%'
+        AND substring(image_push_job_name from length(image_root_job_name)+2) NOT LIKE '%/%'),
+    CHECK (image_build_job_name<>image_push_job_name),
+    UNIQUE (id,image_root_job_name,image_build_job_name,image_push_job_name),
     preparation_cpu_milliseconds BIGINT NOT NULL
         CHECK (preparation_cpu_milliseconds=prior_build_cpu_milliseconds_bound+completed_build_cpu_milliseconds
-            +runtime_cpu_milliseconds+failed_recovery_cpu_milliseconds+metered_failure_cpu_milliseconds),
+            +runtime_cpu_milliseconds+failed_recovery_cpu_milliseconds+metered_failure_cpu_milliseconds
+            +fresh_image_cpu_milliseconds),
     max_cpu_millicores BIGINT NOT NULL CHECK (max_cpu_millicores BETWEEN 1 AND 6000),
     max_memory_bytes BIGINT NOT NULL CHECK (max_memory_bytes BETWEEN 1 AND 10737418240),
     max_workloads INTEGER NOT NULL CHECK (max_workloads BETWEEN 1 AND 5),
@@ -141,7 +153,7 @@ BEGIN
         FROM atlas_recovery.job WHERE run_id=NEW.run_id;
     IF reserved+NEW.cpu_millicores*NEW.maximum_runtime_seconds+config.preparation_cpu_milliseconds
         >config.cpu_budget_milliseconds THEN
-        RAISE EXCEPTION 'six CPU-hour reservation cap exceeded' USING ERRCODE='23514';
+        RAISE EXCEPTION 'approved cumulative CPU-hour cap exceeded' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
 END $$;
@@ -220,7 +232,9 @@ CREATE TABLE atlas_recovery.runtime_build (
     seconds_to_built DOUBLE PRECISION NOT NULL CHECK (seconds_to_built>=0),
     seconds_total DOUBLE PRECISION NOT NULL CHECK (seconds_total>=seconds_to_built),
     FOREIGN KEY (run_id,consumer_code_revision,consumer_code_tree_sha256,image)
-        REFERENCES atlas_recovery.run(id,code_revision,code_tree_sha256,runtime_image)
+        REFERENCES atlas_recovery.run(id,code_revision,code_tree_sha256,runtime_image),
+    FOREIGN KEY (run_id,root_job_name,build_job_name,push_job_name)
+        REFERENCES atlas_recovery.run(id,image_root_job_name,image_build_job_name,image_push_job_name)
 );
 CREATE TABLE atlas_recovery.runtime_metering (
     run_id UUID NOT NULL REFERENCES atlas_recovery.runtime_build,

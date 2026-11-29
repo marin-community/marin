@@ -17,7 +17,7 @@ from rigging.telemetry.serialization import json_bytes
 from experiments.post_training.task_curation.atlas_recovery.bootstrap import bootstrap_request
 from experiments.post_training.task_curation.atlas_recovery.manifest import jobs
 
-LOCAL_IMAGE = "atlas-recovery-r3-validation:frozen"
+LOCAL_IMAGE = "atlas-recovery-r4-validation:frozen"
 
 
 @pytest.mark.docker

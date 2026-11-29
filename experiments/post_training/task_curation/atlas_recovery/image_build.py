@@ -107,7 +107,7 @@ def _publish_runtime(spec: ImageBuildSpec) -> None:
         push_metering = read_metering(client, job_name=published.push_job_id, cpu_millicores=2000)
         root_metering = read_metering(client, job_name=BUILD_ROOT, cpu_millicores=1000)
     receipt = RuntimePublished(
-        contract_version=3,
+        contract_version=4,
         code=spec.code,
         context=spec.context,
         image=published.image,
@@ -120,6 +120,7 @@ def _publish_runtime(spec: ImageBuildSpec) -> None:
         root_metering=root_metering,
         prior_build=spec.prior_build,
         completed_build=spec.completed_build,
+        history=spec.history,
     )
     conditional_object(spec.receipt_uri).write(json_bytes(receipt.model_dump(mode="json")), expected_version=None)
 

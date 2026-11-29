@@ -97,6 +97,52 @@ class CompletedBuild(Record):
         return total
 
 
+class RuntimeAllocation(Record):
+    """Complete native allocation for one successful image root and its children."""
+
+    root: JobMetering
+    build: JobMetering
+    push: JobMetering
+
+    @model_validator(mode="after")
+    def check_complete(self) -> "RuntimeAllocation":
+        parent = JobName.from_wire(self.root.job_name)
+        if (
+            parent.is_task
+            or not self.build.job_name.startswith(self.root.job_name + "/taskforge-image-build-")
+            or not self.push.job_name.startswith(self.root.job_name + "/taskforge-image-push-")
+        ):
+            raise ValueError("runtime allocation must identify the maintained publisher's job kinds")
+        if self.build.job_name == self.push.job_name or any(
+            (JobName.from_wire(item.job_name).is_task or JobName.from_wire(item.job_name).parent != parent)
+            for item in (self.build, self.push)
+        ):
+            raise ValueError("runtime allocation must identify two distinct children of its root")
+        for item, cpu in ((self.root, 1000), (self.build, 2000), (self.push, 2000)):
+            if item.allocated_cpu_milliseconds is None or len(item.attempts) != 1:
+                raise ValueError("the zero-retry image jobs require complete single-attempt allocation")
+            attempt = item.attempts[0]
+            if (
+                attempt.job_name != item.job_name
+                or attempt.task_name != item.job_name + "/0"
+                or attempt.cpu_millicores != cpu
+                or not attempt.attempt_uid
+                or attempt.finished_at is None
+                or not attempt.started_at <= attempt.finished_at <= attempt.observed_at
+            ):
+                raise ValueError("runtime allocation differs from its native subject or resources")
+        return self
+
+    @property
+    def allocated_cpu_milliseconds(self) -> int:
+        total = 0
+        for item in (self.root, self.build, self.push):
+            value = item.allocated_cpu_milliseconds
+            assert value is not None
+            total += value
+        return total
+
+
 def observed_metering(
     description: TaskDescription,
     *,

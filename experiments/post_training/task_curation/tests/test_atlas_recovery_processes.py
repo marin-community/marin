@@ -186,7 +186,7 @@ def test_fresh_budget_caller_refuses_before_marker_and_retains_the_unknown_reser
         assert connection.execute(text("SELECT sum(cost_microunits) FROM atlas_ledger.run_usage")).scalar_one() == 110
 
 
-@pytest.mark.parametrize("overrun_job", [None, "fixture-build", "fixture-push"])
+@pytest.mark.parametrize("overrun_job", [None, "taskforge-image-build-fixture", "taskforge-image-push-fixture"])
 def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknown_root_usage(
     recovery_engine,
     gate_manifest,
@@ -208,7 +208,7 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
         }
     )
     build_root = BUILD_ROOT
-    start = gate_manifest.started_at
+    start = gate_manifest.current_runtime.root.attempts[0].started_at
 
     def metering(name, cpu, finished):
         elapsed = 1081 if overrun_job is not None and name == build_root + "/" + overrun_job else 1
@@ -223,32 +223,33 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
                     cpu_millicores=cpu,
                     started_at=start,
                     finished_at=start + timedelta(seconds=elapsed) if finished else None,
-                    observed_at=start + timedelta(seconds=elapsed + 1),
+                    observed_at=start + timedelta(seconds=elapsed + 0.5 if finished else 0.5),
                 ),
             ),
         )
 
     receipt = RuntimePublished(
-        contract_version=3,
+        contract_version=4,
         code=gate_manifest.image_producer,
         context=RuntimeContext(
             code_revision=gate_manifest.image_producer.revision,
             uv_lock_sha256="a" * 64,
-            build_digest="fixture-build",
+            build_digest="taskforge-image-build-fixture",
             archive_sha256="b" * 64,
             archive_bytes=100,
             file_count=1,
         ),
         image=gate_manifest.runtime_image,
-        build_job_id=build_root + "/fixture-build",
-        push_job_id=build_root + "/fixture-push",
+        build_job_id=build_root + "/taskforge-image-build-fixture",
+        push_job_id=build_root + "/taskforge-image-push-fixture",
         seconds_to_built=1,
         seconds_total=2,
-        build_metering=metering(build_root + "/fixture-build", 2000, True),
-        push_metering=metering(build_root + "/fixture-push", 2000, True),
+        build_metering=metering(build_root + "/taskforge-image-build-fixture", 2000, True),
+        push_metering=metering(build_root + "/taskforge-image-push-fixture", 2000, True),
         root_metering=metering(build_root, 1000, False),
         prior_build=gate_manifest.prior_build,
         completed_build=gate_manifest.completed_build,
+        history=gate_manifest.history,
     )
     data = receipt.model_dump_json().encode()
     manifest = gate_manifest.model_copy(
@@ -273,7 +274,7 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
         assert connection.exec_driver_sql(
             "SELECT prior_build_metering_state,prior_build_cpu_milliseconds_bound,"
             "preparation_cpu_milliseconds FROM atlas_recovery.run"
-        ).one() == ("unavailable", 60_000, 90_000)
+        ).one() == ("unavailable", 60_000, 95_000)
         assert connection.exec_driver_sql(
             "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.prior_build_attempt ORDER BY kind"
         ).all() == [("build", 2000), ("root", 1000)]

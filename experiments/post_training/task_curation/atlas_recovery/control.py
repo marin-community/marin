@@ -40,13 +40,14 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "payload_root,started_at,deadline,cpu_budget_milliseconds,"
             "max_cpu_millicores,max_memory_bytes,max_workloads,max_concurrent_workloads,preparation_cpu_milliseconds,"
             "completed_build_cpu_milliseconds,runtime_cpu_milliseconds,failed_recovery_cpu_milliseconds,"
-            "metered_failure_cpu_milliseconds,"
+            "metered_failure_cpu_milliseconds,fresh_image_cpu_milliseconds,"
+            "image_root_job_name,image_build_job_name,image_push_job_name,"
             "prior_build_job_name,prior_build_attempt_uid,prior_build_submitted_at,prior_build_terminal_at,"
             "prior_build_observed_at,prior_build_cpu_millicores,prior_build_terminal_reason,prior_build_metering_state) "
             "VALUES (:id,:digest,:code,:tree,:image,:workspace,:version,:sha,:bytes,"
             ":build_uri,:build_version,:build_sha,"
             ":payload,:start,:deadline,"
-            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,:completed,:runtime_cpu,:failed_cpu,:metered_failure_cpu,"
+            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,:completed,:runtime_cpu,:failed_cpu,:metered_failure_cpu,:fresh_image_cpu,:image_root,:image_build,:image_push,"
             ":prior_job,:prior_uid,:prior_submitted,:prior_terminal,:prior_observed,:prior_cpu,:prior_reason,:prior_metering)"
         ),
         {
@@ -74,11 +75,16 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
                 manifest.prior_build.cpu_milliseconds_bound
                 + manifest.completed_build.allocated_cpu_milliseconds
                 + manifest.history.cpu_milliseconds
+                + manifest.current_runtime.allocated_cpu_milliseconds
             ),
             "completed": manifest.completed_build.allocated_cpu_milliseconds,
             "runtime_cpu": sum(m.allocated_cpu_milliseconds for m in manifest.history.runtime),
             "failed_cpu": sum(w.cpu_milliseconds_bound for w in manifest.history.failed_roots),
             "metered_failure_cpu": manifest.history.metered_failure_cpu_milliseconds,
+            "fresh_image_cpu": manifest.current_runtime.allocated_cpu_milliseconds,
+            "image_root": manifest.current_runtime.root.job_name,
+            "image_build": manifest.current_runtime.build.job_name,
+            "image_push": manifest.current_runtime.push.job_name,
             "prior_job": manifest.prior_build.job_name,
             "prior_uid": manifest.prior_build.attempt_uid,
             "prior_submitted": manifest.prior_build.submitted_at,

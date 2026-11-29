@@ -86,7 +86,7 @@ def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypat
 
 @pytest.mark.parametrize(
     ("prior_window_seconds", "completed_build_seconds", "accepted"),
-    [(60, 1, True), (2100, 1, False), (60, 1200, False)],
+    [(60, 1, True), (3300, 1, False), (60, 1200, False)],
 )
 def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhausted_history(
     tmp_path, prior_window_seconds, completed_build_seconds, accepted

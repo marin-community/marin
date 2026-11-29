@@ -1,7 +1,7 @@
 -- Scratch-only typed native history; installed before the common immutability guard.
 CREATE TABLE atlas_recovery.history_attempt (
     run_id UUID NOT NULL REFERENCES atlas_recovery.run,
-    category TEXT NOT NULL CHECK (category IN ('runtime','failed_recovery','metered_failure')),
+    category TEXT NOT NULL CHECK (category IN ('runtime','failed_recovery','metered_failure','current_runtime')),
     job_name TEXT NOT NULL,
     task_name TEXT NOT NULL,
     attempt_uid TEXT NOT NULL CHECK (btrim(attempt_uid)<>''),
@@ -12,7 +12,7 @@ CREATE TABLE atlas_recovery.history_attempt (
     allocated_cpu_milliseconds BIGINT GENERATED ALWAYS AS
         (ceil(extract(epoch FROM (finished_at-started_at))*cpu_millicores)::bigint) STORED,
     PRIMARY KEY (run_id,job_name,attempt_uid),
-    CHECK ((category,job_name,attempt_uid,cpu_millicores) IN (
+    CHECK (category='current_runtime' OR (category,job_name,attempt_uid,cpu_millicores) IN (
         ('runtime','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3','0385582e05f0f937',1000),
         ('runtime','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3/taskforge-image-build-be05f3edd3f2','6ed8030bcd037619',2000),
         ('runtime','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3/taskforge-image-push-be05f3edd3f2','ba6aaa6654d680d2',2000),
@@ -25,6 +25,28 @@ CREATE TABLE atlas_recovery.history_attempt (
     CHECK (task_name=job_name || '/0'),
     CHECK (started_at<=finished_at AND finished_at<=observed_at)
 );
+CREATE UNIQUE INDEX one_current_runtime_attempt ON atlas_recovery.history_attempt(run_id,job_name)
+    WHERE category='current_runtime';
+CREATE FUNCTION atlas_recovery.check_current_runtime_subject() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE config atlas_recovery.run; expected_cpu BIGINT; maximum BIGINT;
+BEGIN
+    IF NEW.category<>'current_runtime' THEN RETURN NEW; END IF;
+    SELECT * INTO STRICT config FROM atlas_recovery.run WHERE id=NEW.run_id;
+    IF NEW.job_name=config.image_root_job_name THEN
+        expected_cpu=1000; maximum=2700000;
+    ELSIF NEW.job_name IN (config.image_build_job_name,config.image_push_job_name) THEN
+        expected_cpu=2000; maximum=2160000;
+    ELSE
+        RAISE EXCEPTION 'fresh image observation has a foreign subject' USING ERRCODE='23514';
+    END IF;
+    IF NEW.cpu_millicores<>expected_cpu
+        OR ceil(extract(epoch FROM (NEW.finished_at-NEW.started_at))*expected_cpu)>maximum THEN
+        RAISE EXCEPTION 'fresh image observation exceeds its allocation contract' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER current_runtime_subject BEFORE INSERT ON atlas_recovery.history_attempt
+    FOR EACH ROW EXECUTE FUNCTION atlas_recovery.check_current_runtime_subject();
 CREATE TABLE atlas_recovery.failed_root_window (
     run_id UUID NOT NULL REFERENCES atlas_recovery.run,
     job_name TEXT NOT NULL,
@@ -40,7 +62,7 @@ CREATE TABLE atlas_recovery.failed_root_window (
 CREATE FUNCTION atlas_recovery.check_history() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE subject UUID; config atlas_recovery.run; runtime_total BIGINT; failures BIGINT;
     runtime_count BIGINT; failure_count BIGINT; windows BIGINT; bound BIGINT;
-    metered_count BIGINT; metered_total BIGINT;
+    metered_count BIGINT; metered_total BIGINT; current_count BIGINT; current_total BIGINT;
 BEGIN
     IF TG_TABLE_NAME='run' THEN subject=NEW.id; ELSE subject=NEW.run_id; END IF;
     SELECT * INTO STRICT config FROM atlas_recovery.run WHERE id=subject;
@@ -54,7 +76,10 @@ BEGIN
         FROM atlas_recovery.failed_root_window WHERE run_id=subject;
     SELECT count(*),sum(allocated_cpu_milliseconds) INTO metered_count,metered_total
         FROM atlas_recovery.history_attempt WHERE run_id=subject AND category='metered_failure';
-    IF runtime_count<>3 OR failure_count<>3 OR windows<>2 OR metered_count<>3
+    SELECT count(*),sum(allocated_cpu_milliseconds) INTO current_count,current_total
+        FROM atlas_recovery.history_attempt WHERE run_id=subject AND category='current_runtime';
+    IF runtime_count<>3 OR failure_count<>3 OR windows<>2 OR metered_count<>3 OR current_count<>3
+        OR current_total<>config.fresh_image_cpu_milliseconds
         OR metered_total<>config.metered_failure_cpu_milliseconds
         OR runtime_total<>config.runtime_cpu_milliseconds OR bound<>config.failed_recovery_cpu_milliseconds
         OR failures>bound OR EXISTS (

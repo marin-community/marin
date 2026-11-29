@@ -8,18 +8,19 @@ from typing import Literal
 from finestore.atlas.types import CodeIdentity, Record
 from pydantic import AwareDatetime, model_validator
 
+from experiments.post_training.task_curation.atlas_recovery.history import RecoveryHistory
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CPU_BUDGET_MILLISECONDS,
     PRIOR_BUILD_ATTEMPT_UID,
     PRIOR_BUILD_ROOT,
-    planned_cpu_milliseconds,
+    build_and_recovery_cpu_milliseconds,
 )
 from experiments.post_training.task_curation.atlas_recovery.metering import CompletedBuild, JobMetering, PriorBuildWindow
 from experiments.post_training.task_curation.atlas_recovery.runtime_identity import RuntimeContext
 
 
 class ImageBuildSpec(Record):
-    contract_version: Literal[3]
+    contract_version: Literal[4]
     code: CodeIdentity
     context: RuntimeContext
     context_uri: str
@@ -29,6 +30,7 @@ class ImageBuildSpec(Record):
     deadline: AwareDatetime
     prior_build: PriorBuildWindow
     completed_build: CompletedBuild
+    history: RecoveryHistory
 
     @model_validator(mode="after")
     def check_sources(self) -> "ImageBuildSpec":
@@ -40,7 +42,10 @@ class ImageBuildSpec(Record):
             or self.prior_build.cpu_millicores != 1000
         ):
             raise ValueError("the prior bound does not identify the approved failed build attempt")
-        if planned_cpu_milliseconds(self.prior_build, self.completed_build) > CPU_BUDGET_MILLISECONDS:
+        if (
+            build_and_recovery_cpu_milliseconds(self.prior_build, self.completed_build, self.history)
+            > CPU_BUDGET_MILLISECONDS
+        ):
             raise ValueError("prior native allocation bounds and this build exceed the CPU-hour cap")
         prefix = "s3://marin-us-east-02a/atlas-db-recovery/"
         if not self.context_uri.startswith(prefix) or not self.receipt_uri.startswith(prefix):
@@ -49,7 +54,7 @@ class ImageBuildSpec(Record):
 
 
 class RuntimePublished(Record):
-    contract_version: Literal[3]
+    contract_version: Literal[4]
     code: CodeIdentity
     context: RuntimeContext
     image: str
@@ -62,3 +67,4 @@ class RuntimePublished(Record):
     root_metering: JobMetering
     prior_build: PriorBuildWindow
     completed_build: CompletedBuild
+    history: RecoveryHistory

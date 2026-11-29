@@ -11,12 +11,16 @@ from finestore.atlas.types import CodeIdentity, Record, Sha256
 from pydantic import AwareDatetime, Field, model_validator
 
 from experiments.post_training.task_curation.atlas_recovery.history import RecoveryHistory
-from experiments.post_training.task_curation.atlas_recovery.metering import CompletedBuild, PriorBuildWindow
+from experiments.post_training.task_curation.atlas_recovery.metering import (
+    CompletedBuild,
+    PriorBuildWindow,
+    RuntimeAllocation,
+)
 from experiments.post_training.task_curation.atlas_recovery.runtime_identity import PREFIX, RuntimeEquivalence
 
 CLUSTER = "cw-us-east-02a"
 REGION = "US-EAST-02A"
-BUILD_ROOT = f"{PREFIX}-runtime-build-r3"
+BUILD_ROOT = f"{PREFIX}-runtime-build-r4"
 COMPLETED_BUILD_ROOT = f"{PREFIX}-runtime-build-r2"
 COMPLETED_BUILD_CHILD = f"{COMPLETED_BUILD_ROOT}/taskforge-image-build-9b8df5b2cfdc"
 COMPLETED_ROOT_UID = "f5c7941285aa4768"
@@ -24,7 +28,7 @@ COMPLETED_CHILD_UID = "1de12d4e212e8c68"
 PRIOR_BUILD_ROOT = f"{PREFIX}-runtime-build"
 PRIOR_BUILD_ATTEMPT_UID = "4f5bc052f7be907c"
 CPU_HOUR_MILLISECONDS = 3_600_000
-CPU_BUDGET_MILLISECONDS = 6 * CPU_HOUR_MILLISECONDS
+CPU_BUDGET_MILLISECONDS = 22_644_000  # 6.29 CPU-hours, including the required fresh image.
 ABSOLUTE_TIMEOUT = 45 * 60
 PUBLISHER_TIMEOUT = 18 * 60
 PREPARATION_CPU_MILLISECONDS = 1000 * ABSOLUTE_TIMEOUT + 2 * 2000 * PUBLISHER_TIMEOUT
@@ -80,12 +84,13 @@ class RuntimeBuildBinding(Record):
 
 
 class GateManifest(Record):
-    contract_version: Literal[5]
+    contract_version: Literal[6]
     id: UUID
     code: CodeIdentity
     image_producer: CodeIdentity
     runtime_equivalence: RuntimeEquivalence
     history: RecoveryHistory
+    current_runtime: RuntimeAllocation
     runtime_image: str = Field(pattern=r"^[^@\s]+@sha256:[0-9a-f]{64}$")
     workspace: Workspace
     runtime_build: RuntimeBuildBinding
@@ -121,7 +126,21 @@ class GateManifest(Record):
             or self.runtime_equivalence.consumer_context.code_revision != self.code.revision
         ):
             raise ValueError("producer and consumer code identities must match their distinct runtime contexts")
-        if gate_cpu_milliseconds(self.prior_build, self.completed_build, self.history) > CPU_BUDGET_MILLISECONDS:
+        if self.current_runtime.root.job_name != BUILD_ROOT:
+            raise ValueError("current runtime allocation must identify the approved fresh image root")
+        for item, limit in (
+            (self.current_runtime.root, 1000 * ABSOLUTE_TIMEOUT),
+            (self.current_runtime.build, 2000 * PUBLISHER_TIMEOUT),
+            (self.current_runtime.push, 2000 * PUBLISHER_TIMEOUT),
+        ):
+            observed = item.allocated_cpu_milliseconds
+            assert observed is not None
+            if observed > limit:
+                raise ValueError("fresh image allocation exceeded its approved per-job bound")
+        if (
+            gate_cpu_milliseconds(self.prior_build, self.completed_build, self.history, self.current_runtime)
+            > CPU_BUDGET_MILLISECONDS
+        ):
             raise ValueError("prior native allocation bounds and this gate exceed the CPU-hour cap")
         return self
 
@@ -190,23 +209,28 @@ def check_completed_build(completed: CompletedBuild) -> None:
             raise ValueError("completed build metering differs from the native attempt identities")
 
 
-def planned_cpu_milliseconds(prior_build: PriorBuildWindow, completed_build: CompletedBuild) -> int:
-    """Include both failed builds in the complete experiment reservation."""
-    check_completed_build(completed_build)
+def past_cpu_milliseconds(prior: PriorBuildWindow, completed: CompletedBuild, history: RecoveryHistory) -> int:
+    check_completed_build(completed)
+    return prior.cpu_milliseconds_bound + completed.allocated_cpu_milliseconds + history.cpu_milliseconds
+
+
+def build_and_recovery_cpu_milliseconds(
+    prior: PriorBuildWindow, completed: CompletedBuild, history: RecoveryHistory
+) -> int:
+    """Bound the fresh image and full recovery after all prior native allocations."""
     return (
-        PREPARATION_CPU_MILLISECONDS
-        + prior_build.cpu_milliseconds_bound
-        + completed_build.allocated_cpu_milliseconds
+        past_cpu_milliseconds(prior, completed, history)
+        + PREPARATION_CPU_MILLISECONDS
         + sum(job.reserved_cpu_milliseconds for job in jobs())
     )
 
 
-def gate_cpu_milliseconds(prior: PriorBuildWindow, completed: CompletedBuild, history: RecoveryHistory) -> int:
-    """Reserve new work after accounting for complete native historical allocations."""
-    check_completed_build(completed)
+def gate_cpu_milliseconds(
+    prior: PriorBuildWindow, completed: CompletedBuild, history: RecoveryHistory, current_runtime: RuntimeAllocation
+) -> int:
+    """Use complete image allocation when reserving the full recovery workload."""
     return (
-        prior.cpu_milliseconds_bound
-        + completed.allocated_cpu_milliseconds
-        + history.cpu_milliseconds
+        past_cpu_milliseconds(prior, completed, history)
+        + current_runtime.allocated_cpu_milliseconds
         + sum(job.reserved_cpu_milliseconds for job in jobs())
     )

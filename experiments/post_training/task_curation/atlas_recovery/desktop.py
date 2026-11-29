@@ -12,6 +12,7 @@ from iris.client.client import get_iris_ctx
 from iris.cluster.types import JobName
 from iris.resources.state import JobState, TaskState
 
+from experiments.post_training.task_curation.atlas_recovery.history import RecoveryHistory, read_recovery_history
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CLUSTER,
     COMPLETED_BUILD_CHILD,
@@ -93,3 +94,10 @@ def completed_build_metering() -> CompletedBuild:
             )
     check_completed_build(result)
     return result
+
+
+def capture_recovery_history() -> RecoveryHistory:
+    """Read terminal recovery allocations from the maintained native client."""
+    with controller() as endpoint:
+        with IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials) as client:
+            return read_recovery_history(client)

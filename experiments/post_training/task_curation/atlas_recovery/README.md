@@ -55,8 +55,8 @@ before using the `--no-sync` commands below:
 uv sync --frozen --all-packages --no-default-groups --extra cpu --extra dedup --group test
 ```
 
-The third runtime-build root is
-`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3`. It uses 1 CPU, 2 GiB RAM,
+The fresh runtime-build root is
+`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r4`. It uses 1 CPU, 2 GiB RAM,
 zero retries and at most 45 minutes. Its maintained Taskforge build/push children
 run sequentially, each using 2 CPU for at most 18 minutes; the build gets 8 GiB RAM
 and the push uses 4 GiB. This preparation uses `CLUSTER` egress to reach the controller,
@@ -72,9 +72,10 @@ temporary uv cache. Production image construction and publication run in-region;
 a small local validation image must pass the complete Dockerfile and its
 import/PostgreSQL smoke checks before source freeze.
 
-The successful R3 runtime image and its version-3 producer receipt remain immutable.
-The version-5 recovery manifest separately records the new harness code and workspace,
-the original image producer, and package-context equivalence. Preparation compares
+The version-4 build spec and producer receipt pin the fresh image context and all
+prior allocations. The version-6 recovery manifest separately records the harness
+code and workspace, the image producer, package-context equivalence and complete
+allocation for the new image root and both publisher children. Preparation compares
 every runtime-context file, normalizing only the exact `atlas.code_revision` Dockerfile
 label. Changed package, lockfile, recipe or configuration bytes require a new image.
 Submission repeats this comparison before any RPC. The original receipt is cited;
@@ -98,7 +99,11 @@ and after server readiness, including failed startup. Copies stop before any
 credential-bearing role SQL runs; later server logs are not exported through this
 diagnostic. A temporary-directory cleanup therefore preserves the startup cause.
 
-The six CPU-hour cap includes the complete history and the new recovery reservation:
+The coordinator raised the cumulative cap to 6.29 CPU-hours because the runtime
+package files `finestore/rl/{curation,status_taxonomy}.py` and `uv.lock` changed after
+the previous image was built. Those changes require a fresh image; recovery cases
+and retries retain their approved bounds. Before image submission, accounting
+reserves its maximum allocation plus the full recovery run:
 
 | Allocation | CPU-ms | Evidence |
 | --- | ---: | --- |
@@ -107,8 +112,16 @@ The six CPU-hour cap includes the complete history and the new recovery reservat
 | Successful R3 runtime build | 458,493 | Complete root, build and push attempt lifetimes |
 | Original recovery roots | 173,692 | Conservative native job-window bounds, retaining all three attempts |
 | Failed recovery R2 | 541,028 | Complete PostgreSQL/control attempt lifetimes, including the configured retry |
-| New recovery run | 12,600,000 | Full root and workload reservation |
-| Total | 15,602,708 | 4.334086 CPU-hours |
+| Fresh runtime build R4 | 7,020,000 | Full root and publisher reservation |
+| Recovery run R3 | 12,600,000 | Full root and workload reservation |
+| Maximum total | 22,622,708 | 6.284086 CPU-hours, below the 6.29 cap |
+
+Recovery preparation requires the exact three new image jobs to have succeeded and
+captures their complete native allocation. It replaces the new build reservation
+with that allocation. The publication receipt's partial root observation stays
+unchanged; the complete observation must preserve its attempt UID, start time and
+resource identity. Typed scratch rows retain both observations and reject missing
+attempts, foreign subjects or totals below the complete allocation.
 
 The original recovery attempts have 64,390 CPU-ms of observed allocation, recorded
 separately from their conservative window bounds. The failed R2 recovery contributes
@@ -122,20 +135,37 @@ fixture uses labelled synthetic cost units, separate from this CPU accounting.
 
 ## Prepare and submit
 
-Use the clean, landed harness worktree and the byte-identical sealed R3 `build-plan.json`.
-Its [digest-addressed copy](s3://marin-us-east-02a/atlas-db-recovery/runtime-build/plans/a82be11f05ec4cb72fb17d3dba9021387f1ec6f2e23862aed5f723c220910511)
-has SHA-256 `a82be11f05ec4cb72fb17d3dba9021387f1ec6f2e23862aed5f723c220910511`.
-Download it with `uv run fsutil cp <URI> /tmp/atlas-r3-build-plan.json` and verify the
-SHA-256 before using that path as `--build-plan`.
-The R3 image already exists: do not resubmit its build root. Keep preparation outputs
-outside the checkout and supply credentials through the maintained secret store.
-`prepare-gate` reads the producer receipt automatically, checks package equivalence,
-seals the current workspace and captures complete native accounting. It creates no job.
+Use a clean, landed harness worktree. Keep preparation outputs outside the checkout
+and supply credentials through the maintained secret store. Prepare a fresh image
+build plan, then send its spec, exact root name, context digest, history, bounds and
+validation evidence for independent audit and coordinator exact-job approval:
+
+```bash
+uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
+  prepare-build --repository "$PWD" --output /tmp/atlas-runtime-r4-build
+```
+
+After approval, submit the approved plan before its deadline:
+
+```bash
+uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
+  submit-build --repository "$PWD" \
+  --build-plan /tmp/atlas-runtime-r4-build/build-plan.json \
+  --output /tmp/atlas-runtime-r4-launch
+```
+
+The exact-job approval names the outer root and permits its two maintained children,
+`taskforge-image-build-<run_id>` and `taskforge-image-push-<run_id>`, with the bounds
+above. Their generated suffix inherits that approved root identity. The build receipt
+records their actual names. After all
+three image jobs succeed, `prepare-gate` reads that receipt, checks package
+equivalence, seals the current workspace and captures complete native accounting.
+It creates no job.
 
 ```bash
 uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
   prepare-gate --repository "$PWD" \
-  --build-plan /tmp/atlas-r3-build-plan.json \
+  --build-plan /tmp/atlas-runtime-r4-build/build-plan.json \
   --output /tmp/atlas-recovery-manifest-ref.json
 ```
 
@@ -148,7 +178,7 @@ new preparation and approval; failed job identities remain reserved by ERROR pol
 ```bash
 uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.launcher \
   submit-gate --repository "$PWD" \
-  --build-plan /tmp/atlas-r3-build-plan.json \
+  --build-plan /tmp/atlas-runtime-r4-build/build-plan.json \
   --evidence-ref /tmp/atlas-recovery-manifest-ref.json \
   --output /tmp/atlas-recovery-launch
 ```
@@ -215,8 +245,28 @@ uv run --no-sync pytest \
   experiments/post_training/task_curation/tests/test_atlas_recovery_tls.py -q
 ```
 
-The native-wrapper startup regression requires the locally validated R3 image tagged
-`atlas-recovery-r3-validation:frozen`. It executes the unmodified K8s script assembled
+Build the local validation image from a clean source checkpoint. Use fresh output
+paths; the context generator refuses existing paths or a dirty checkout. The pinned
+Kaniko invocation retains the `/uv/cache` mount that exposed the earlier image-stage
+collision. These commands build only a local test image and submit no Iris jobs:
+
+```bash
+uv run --no-sync python -m experiments.post_training.task_curation.atlas_recovery.runtime_image \
+  --repository "$PWD" --directory /tmp/atlas-r4-context --archive /tmp/atlas-r4-context.tar.gz
+mkdir /tmp/atlas-r4-kaniko-cache /tmp/atlas-r4-kaniko-output
+docker run --rm --platform linux/amd64 --cpus 2 --memory 4g --pids-limit 512 \
+  --mount type=bind,source=/tmp/atlas-r4-context,target=/context,readonly \
+  --mount type=bind,source=/tmp/atlas-r4-kaniko-cache,target=/uv/cache \
+  --mount type=bind,source=/tmp/atlas-r4-kaniko-output,target=/output \
+  ghcr.io/osscontainertools/kaniko@sha256:5403600dff8ed44de5d643b07e4962dfed1078d188dcc52f8719f79ae6a4d482 \
+  --context=dir:///context --dockerfile=/context/Dockerfile --pre-cleanup \
+  --destination=atlas-recovery-r4-validation:frozen --no-push \
+  --tar-path=/output/runtime.tar --custom-platform=linux/amd64
+docker load --input /tmp/atlas-r4-kaniko-output/runtime.tar
+```
+
+The native-wrapper startup regression requires the locally validated fresh image tagged
+`atlas-recovery-r4-validation:frozen`. It executes the unmodified K8s script assembled
 from `bootstrap_request` and `build_runtime_entrypoint`, including the Bash prelude,
 inside that image with `bash -lc`. Both role commands must read and validate a fixture
 manifest, then refuse the missing native Iris identity. This proves interpreter,

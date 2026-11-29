@@ -11,6 +11,10 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import Gate
 def seed_history(connection: Connection, manifest: GateManifest) -> None:
     for category, meters in (
         ("runtime", manifest.history.runtime),
+        (
+            "current_runtime",
+            (manifest.current_runtime.root, manifest.current_runtime.build, manifest.current_runtime.push),
+        ),
         ("metered_failure", manifest.history.metered_failures),
         ("failed_recovery", tuple(w.metering for w in manifest.history.failed_roots)),
     ):

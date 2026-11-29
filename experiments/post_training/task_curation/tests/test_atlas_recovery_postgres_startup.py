@@ -12,7 +12,7 @@ from iris.cluster.runtime.env import build_common_iris_env
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 
-LOCAL_IMAGE = "atlas-recovery-r3-validation:frozen"
+LOCAL_IMAGE = "atlas-recovery-r4-validation:frozen"
 SCRIPT = r"""
 import json
 import os

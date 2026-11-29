@@ -5,6 +5,7 @@
 
 import os
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from iris.cluster.types import JobName
 from iris.resources.state import JobState, TaskState
 from rigging.timing import Timestamp
 
-from experiments.post_training.task_curation.atlas_recovery import desktop, launcher
+from experiments.post_training.task_curation.atlas_recovery import desktop, launcher, preparation
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CLUSTER,
     COMPLETED_BUILD_CHILD,
@@ -23,6 +24,7 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import (
     PRIOR_BUILD_ATTEMPT_UID,
     PRIOR_BUILD_ROOT,
 )
+from experiments.post_training.task_curation.tests.atlas_recovery_fixtures import history_fixture
 
 
 class PriorBuildReader:
@@ -97,6 +99,7 @@ def main():
     with (
         patch.object(desktop, "connect_controller", controller_endpoint),
         patch.object(IrisClient, "remote", return_value=PriorBuildReader()),
+        patch.object(preparation, "capture_recovery_history", side_effect=lambda: history_fixture(datetime.now(UTC))),
     ):
         launcher.main()
 
