@@ -78,6 +78,6 @@ def test_host_memory_resolves_container_cap_and_reports_process_rss(tmp_path, mo
         (103, ProcessRole.RAY_WORKER, 15 * 2**30),
     ]
     assert sample.unreadable_pids == (104,)
-    assert sample.pinned_bytes == 3 * 2**30
-    assert sample.pinned_active_bytes == 2 * 2**30
-    assert sample.pinned_error is None
+    assert sample.pinned.allocated_bytes == 3 * 2**30
+    assert sample.pinned.active_bytes == 2 * 2**30
+    assert sample.pinned.error is None

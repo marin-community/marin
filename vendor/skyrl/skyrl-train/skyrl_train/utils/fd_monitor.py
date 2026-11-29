@@ -88,6 +88,20 @@ class ProcessRole(StrEnum):
 
 
 @dataclass(frozen=True)
+class MemoryCgroup:
+    member: Path
+    mount: Path
+    version: str
+
+
+@dataclass(frozen=True)
+class PinnedMemory:
+    allocated_bytes: int | None
+    active_bytes: int | None
+    error: str | None
+
+
+@dataclass(frozen=True)
 class CgroupMemory:
     path: Path
     current_bytes: int
@@ -106,9 +120,7 @@ class HostMemory:
     cgroup: CgroupMemory | None
     processes: tuple[ProcessMemory, ...]
     unreadable_pids: tuple[int, ...]
-    pinned_bytes: int | None
-    pinned_active_bytes: int | None
-    pinned_error: str | None
+    pinned: PinnedMemory
 
 
 def _mount_path(raw: str) -> Path:
@@ -118,7 +130,7 @@ def _mount_path(raw: str) -> Path:
     return Path(raw)
 
 
-def _memory_cgroups(proc_root: Path) -> Iterator[tuple[Path, Path, str]]:
+def _memory_cgroups(proc_root: Path) -> Iterator[MemoryCgroup]:
     try:
         memberships = (proc_root / "self/cgroup").read_text().splitlines()
         mounts = (proc_root / "self/mountinfo").read_text().splitlines()
@@ -139,26 +151,28 @@ def _memory_cgroups(proc_root: Path) -> Iterator[tuple[Path, Path, str]]:
             root, target = _mount_path(fields[3]), _mount_path(fields[4])
             member = Path(relative)
             if member.is_relative_to(root):
-                yield target / member.relative_to(root), target, version
+                yield MemoryCgroup(target / member.relative_to(root), target, version)
             elif member == Path("/"):
                 # A cgroup namespace can expose its own membership as root.
-                yield target, target, version
+                yield MemoryCgroup(target, target, version)
 
 
 def read_cgroup_memory(proc_root: Path = Path("/proc")) -> CgroupMemory | None:
     """Read the current cgroup, accounting at its tightest visible memory cap."""
-    for member, mount, version in _memory_cgroups(proc_root):
+    for location in _memory_cgroups(proc_root):
         usage_file, limit_file = (
-            ("memory.current", "memory.max") if version == "v2" else ("memory.usage_in_bytes", "memory.limit_in_bytes")
+            ("memory.current", "memory.max")
+            if location.version == "v2"
+            else ("memory.usage_in_bytes", "memory.limit_in_bytes")
         )
         selected = None
-        path = member
+        path = location.member
         while True:
             try:
                 current = int((path / usage_file).read_text())
                 raw_limit = (path / limit_file).read_text().strip()
                 limit = None if raw_limit == "max" else int(raw_limit)
-                if version == "v1" and limit is not None and limit > 1 << 50:
+                if location.version == "v1" and limit is not None and limit > 1 << 50:
                     limit = None
                 candidate = CgroupMemory(path, current, limit)
                 if selected is None or (
@@ -168,7 +182,7 @@ def read_cgroup_memory(proc_root: Path = Path("/proc")) -> CgroupMemory | None:
             except OSError:
                 # A mount root may lack controller files.
                 pass
-            if path == mount:
+            if path == location.mount:
                 break
             path = path.parent
         if selected is not None:
@@ -192,16 +206,16 @@ def _process_role(cmdline: str) -> ProcessRole:
     return ProcessRole.OTHER
 
 
-def _pinned_memory() -> tuple[int | None, int | None, str | None]:
+def _pinned_memory() -> PinnedMemory:
     try:
         import torch  # Optional for driver-only FD monitoring.
 
         stats = torch.cuda.host_memory_stats()
     except (ImportError, RuntimeError) as error:
-        return None, None, type(error).__name__
+        return PinnedMemory(None, None, type(error).__name__)
     if not stats:
-        return None, None, "allocator_stats_unavailable"
-    return int(stats["allocated_bytes.current"]), int(stats["active_bytes.current"]), None
+        return PinnedMemory(None, None, "allocator_stats_unavailable")
+    return PinnedMemory(int(stats["allocated_bytes.current"]), int(stats["active_bytes.current"]), None)
 
 
 def read_host_memory(proc_root: Path = Path("/proc")) -> HostMemory:
@@ -228,8 +242,7 @@ def read_host_memory(proc_root: Path = Path("/proc")) -> HostMemory:
             processes.append(ProcessMemory(pid, _process_role(cmdline), rss))
         except OSError:
             unreadable.append(pid)
-    pinned, active, error = _pinned_memory()
-    return HostMemory(cgroup, tuple(processes), tuple(unreadable), pinned, active, error)
+    return HostMemory(cgroup, tuple(processes), tuple(unreadable), _pinned_memory())
 
 
 def _get_shm_bytes() -> int:
@@ -255,9 +268,9 @@ def _log_host_ram_breakdown(peaks: dict | None = None) -> None:
         "rss_by_role_bytes": buckets,
         "unreadable_pids": sample.unreadable_pids,
         "shm_bytes": _get_shm_bytes(),
-        "policy_pinned_bytes": sample.pinned_bytes,
-        "policy_pinned_active_bytes": sample.pinned_active_bytes,
-        "pinned_error": sample.pinned_error,
+        "policy_pinned_bytes": sample.pinned.allocated_bytes,
+        "policy_pinned_active_bytes": sample.pinned.active_bytes,
+        "pinned_error": sample.pinned.error,
     }
     # RSS can count shared pages more than once. Pinned bytes are for sampler_pid,
     # not the sum across all policy ranks; neither is additive to cgroup usage.
