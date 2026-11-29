@@ -117,6 +117,36 @@ def test_partial_pass_preserves_deferral_and_task_ruling_past_a_later_source_dec
     assert receipt.original == legacy and receipt.staged == migrated
     assert receipt.requests[0].original == request and receipt.requests[0].staged == archived_request
     request_path.write_bytes(original_bytes)
+    retry_ruling = seal(
+        str(tmp_path / "retry-ruling.json"),
+        {
+            "decision": "staged-reverification",
+            "sources": ["Fixture:A"],
+            "publication_job": "registered-publication-v2",
+            "coordinator_message_id": "fixture-retry-approval",
+            "retry_of": deferred.model_dump(mode="json"),
+        },
+    )
+    retry = deferred.model_copy(
+        update={
+            "publication_job": "registered-publication-v2",
+            "ruling": ContentEvidenceReference.model_validate(retry_ruling.model_dump()),
+        }
+    )
+    retry_request = seal(
+        str(tmp_path / "retry-request.json"), ReverificationDeferrals(sources=(retry,)).model_dump(mode="json")
+    )
+    retried = read_qualifications(publish_deferrals(migrated, retry_request, str(tmp_path / "retry-catalog")))
+    assert retried.deferrals["Fixture:A"] == retry
+    assert retried.row_exclusions == staged.row_exclusions and retried.passes == staged.passes
+    foreign = retry.model_copy(
+        update={"current_input": retry.current_input.model_copy(update={"dataset_revision": "b" * 40})}
+    )
+    foreign_request = seal(
+        str(tmp_path / "foreign-input.json"), ReverificationDeferrals(sources=(foreign,)).model_dump(mode="json")
+    )
+    with pytest.raises(ValueError, match="existing qualified input"):
+        publish_deferrals(migrated, foreign_request, str(tmp_path / "foreign-catalog"))
     later = publish_index(
         collect_index(*pass_evidence(tmp_path / "later", "failed", source_id="Fixture:A")), str(tmp_path / "later/index")
     )

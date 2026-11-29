@@ -3801,6 +3801,8 @@ older catalog containing local deferral requests, run `qualification_catalog
 This creates new catalog envelopes and an append-only relocation receipt,
 preserving request hashes, qualification proofs and source decisions. Review and
 land the new reference before submitting a worker that consumes it.
+A registered publication retry may change only its job and ruling; the new ruling
+must record the exact previous deferral in `retry_of`.
 
 The plan and index retain the deferral. The build continues to require
 re-verification even if publication changes the source's dataset pin. A later

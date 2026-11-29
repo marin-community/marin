@@ -189,7 +189,12 @@ def deferral_catalog(previous: ArtifactRef, request: ArtifactRef) -> Qualificati
         owner = existing.owners.get(source_id)
         qualified = owner.index.qualified.get(source_id) if owner else None
         baseline_matches = qualified is not None and qualified.current_input == row.current_input
-        held_matches = existing.deferrals.get(source_id) == row
+        held_matches = prior == row or (
+            prior is not None
+            and prior == row.model_copy(update={"publication_job": prior.publication_job, "ruling": prior.ruling})
+            and read_ref(ArtifactRef.model_validate(row.ruling.model_dump())).get("retry_of")
+            == prior.model_dump(mode="json")
+        )
         if (
             not (baseline_matches or held_matches)
             or existing.row_exclusions.get(source_id, ()) != row.required_exclusions
