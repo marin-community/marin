@@ -31,6 +31,7 @@ from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, JudgeSpec
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import VERIFIER_DATA, archive_file
+from experiments.post_training.task_curation.difficulty_config import SUBSTITUTE_JUDGE_MODEL
 from experiments.post_training.task_curation.judges import JUDGE_TIERS, JudgeTier
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_taskcompendium_prebuilt
@@ -58,11 +59,35 @@ TIERED_JUDGE_SOURCES = frozenset(
         "tasktrove-wizard_orca",
     }
 )
-MECHANICALLY_RETIRED_JUDGE_SOURCES = frozenset({"tasktrove-glaive_code", "tasktrove-tezos"})
+# The rows whose conversion runs on the substituted judge, per the
+# source-judge-substitution ruling (2026-11-23, the 2026-11-30 Pending P0
+# application): the declared MEDIUM MiniMax-M3 judge is re-declared to the
+# served Together GLM-5.3-Flash route and the protocol difference is recorded
+# in their notes. The mechanical-retirement gate over these rows is lifted.
+SUBSTITUTED_JUDGE_SOURCES = frozenset({"tasktrove-glaive_code", "tasktrove-tezos"})
 JUDGE_QUALIFICATION_PENDING = (
     " Inventory: conversion pins MEDIUM MiniMax M3 with binary full-rubric grading and no source gold answers. "
     "Source-level qualification and a private pinned release are required before admission."
 )
+JUDGE_SUBSTITUTION_PROTOCOL = (
+    " Protocol difference (the source-judge-substitution ruling 2026-11-23, applied 2026-11-30): the declared "
+    "MEDIUM MiniMax-M3 judge is re-declared to the served Together GLM-5.3-Flash route (api.together.xyz/v1, "
+    "protocol temperature 0.7, the rubric and contract unchanged); the grading environment exports the "
+    "Together grant as the judge endpoint. The substitution is recorded on every task this conversion grades."
+)
+
+
+def _substituted_judge_spec() -> JudgeSpec:
+    """The MEDIUM judge spec re-declared to the served substitute judge.
+
+    The source-judge-substitution ruling (2026-11-23): a declared source judge we
+    cannot serve is replaced by Together GLM-5.3-Flash and recorded as a protocol
+    difference. The re-declared judge authenticates through the Together grant
+    the grading environment exports; the MEDIUM tier's rubric and contract are
+    unchanged.
+    """
+    return replace(JUDGE_TIERS[JudgeTier.MEDIUM].spec, model=SUBSTITUTE_JUDGE_MODEL)
+
 
 QUICK_COHORTS = {
     "tasktrove-codereview": PrebuiltCohort(
@@ -558,15 +583,28 @@ SOURCES = (
 
 
 def candidate_sources() -> list[RlDataSource[CurationRecipe]]:
-    """Retain raw conversion recipes for explicit QA, including mechanically retired candidates."""
+    """Retain raw conversion recipes for explicit QA, including mechanically retired candidates.
+
+    The mechanically retired rows (glaive, tezos) un-retire per the
+    source-judge-substitution ruling (2026-11-23, the 2026-11-30 Pending P0
+    application): their conversion runs on the substituted judge, recorded as a
+    protocol difference in the notes.
+    """
     return [
         RlDataSource(
-            pipeline=None if source.name in MECHANICALLY_RETIRED_JUDGE_SOURCES else process_rows,
+            pipeline=process_rows,
             info=replace(
                 source.info,
                 task_format=TaskFormat.TASKSPEC,
                 notes=(
-                    source.info.notes + JUDGE_QUALIFICATION_PENDING
+                    (
+                        source.info.notes
+                        + (
+                            JUDGE_SUBSTITUTION_PROTOCOL
+                            if source.name in SUBSTITUTED_JUDGE_SOURCES
+                            else JUDGE_QUALIFICATION_PENDING
+                        )
+                    )
                     if source.name in TIERED_JUDGE_SOURCES - QA_PINNED_SOURCES
                     else source.info.notes
                 ),
@@ -581,13 +619,16 @@ def candidate_sources() -> list[RlDataSource[CurationRecipe]]:
                         judge=(
                             # Safety grades a source-principle checklist, so it takes the tier's
                             # model and completion settings under the checklist rubric; the
-                            # reference-label sources keep the tier's own rubric.
+                            # reference-label sources keep the tier's own rubric. The
+                            # mechanically retired rows re-declare the MEDIUM judge to the
+                            # served substitute (the source-judge-substitution ruling
+                            # 2026-11-23, recorded as a protocol difference).
                             replace(JUDGE_TIERS[JudgeTier.MEDIUM].spec, rubric=RUBRIC_CHECKLIST)
                             if source.name in QA_PINNED_SOURCES
                             else (
                                 JUDGE_TIERS[JudgeTier.MEDIUM].spec
-                                if source.name in TIERED_JUDGE_SOURCES
-                                else JudgeSpec(rubric=RUBRIC_CHECKLIST)
+                                if source.name in TIERED_JUDGE_SOURCES - SUBSTITUTED_JUDGE_SOURCES
+                                else _substituted_judge_spec()
                             )
                         ),
                     ),
