@@ -8,7 +8,14 @@ import hashlib
 import json
 
 import pytest
-from taskcompendium.models import Source, TaskResource, TaskSpec
+from taskcompendium.models import (
+    DockerBuildContext,
+    EnvironmentRequirements,
+    Source,
+    TaskResource,
+    TaskSpec,
+    require_resolved_environment,
+)
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import RUBRIC_CHECKLIST
@@ -297,3 +304,27 @@ def test_binding_declares_the_grader_image_policy():
     the judged-family environment is what the pipeline builds and names.
     """
     assert multiturn_repair.INGEST_CONVERTER.grader is GRADER_PACKAGES
+
+
+def test_repair_drops_the_archived_agent_environment():
+    """The reply delivery needs no machine: the archived Docker build context is gone.
+
+    The archived conversion declared agent environments with unresolved Docker build
+    contexts — the original exclusion's cause, which the backend survey rejects with
+    UnsupportedMachineSpec. The re-declared conversation task carries empty
+    requirements, so the survey resolves it.
+    """
+    task = archived_task()
+    dockerfile = TaskResource.model_validate(resource_document("Dockerfile", "FROM ubuntu:24.04\nRUN true\n"))
+    build = DockerBuildContext(files=(dockerfile,))
+    task = task.model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements.model_validate(
+                {"docker_build": build.model_dump(mode="json"), "command_semantics": "linux_process"}
+            )
+        }
+    )
+    result = multiturn_checklist_task(task)
+    assert not isinstance(result, ImportRejection)
+    assert result.task.environment_requirements.docker_build is None
+    require_resolved_environment(result.task.environment_requirements)

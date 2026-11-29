@@ -123,6 +123,10 @@ def multiturn_checklist_task(
             "context": task.context.model_copy(update={"events": (TextMessage(role="user", content=rewritten),)}),
             "answer_type": AnswerType.TEXT,
             "answer_format": PlainText(),
+            # The reply delivery needs no machine: the archived conversion's agent
+            # environment (an unresolved Docker build context, the original exclusion's
+            # cause) does not describe a conversation task.
+            "environment_requirements": EnvironmentRequirements(),
             "grader": package.grader,
             "resources": ResourceGroups(verifier=package.resources),
             # The archived conversion tagged these tasks for the native Harbor census;
