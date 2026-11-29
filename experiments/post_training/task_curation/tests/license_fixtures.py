@@ -96,10 +96,10 @@ def isolated_license_registry(monkeypatch, request):
     would touch the network. Binding behavior in the default lane is exercised
     through locally attached fixture receipts and empty reference documents.
     """
-    # The passing-proof cache outlives a single test: clear it so a default-lane test
-    # never inherits a real read from an integration test in the same worker, and an
+    # The derived proofs document's cache outlives a single test: clear it so a default-lane
+    # test never inherits a real read from an integration test in the same worker, and an
     # integration test never inherits an empty isolated read.
-    numina.passing_proofs.cache_clear()
+    numina.proofs_document.cache_clear()
     if request.node.get_closest_marker("data_integration") is not None:
         yield
         return
