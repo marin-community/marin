@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-math_openreasoning-qa",
+  "upstream": {
+    "repository": "open-athena/tasktrove-math_openreasoning-taskcompendium-20261112",
+    "revision": "af81284226c98852a60e0946ec084867e22875e1",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.math_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

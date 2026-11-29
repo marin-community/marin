@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-math_prism-qa",
+  "upstream": {
+    "repository": "open-athena/tasktrove-math_prism-taskcompendium-20261112",
+    "revision": "ddb6f6cc8dbb09638d496739ab204b3ba5c6c37e",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.math_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

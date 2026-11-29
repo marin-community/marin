@@ -3,6 +3,7 @@
 
 """Measured original bindings and frozen QC retain the sealed population's identity."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -32,7 +33,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
+from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, OracleCommand, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.runtime.staging import resource_files
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
@@ -41,7 +42,8 @@ from zephyr.context import ZephyrContext
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair
-from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
+from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair, math_repair
+from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, qualification_run, submission
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
@@ -282,6 +284,48 @@ def test_code_contests_repair_replays_the_campaign_conversion_and_retargets_iden
     assert converted.task.grader == parent.grader and converted.task.resources == parent.resources
     assert converted.task.id == "repaired"
     assert converted.changes == ()
+
+
+def test_math_repair_declares_the_campaign_controls_and_replays_canonical_rows():
+    task = TaskSpec(
+        id="tasktrove-math_openreasoning-0001",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Compute 2+2 and box the result."),)),
+        environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS),
+        execution_requirements=ExecutionRequirements(
+            cpus=1, memory_mb=512, storage_mb=1024, agent_timeout_sec=60, verifier_timeout_sec=60
+        ),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("bash", "/tests/test.sh"),
+            cwd="/",
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="math-verify.lock"
+            ),
+        ),
+        resources=ResourceGroups(
+            oracle=(inline_resource("solution/solve.sh", b"#!/bin/bash\nprintf '4' > /output/answer.txt\n"),),
+            verifier=(inline_resource("verifier_data.json", json.dumps({"expected_answer": "4"}).encode()),),
+        ),
+    )
+    serialized = task.model_dump_json()
+    raw = RawRow(
+        id="repaired",
+        source=task.source,
+        data={
+            "path": "tasktrove-math_openreasoning-0001",
+            "task_spec": serialized,
+            "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+        },
+    )
+    converted = math_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
+    assert converted.task.grader == task.grader and converted.task.resources == task.resources
+    assert converted.task.id == "repaired"
+    assert math_repair.INGEST_CONVERTER.controls is MATH_CONTROLS
+    # The drifted packets failed exactly here: a reply-graded task whose controls carry the
+    # campaign's golden oracle command satisfies the oracle delivery contract.
+    assert isinstance(math_repair.INGEST_CONVERTER.controls.golden(converted.task), OracleCommand)
 
 
 def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor():
