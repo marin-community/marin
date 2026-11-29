@@ -552,57 +552,51 @@ backend is Daytona. A typed backend requirement overrides that placement. A
 SHARED integrity contract selects its agent UID; validation rejects a conflicting
 explicit actor identity.
 
-### Run-owned LOCAL machine service
+### Iris-local task machines
 
 An amd64 task image needs an x86 execution host. On ARM GPU workers, keep
-training placement unchanged and run the LOCAL machines in a CPU service owned
-by the RL run. `marin.rl.local_machine_service.local_machine_service` submits
-one child through the current Iris client, waits for prepared images and verified
-readiness, and terminates the child on success or failure.
-
-Construct a `LocalMachineServiceLaunch` with the run region and regional image
-mirrors, a unique endpoint name for the run attempt, explicit machine slots,
-per-machine CPU and memory, CPU child resources, environment, startup and RPC
-timeouts, and the run lifetime. The child needs working bubblewrap and umoci.
-Its CPU and memory allocation must cover every slot plus the control process.
-Reserve disk for the verified image cache, unpacked machine roots and transfers.
-The child inherits the run cluster, verifies its actual Iris worker region and
-x86 architecture, and prepares every digest-pinned image before registration.
-Missing worker-region metadata fails readiness before any image transfer.
-
-For bubblewrap on Kubernetes, submit the root run with
-`--container-profile CONTAINER_PROFILE_PRIVILEGED` and set the CPU child's
-`resources.container_profile` to `"CONTAINER_PROFILE_PRIVILEGED"`. Iris permits
-a privileged parent's task to submit a privileged child. A default-profile
-parent cannot. Set the root profile when you submit the run.
-
-Bind the endpoint only after the context yields:
+training placement unchanged and configure the `iris_local` factory: it serves
+the run's LOCAL machines from the calling process while that process supports
+the task and its in-process budget has room, and otherwise spawns an Iris CPU
+task that hosts further machines behind a machine service, monitoring the tasks
+it spawned.
 
 ```python
-with local_machine_service(launch) as endpoint:
-    document = yaml.safe_load(config.launch_config_yaml)
-    sessions = document["skyrl"]["environment"]["task_sessions"]
-    sessions["local"] = None
-    sessions["local_service"] = endpoint.model_dump(mode="json")
-    bound = replace(config, launch_config_yaml=yaml.safe_dump(document, sort_keys=False))
-    result = run_skyrl(bound)
+sessions = document["skyrl"]["environment"]["task_sessions"]
+sessions["local"] = None
+sessions["iris_local"] = {
+    "region": region,
+    "image_mirrors": [{"image": image, "uri": mirror} for image, mirror in mirrors],
+    "local_machines": 4,
+    "task_machines": 4,
+    "task_cpus": 4,
+    "task_memory_mb": 32768,
+    "max_tasks": 4,
+}
 ```
 
-`local` and `local_service` are separate factory configurations; set only one.
-The service retains the LOCAL backend identity, original image digest and task
-network policy. Commands, binary output, persistent process pipes, scoped
-cancellation and file transfers use Iris Actor Connect RPC with bounded frames.
-The client sends each mutation once and treats a lost response as an infrastructure failure.
-Task phase deadlines still control execution. Machine creation waits for a free
-slot within the caller's attempt budget, and cancellation owns late acquisitions
-through cleanup. The parent closes the child when the run exits.
+`local` and `iris_local` are separate factory configurations; set only one. The
+factory admits each task against its prepared regional image mirrors and denied
+sandbox network, and serves the LOCAL backend identity, original image digest
+and task network policy on both paths. Commands, binary output, persistent
+process pipes, scoped cancellation and file transfers cross to a spawned task
+through Iris Actor Connect RPC with bounded frames. The client sends each
+mutation once and treats a lost response as an infrastructure failure. Task
+phase deadlines still control execution, and cancellation owns late
+acquisitions through cleanup.
 
-Actor endpoints trust their peers to execute Python code. Keep the endpoint on
-the run's trusted private network or behind an authenticated controller proxy.
-The transport accepts only the prepared registry images; caller-host paths,
-package environments, disk quotas and GPU allocations are unsupported. Live
-qualification must include the original image on the CPU host and an ARM caller
-through the rollout loader before selecting this consumer for an ARM run.
+For bubblewrap on Kubernetes, submit the root run with
+`--container-profile CONTAINER_PROFILE_PRIVILEGED`. Iris permits a privileged
+task to spawn the factory's privileged CPU children; a default-profile task
+cannot. Spawned tasks inherit the run's controller and the calling process's
+CoreWeave storage credentials, prepare every digest-pinned regional mirror
+before registration, and verify their actual worker region and x86
+architecture. Missing worker-region metadata keeps the factory on its
+in-process path when the worker cannot host the task. Closing the factory —
+or the rollout worker's own factory teardown — closes every machine it created
+and terminates every spawned task, so the run leaves nothing running.
+
+The spawned service trusts its peers to execute Python code. Keep the endpoint
 
 ### LOCAL image mirrors
 

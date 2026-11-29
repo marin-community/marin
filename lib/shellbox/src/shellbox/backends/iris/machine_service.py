@@ -24,15 +24,14 @@ from shellbox.backends.local.transfers import _guest_member, unpack_local_archiv
 from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
-    ClosableMachineFactory,
     Command,
     CommandSemantics,
     ExecutionRequirements,
+    FactoryLifecycle,
     Machine,
     MachineFactory,
     MachineSpec,
     MachineTerminated,
-    ProcessMachine,
     ProcessScope,
     ProcessScopeMachine,
     ProcessSession,
@@ -417,9 +416,10 @@ class MachineService:
 
     async def _open_process(self, owner: str, machine: str, identifier: str, command: Command) -> None:
         selected = self._machine(owner, machine)
-        if not isinstance(selected, ProcessMachine):
-            raise UnsupportedMachineSpec("Machine service factory does not support persistent process pipes")
-        process = await acquire_owned(asyncio.create_task(selected.open_process(command)))
+        opener = getattr(selected, "open_process", None)
+        if opener is None:
+            raise UnsupportedMachineSpec("The selected machine provides no persistent process pipes")
+        process = await acquire_owned(asyncio.create_task(opener(command)))
         self._owners[owner].processes[identifier] = machine, process
 
     async def _process_read(self, owner: str, identifier: str, maximum: int) -> ProcessRead:
@@ -479,8 +479,7 @@ class MachineService:
             try:
                 await _complete_all([self._close_owner(owner) for owner in tuple(self._owners)])
             finally:
-                if isinstance(self.factory, ClosableMachineFactory):
-                    await self.factory.close()
+                await self.factory.close()
         finally:
             for stream in self._blobs.values():
                 stream.close()
@@ -495,7 +494,7 @@ class MachineService:
             self._loop.close()
 
 
-class RemoteMachineFactory:
+class RemoteMachineFactory(FactoryLifecycle):
     """Forward machine operations once, with bounded RPC frames and owned cancellation."""
 
     def __init__(self, resolver: Resolver, name: str, *, rpc_timeout: float):

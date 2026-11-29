@@ -25,6 +25,7 @@ class Backend(StrEnum):
     SHELLSIM = "shellsim"
     DAYTONA = "daytona"
     LOCAL = "local"
+    IRIS_LOCAL = "iris_local"
 
 
 class CommandSemantics(StrEnum):
@@ -302,7 +303,13 @@ class ProcessScopeMachine(Machine, Protocol):
 
 
 class MachineFactory(Protocol):
-    """Check execution support and create a fresh machine from declared software."""
+    """Check execution support, create a fresh machine from declared software, and release owned state.
+
+    Every factory owns whatever it spawned: ``close`` terminates spawned tasks and releases
+    cached resources, is idempotent, and leaves no machine running. Factories are async
+    context managers over the same lifecycle, so callers can scope a factory's ownership
+    instead of remembering to close it.
+    """
 
     @property
     def backend(self) -> Backend: ...
@@ -316,14 +323,23 @@ class MachineFactory(Protocol):
 
     async def create(self, spec: MachineSpec) -> Machine: ...
 
+    async def close(self) -> None:
+        """Release the factory's owned machines, spawned tasks and caches. Idempotent."""
+        ...
+
+
+class FactoryLifecycle:
+    """Async context-manager support for factories that implement ``close``."""
+
+    async def __aenter__(self) -> "FactoryLifecycle":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.close()  # type: ignore[attr-defined]
+
+
 
 @runtime_checkable
-class ClosableMachineFactory(MachineFactory, Protocol):
-    """A factory with resources to release after its machines finish."""
-
-    async def close(self) -> None: ...
-
-
 class ProcessSession(Protocol):
     """A foreground process with persistent binary stdin and stdout.
 

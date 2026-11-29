@@ -153,6 +153,9 @@ class HostFactory:
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         pass
 
+    async def close(self) -> None:
+        pass
+
     async def create(self, spec: MachineSpec) -> HostMachine:
         self.creation_started.set()
         try:

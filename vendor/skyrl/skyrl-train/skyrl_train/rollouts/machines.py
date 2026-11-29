@@ -8,13 +8,11 @@ from pathlib import Path
 from loguru import logger
 from shellbox.machine import (
     Backend,
-    ClosableMachineFactory,
     Command,
     ExecutionRequirements,
     Machine,
     MachineFactory,
     MachineSpec,
-    ProcessMachine,
     ProcessSession,
     Result,
 )
@@ -94,18 +92,21 @@ class _OwnedMachine:
     async def close(self) -> None:
         await asyncio.shield(self.begin_close())
 
-
-@dataclass(eq=False)
-class _OwnedProcessMachine(_OwnedMachine):
-    machine: ProcessMachine
-
     async def open_process(self, command: Command) -> ProcessSession:
+        """Open the machine's persistent process, whatever concrete type it provides."""
         try:
-            return await self.machine.open_process(command)
+            opener = getattr(self.machine, "open_process")
+        except AttributeError as error:
+            raise TaskMachineError(
+                "Task machine provides no persistent processes", MachineOperation.OPEN_PROCESS
+            ) from error
+        try:
+            return await opener(command)
         except _PASSTHROUGH_ERRORS:
             raise
         except Exception as error:
             raise TaskMachineError("Task-machine process startup failed", MachineOperation.OPEN_PROCESS) from error
+
 
 
 @dataclass
@@ -141,7 +142,7 @@ class OwnedMachineFactory:
                 raise
             except Exception as error:
                 raise TaskMachineError("Task-machine creation failed", MachineOperation.CREATE) from error
-            owned = _OwnedProcessMachine(machine, self) if isinstance(machine, ProcessMachine) else _OwnedMachine(machine, self)
+            owned = _OwnedMachine(machine, self)
             self.machines.add(owned)
             if self.closing:
                 await owned.close()
@@ -170,11 +171,10 @@ class OwnedMachineFactory:
                 provider=self.identifier, open_creations=len(self.creating), open_machines=len(self.machines)
             ).error("Task-machine shutdown deadline expired")
             failures.append(TimeoutError(f"Task-machine shutdown deadline expired for provider {self.identifier}"))
-        if isinstance(self.factory, ClosableMachineFactory):
-            try:
-                async with asyncio.timeout(max(0, deadline - asyncio.get_running_loop().time())):
-                    await self.factory.close()
-            except Exception as error:
-                failures.append(error)
+        try:
+            async with asyncio.timeout(max(0, deadline - asyncio.get_running_loop().time())):
+                await self.factory.close()
+        except Exception as error:
+            failures.append(error)
         if failures:
             raise ExceptionGroup("Task-machine cleanup failed", failures)

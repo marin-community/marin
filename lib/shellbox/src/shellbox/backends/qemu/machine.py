@@ -23,13 +23,14 @@ from shellbox.backends.qemu.bundle import IMAGE_METADATA_FILE
 from shellbox.backends.qemu.image import QemuAssets, load_qemu_bundle, stage_qemu_image
 from shellbox.image import DockerfileSource, PreparedImage, RegistryImage, process_image_cache
 from shellbox.machine import (
-    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
+    LINUX_PROCESS_CAPABILITIES,
     MachineSpec,
     NetworkPolicy,
     ProcessScope,
@@ -481,7 +482,7 @@ class QemuMachine:
             self._runtime_dir = None
 
 
-class QemuMachineFactory:
+class QemuMachineFactory(FactoryLifecycle):
     """Create a private microvm from a bundle or OCI image source."""
 
     backend: Backend = Backend.QEMU

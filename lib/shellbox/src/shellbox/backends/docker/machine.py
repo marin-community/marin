@@ -12,13 +12,14 @@ from pathlib import Path, PurePosixPath
 
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
     DockerImage,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
+    LINUX_PROCESS_CAPABILITIES,
     MachineSpec,
     NetworkPolicy,
     ProcessScope,
@@ -310,7 +311,7 @@ class DockerMachine:
             raise RuntimeError(result.stderr.decode(errors="replace"))
 
 
-class DockerMachineFactory:
+class DockerMachineFactory(FactoryLifecycle):
     """Start a Docker image as a fresh trial container."""
 
     backend: Backend = Backend.DOCKER

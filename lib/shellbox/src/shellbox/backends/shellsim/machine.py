@@ -23,13 +23,13 @@ from pathlib import Path, PurePosixPath
 import shellsim
 
 from shellbox.machine import (
-    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
-    SHELL_SIMULATOR_CAPABILITIES,
     Backend,
     Command,
     CommandSemantics,
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineSpec,
@@ -38,6 +38,7 @@ from shellbox.machine import (
     PackageSpec,
     ProcessScope,
     Result,
+    SHELL_SIMULATOR_CAPABILITIES,
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
@@ -317,7 +318,7 @@ class ShellSimMachine:
             logger.warning("ShellSim close grace expired while waiting for file transfer cleanup")
 
 
-class ShellSimMachineFactory:
+class ShellSimMachineFactory(FactoryLifecycle):
     """Share installation policy and prepared software across fresh worker machines."""
 
     backend: Backend = Backend.SHELLSIM

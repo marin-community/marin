@@ -52,13 +52,14 @@ from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,
     CommandSemantics,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
+    LINUX_PROCESS_CAPABILITIES,
     MachineDiskFull,
     MachineSpec,
     MachineTerminated,
@@ -722,7 +723,7 @@ class DaytonaMachine:
                 raise result
 
 
-class DaytonaMachineFactory:
+class DaytonaMachineFactory(FactoryLifecycle):
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
     backend: Backend = Backend.DAYTONA

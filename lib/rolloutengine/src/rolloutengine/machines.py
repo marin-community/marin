@@ -23,7 +23,6 @@ from shellbox.machine import (
     MachineFactory,
     MachineSpec,
     PackageSpec,
-    ProcessMachine,
     ProcessSession,
     Result,
     UnsupportedMachineSpec,
@@ -50,6 +49,14 @@ class _UserMachine:
     async def run(self, command: Command) -> Result:
         return await self.machine.run(self._command(command))
 
+    async def open_process(self, command: Command) -> ProcessSession:
+        """Open the machine's persistent process for its user, whatever concrete type it provides."""
+        try:
+            opener = getattr(self.machine, "open_process")
+        except AttributeError as error:
+            raise UnsupportedMachineSpec("The selected machine provides no persistent processes") from error
+        return await opener(self._command(command))
+
     async def upload(self, source: Path, target: str) -> None:
         await self.machine.upload(source, target)
 
@@ -60,12 +67,6 @@ class _UserMachine:
         await self.machine.close()
 
 
-@dataclass(frozen=True)
-class _UserProcessMachine(_UserMachine):
-    machine: ProcessMachine
-
-    async def open_process(self, command: Command) -> ProcessSession:
-        return await self.machine.open_process(self._command(command))
 
 
 def _verifier_view(machine: Machine) -> Machine:
@@ -148,8 +149,6 @@ async def _acquire_machine(
     owned.push_async_callback(machine_cleanup.run, "machine_close", machine.close)
     if runtime.user is None:
         return machine
-    if isinstance(machine, ProcessMachine):
-        return _UserProcessMachine(machine, runtime.user)
     return _UserMachine(machine, runtime.user)
 
 
@@ -238,14 +237,17 @@ class _OwnedMachine:
 
     async def close(self) -> None:
         pass
-
-
-@dataclass(frozen=True)
-class _OwnedProcessMachine(_OwnedMachine):
-    machine: ProcessMachine
-
     async def open_process(self, command: Command) -> ProcessSession:
-        return await self.machine.open_process(command)
+        """Open the machine's persistent process, whatever concrete type it provides."""
+        try:
+            opener = getattr(self.machine, "open_process")
+        except AttributeError as error:
+            raise TaskMachineError(
+                "Task machine provides no persistent processes", MachineOperation.OPEN_PROCESS
+            ) from error
+        return await opener(command)
+
+
 
 
 @dataclass(frozen=True)
@@ -271,8 +273,6 @@ class _AttemptMachineFactory:
                 machine = await self.verifier(spec)
             else:
                 machine = await _acquire_machine(self.runtime, spec, self.factories, self.cleanup, self.owned)
-        if isinstance(machine, ProcessMachine):
-            return _OwnedProcessMachine(machine)
         return _OwnedMachine(machine)
 
 

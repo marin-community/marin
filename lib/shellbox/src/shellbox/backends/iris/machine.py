@@ -37,7 +37,6 @@ from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
 from shellbox.image import RegistryImage
 from shellbox.machine import (
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutcomeUnknown,
@@ -45,8 +44,10 @@ from shellbox.machine import (
     ExecSetupFailed,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
     GuestHelperFailed,
     GuestPathError,
+    LINUX_PROCESS_CAPABILITIES,
     MachineCancelled,
     MachineResourceExhausted,
     MachineSpec,
@@ -579,7 +580,7 @@ class IrisMachine:
                 self.endpoint.close()
 
 
-class IrisMachineFactory:
+class IrisMachineFactory(FactoryLifecycle):
     """Submit a CPU-only Iris SANDBOX job from a registry image.
 
     Secret references are resolved only at job submission. A factory configured
