@@ -109,7 +109,10 @@ from experiments.post_training.task_curation.datasets.tasktrove import structure
 from experiments.post_training.task_curation.datasets.terminal_lego import tasks as terminal_lego
 from experiments.post_training.task_curation.datasets.terminalworld import qualified as terminalworld
 from experiments.post_training.task_curation.derived_contract_tags import bind_derived_contract_tags
-from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
+from experiments.post_training.task_curation.exclusion_registry import (
+    manual_exclusion_claims,
+    preserves_measured_population,
+)
 from experiments.post_training.task_curation.grading_binding import bind_grading_census
 from experiments.post_training.task_curation.ingest_registration import registered_sources
 from experiments.post_training.task_curation.lexical_binding import bind_lexical_measurement
@@ -582,7 +585,8 @@ instead of failing the run."""
 def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
     """Bind each source's measurement receipts and retained release, in serving order.
 
-    A claims-carrying source skips the strict measurement bindings: its
+    A claims-carrying source skips strict measurement bindings unless its
+    measured runtime demotion explicitly preserves the sealed population. Its
     claims-registry exclusion is the status, and the measurement chain re-seals
     at its declared pin through atlas-repair (the measurement-receipts-incomplete
     ruling 2026-11-30).
@@ -594,7 +598,11 @@ def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
     dedup_receipts = read_dedup_receipts(
         Path(__file__).with_name("datasets") / "within_source_dedup.json", load_json=read_registry_json
     )
-    dispositioned = {source.info.id for source in sources if manual_exclusion_claims(source.info.id)}
+    dispositioned = {
+        source.info.id
+        for source in sources
+        if manual_exclusion_claims(source.info.id) and not preserves_measured_population(source.info.id)
+    }
     measured = [source for source in sources if source.info.id not in dispositioned]
     measured = [bind_actor_census(source, actor_receipts.get(source.info.id)) for source in measured]
     measured = [
@@ -648,11 +656,16 @@ def all_sources() -> dict[str, RlDataSource]:
         raise ValueError("A source cannot select both empty and admitted oracle releases")
     originals = sources_before_oracle_filtration()
     sources = dict(originals)
-    # A claims-carrying source skips the admission-evidence bindings: its
+    # Ordinary claims skip admission-evidence bindings. A measured runtime
+    # demotion explicitly preserves those bindings as population lineage. Its
     # claims-registry exclusion is the status, and the evidence re-seals at its
     # declared pin through atlas-repair (the measurement-receipts-incomplete
     # ruling 2026-11-30).
-    claim_carried = {source_id for source_id in sources if manual_exclusion_claims(source_id)}
+    claim_carried = {
+        source_id
+        for source_id in sources
+        if manual_exclusion_claims(source_id) and not preserves_measured_population(source_id)
+    }
     for source_id, receipt in receipts.items():
         if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41

@@ -7,10 +7,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from finestore.rl.curation import DatasetRelease, OversightEvidence, OversightLevel
+from finestore.rl.curation import DatasetRelease, DaytonaMeasurement, OversightEvidence, OversightLevel
 from finestore.rl.status_taxonomy import (
     REASON_EXPLANATIONS,
     DataRestriction,
+    ExclusionBinding,
+    ExclusionClaim,
+    ExclusionEvidence,
     ExclusionEvidenceKind,
     ExclusionReason,
     SourceStatus,
@@ -18,12 +21,14 @@ from finestore.rl.status_taxonomy import (
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation import sources as source_catalog
+from experiments.post_training.task_curation.census_binding import ActorCensusReceipt
 from experiments.post_training.task_curation.datasets import native_releases
 from experiments.post_training.task_curation.datasets.litecoder import tasks as litecoder
 from experiments.post_training.task_curation.datasets.mcp_atlas_easy import tasks as mcp_atlas_easy
 from experiments.post_training.task_curation.datasets.mimo import tasks as mimo
 from experiments.post_training.task_curation.datasets.tasktrove import judged
 from experiments.post_training.task_curation.datasets.terminal_lego import tasks as terminal_lego
+from experiments.post_training.task_curation.exclusion_registry import MANUAL_EXCLUSION_CLAIMS
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.retained_release import RetainedCohort
 from experiments.post_training.task_curation.source import (
@@ -368,3 +373,61 @@ def test_nemotron_gym_math_v5_is_deprecated_in_favor_of_the_qa_repair():
     assert "deprecated" in source.info.tags
     assert source.exclusion_claims == ()
     assert "TaskTrove:tasktrove-math_gym-qa" in source.info.notes
+
+
+@pytest.mark.parametrize(
+    "reason,preserve",
+    [
+        (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, True),
+        (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, False),
+        (ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE, False),
+        (ExclusionReason.STATIC_RETENTION_ZERO, False),
+    ],
+)
+def test_runtime_demotion_preserves_sealed_measurements_without_changing_other_dispositions(
+    tmp_path, monkeypatch, reason, preserve
+):
+    measured = _admitted_fixture(tmp_path)
+    receipt = measured.info.within_source_dedup
+    source = replace(measured, info=replace(measured.info, within_source_dedup=None))
+    claim = ExclusionClaim(
+        reason=reason,
+        binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION if preserve else None,
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.RECEIPT,
+            message="Actual CURRENT control could not provision its declared environment",
+            uri="s3://fixture/current-controls.json",
+            sha256="a" * 64,
+        ),
+    )
+    monkeypatch.setitem(MANUAL_EXCLUSION_CLAIMS, source.info.id, (claim,))
+    binding = measured.info.actor_census_input
+    actor = ActorCensusReceipt(
+        source_id=source.info.id,
+        input=binding,
+        integrity_contracts=None,
+        measurement=DaytonaMeasurement(
+            dataset_id=binding.dataset_id,
+            dataset_revision=binding.dataset_revision,
+            daytona_snapshot_count=0,
+            daytona_machine_slots=0,
+            daytona_execution_failures=0,
+            daytona_count_basis="sealed fixture census",
+            daytona_unsafe_reasons=[],
+            daytona_unsafe_details={},
+        ),
+    )
+    # Receipt readers are the registry I/O boundary. Execute the real binders.
+    monkeypatch.setattr(source_catalog, "actor_census_receipts", lambda: {source.info.id: actor})
+    for name in ("lexical_measurements", "retained_release_receipts", "grading_census_receipts"):
+        monkeypatch.setattr(source_catalog, name, lambda: {})
+    monkeypatch.setattr(source_catalog, "read_dedup_receipts", lambda *args, **kwargs: {source.info.id: receipt})
+    bound = source_catalog.bind_measured_receipts([source])[0]
+    assert bound.status is SourceStatus.EXCLUDED
+    if preserve:
+        assert bound.info.within_source_dedup == receipt
+        assert bound.info.actor_census_input == measured.info.actor_census_input
+        assert bound.dataset == measured.dataset
+        assert bound.declaration.dataset_revision == measured.declaration.dataset_revision
+    else:
+        assert bound.info.within_source_dedup is None

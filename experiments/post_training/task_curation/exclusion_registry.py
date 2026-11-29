@@ -13,7 +13,13 @@ Evidence here quotes the source's recorded notes. The notes remain the fuller
 record on the declaration; the claim keeps the deciding sentence.
 """
 
-from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
+from finestore.rl.status_taxonomy import (
+    ExclusionBinding,
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+)
 
 
 def _note(message: str) -> ExclusionEvidence:
@@ -43,6 +49,7 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
     "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": (
         ExclusionClaim(
             reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
             evidence=ExclusionEvidence(
                 kind=ExclusionEvidenceKind.RECEIPT,
                 message=(
@@ -1053,3 +1060,17 @@ procedure and readmitted.
 def manual_exclusion_claims(source_id: str) -> tuple[ExclusionClaim, ...]:
     """Return the recorded manual exclusion claims for a source, empty when none."""
     return MANUAL_EXCLUSION_CLAIMS.get(source_id, ())
+
+
+def preserves_measured_population(source_id: str) -> bool:
+    """Keep sealed lineage when actual controls only invalidate current execution.
+
+    Measurement-incomplete dispositions and every other exclusion retain their
+    existing metadata-only binding behavior (coordinator ruling341).
+    """
+    claims = manual_exclusion_claims(source_id)
+    return bool(claims) and all(
+        claim.reason is ExclusionReason.EXECUTION_REQUIREMENT_MISSING
+        and claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
+        for claim in claims
+    )

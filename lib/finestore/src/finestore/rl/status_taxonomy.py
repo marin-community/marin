@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from enum import IntEnum, StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SourceStatus(StrEnum):
@@ -689,6 +689,12 @@ class ExclusionEvidence(BaseModel):
     """For MISSING_ARTIFACT evidence: the artifact the failing stage expected."""
 
 
+class ExclusionBinding(StrEnum):
+    """Whether a measured runtime demotion retains its existing population lineage."""
+
+    PRESERVE_MEASURED_POPULATION = "preserve-measured-population"
+
+
 class ExclusionClaim(BaseModel):
     """One exclusion reason with its evidence for one source."""
 
@@ -696,6 +702,18 @@ class ExclusionClaim(BaseModel):
 
     reason: ExclusionReason
     evidence: ExclusionEvidence
+    binding: ExclusionBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def measured_runtime_binding(self):
+        if self.binding is not None and (
+            self.reason is not ExclusionReason.EXECUTION_REQUIREMENT_MISSING
+            or self.evidence.kind is not ExclusionEvidenceKind.RECEIPT
+            or not self.evidence.uri
+            or not self.evidence.sha256
+        ):
+            raise ValueError("Preserved measured population requires a receipt-backed runtime demotion")
+        return self
 
     @property
     def explanation(self) -> ReasonExplanation:
