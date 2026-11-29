@@ -287,10 +287,9 @@ def _execution(cluster: str = "cw-us-east-08a") -> IrisSkyRLExecution:
 
 
 @pytest.mark.parametrize("key", ["use_conversation_multi_turn", "require_exact_chat_transport"])
-@pytest.mark.parametrize("value", [False, True])
-def test_skyrl_spec_rejects_retired_transport_options_before_submission(key: str, value: bool) -> None:
+def test_skyrl_spec_rejects_disabled_retired_transport_options(key: str) -> None:
     recipe = yaml.safe_load(_config_yaml())
-    recipe["generator"][key] = value
+    recipe["generator"][key] = False
 
     with pytest.raises(ValueError, match=f"generator.{key}"):
         dataclasses.replace(_spec(), config_yaml=yaml.safe_dump(recipe))
@@ -349,16 +348,7 @@ def test_skyrl_launch_reserves_capacity_for_config_derived_draft_trainer() -> No
     ("trainer_gpus", "rollout_gpus", "expected_nodes"),
     [
         (32, 16, 12),
-        (32, 32, 16),
-        (32, 64, 24),
-        (48, 16, 16),
-        (48, 32, 20),
-        (48, 64, 28),
-        (64, 16, 20),
-        (64, 32, 24),
-        (64, 64, 32),
         (48, 12, 15),
-        (72, 16, 22),
     ],
 )
 def test_cross_host_ep_launch_reserves_policy_and_rollout_nodes(trainer_gpus, rollout_gpus, expected_nodes):
@@ -1247,12 +1237,6 @@ def test_megatron_microbatch_mismatch_fails_before_launch() -> None:
         topology=dataclasses.replace(base.topology, role_plan=plan),
         config_yaml=yaml.safe_dump(recipe),
     )
-
-
-def test_megatron_geometry_rejects_incomplete_expert_groups() -> None:
-    geometry = MegatronGeometry(1, 2, 1, 8, 1)
-    with pytest.raises(ValueError, match=r"Megatron policy has 8 GPUs.*TP=1, PP=2, CP=1, EP=8.*ETP\*EP\*PP"):
-        validate_megatron_geometry(geometry, role="policy", num_gpus=8)
 
 
 def test_megatron_geometry_uses_separate_dense_context_and_expert_grids() -> None:

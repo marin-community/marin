@@ -173,7 +173,6 @@ def test_experiments_changes_select_dependent_marin_tests(tmp_path: Path) -> Non
         (
             path,
             [
-                "experiments/post_training/curriculum_rl/test_launch.py",
                 "experiments/post_training/rl_tests/test_rl.py",
                 "experiments/post_training/rl_tests/test_rl_gate.py",
                 "tests/rl/test_skyrl.py",
@@ -206,9 +205,6 @@ def test_experiment_tests_run_for_test_and_dependency_changes(
         tmp_path,
         "experiments/post_training/rl_tests/test_rl_gate.py",
         "def test_native_protocol():\n    pass\n",
-    )
-    write(
-        tmp_path, "experiments/post_training/curriculum_rl/test_launch.py", "def test_native_allocation():\n    pass\n"
     )
     write(tmp_path, "tests/rl/test_skyrl.py", "def test_stored_record_boundary():\n    pass\n")
     selection = select_tests([changed_file], tmp_path)
@@ -448,21 +444,19 @@ def test_local_selection_targets_ci_tool_dependents(tmp_path: Path) -> None:
     ]
 
 
-def test_skyrl_changes_select_native_launch_and_snowball_owners(tmp_path: Path) -> None:
-    census = "tests/rl/test_rl_launch_documents.py"
+def test_skyrl_changes_select_rl_launcher_tests(tmp_path: Path) -> None:
     runner = "experiments/post_training/rl_tests/test_rl.py"
-    for path in (census, runner):
-        write(tmp_path, path, "def test_launch(): pass\n")
+    write(tmp_path, runner, "def test_launch(): pass\n")
     native_changes = (
         "vendor/skyrl/uv.lock",
         "lib/skyrlrecipe/src/skyrlrecipe/recipe.py",
         "vendor/skyrl/skyrl-train/skyrl_train/callbacks/builtin.py",
     )
     for changed in native_changes:
-        assert sorted(leg_paths(select_matrix([changed], tmp_path), "marin")) == [runner, census]
+        assert leg_paths(select_matrix([changed], tmp_path), "marin") == [runner]
     matrix = select_matrix([*native_changes, runner], tmp_path)
     paths = [path for leg in matrix if leg.package == UV_PACKAGE["marin"] for path in leg.test_paths.split()]
-    assert sorted(paths) == [runner, census]
+    assert paths == [runner]
 
 
 @pytest.mark.parametrize(
