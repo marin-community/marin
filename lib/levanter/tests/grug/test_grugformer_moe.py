@@ -2616,15 +2616,17 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
     ],
 )
 def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation, device_count, expert_axis_size):
-    """Saving the MoE dispatch tensors gives the exact gradient when the backward's recompute rounds differently.
+    """With the MoE dispatch tensors saved, the gradient matches recompute_all's when the recompute rounds differently.
 
     Accelerators can round the recomputed router scores differently from the forward. CPU recomputes them exactly,
-    so a callback raises the odd experts' recomputed scores by 1e-6. Every expert ties with its neighbour, so the
-    shift flips the top-k choice of every token, and a backward that recomputed the choice would combine it with
-    dispatch rows saved under the forward's choice.
+    so a callback adds 1e-6 to the odd experts' router weights in the backward only. Every expert ties with its
+    neighbour, so this flips the top-k choice of each token whose activations sum to a positive value, and a backward
+    that recomputed the choice would combine it with dispatch rows saved under the forward's choice.
     """
     axes = ("replica_dcn", "data", "expert")
     tokens, hidden, experts, topk = 64, 16, 16, 3
+    capacity_factor = 8.0  # No capacity drops.
+    tolerance = 1e-5
     with use_test_devices(device_count) as devices:
         mesh = jax.make_mesh(
             (1, device_count // expert_axis_size, expert_axis_size),
@@ -2643,8 +2645,8 @@ def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation,
                 initializer_std=0.5,
                 key=expert_key,
                 implementation=implementation,
-                capacity_factor=8.0,
-                pooled_transport_capacity_factor=8.0 if implementation == "ring_filtered" else None,
+                capacity_factor=capacity_factor,
+                pooled_transport_capacity_factor=capacity_factor if implementation == "ring_filtered" else None,
             )
             routed_moe = QBRoutedMoE(num_experts_per_token=topk, batch_axes=axes)
             no_shift = np.zeros((hidden, experts), np.float32)
@@ -2685,4 +2687,6 @@ def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation,
             save_moe = gradients(jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES), odd_experts_up)
 
     for expected, actual in zip(jax.tree.leaves(recompute_all), jax.tree.leaves(save_moe), strict=True):
-        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5 * float(jnp.max(jnp.abs(expected))))
+        np.testing.assert_allclose(
+            actual, expected, rtol=tolerance, atol=tolerance * float(jnp.max(jnp.abs(expected)))
+        )
