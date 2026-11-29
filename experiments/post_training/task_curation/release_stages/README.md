@@ -620,3 +620,36 @@ A metadata-only Excluded declaration can retain its archived control-scope
 exclusion on a retry only while the same source remains Excluded and still
 carries every archived typed ruling. The archived actor input belongs to the
 original frozen plan; it creates no population binding for the metadata row.
+
+### Collect definition qualification seals
+
+The index collector reads sealed metadata and reconstructs every decision from
+its complete same-task-ID old/current probes. It checks the frozen actor input,
+definition hashes and sample, and validates a route correction against its
+original qualification receipt and replaced comparison. A static-route correction
+comes from the structured static-route procedure above; supply its sealed
+correction artifact when that procedure replaced a failed route in this pass.
+Run the read-only check with
+small reference files containing each artifact's `uri` and `sha256`:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_index \
+  --plan-ref plan-ref.json --preparation-ref preparation-ref.json \
+  --controls-ref controls-ref.json --correction-ref correction-ref.json \
+  --output qualification-index.json
+```
+
+Omit `--correction-ref` when none is needed. The result distinguishes paired
+`MATCHED` outcomes from fresh `CURRENT_QUALIFIED` outcomes. Fresh qualification
+applies when the old runtime cannot execute and every CURRENT sampled oracle
+passes while its noop fails; it retains the old runtime failure evidence. Failed
+current controls carry `recipe-drift` evidence. Unavailable grades and unresolved
+sandbox ownership block publication; ownership must be reconciled under the
+Daytona operations policy before reserved capacity can be released.
+
+After a complete check, `--write` rechecks the receipts and seals an append-only
+index under the plan's `qualification-seals/<digest>.json` prefix. Removing an
+unavailable entry from a local summary cannot authorize publication. The index
+records definition qualification. This collector does not change catalog
+lifecycle or install a build hook; the maintained catalog loader remains its
+sole writer.
