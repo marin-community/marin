@@ -79,6 +79,7 @@ def definition_digest(
     configuration: dict | None = None,
     runtime_code_only: bool = False,
     physical_controls: bool = False,
+    runtime_dependencies_sha256: str | None = None,
 ) -> str:
     """Hash the executable recipe and the actual qualification code, excluding narrative edits."""
     return definition_digest_with_reader(
@@ -93,6 +94,7 @@ def definition_digest(
         configuration=configuration,
         runtime_code_only=runtime_code_only,
         physical_controls=physical_controls,
+        runtime_dependencies_sha256=runtime_dependencies_sha256,
     )
 
 
@@ -109,6 +111,7 @@ def definition_digest_with_reader(
     configuration: dict | None = None,
     runtime_code_only: bool = False,
     physical_controls: bool = False,
+    runtime_dependencies_sha256: str | None = None,
 ) -> str:
     """Extend reader-owned definitions; original-order replay supplies its own isolated mutable cache."""
     definitions = reader(repo, revision, module, symbol)
@@ -139,8 +142,11 @@ def definition_digest_with_reader(
                     "vendor/harbor/src",
                     "vendor/harbor/scripts",
                     "vendor/harbor/benchmarks",
-                    "vendor/harbor/pyproject.toml",
-                    "vendor/harbor/uv.lock",
+                    *(
+                        ("vendor/harbor/pyproject.toml", "vendor/harbor/uv.lock")
+                        if runtime_dependencies_sha256 is None
+                        else ()
+                    ),
                 )
                 if runtime_code_only
                 else ("vendor/harbor",)
@@ -154,7 +160,10 @@ def definition_digest_with_reader(
         dependencies = subprocess.run(
             ["git", "show", f"{revision}:uv.lock"], cwd=repo, check=True, capture_output=True
         ).stdout
-        definitions["dependencies:uv.lock"] = hashlib.sha256(dependencies).hexdigest()
+        if runtime_dependencies_sha256 is None:
+            definitions["dependencies:uv.lock"] = hashlib.sha256(dependencies).hexdigest()
+        else:
+            definitions["dependencies:executed-runtime"] = runtime_dependencies_sha256
     return hashlib.sha256(json.dumps(definitions, sort_keys=True).encode()).hexdigest()
 
 

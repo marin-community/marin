@@ -9,6 +9,7 @@ from finestore.rl.curation import ActorCensusInput
 from pydantic import BaseModel, ConfigDict, Field
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.runtime_closure import RuntimeClosureDelta
 
 
 class FrozenDigestReplay(BaseModel):
@@ -53,9 +54,12 @@ class QualificationFreshness(BaseModel):
     current_executable_sha256: str
     frozen_digest_replay: FrozenDigestReplay | None = None
     physical_proofs: tuple[ExecutedPhysicalProof, ...] = ()
+    runtime_dependencies: RuntimeClosureDelta | None = None
 
     @property
     def unchanged(self) -> bool:
-        return self.qualified_executable_sha256 == self.current_executable_sha256 and all(
-            proof.unchanged for proof in self.physical_proofs
+        return (
+            self.qualified_executable_sha256 == self.current_executable_sha256
+            and all(proof.unchanged for proof in self.physical_proofs)
+            and (self.runtime_dependencies is None or self.runtime_dependencies.unchanged)
         )

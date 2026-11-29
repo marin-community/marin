@@ -3,6 +3,7 @@
 
 """Compare executed qualification seals with the tree the next build executes."""
 
+import json
 from pathlib import Path
 
 from taskcompendium.pipeline.fingerprints import callable_identity
@@ -25,6 +26,7 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
     definition_digest_with_reader,
     frozen_source_recipe,
 )
+from experiments.post_training.task_curation.release_stages.runtime_closure import closure_delta, runtime_closure
 from experiments.post_training.task_curation.source import RlDataSource
 
 
@@ -118,6 +120,18 @@ def measure_qualification_freshness(
         raise ValueError("Cannot reconstruct the sealed executable definition from its frozen recipe and importer")
     executed = physical_proofs(repo, planned, comparison, current_revision) if planned.mode == "controls" else ()
     keywords["physical_controls"] = bool(executed)
+    current_recipe = frozen_source_recipe(source, original.config)
+    dependencies = closure_delta(
+        runtime_closure(
+            repo,
+            baseline.revision,
+            planned.mode,
+            json.dumps(planned.recipe, sort_keys=True),
+            executed[0].revision if executed else None,
+        ),
+        runtime_closure(repo, current_revision, planned.mode, json.dumps(current_recipe, sort_keys=True)),
+    )
+    keywords["runtime_dependencies_sha256"] = dependencies.digest(current=False)
     sealed = definition_digest(
         repo,
         baseline.revision,
@@ -127,7 +141,8 @@ def measure_qualification_freshness(
         runtime_code_only=True,
         **keywords,
     )
-    keywords["configuration"] = frozen_source_recipe(source, original.config)
+    keywords["configuration"] = current_recipe
+    keywords["runtime_dependencies_sha256"] = dependencies.digest(current=True)
     current = definition_digest(
         repo,
         current_revision,
@@ -147,4 +162,5 @@ def measure_qualification_freshness(
         current_executable_sha256=current,
         frozen_digest_replay=frozen_replay if original_digest != baseline.definition_sha256 else None,
         physical_proofs=executed,
+        runtime_dependencies=dependencies,
     )
