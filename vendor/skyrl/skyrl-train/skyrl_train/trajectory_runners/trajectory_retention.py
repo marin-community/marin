@@ -50,7 +50,7 @@ from skyrl_train.io import io
 
 RETENTION_METRIC_PREFIX = "generate/trajectory_retention"
 RETENTION_SCHEMA_VERSION = 1
-TRAJECTORY_RECORD_SCHEMA_VERSION = 7
+TRAJECTORY_RECORD_SCHEMA_VERSION = 8
 _LEDGER_NAME = "_retention_ledger.json"
 _SELECTION_COUNT = "count"
 _SELECTION_FRACTION = "fraction"
@@ -186,6 +186,8 @@ class _RewardTrace:
 
 @dataclass(frozen=True)
 class _DispositionTrace:
+    loss_eligible: bool
+    baseline_eligible: bool | None
     exception_type: str | None
     error_treatment: str | None
     server_error: dict[str, Any] | None
@@ -382,12 +384,15 @@ def build_trajectory_records(
     exception_types = output.get("exception_types") or [None] * len(output["response_ids"])
     error_treatments = output.get("error_treatments") or [None] * len(output["response_ids"])
     server_errors = output.get("server_errors") or [None] * len(output["response_ids"])
+    baseline_exclusions = output.get("exclude_from_baseline")
     if len(exception_types) != len(output["response_ids"]):
         raise ValueError("exception types must have one entry per trajectory row")
     if len(error_treatments) != len(output["response_ids"]):
         raise ValueError("error treatments must have one entry per trajectory row")
     if len(server_errors) != len(output["response_ids"]):
         raise ValueError("server errors must have one entry per trajectory row")
+    if baseline_exclusions is not None and len(baseline_exclusions) != len(output["response_ids"]):
+        raise ValueError("baseline exclusions must have one entry per trajectory row")
     unshaped = output.get("unshaped_rewards")
     components = output.get("reward_shaping_components")
     loop_spans = output.get("reward_shaping_loop_spans")
@@ -465,6 +470,8 @@ def build_trajectory_records(
                 components=trajectory_components,
             ),
             disposition=_DispositionTrace(
+                loss_eligible=any(loss_mask),
+                baseline_eligible=(None if baseline_exclusions is None else not bool(baseline_exclusions[final_index])),
                 exception_type=exception_types[final_index],
                 error_treatment=error_treatments[final_index],
                 server_error=server_errors[final_index],
