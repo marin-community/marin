@@ -119,6 +119,20 @@ def test_native_control_packet_preserves_source_solution_and_only_fills_sealed_m
     assert task_spec_json(task) == original
 
 
+def test_sealed_implicit_native_script_uses_the_unchanged_public_setup(tmp_path):
+    task, _ = native_control_task(b"Prepare the repository.\n```bash\nprintf setup\n```\n")
+    request = packet_request(task, setup=None)
+    del request["qualification"]["negative_control"]["setup_kind"]
+    packet = prepare_packet(request, tmp_path / "implicit-script")
+    assert packet["native_setup"] == "native_script"
+    assert (
+        Path(packet["packet"]) / "instruction.md"
+    ).read_bytes() == b"Prepare the repository.\n```bash\nprintf setup\n```\n"
+    ambiguous, _ = native_control_task(b"```bash\nfirst\n```\n```bash\nsecond\n```\n")
+    with pytest.raises(ValueError, match="unambiguous original bash block"):
+        prepare_packet(packet_request(ambiguous, setup=None), tmp_path / "implicit-ambiguous")
+
+
 def test_control_packet_keeps_unexecutable_source_limits_and_ambiguous_setup_unavailable(tmp_path):
     task, _ = native_control_task()
     with pytest.raises(ValueError, match="per-sandbox limits"):

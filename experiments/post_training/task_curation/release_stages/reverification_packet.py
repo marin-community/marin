@@ -14,6 +14,7 @@ import tomlkit
 from taskcompendium.harbor.adapter import write_harbor_task
 from taskcompendium.harbor.execution import native_execution_limits
 from taskcompendium.harbor.native_package import write_native_task
+from taskcompendium.harbor.negative_control import NegativeControlSetupKind
 from taskcompendium.harbor.oracle import write_oracle_command
 from taskcompendium.harbor.runtime import write_source_runtime
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
@@ -82,7 +83,12 @@ def prepare_packet(request: dict, folder: Path) -> dict:
         raise ValueError("The original native verifier exceeds the provider's per-sandbox limits")
     setup = None
     if native:
-        setup = (sealed.get("negative_control") or {}).get("setup_kind")
+        negative = sealed.get("negative_control")
+        if negative is None:
+            raise ValueError("The native source lacks a sealed physical negative control")
+        # OracleNegativeControlReceipt's existing policy interprets an omitted
+        # setup_kind as NATIVE_SCRIPT. It still requires the unchanged public block.
+        setup = negative.get("setup_kind") or NegativeControlSetupKind.NATIVE_SCRIPT.value
         if setup == "native_script":
             instruction = (consumed / "instruction.md").read_text()
             blocks = list(re.finditer(r"```bash\r?\n(.*?)\r?\n```", instruction, re.DOTALL))
