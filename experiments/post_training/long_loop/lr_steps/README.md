@@ -88,7 +88,17 @@ without a tested, landed and verified fix or cap for dying sandbox/process
 cgroups. S ended early after full step 116, with final committed step 115 and best validation
 step 100, because the cgroup leak would cross its host limit. L10 failed with a
 CUDA OOM after step 32; native step 30 is evaluated without resuming training.
-All new training waits for the landed fix and the ARM live qualification.
+The landed cgroup implementation passed the ARM retained-cache qualification
+before L3r-250 was submitted.
+
+L10r alone enables
+`trainer.policy.megatron_config.transformer_config_kwargs.grug_checkpoint_cpu_offload`.
+This maintained Grug option stores non-final pipeline stages' checkpoint inputs
+in pinned host memory, including the embedding stage where L10 exhausted GPU
+memory. It preserves the training hyperparameters and changes activation memory
+placement. Record the operational difference from L10 and monitor GPU headroom,
+pinned host memory and update time from the first steps. Host memory remains
+813 GiB; the offload adds host pressure and device transfer time.
 
 Keep final native checkpoints for the regional read-only update-magnitude
 measurement. No campaign retention stage deletes these native inputs.

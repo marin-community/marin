@@ -71,6 +71,10 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
             Arm.LR3_RATIO: 6.923076923076923e-6,
             Arm.LR10_RATIO: 2.307692307692308e-5,
         }[arm]
+    if arm is Arm.LR10_RATIO:
+        trainer["policy"]["megatron_config"]["transformer_config_kwargs"] = {
+            "grug_checkpoint_cpu_offload": True,
+        }
     max_steps = {Arm.STEPS: 150, Arm.LR3_RATIO: 250}.get(arm, 50)
     evaluation_interval = 25 if arm is Arm.LR3_RATIO else 50
     trainer["callbacks"] = [
