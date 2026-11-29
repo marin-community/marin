@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
@@ -30,6 +31,7 @@ from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.native_harbor import native_task
 from experiments.post_training.task_curation.oracle_filter import native_requirements
+from experiments.post_training.task_curation.release_stages import reverification_controls as control_worker
 from experiments.post_training.task_curation.release_stages.definition_process import (
     freeze_value,
     thaw_value,
@@ -508,3 +510,52 @@ def test_retry_cannot_reuse_another_panel_or_bypass_blocked_admission(tmp_path):
     blocked = seal(str(tmp_path / "blocked.json"), {**previous, "admission_blocked": "unresolved owned create"})
     with pytest.raises(ValueError, match="prior admission remains blocked"):
         validate_control_retry(plan, preparation, "registered-retry", blocked)
+
+
+def test_full_owned_budget_queues_until_exact_control_cleanup(tmp_path, monkeypatch):
+    observed_full = threading.Event()
+    calls = []
+
+    async def account(connection, limits):
+        calls.append(None)
+        if len(calls) == 2:
+            observed_full.set()
+        return {
+            "usage_source": "sandbox_inventory",
+            "resources": {
+                name: {"quota": request * 6, "available": request * 6}
+                for name, request in (("cpu", 4), ("memory_gib", 8), ("disk_gib", 10))
+            },
+        }
+
+    monkeypatch.setattr(control_worker, "account_usage", account)
+    monkeypatch.setattr(control_worker, "usage_report", lambda usage: usage)
+    admission = ControlAdmission(None, StoragePath(str(tmp_path / "capacity")), maximum=64)
+    admission.acquire()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        waiting = workers.submit(admission.acquire)
+        assert observed_full.wait(timeout=5)
+        with admission.condition:
+            assert admission.stopped is None
+            assert admission.active == 1
+        admission.release(True)
+        waiting.result(timeout=5)
+    assert admission.active == 1
+    assert len(calls) == 3
+    admission.release(True)
+    assert admission.active == 0 and admission.stopped is None
+
+
+def test_no_shared_budget_without_owned_controls_still_blocks(tmp_path, monkeypatch):
+    async def account(connection, limits):
+        return {
+            "usage_source": "sandbox_inventory",
+            "resources": {name: {"quota": 0, "available": 0} for name in ("cpu", "memory_gib", "disk_gib")},
+        }
+
+    monkeypatch.setattr(control_worker, "account_usage", account)
+    monkeypatch.setattr(control_worker, "usage_report", lambda usage: usage)
+    admission = ControlAdmission(None, StoragePath(str(tmp_path / "capacity")), maximum=64)
+    with pytest.raises(RuntimeError, match="no measured capacity"):
+        admission.acquire()
+    assert admission.active == 0 and admission.stopped is not None

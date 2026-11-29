@@ -80,18 +80,25 @@ class ControlAdmission:
 
     def acquire(self):
         with self.condition:
-            while self.active == self.maximum and self.stopped is None:
-                self.condition.wait()
-            if self.stopped is not None:
-                raise RuntimeError(self.stopped)
-            report = usage_report(asyncio.run(account_usage(self.connection, ACCOUNT_LIMITS[Account.RL])))
-            seal(str(self.output / f"inventory-{self.inventory_number:05d}.json"), report)
-            self.inventory_number += 1
-            if admitted_control_concurrency(report, unobserved_reserved_sandboxes=2 * self.active) == 0:
+            while True:
+                while self.active == self.maximum and self.stopped is None:
+                    self.condition.wait()
+                if self.stopped is not None:
+                    raise RuntimeError(self.stopped)
+                report = usage_report(asyncio.run(account_usage(self.connection, ACCOUNT_LIMITS[Account.RL])))
+                seal(str(self.output / f"inventory-{self.inventory_number:05d}.json"), report)
+                self.inventory_number += 1
+                if admitted_control_concurrency(report, unobserved_reserved_sandboxes=2 * self.active) > 0:
+                    self.active += 1
+                    return
+                if self.active:
+                    # Our owned controls release reservations only after exact cleanup.
+                    # Queue behind them rather than fail a source on our own budget use.
+                    self.condition.wait()
+                    continue
                 self.stopped = "The RL organization has no measured capacity within the approved share"
                 self.condition.notify_all()
                 raise RuntimeError(self.stopped)
-            self.active += 1
 
     def release(self, resolved: bool):
         with self.condition:
