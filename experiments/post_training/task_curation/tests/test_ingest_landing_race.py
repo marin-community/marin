@@ -136,6 +136,7 @@ def passing_resurvey(tmp_path, execution, outputs, captured: dict):
     def run(execution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
         request = ResurveyRequest.model_validate_json(request_path.read_bytes())
         captured["request"] = request
+        captured["request_path"] = request_path
         assert request.pointers == pointers_at_revision(checkout, "origin/atlas-env-audit")
         assert request.pointers.fingerprints.revision == REFRESHED_REVISION
         assert request.fingerprint_reference == outputs["fingerprint-reference"]
@@ -273,3 +274,50 @@ def test_a_license_index_race_inside_the_gates_resurveys(tmp_path, landing_state
     rebuilt = read_sealed(captured_stage[1]["overrides"]["fingerprint-reference"])
     assert rebuilt["uri"].endswith("survey-1.json")
     assert captured_stage[1]["expected"] == pointers_at_revision(checkout, "origin/atlas-env-audit")
+
+
+def test_the_resurvey_bundles_the_tree_that_sealed_its_request(tmp_path, landing_state, outputs, report, monkeypatch):
+    """The bundle pins the seal-time head; a moving worktree cannot desync the schema."""
+    execution, checkout = landing_state
+    captured_stage: list = []
+    captured_resurvey: dict = {}
+    worktree_adds: list = []
+    heads: list = []
+    real_run = subprocess.run
+
+    def spy(command, **kwargs):
+        if command[:3] == ["git", "worktree", "add"]:
+            worktree_adds.append(command)
+            heads.append(git(checkout, "rev-parse", "HEAD"))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, captured_stage))
+    monkeypatch.setattr(landing, "run_resurvey", passing_resurvey(tmp_path, execution, outputs, captured_resurvey))
+    calls = {"pushes": 0}
+    real_run = subprocess.run
+
+    def fake_push(command, **kwargs):
+        if command and Path(str(command[0])).name == "atlas-push":
+            calls["pushes"] += 1
+            if calls["pushes"] == 1:
+                return subprocess.CompletedProcess(
+                    command,
+                    landing.REBASE_CONFLICT_EXIT,
+                    stdout="ABORTED: rebase onto origin/atlas-env-audit conflicts\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(command, 0)
+        return spy(command, **kwargs)
+
+    monkeypatch.setattr(landing.subprocess, "run", fake_push)
+
+    landing.commit_qualification(execution, report, checkout, tmp_path / "landings.jsonl")
+    assert worktree_adds, "the resurvey must bundle a pinned detached worktree"
+    command = worktree_adds[0]
+    # The bundle pins the worktree's head AT SEAL TIME (after the race rebase), not
+    # the pre-race base and not whatever the worktree becomes later.
+    assert command[-1] == heads[0]
+    bundle = Path(command[-2])
+    assert bundle != checkout
+    # The request ran against the pinned bundle, and its request file lived there.
+    assert Path(captured_resurvey["request_path"]).parent == bundle

@@ -54,6 +54,10 @@ class LandingProposal(BaseModel):
     expected_files: dict[str, str | None]
 
 
+def _git(checkout: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+
 def git_digest(checkout: Path, revision: str, path: str) -> str | None:
     entries = subprocess.check_output(["git", "ls-tree", "-z", revision, "--", path], cwd=checkout)
     if not entries:
@@ -213,13 +217,22 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
         catalog=catalog_snapshot(checkout)["catalog"],
         output_root=output_root,
     )
-    request_path = checkout / resurvey.REQUEST_FILENAME
-    request_path.write_text(request.model_dump_json(indent=2) + "\n")
+    # Bundle the resurvey from the tree that sealed this request: the worktree's
+    # HEAD moves only through this landing's own commits, but the request schema
+    # and the worker's resurvey code must come from one revision (ruling
+    # 2026-11-28: the calibforge lane's schema race bundled the post-rebase tip
+    # against a pre-rebase request).
+    sealed_head = _git(checkout, "rev-parse", "HEAD")
+    bundle = checkout.parent / f".atlas-resurvey-{uuid4().hex[:8]}"
     report_ref = ArtifactRef(uri=prefix_join(output_root, "resurvey-report.json"), sha256="")
+    subprocess.run(["git", "worktree", "add", "--detach", str(bundle), sealed_head], cwd=checkout, check=True)
     try:
-        run_resurvey(execution, request_path, checkout, report_ref)
+        (bundle / ".venv").symlink_to(Path(checkout).resolve() / ".venv", target_is_directory=True)
+        bundle_request = bundle / resurvey.REQUEST_FILENAME
+        bundle_request.write_text(request.model_dump_json(indent=2) + "\n")
+        run_resurvey(execution, bundle_request, bundle, report_ref)
     finally:
-        request_path.unlink(missing_ok=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=checkout, check=True)
     report_ref = ArtifactRef(uri=report_ref.uri, sha256=file_sha256(StoragePath(report_ref.uri)))
     resurveyed = read_ref(report_ref)["outputs"]
     fingerprint = FingerprintReference(
