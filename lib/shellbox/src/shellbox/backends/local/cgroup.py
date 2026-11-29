@@ -6,7 +6,9 @@
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,6 +20,7 @@ CPU_PERIOD = 100000
 CLOSE_TIMEOUT = 10
 UNIT_SUFFIXES = (".service", ".scope")
 WORKER_LEAF_NAME = "worker"
+LOCAL_CGROUP_POOL_SIZE = 1024
 logger = logging.getLogger(__name__)
 
 
@@ -162,7 +165,9 @@ def _apply_resource_limits(parent: Path, path: Path, *, cpus: int | None, memory
 @dataclass(eq=False)
 class MachineCgroup:
     path: Path
+    release: Callable[[Path], None] | None = field(default=None, repr=False)
     _closing: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    _released: bool = field(default=False, init=False, repr=False)
 
     @classmethod
     def create(cls, parent: Path, *, cpus: int | None, memory_mb: int | None) -> "MachineCgroup":
@@ -191,7 +196,7 @@ class MachineCgroup:
     def remove_if_empty(self) -> bool:
         if self._closing is not None or self.populated:
             return False
-        self.path.rmdir()
+        self._release_path()
         return True
 
     async def close(self) -> None:
@@ -206,8 +211,74 @@ class MachineCgroup:
     def kill(self) -> None:
         (self.path / "cgroup.kill").write_text("1")
 
+    def _release_path(self) -> None:
+        if self._released:
+            return
+        if self.release is None:
+            self.path.rmdir()
+        else:
+            self.release(self.path)
+        self._released = True
+
     async def remove(self) -> None:
         async with asyncio.timeout(CLOSE_TIMEOUT):
             while self.populated:
                 await asyncio.sleep(0.01)
-        self.path.rmdir()
+        self._release_path()
+
+
+class LocalCgroupPool:
+    """Bound machine memory-cgroup identities across sequential sandbox lifetimes.
+
+    Empty cgroups can remain alive in the kernel after rmdir while cached file
+    pages reference them. Reuse the machine boundary after killing/reaping its
+    processes and removing all command children. Exhaustion waits for a lease,
+    rather than creating extra memory cgroups. Limits are reset before reuse.
+    """
+
+    def __init__(self, parent: Path, capacity: int):
+        if capacity < 1:
+            raise ValueError("Cgroup pool capacity must be positive")
+        self.parent = parent
+        self.available: asyncio.LifoQueue[Path | None] = asyncio.LifoQueue(capacity)
+        for _ in range(capacity):
+            self.available.put_nowait(None)
+
+    async def acquire(self, *, cpus: int | None, memory_mb: int | None) -> MachineCgroup:
+        path = await self.available.get()
+        try:
+            if path is None:
+                group = MachineCgroup.create(self.parent, cpus=cpus, memory_mb=memory_mb)
+                path = group.path
+            else:
+                # Clear the previous tenant's limits even when this tenant omits
+                # a limit. Fail if reset is denied rather than inherit it silently.
+                for name, value in (
+                    ("cpu.max", f"max {CPU_PERIOD}"),
+                    ("memory.max", "max"),
+                    ("memory.swap.max", "max"),
+                    ("memory.oom.group", "0"),
+                ):
+                    target = path / name
+                    if target.exists():
+                        target.write_text(value)
+                _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
+            return MachineCgroup(path, release=self.release)
+        except BaseException:
+            self.available.put_nowait(path)
+            raise
+
+    def release(self, path: Path) -> None:
+        if MachineCgroup(path).populated or any(child.is_dir() for child in path.iterdir()):
+            raise RuntimeError(f"Cannot reuse a cgroup with processes or child groups: {path}")
+        self.available.put_nowait(path)
+
+
+@cache
+def _process_cgroup_pool(pid: int, parent: Path, loop: asyncio.AbstractEventLoop, capacity: int) -> LocalCgroupPool:
+    return LocalCgroupPool(parent, capacity)
+
+
+def process_cgroup_pool(parent: Path, capacity: int) -> LocalCgroupPool:
+    """Share machine leases across factories in one worker process/event loop."""
+    return _process_cgroup_pool(os.getpid(), parent, asyncio.get_running_loop(), capacity)
