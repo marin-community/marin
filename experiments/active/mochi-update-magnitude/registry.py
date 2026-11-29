@@ -234,6 +234,18 @@ LR1E4_STEP35 = _rl_ckpt(
     35,
     "LR-study 1e-4 arm; 5-step save cadence (keep-2), transient",
 )
+LR3R_STEP50 = _rl_ckpt(
+    "lr-3e-5r-step50",
+    f"{LR_STEPS}/lr-3e-5-ratio/2026.11.29.735/checkpoints/global_step_50/policy",
+    50,
+    "LR-study ratio-preserving 3e-5 arm (250 steps); native step-50 pin, explicitly retained",
+)
+LR3R_FINAL250 = _rl_ckpt(
+    "lr-3e-5r-final250",
+    f"{LR_STEPS}/lr-3e-5-ratio/2026.11.29.735/checkpoints/global_step_250/policy",
+    250,
+    "LR-study ratio-preserving 3e-5 arm; final checkpoint (exists after the run ends)",
+)
 LR1E4_STEP50 = _rl_ckpt(
     "lr-1e-4-final",
     f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
@@ -288,6 +300,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LR1E4_STEP5,
         LR1E4_STEP30,
         LR1E4_STEP35,
+        LR3R_STEP50,
+        LR3R_FINAL250,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -305,6 +319,11 @@ CONFIG_LRS_1E5 = "lr-s-150: MuonH 1e-5 / Adam 2.307692307692308e-6 / constant / 
 CONFIG_LRS_3E5 = "lr-3e-5: MuonH 3e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-s-150"
 # LR-study 1e-4 arm.
 CONFIG_LRS_1E4 = "lr-1e-4: MuonH 1e-4 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-s-150"
+# LR-study ratio-preserving 3e-5 arm (250 steps): every group's rate scaled by the same factor.
+CONFIG_LRS_3E5_RATIO = (
+    "lr-3e-5-ratio: MuonH 3e-5 / Adam 6.923076923076923e-6 / constant / clip 0.5 / "
+    "same init + pool as lr-s-150 (ratio-preserving: all rates x3 vs control)"
+)
 
 PAIRS: list[Pair] = [
     # --- RL, .131 config -----------------------------------------------------
@@ -396,6 +415,17 @@ PAIRS: list[Pair] = [
         "native-native 5-update window at 1e-4, steps 30->35; replacement for the lost "
         "25->30 window (step 25 was pruned by keep-2 mid-measurement), same like-for-like "
         "with rl-717-25to30 one phase-step later",
+    ),
+    Pair(
+        "lr-3e-5r-0to50",
+        SFT_EXP3_EXPORT.id,
+        LR3R_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_3E5_RATIO,
+        "ratio-preserving 3e-5 arm's first 50 updates; matched-window comparison against "
+        "lrs-0to50 (1e-5) and lr-3e-5-0to50 (trunk-only 3e-5) separates trunk LR from "
+        "group-balance effects on the ordinary-Adam groups",
     ),
     Pair(
         "lr-1e-4-0to50",
