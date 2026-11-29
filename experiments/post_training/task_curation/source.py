@@ -445,7 +445,9 @@ class RlDataSource[ConfigT: CatalogConfig]:
             assert info.consumer_decision is not None
             blockers.append(info.consumer_decision.reason.value)
         dataset = self.dataset
-        if ban := source_license_ban(info.id, dataset.name if dataset else None, info.license_receipt):
+        if ban := source_license_ban(
+            info.id, dataset.name if dataset else None, info.license_receipt, self.intended_use.value
+        ):
             blockers.append(f"license ban: {ban.reason} ({ban.issue_url})")
         if info.oracle_filtration is not None and info.oracle_filtration.admitted_count == 0:
             blockers.append(
@@ -508,7 +510,9 @@ class RlDataSource[ConfigT: CatalogConfig]:
         info = self.info
         claims: list[ExclusionClaim] = []
         dataset = self.dataset
-        if ban := source_license_ban(info.id, dataset.name if dataset else None, info.license_receipt):
+        if ban := source_license_ban(
+            info.id, dataset.name if dataset else None, info.license_receipt, self.intended_use.value
+        ):
             claims.append(
                 ExclusionClaim(
                     reason=ExclusionReason.LICENSE_BAN,
