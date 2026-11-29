@@ -32,7 +32,6 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 import yaml
-from cloud.iris.runtime_environment import local_disk_setup_script
 from huggingface_hub import hf_hub_download
 from marinskyrl.task_machine_factories import task_machine_factories
 from omegaconf import OmegaConf
@@ -164,6 +163,29 @@ async def run_control(factories, spec_obj: TaskRolloutSpec, task: dict) -> dict:
     return outcomes
 
 
+def prepare_disk_root(root: str) -> None:
+    """Ensure the local backend's disk pool root exists, tolerating helper drift.
+
+    The proof machinery's container helper prepared the scratch disk under this
+    root, but the container's vendored runtime_environment renamed its entrypoint
+    across images (local_disk_setup_script vs task_setup_script), which failed
+    every 2026-12-01 control shard at import time before any row ran. The
+    shellbox local backend creates and verifies its own pool under the root at
+    machine creation, so a missing or renamed helper reduces to ensuring the
+    root directory exists.
+    """
+    try:
+        import cloud.iris.runtime_environment as runtime_environment  # noqa: PLC0415  # the container's optional runtime helper
+    except ImportError:
+        Path(root).mkdir(parents=True, exist_ok=True)
+        return
+    setup = getattr(runtime_environment, "local_disk_setup_script", None)
+    if setup is None:
+        Path(root).mkdir(parents=True, exist_ok=True)
+        return
+    subprocess.run(["bash", "-c", setup(root)], check=True)
+
+
 async def control_row(entry: dict, output_root: Path) -> dict:
     """Run one row's fresh control pair and seal its receipt."""
     row = load_row_task(entry["repo"], entry["revision"], entry["task_id"])
@@ -175,7 +197,7 @@ async def control_row(entry: dict, output_root: Path) -> dict:
     factories = task_machine_factories(
         OmegaConf.create({"local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"}})
     )
-    subprocess.run(["bash", "-c", local_disk_setup_script(DISK_ROOT)], check=True)
+    prepare_disk_root(DISK_ROOT)
     outcomes = await run_control(factories, spec_obj, task)
     runtime = row.get("runtime")
     receipt = {
