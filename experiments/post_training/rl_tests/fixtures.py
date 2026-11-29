@@ -478,7 +478,8 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
     templates = {}
 
     def composed(preset, inputs, model):
-        key = (model, repr(preset), inputs.model_dump_json())
+        # The synthetic launch only uses the RunInputs fields passed to run_spec below.
+        key = (model, repr(preset), inputs.model_dump_json(include={"tasks", "init", "settings"}))
         if key not in templates:
             source_prefix = tmp_path / "composed" / str(len(templates))
             spec = recipe.run_spec(
