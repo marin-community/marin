@@ -293,6 +293,8 @@ trainer:
   ckpt_path: "${oc.env:HOME}/ckpts/"
   # Pending HF exports and the best native checkpoint are protected beyond this window.
   max_ckpts_to_keep: 2
+  # Explicit native steps retained for out-of-band export or evaluation.
+  checkpoint_keep_steps: []
   callbacks: null
   ckpt_interval: 5
   # A positive interval also exports intermediate checkpoints, and pruning keeps each
@@ -334,6 +336,7 @@ trainer:
   project_name: "skyrl"
   wandb_entity: null
   native_telemetry_root: null
+  report_prompt_exposure: false  # validation by stable source/task identity after completed optimizer updates
   dump_training_order: false
   run_name: "test_run"
   logger: "wandb"

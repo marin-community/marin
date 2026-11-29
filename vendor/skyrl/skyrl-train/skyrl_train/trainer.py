@@ -321,6 +321,7 @@ class RayPPOTrainer:
         self._exit_watchdog: threading.Timer | None = None
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
+        self._trained_prompt_steps: dict[str, int] = {}
         self.loaded_checkpoint_path: str | None = None
         self._resume_checkpoint: CheckpointReference | None = None
         self._last_saved_step: int | None = None
@@ -462,6 +463,9 @@ class RayPPOTrainer:
                 val_set_name=val_set_name,
                 evaluation_pool=pool,
                 records_export_root=str(self.cfg.trainer.export_path),
+                trained_prompt_steps=(
+                    dict(self._trained_prompt_steps) if self.cfg.trainer.report_prompt_exposure else None
+                ),
             )
 
     # ------------------------------------------------------------------
@@ -1881,6 +1885,12 @@ class RayPPOTrainer:
         with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
             status = await asyncio.to_thread(self.train_policy, training_input)
         self._policy_version_step = self.global_step
+        if self.cfg.trainer.report_prompt_exposure:
+            real_rows = training_input.batch_size - training_input.metadata.get("pad_size", 0)
+            eligible = training_input["loss_mask"][:real_rows].bool().any(dim=1).tolist()
+            for prompt, used in zip(training_input.metadata["prompt_exposure_keys"], eligible, strict=True):
+                if used:
+                    self._trained_prompt_steps.setdefault(prompt, self.global_step)
 
         ftpo = ftpo_config(self.cfg.trainer.algorithm)
         if ftpo is not None and ftpo.early_stopping_chosen_win is not None:
@@ -2481,6 +2491,12 @@ class RayPPOTrainer:
         elif ftpo is not None:
             training_input.metadata["avg_response_length"] = sum(map(len, response_ids)) / len(response_ids)
 
+        if self.cfg.trainer.report_prompt_exposure:
+            training_input.metadata["prompt_exposure_keys"] = [
+                json.dumps([source, task_id])
+                for source, task_id in zip(trajectory_batch["data_sources"], trajectory_batch["task_ids"], strict=True)
+            ]
+
         logger.info(f"Number of sequences before padding: {len(training_input['sequences'])}")
         training_input = self.pad_batch(training_input)
         logger.info(f"Number of sequences after padding: {len(training_input['sequences'])}")
@@ -2991,6 +3007,8 @@ class RayPPOTrainer:
             "ftpo_stopped": self._ftpo_stopped,
             "domain_gradient_balance_state": self._domain_balancer.state_dict() if self._domain_balancer else None,
         }
+        if self.cfg.trainer.report_prompt_exposure:
+            trainer_state["trained_prompt_steps"] = self._trained_prompt_steps
         trainer_state_path = os.path.join(global_step_folder, TRAINER_STATE_FILENAME)
         trainer_state_buffer = stdlib_io.BytesIO()
         torch.save(trainer_state, trainer_state_buffer)
@@ -3015,6 +3033,7 @@ class RayPPOTrainer:
             return
 
         protected_steps = protected_hf_export_steps(self.cfg.trainer.ckpt_path)
+        protected_steps.update(self.cfg.trainer.get("checkpoint_keep_steps", []))
         if best_step := best_checkpoint_step(self.cfg.trainer.ckpt_path):
             protected_steps.add(best_step)
         protected_steps.update(
@@ -3126,6 +3145,8 @@ class RayPPOTrainer:
             self._resume_checkpoint = CheckpointReference(
                 export_root=str(saved_config["trainer"]["export_path"]), attempt_id=str(saved_attempt), step=global_step
             )
+        if self.cfg.trainer.report_prompt_exposure:
+            self._trained_prompt_steps = trainer_state["trained_prompt_steps"]
         self._ftpo_stopped = bool(trainer_state.get("ftpo_stopped", False))
         if not recovering_own_checkpoint and self.cfg.trainer.get("reset_distillation_token_count_on_resume", False):
             self.distillation_scored_tokens_total = 0

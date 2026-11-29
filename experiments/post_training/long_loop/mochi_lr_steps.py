@@ -71,21 +71,34 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
             Arm.LR3_RATIO: 6.923076923076923e-6,
             Arm.LR10_RATIO: 2.307692307692308e-5,
         }[arm]
+    max_steps = {Arm.STEPS: 150, Arm.LR3_RATIO: 250}.get(arm, 50)
+    evaluation_interval = 25 if arm is Arm.LR3_RATIO else 50
     trainer["callbacks"] = [
         {**callback, "save_steps": 50} if callback["type"] == "hf_model_save" else callback
         for callback in trainer["callbacks"]
     ] + [
-        {"type": "evaluation", "eval_steps": 50, "eval_on_train_end": True, "eval_before_train": False},
+        {
+            "type": "evaluation",
+            "eval_steps": evaluation_interval,
+            "eval_on_train_end": True,
+            "eval_before_train": arm is Arm.LR3_RATIO,
+        },
         {
             "type": "best_checkpoint",
             "initial_model_uri": "model-input",
-            "ema_window": 1,
-            "evaluation_interval": 50,
+            "ema_window": 5 if arm is Arm.LR3_RATIO else 1,
+            "evaluation_interval": evaluation_interval,
         },
     ]
-    trainer.update(eval_interval=50, hf_export_checkpoint="best")
+    trainer.update(eval_interval=evaluation_interval, hf_export_checkpoint="best")
     if arm is Arm.STEPS:
         trainer["checkpoint_keep_every"] = 50
+    if arm is Arm.LR3_RATIO:
+        trainer["checkpoint_keep_steps"] = [50]
+        trainer["report_prompt_exposure"] = True
+        retention = recipe["generator"]["trajectory_retention"]
+        validation_checkpoints = max_steps // evaluation_interval + 1
+        retention["max_bytes_per_run"] = (max_steps + 1 + validation_checkpoints) * retention["max_bytes_per_step"]
     name = f"mochi-lr-steps/{arm.value}"
     return dataclasses.replace(
         control,
@@ -96,7 +109,7 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         rl=dataclasses.replace(
             control.rl,
             recipe=recipe,
-            max_steps=150 if arm is Arm.STEPS else 50,
+            max_steps=max_steps,
             retained_checkpoints=1,
             native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
             pools={"uri": pool_uri},
@@ -158,7 +171,9 @@ def arm_evaluation(spec: AdoptedRlRound, training: ArtifactStep) -> ArtifactStep
         version=spec.version,
         serving_profile=profile,
     )
-    return best_and_final_evaluations(training, best, serving_profile=profile)
+    return best_and_final_evaluations(
+        training, best, serving_profile=profile, comparison_step=50 if spec.rl.max_steps == 250 else None
+    )
 
 
 @click.command()

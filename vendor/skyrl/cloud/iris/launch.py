@@ -223,6 +223,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
     best = best_checkpoint_step(root) if selection == "best" else None
     selected = latest if best is None else best
     kept = periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), latest, strict=True)
+    kept.update(set(trainer.get("checkpoint_keep_steps", [])) & committed_checkpoint_steps(root, latest, strict=True))
     if selected > 0:
         kept.add(selected)
     protected = protected_hf_export_steps(root, strict=True)

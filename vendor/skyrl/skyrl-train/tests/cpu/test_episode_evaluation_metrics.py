@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 
 import pytest
@@ -5,7 +6,9 @@ from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Tra
 from skyrl_gym.verification import VerificationResult
 from taskcompendium.grading_result import GradeResult, Outcome
 
-from skyrl_train.evaluate import _calculate_eval_metrics
+from skyrl_train.evaluate import _calculate_eval_metrics, prompt_exposure_metrics
+from skyrl_train.batch_sampling import filter_trajectory_batch
+from skyrl_train.task_inputs import TrajectoryMetadata
 from skyrl_train.rollouts.task_projections import episode_statistics
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.trajectory_processing import concatenate_trajectory_batches
@@ -93,3 +96,34 @@ def test_episode_counters_include_earlier_conversations_and_masked_model_turns()
         "tool_calls": 3,
         "conversations": 2,
     }
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 2, 1, 0)])
+def test_validation_exposure_uses_stable_source_task_ids_and_completed_steps(order):
+    batch = {
+        "response_ids": [[1], [1], [1], []],
+        "rewards": [0.2, 0.6, 1.0, 0.0],
+        "task_ids": ["shared", "future", "shared", "unavailable"],
+        "exclude_from_baseline": [False, False, False, True],
+        "verification_results": [
+            VerificationResult.verified(0.2), VerificationResult.verified(0.6),
+            VerificationResult.verified(1.0), None,
+        ],
+    }
+    metadata = [TrajectoryMetadata(str(index), "test", source) for index, source in enumerate(("a", "a", "b", "a"))]
+    # Simulate checkpoint serialization. A later async update must not make a
+    # prompt already-trained for evaluation of the earlier step-50 policy.
+    history = json.loads(json.dumps({json.dumps(["a", "shared"]): 10, json.dumps(["a", "future"]): 75}))
+    selected = filter_trajectory_batch(batch, list(order))
+    rows = [metadata[index] for index in order]
+    metrics = prompt_exposure_metrics(selected, rows, history, 50)
+    assert metrics["eval/exposure/already_trained/num_prompts"] == 1
+    assert metrics["eval/exposure/already_trained/avg_score"] == pytest.approx(0.2)
+    assert metrics["eval/exposure/unseen_so_far/num_attempted"] == 3
+    assert metrics["eval/exposure/unseen_so_far/num_scored"] == 2
+    assert metrics["eval/exposure/unseen_so_far/avg_score"] == pytest.approx(0.8)
+    initial = prompt_exposure_metrics(selected, rows, history, 0)
+    assert initial["eval/exposure/already_trained/num_attempted"] == 0
+    assert initial["eval/exposure/unseen_so_far/num_attempted"] == 4
+    assert initial["eval/exposure/unseen_so_far/num_prompts"] == 4
+    assert initial["eval/exposure/unseen_so_far/avg_score"] == pytest.approx(0.6)

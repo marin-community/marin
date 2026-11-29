@@ -264,6 +264,7 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--recover-best", action="store_true", help="export the best checkpoint using only --launch-config")
     ap.add_argument("--recover-final", action="store_true", help="export the final checkpoint using only --launch-config")
+    ap.add_argument("--recover-step", type=int, help="export a committed step using the original launch geometry")
     ap.add_argument("--model_path", help="base model path, as at training time")
     ap.add_argument("--model-source-uri", help="object-store model source for a task-local --model_path")
     ap.add_argument("--model-source-identity", help="immutable identity for --model-source-uri")
@@ -568,14 +569,15 @@ def export_terminal_policy(
     submit_requested_export(resolved_spec, command)
 
 
-def export_final_policy(training_config_path: Path, *, dry_run: bool = False) -> None:
-    """Export the committed final native state using the original training geometry."""
+def export_checkpoint_policy(training_config_path: Path, *, step: int | None, dry_run: bool = False) -> None:
+    """Export an explicit committed step, or the final marker, using the training geometry."""
     training_config = load_launch_config(training_config_path)
     checkpoint_root = str(training_config.artifacts.checkpoint_root)
-    step = terminal_checkpoint_step(checkpoint_root)
+    if step is None:
+        step = terminal_checkpoint_step(checkpoint_root)
     checkpoint_path = join_resource_path(checkpoint_root, f"{GLOBAL_STEP_PREFIX}{step}")
     if not (StoragePath(checkpoint_path) / TRAINER_STATE_FILENAME).exists():
-        raise ValueError(f"Final native checkpoint is not committed: {checkpoint_path}")
+        raise ValueError(f"Native checkpoint is not committed: {checkpoint_path}")
     request = _read_hf_export_request(checkpoint_path) or _training_export_request(training_config, step)
     spec = _with_checkpoint_export_config(training_config_path, _export_job_spec(training_config, request))
     command = build_command(spec)
@@ -588,10 +590,15 @@ def export_final_policy(training_config_path: Path, *, dry_run: bool = False) ->
 def main() -> None:
     parser = argument_parser()
     args = parser.parse_args()
-    if args.recover_best and args.recover_final:
-        parser.error("--recover-best and --recover-final are mutually exclusive")
+    if sum((args.recover_best, args.recover_final, args.recover_step is not None)) > 1:
+        parser.error("--recover-best, --recover-final and --recover-step are mutually exclusive")
+    if args.recover_step is not None:
+        if args.recover_step <= 0:
+            parser.error("--recover-step must be positive")
+        export_checkpoint_policy(Path(args.launch_config), step=args.recover_step, dry_run=args.dry_run)
+        return
     if args.recover_final:
-        export_final_policy(Path(args.launch_config), dry_run=args.dry_run)
+        export_checkpoint_policy(Path(args.launch_config), step=None, dry_run=args.dry_run)
         return
     if args.recover_best:
         export_terminal_policy(Path(args.launch_config), recover_best=True, dry_run=args.dry_run)
