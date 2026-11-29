@@ -44,6 +44,7 @@ from levanter.grug.attention import (
     fa4_cute_segment_bounds,
     inkling_rel_bias,
 )
+from levanter.grug.attention._inkling_relpos import REL_BIAS_BLOCK
 from levanter.grug.grug_moe import MoeActivation, MoEExpertMlp, moe_mlp
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.sharding import unshard
@@ -356,6 +357,10 @@ class GrugModelConfig:
     inkling_relpos: bool = False
     rel_dim: int = 16
     rel_extent: int = 1024
+    inkling_static_table: bool = False
+    """With ``inkling_relpos``: replace the content-dependent bias with a learned, zero-init per-head table over
+    query-key distance, ``bias[h, i, j] = table[h, i - j]`` for ``i - j < rel_extent``, the same for every token
+    (no ``r_proj``; see ``StaticRelPos``)."""
     # MLA (DeepSeek-V2, arXiv 2405.04434) on the softmax layers, KV compression only: k/v are
     # up-projected from a learnable-RMSNormed ``mla_kv_latent_dim`` latent shared by all heads; q is
     # full rank. No decoupled RoPE (requires ``inkling_relpos``); heads are ``head_dim`` wide.
@@ -552,6 +557,8 @@ class GrugModelConfig:
     ``entropy_skip_layers``)."""
 
     def __post_init__(self) -> None:
+        if self.inkling_static_table and not self.inkling_relpos:
+            raise ValueError("inkling_static_table replaces the Inkling bias; it needs inkling_relpos")
         if self.id_balance_gain < 0 or (self.id_balance_gain and self.dense_mlp):
             raise ValueError("id_balance_gain must be >= 0, and needs routed experts (dense_mlp=False)")
         if self.full_bandwidth_passes and (self.full_bandwidth_passes < 2 or self.cplm_plus or self.pointer_mixture):
@@ -768,6 +775,44 @@ class InklingRelPos(eqx.Module):
         )
 
 
+class StaticRelPos(eqx.Module):
+    """``inkling_static_table``: a learned per-head bias over query-key distance, the same for every token,
+    bias[h,i,j] = table[h,i-j] (zero at distances the Inkling band leaves out). ``__call__`` returns it in the
+    banded layout of ``levanter.grug.attention.inkling_rel_bias``."""
+
+    table: jax.Array  # [num_heads, rel_extent]
+
+    @staticmethod
+    def init(cfg: GrugModelConfig) -> "StaticRelPos":
+        return StaticRelPos(table=reshard(jnp.zeros((cfg.num_heads, cfg.rel_extent)), P(None, None)))
+
+    @named_call
+    def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B H S W"]:
+        b, s, _ = x.shape
+        n = self.table.shape[0]
+        if s % REL_BIAS_BLOCK != 0:
+            raise ValueError(f"sequence length {s} must be a multiple of REL_BIAS_BLOCK={REL_BIAS_BLOCK}")
+        # Every query block of the band holds the same values, so build one block and broadcast it. One-hot
+        # per-head states make inkling_rel_bias read head h's row of the table.
+        one_hot = jnp.broadcast_to(jnp.eye(n, dtype=x.dtype)[None, :, None, :], (1, n, REL_BIAS_BLOCK, n))
+        block = inkling_rel_bias(one_hot, self.table.astype(x.dtype))  # [1, H, REL_BIAS_BLOCK, W]
+        width = block.shape[-1]
+        band = jnp.broadcast_to(
+            block[:, :, None],
+            (b, n, s // REL_BIAS_BLOCK, REL_BIAS_BLOCK, width),
+            out_sharding=P(_BATCH_AXES, "model", None, None, None),
+        )
+        return band.reshape(b, n, s, width)
+
+
+def _rel_pos_init(cfg: GrugModelConfig, key: PRNGKeyArray) -> "InklingRelPos | StaticRelPos | None":
+    if not cfg.inkling_relpos:
+        return None
+    if cfg.inkling_static_table:
+        return StaticRelPos.init(cfg)
+    return InklingRelPos.init(cfg, key=key)
+
+
 def _log_head_gate_off(head_gate: Float[Array, "B S N"], stats: dict[str, jax.Array]) -> None:
     """Log into ``stats`` the fraction of heads whose output gate, normalized to (0, 1), is near off."""
     g = jax.lax.stop_gradient(head_gate.astype(jnp.float32))
@@ -784,7 +829,7 @@ class CausalSelfAttention(eqx.Module):
     w_o: Float[Array, "NH D"]
     attn_gate: Float[Array, "D N"] | None
     sconv_k: ShortConv | None  # SConv after the K projection ("k" in cfg.sconv_sites)
-    rel_pos: InklingRelPos | None  # Inkling relative-position bias (replaces RoPE when set)
+    rel_pos: InklingRelPos | StaticRelPos | None  # Inkling relative-position bias (replaces RoPE when set)
     w_dkv: Float[Array, "D L"] | None  # MLA only
     kv_latent_norm: "RMSNorm | None"
     w_uk: Float[Array, "L NH"] | None
@@ -825,7 +870,7 @@ class CausalSelfAttention(eqx.Module):
                 w_o=reshard(_init_weight(k_o, (n * h, d), std), P("model", _FSDP_AXES)),
                 attn_gate=attn_gate,
                 sconv_k=sconv_k,
-                rel_pos=InklingRelPos.init(cfg, key=k_rel) if cfg.inkling_relpos else None,
+                rel_pos=_rel_pos_init(cfg, k_rel),
                 w_dkv=reshard(_init_weight(k_dkv, (d, kvl), std), P(_FSDP_AXES, None)),
                 kv_latent_norm=RMSNorm.init(kvl, cfg.layer_norm_eps),
                 w_uk=reshard(_init_weight(k_uk, (kvl, n * h), std), P(None, "model")),
@@ -850,7 +895,7 @@ class CausalSelfAttention(eqx.Module):
             w_o=reshard(_init_weight(k_o, (n * h, d), std), P("model", _FSDP_AXES)),
             attn_gate=attn_gate,
             sconv_k=sconv_k,
-            rel_pos=InklingRelPos.init(cfg, key=k_rel) if cfg.inkling_relpos else None,
+            rel_pos=_rel_pos_init(cfg, k_rel),
             w_dkv=None,
             kv_latent_norm=None,
             w_uk=None,
@@ -1014,7 +1059,7 @@ class CausalSelfAttention(eqx.Module):
         else:
             q, k, v = self._gqa_qkv(x, sconv_segment_ids, is_global, kv_input)
         stats: dict[str, jax.Array] = {}
-        # The Inkling bias: a per-head content-dependent bias (from x) on the pre-softmax logits.
+        # The Inkling bias (content-dependent from x, or the static table) on the pre-softmax logits.
         rel_bias = self.rel_pos(x) if self.rel_pos is not None else None
         q, k = self._transform_qk(q, k, sconv_segment_ids, disable_rope)
         # GPU-only kernels; auto-select off-GPU so the model still lowers on CPU.
