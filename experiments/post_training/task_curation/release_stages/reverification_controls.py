@@ -53,6 +53,7 @@ from experiments.post_training.task_curation.release_stages.reverification_prepa
     RegionalPreparation,
     definition_environment,
 )
+from experiments.post_training.task_curation.release_stages.reverification_scope import validate_scope_exclusions
 
 
 class DefinitionProcessError(RuntimeError):
@@ -396,13 +397,14 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
         raise ValueError("Physical controls received a different preparation plan")
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex
     output = StoragePath(plan.artifact_root) / "control-attempts" / attempt
+    excluded = validate_scope_exclusions(plan, driver.get("scope_exclusions", {}))
     worker = PhysicalPass(plan, scratch, output, driver)
     results = []
     with ThreadPoolExecutor(max_workers=4) as sources:
         assigned = {
             sources.submit(worker.source, ArtifactRef.model_validate(row["inputs"])): row["source_id"]
             for row in preparation["results"]
-            if row["state"] == "CONTROLS_READY"
+            if row["state"] == "CONTROLS_READY" and row["source_id"] not in excluded
         }
         for future in as_completed(assigned):
             source_id = assigned[future]
@@ -420,6 +422,7 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
         "tree_sha": plan.current_tree_sha,
         "results": results,
         "states": dict(Counter(row["state"] for row in results)),
+        "out_of_scope": {source_id: decision.model_dump(mode="json") for source_id, decision in excluded.items()},
         "admission_blocked": worker.admission.stopped,
         "driver": driver,
         "preparation_blockers": [row["source_id"] for row in preparation["results"] if row["state"] == "UNAVAILABLE"],

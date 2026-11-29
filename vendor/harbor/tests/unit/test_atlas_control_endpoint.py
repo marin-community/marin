@@ -27,4 +27,3 @@ def test_physical_arm_overrides_ambient_provider_route_with_the_sealed_one():
 def test_physical_arm_never_infers_an_endpoint_from_ambient_credentials():
     with pytest.raises(ValueError, match="sealed Daytona endpoint"):
         control_host_environment({}, {"DAYTONA_TARGET": "us"}, "dedicated-rl-key")
-

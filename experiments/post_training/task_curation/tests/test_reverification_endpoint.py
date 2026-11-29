@@ -49,7 +49,7 @@ def test_retry_driver_seals_endpoint_and_uses_unique_content_identity(monkeypatc
     preparation_ref = ArtifactRef(uri="memory://preparation", sha256="b" * 64)
     previous = ArtifactRef(uri="memory://previous", sha256="c" * 64)
     archive = ArtifactRef(uri="memory://code", sha256="d" * 64)
-    plan = SimpleNamespace(current_revision="a" * 40, controls_job="original", artifact_root=str(tmp_path))
+    plan = SimpleNamespace(sources=(), current_revision="a" * 40, controls_job="original", artifact_root=str(tmp_path))
     endpoint = DaytonaControlEndpoint(api_url="https://app.daytona.io/api", target="us")
     monkeypatch.setattr(jobs, "require_clean_landed_checkout", lambda: "e" * 40)
     monkeypatch.setattr(jobs.guard, "sha_is_ancestor", lambda *args: True)
@@ -57,6 +57,7 @@ def test_retry_driver_seals_endpoint_and_uses_unique_content_identity(monkeypatc
     monkeypatch.setattr(jobs, "validate_control_retry", lambda *args: None)
     monkeypatch.setattr(jobs, "git_value", lambda *args: "f" * 40)
     monkeypatch.setattr(jobs, "code_archive", lambda *args, **kwargs: archive)
+    monkeypatch.setattr(jobs, "all_sources", lambda: {})
     submitted = []
 
     def submit(selected, specification):

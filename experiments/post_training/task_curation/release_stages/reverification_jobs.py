@@ -44,6 +44,8 @@ from experiments.post_training.task_curation.release_stages.reverification_prepa
     UV_DRIVER_ENVIRONMENT_KEYS,
     run_prepare,
 )
+from experiments.post_training.task_curation.release_stages.reverification_scope import current_scope_exclusions
+from experiments.post_training.task_curation.sources import all_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -184,6 +186,9 @@ def submit_controls(
         "revision": revision,
         "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
         "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
+        "scope_exclusions": current_scope_exclusions(
+            plan, {source_id: source.declaration.model_dump(mode="json") for source_id, source in all_sources().items()}
+        ),
         "daytona": endpoint.model_dump(mode="json"),
         "execution_job": job_name,
         "planned_job": plan.controls_job,
