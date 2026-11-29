@@ -4,9 +4,27 @@ name: X0250 + width-dependent logit multiplier d1280
 category: Output head and loss
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: approved
+status: running
 track: competitive-d1280
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7252927332
   author: armorfaye
   approved_by: armorfaye (trusted)
+trials:
+- id: t001
+  variant: X0250 + fixed logit mult c=(d/512)^0.17=1.1686 at d1280
+  rung: competitive-d1280
+  protocol: equal_steps
+  batch: X0284
+  date: '2026-11-29'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0284
+  wandb: []
+  settings:
+    muonc_anneal_decay: '0.2'
+    muonc_anneal_adamc: '12.5'
+    adamc_adam_decay: '0.3'
+    muonc_anneal_decay_lr_steps: '145.16257629560624'
+    head_logit_mult: '1.168556731376536'
+  commit: 7de5432b8f
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
