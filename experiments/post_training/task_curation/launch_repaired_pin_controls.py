@@ -70,7 +70,7 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     srcs = f"$(find {tree}/lib -maxdepth 3 -type d -name src | paste -sd: -)"
     return (
         f"{fetch}; "
-        f'export PYTHONPATH="{tree}:{tree}/experiments:{srcs}:'
+        f'export PYTHONPATH="{tree}:{srcs}:'
         '/app:/app/vendor/harbor/src:/app/vendor/skyrl:/app/vendor/skyrl/skyrl-train"; '
         "exec uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --no-python-downloads "
         "uv run --project /app/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads "

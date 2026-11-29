@@ -39,7 +39,7 @@ test -f "$TREE/experiments/post_training/task_curation/repaired_pin_controls.py"
 # carries the marin sources and the skyrl/harbor vendor packages; the fetched
 # tree's own sources lead the path so the stage runs at the landed revision.
 SRC_DIRS="$(find "$TREE/lib" -maxdepth 3 -type d -name src | paste -sd: -)"
-export PYTHONPATH="$TREE:$TREE/experiments:$SRC_DIRS:/app:/app/vendor/harbor/src:/app/vendor/skyrl:/app/vendor/skyrl/skyrl-train"
+export PYTHONPATH="$TREE:$SRC_DIRS:/app:/app/vendor/harbor/src:/app/vendor/skyrl:/app/vendor/skyrl/skyrl-train"
 
 LOCAL_ROOT="$WORKDIR/controls/shard-$SHARD"
 mkdir -p "$LOCAL_ROOT"
