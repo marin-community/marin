@@ -6,9 +6,9 @@ CONFIG_DIR = Path(__file__).parent  # skyrl-train/config
 DEFAULT_CONFIG_NAME = "ppo_base_config.yaml"
 
 
-def generation_context_limit(config: DictConfig) -> int:
-    """Return the sequence bound shared by generation and loss normalization."""
-    configured = int(config.max_input_length) + int(config.sampling_params.max_generate_length)
+def generation_context_limit(config: DictConfig, *, max_generate_length: int) -> int:
+    """Bound the prompt and response by the serving engine's context limit."""
+    configured = int(config.max_input_length) + max_generate_length
     model_limit = OmegaConf.select(config, "engine_init_kwargs.max_model_len")
     return configured if model_limit is None else min(configured, int(model_limit))
 

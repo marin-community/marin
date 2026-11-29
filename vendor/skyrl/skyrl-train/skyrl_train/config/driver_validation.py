@@ -266,8 +266,10 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
         contract=contract,
     )
     algorithm_config.resolved_group_advantage = group_advantage.to_config()
-    # Sequence-normalized losses use the same bound as model generation.
-    algorithm_config.max_seq_len = generation_context_limit(cfg.generator)
+    # Sequence-normalized losses use the training rollout context.
+    algorithm_config.max_seq_len = generation_context_limit(
+        cfg.generator, max_generate_length=int(cfg.generator.sampling_params.max_generate_length)
+    )
 
     cfg.trainer.algorithm = algorithm_config
 

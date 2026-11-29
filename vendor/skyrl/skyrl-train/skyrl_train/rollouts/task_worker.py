@@ -533,7 +533,15 @@ class TaskRolloutWorker:
         sampling.update(request.sampling_params or {})
         require_logprobs = logprobs_requested(request, self.trajectory_runner_cfg)
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
-        max_context_length = generation_context_limit(self.trajectory_runner_cfg)
+        # Training uses the learner's sequence bound. Evaluation profiles can request a longer reply.
+        max_generate_length = (
+            sampling["max_tokens"]
+            if phase == "eval"
+            else self.trajectory_runner_cfg.sampling_params.max_generate_length
+        )
+        max_context_length = generation_context_limit(
+            self.trajectory_runner_cfg, max_generate_length=int(max_generate_length)
+        )
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         engines = [RolloutEngine(self.factories, self._harnesses(spec, agents)) for spec in lowered_tasks]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
