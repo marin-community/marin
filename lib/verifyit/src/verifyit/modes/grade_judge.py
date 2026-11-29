@@ -261,6 +261,83 @@ def _answer_text(
     return text.strip().removesuffix("<|eot_id|>").strip()
 
 
+def _scan_labels(answer: str, spec: JudgeSpec, labels: dict[str, float]) -> tuple[str, set[str]] | None:
+    """The spec's verdict scan: the final label and every observed label, or None if malformed."""
+    if spec.label_scan == "whole":
+        final = answer
+        observed = {answer}
+    else:
+        final = answer.rsplit("\n", 1)[-1].strip()
+        completed_lines = {line.strip() for line in answer.splitlines()}
+        observed = {
+            label
+            for label in labels
+            if (label in completed_lines if spec.label_scan == "lines" else label in answer)
+        }
+    if final not in labels or observed != {final}:
+        return None
+    return final, observed
+
+
+def _strict_label_retry(
+    spec: JudgeSpec,
+    client: openai.OpenAI,
+    model: str,
+    messages: list,
+    labels: dict[str, float],
+    budget: int,
+    detail: dict[str, Any],
+    parse_history: list[dict],
+) -> tuple[str, str, dict[str, Any]] | tuple[None, None, dict[str, Any]]:
+    """One bounded strict-format retry of a malformed judge verdict.
+
+    The judge malfunctioned, not the policy (#10197 class): re-ask once with a corrective
+    message restating the exact output contract. A still-malformed reply stays
+    infra/absent — never a scored zero.
+    """
+    allowed = ", ".join(sorted(labels))
+    corrective = (
+        "Your previous reply was not a valid verdict. Respond with exactly one line "
+        f"containing only one of: {allowed}. No other text and no explanation."
+    )
+    # Merge the corrective into the final user message: the responses API without a
+    # system prompt sends only messages[0], so an appended message would be dropped.
+    final_message = messages[-1]
+    retry_messages = [
+        *messages[:-1],
+        {**final_message, "content": f"{final_message['content']}\n\n{corrective}"},
+    ]
+    retry_detail: dict[str, Any] = {
+        **detail,
+        "strict_format_retry": True,
+        "strict_retry_message": corrective,
+        "previous_parse_attempts": list(parse_history),
+    }
+    completion = _label_completion(spec, client, model, retry_messages, budget)
+    retry_detail.update(
+        model=model,
+        requested_model=model,
+        response_model=completion.response_model,
+        response_id=completion.response_id,
+        finish_reason=completion.finish_reason,
+        transport_attempts=completion.transport_attempts,
+        completion=completion.text,
+        judge_request=completion.request,
+        prompt_tokens=completion.prompt_tokens,
+    )
+    if completion.incomplete:
+        retry_detail["strict_retry_incomplete"] = True
+        return None, None, retry_detail
+    answer = _answer_text(completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning")
+    if spec.label_case == "upper":
+        answer = answer.upper()
+    scanned = _scan_labels(answer, spec, labels)
+    if scanned is None:
+        return None, None, retry_detail
+    final, _ = scanned
+    return final, answer, retry_detail
+
+
 def _judge_labels(
     spec: JudgeSpec, reference: str, context: str, candidate: str, client: openai.OpenAI, model: str
 ) -> Reward:
@@ -302,22 +379,25 @@ def _judge_labels(
             )
             if spec.label_case == "upper":
                 answer = answer.upper()
-            if spec.label_scan == "whole":
-                final = answer
-                observed = {answer}
-            else:
-                final = answer.rsplit("\n", 1)[-1].strip()
-                completed_lines = {line.strip() for line in answer.splitlines()}
-                observed = {
-                    label
-                    for label in labels
-                    if (label in completed_lines if spec.label_scan == "lines" else label in answer)
-                }
-            if final not in labels or observed != {final}:
+            scanned = _scan_labels(answer, spec, labels)
+            if scanned is None:
                 if parse_attempt + 1 < spec.parse_attempts:
                     parse_history.append({"attempt": parse_attempt + 1, "completion": completion.text})
                     break
-                raise GradingInfraError("judge returned malformed or contradictory verdict labels", **detail)
+                final, retry_answer, retry_detail = _strict_label_retry(
+                    spec, client, model, messages, labels, budgets[0], detail, parse_history
+                )
+                if final is None:
+                    raise GradingInfraError(
+                        "judge returned malformed or contradictory verdict labels after the strict-format retry",
+                        **retry_detail,
+                    )
+                detail = retry_detail
+                detail.update(verdict=final, reasoning=_reasoning(retry_answer))
+                if label_metrics:
+                    detail["metrics"] = label_metrics[final]
+                return scored(float(labels[final]), **detail)
+            final, _ = scanned
             detail.update(verdict=final, reasoning=_reasoning(answer))
             if label_metrics:
                 detail["metrics"] = label_metrics[final]

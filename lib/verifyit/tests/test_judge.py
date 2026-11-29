@@ -1016,14 +1016,26 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
     path.write_text(render_spec(spec))
     result = run(path, _workspace(tmp_path, "candidate text"))
     assert (result.reward, result.status) == (reward, status)
-    assert fake_judge.requests == [
-        {
-            "model": "fake/judge-9b",
-            "input": "A: reference answer\nB: candidate text",
-            "max_output_tokens": 1024,
-            "reasoning": {"effort": "low"},
-        }
-    ]
+    # The source request is preserved verbatim as the first call. A malformed reply gets
+    # the one bounded strict-format retry (#10197 class) with the corrective message and
+    # still stays infra rather than scoring zero; a valid first reply never retries.
+    assert fake_judge.requests[0] == {
+        "model": "fake/judge-9b",
+        "input": "A: reference answer\nB: candidate text",
+        "max_output_tokens": 1024,
+        "reasoning": {"effort": "low"},
+    }
+    if status is Status.INFRA_ERROR:
+        assert len(fake_judge.requests) == 2
+        second = fake_judge.requests[1]
+        corrective = (
+            second["messages"][-1]["content"] if isinstance(second.get("messages"), list) else second["input"]
+        )
+        assert "CORRECT" in corrective and "INCORRECT" in corrective
+        assert result.detail["strict_format_retry"] is True
+    else:
+        assert len(fake_judge.requests) == 1
+        assert "strict_format_retry" not in result.detail
 
 
 @pytest.mark.parametrize(
@@ -1188,3 +1200,43 @@ def test_missing_runtime_keeps_exact_gate_and_blocks_environment_endpoint(fake_j
         with pytest.raises(RuntimeError, match="explicit endpoint selection"):
             grade_judge.grade_judge_candidate(spec, candidate, runtime=None)
     assert fake_judge.prompts == []
+
+
+def test_malformed_labels_get_one_strict_format_retry_then_score(tmp_path, fake_judge):
+    """The judge malfunctioned, not the policy (#10197): one bounded strict-format retry
+    recovers the verdict instead of discarding the attempt as infrastructure."""
+    fake_judge.replies = ["earlier [[A!=B]]\n[[A=B]]", "[[A=B]] but unclear", "[[A=B]]"]
+    reward = grade_judge.grade(_label_spec(), tmp_path, _workspace(tmp_path, "a candidate"))
+    assert (reward.status, reward.reward) == (Status.SCORED, 1.0)
+    assert reward.detail["strict_format_retry"] is True
+    # Bounded: the two configured parse attempts plus exactly one strict retry.
+    assert len(fake_judge.requests) == 3
+    # The retry restates the exact output contract, merged into the final user message.
+    corrective = fake_judge.requests[-1]["messages"][-1]
+    assert corrective["role"] == "user"
+    assert "not a valid verdict" in corrective["content"]
+    assert "[[A=B]]" in corrective["content"] and "[[A!=B]]" in corrective["content"]
+
+
+def test_malformed_labels_after_the_strict_retry_stay_infra(tmp_path, fake_judge):
+    """A judge that is still malformed after the strict retry stays infra/absent — never a
+    scored zero — and the retry stays bounded at exactly one call."""
+    fake_judge.replies = ["I cannot grade this.", "[[A=B]] but unclear", "still not a verdict"]
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(_label_spec()))
+    reward = run(spec_path, _workspace(tmp_path, "a candidate"))
+    assert (reward.status, reward.reward) == (Status.INFRA_ERROR, 0.0)
+    assert reward.detail["strict_format_retry"] is True
+    assert len(fake_judge.requests) == 3
+    assert "malformed or contradictory verdict labels after the strict-format retry" in str(
+        reward.detail.get("error", "")
+    )
+
+
+def test_strict_retry_fires_once_even_with_a_single_parse_attempt(tmp_path, fake_judge):
+    """With parse_attempts=1 the strict-format retry is still the one bounded recovery."""
+    fake_judge.replies = ["[[A=B]] but unclear", "[[A!=B]]"]
+    reward = grade_judge.grade(_label_spec(parse_attempts=1), tmp_path, _workspace(tmp_path, "a candidate"))
+    assert (reward.status, reward.reward) == (Status.SCORED, 0.0)
+    assert reward.detail["strict_format_retry"] is True
+    assert len(fake_judge.requests) == 2
