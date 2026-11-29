@@ -635,6 +635,32 @@ def test_no_shared_budget_without_owned_controls_still_blocks(tmp_path, monkeypa
     assert admission.active == 0 and admission.stopped is not None
 
 
+def test_eval_cpu_budget_holds_the_next_control_until_owned_cleanup(tmp_path, monkeypatch):
+    async def account(connection, limits):
+        return {
+            "usage_source": "sandbox_inventory",
+            "resources": {name: {"quota": 12000, "available": 12000} for name in ("cpu", "memory_gib", "disk_gib")},
+        }
+
+    monkeypatch.setattr(control_worker, "account_usage", account)
+    monkeypatch.setattr(control_worker, "usage_report", lambda usage: usage)
+    admission = ControlAdmission(None, StoragePath(str(tmp_path / "capacity")), maximum=64, cpu_budget=256)
+    admission.acquire()
+    admission.release(True)
+    for _ in range(32):
+        admission.acquire()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        waiting = workers.submit(admission.acquire)
+        try:
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.1)
+            admission.release(True)
+            waiting.result(timeout=5)
+        finally:
+            for _ in range(32):
+                admission.release(True)
+
+
 @pytest.mark.parametrize(
     "state,expected", [("passed", "CURRENT_QUALIFIED"), ("failed", "RECIPE_DRIFT"), ("unavailable", "UNAVAILABLE")]
 )

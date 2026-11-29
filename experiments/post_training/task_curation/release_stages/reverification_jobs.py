@@ -33,7 +33,11 @@ from experiments.post_training.task_curation.release_stages.__main__ import (
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.release_stages.reverification import DaytonaControlEndpoint
+from experiments.post_training.task_curation.release_stages.reverification import (
+    AccountIsolationRuling,
+    ControlAccount,
+    DaytonaControlEndpoint,
+)
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     code_archive,
@@ -152,10 +156,12 @@ def validate_control_retry(
     job_name: str,
     prior_controls: ArtifactRef | None,
     ownership_reconciliation: ArtifactRef | None = None,
+    endpoint: DaytonaControlEndpoint | None = None,
+    account_isolation: AccountIsolationRuling | None = None,
 ) -> None:
     """Keep retry roots distinct and bound to their own resolved prior attempt."""
     if job_name == plan.controls_job:
-        if prior_controls is not None or ownership_reconciliation is not None:
+        if prior_controls is not None or ownership_reconciliation is not None or account_isolation is not None:
             raise ValueError("A retry must use a new registered job name")
         return
     if prior_controls is None:
@@ -168,6 +174,20 @@ def validate_control_retry(
     ):
         raise ValueError("Retry evidence differs from its prior attempt")
     if previous["admission_blocked"] is not None:
+        if account_isolation is not None:
+            prior_endpoint = DaytonaControlEndpoint.model_validate(previous["driver"]["daytona"])
+            if (
+                endpoint is None
+                or prior_endpoint.account.value != account_isolation.previous_account
+                or endpoint.account.value != account_isolation.next_account
+                or previous["driver"]["execution_job"] != account_isolation.previous_job
+                or job_name != account_isolation.next_job
+                or ownership_reconciliation is not None
+            ):
+                raise ValueError("Account isolation ruling does not bind this exact cross-account continuation")
+            # The prior request stays held in its own account. This grants no
+            # cleanup credit and cannot resume admission to that organization.
+            return
         if ownership_reconciliation is None:
             raise ValueError("Retry evidence differs or its prior admission remains blocked")
         # Provider SDK dependencies remain optional for metadata-only planning.
@@ -176,7 +196,7 @@ def validate_control_retry(
         )
 
         validate_v4_reconciliation(prior_controls, ownership_reconciliation)
-    elif ownership_reconciliation is not None:
+    elif ownership_reconciliation is not None or account_isolation is not None:
         raise ValueError("An unblocked prior attempt has no ownership settlement to consume")
 
 
@@ -188,6 +208,7 @@ def submit_controls(
     prior_controls: ArtifactRef | None,
     endpoint: DaytonaControlEndpoint,
     ownership_reconciliation: ArtifactRef | None = None,
+    account_isolation: AccountIsolationRuling | None = None,
 ) -> str:
     """Submit the registered physical worker against an immutable prepared panel."""
     revision = require_clean_landed_checkout()
@@ -196,7 +217,9 @@ def submit_controls(
     prepared = read_ref(preparation_ref)
     if prepared["plan"] != plan_ref.model_dump(mode="json"):
         raise ValueError("Physical submission requires the exact plan used by preparation")
-    validate_control_retry(plan, preparation_ref, job_name, prior_controls, ownership_reconciliation)
+    validate_control_retry(
+        plan, preparation_ref, job_name, prior_controls, ownership_reconciliation, endpoint, account_isolation
+    )
     current = {
         source.info.id: {
             **source.declaration.model_dump(mode="json"),
@@ -217,6 +240,7 @@ def submit_controls(
         "ownership_reconciliation": (
             ownership_reconciliation.model_dump(mode="json") if ownership_reconciliation else None
         ),
+        "account_isolation": account_isolation.model_dump(mode="json") if account_isolation else None,
     }
     driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{canonical_sha256(driver)}.json"), driver)
     return submit_worker(
@@ -225,7 +249,7 @@ def submit_controls(
             name=job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
             timeout=Duration.from_hours(24),
-            secrets=("DAYTONA_RL_API_KEY",),
+            secrets=(endpoint.account.credential_name,),
             references={
                 "reverification-plan-ref.json": plan_ref,
                 "preparation-ref.json": preparation_ref,
@@ -277,7 +301,10 @@ def main() -> None:
                 "--daytona-target", required=True, help="Explicit RL provider target, sealed in the driver"
             )
             command.add_argument("--daytona-api-url", default=DEFAULT_DAYTONA_API_URL)
+            command.add_argument("--daytona-account", type=ControlAccount, choices=list(ControlAccount), required=True)
+            command.add_argument("--daytona-cpu-budget", type=int)
             command.add_argument("--ownership-reconciliation-ref", type=Path)
+            command.add_argument("--account-isolation-ruling", type=Path)
         if name == "controls":
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
@@ -324,15 +351,25 @@ def main() -> None:
     if args.mode == "submit-controls":
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
         prior = ArtifactRef.model_validate_json(args.prior_controls_ref.read_text()) if args.prior_controls_ref else None
-        endpoint = DaytonaControlEndpoint(api_url=args.daytona_api_url, target=args.daytona_target)
+        endpoint = DaytonaControlEndpoint(
+            api_url=args.daytona_api_url,
+            target=args.daytona_target,
+            account=args.daytona_account,
+            cpu_budget=args.daytona_cpu_budget,
+        )
         reconciliation = (
             ArtifactRef.model_validate_json(args.ownership_reconciliation_ref.read_text())
             if args.ownership_reconciliation_ref
             else None
         )
+        isolation = (
+            AccountIsolationRuling.model_validate_json(args.account_isolation_ruling.read_text())
+            if args.account_isolation_ruling
+            else None
+        )
         print(
             "SUBMITTED "
-            + submit_controls(frozen, reference, preparation, args.job_name, prior, endpoint, reconciliation)
+            + submit_controls(frozen, reference, preparation, args.job_name, prior, endpoint, reconciliation, isolation)
         )
         return
     guard.assert_submission_allowed(REPO_ROOT)
@@ -347,8 +384,8 @@ def main() -> None:
         driver = read_ref(ArtifactRef.model_validate_json(args.driver_ref.read_text()))
         if driver["revision"] != guard.attested_revision():
             raise ValueError("The physical controller differs from its landed driver attestation")
-        DaytonaControlEndpoint.model_validate(driver.get("daytona"))
-        os.environ["DAYTONA_RL_API_KEY"] = require_secret("DAYTONA_RL_API_KEY")
+        endpoint = DaytonaControlEndpoint.model_validate(driver.get("daytona"))
+        require_secret(endpoint.account.credential_name)
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
         prior = ArtifactRef.model_validate(driver["retry_of"]) if driver["retry_of"] else None
         reconciliation = (
@@ -356,7 +393,12 @@ def main() -> None:
             if driver.get("ownership_reconciliation")
             else None
         )
-        validate_control_retry(frozen, preparation, driver["execution_job"], prior, reconciliation)
+        isolation = (
+            AccountIsolationRuling.model_validate(driver["account_isolation"])
+            if driver.get("account_isolation")
+            else None
+        )
+        validate_control_retry(frozen, preparation, driver["execution_job"], prior, reconciliation, endpoint, isolation)
         with tempfile.TemporaryDirectory(prefix="atlas-physical-controls-") as temporary:
             result = run_controls(frozen, preparation, Path(temporary), driver)
         print("CONTROL_RECEIPT " + json.dumps(result["receipt"]), flush=True)

@@ -19,6 +19,7 @@ from harbor.models.verifier.result import VerifierResult
 from harbor.trial.negative_control import run_negative_control
 from harbor.trial.trial import Trial
 from harbor.verifier.verifier import resolve_verifier_rewards
+from rigging.secrets import require_secret
 from shellbox.backends.daytona.lifecycle import process_lifecycle_log
 from shellbox.backends.daytona.ownership import lifecycle_ownership, resolve_ownership
 from taskcompendium.harbor.negative_control import (
@@ -75,9 +76,10 @@ async def physical_controls(request: dict) -> dict:
     """Run each control once; infrastructure errors remain unscored evidence."""
     if not Path(taskcompendium.__file__).resolve().is_relative_to(Path(request["code_root"]).resolve()):
         raise ValueError("The physical runtime resolves outside the frozen executable tree")
-    key = os.environ.get("DAYTONA_RL_API_KEY")
-    if not key:
-        raise ValueError("Physical controls require the dedicated RL credential")
+    account = (request.get("daytona") or {}).get("account", "rl")
+    if account not in {"rl", "eval"}:
+        raise ValueError("Physical controls require an explicitly supported Daytona account")
+    key = require_secret(f"DAYTONA_{account.upper()}_API_KEY")
     authority = host_capabilities_from_environment(
         control_host_environment(request, dict(os.environ), key), model_authentication={}
     )

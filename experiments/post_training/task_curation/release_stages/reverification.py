@@ -243,7 +243,9 @@ def qualify_current_definition(
     )
 
 
-def admitted_control_concurrency(usage: dict, *, unobserved_reserved_sandboxes: int = 0) -> int:
+def admitted_control_concurrency(
+    usage: dict, *, unobserved_reserved_sandboxes: int = 0, cpu_budget: int | None = None
+) -> int:
     """Bound both org-share and current headroom, reserving two machines per control."""
     if unobserved_reserved_sandboxes < 0 or usage.get("usage_source") != "sandbox_inventory":
         raise ValueError("Control admission needs an actual inventory and non-negative outstanding reservations")
@@ -253,8 +255,31 @@ def admitted_control_concurrency(usage: dict, *, unobserved_reserved_sandboxes: 
     for name, request in requests.items():
         capacity = resources[name]
         available = min(capacity["quota"] / 3, capacity["available"])
+        if name == "cpu" and cpu_budget is not None:
+            available = min(available, cpu_budget)
         limits.append(max(0, math.floor(available / request) - unobserved_reserved_sandboxes))
     return min(limits) // 2
+
+
+class ControlAccount(StrEnum):
+    RL = "rl"
+    EVAL = "eval"
+
+    @property
+    def credential_name(self) -> str:
+        return f"DAYTONA_{self.name}_API_KEY"
+
+
+class AccountIsolationRuling(BaseModel):
+    """Continue qualification without releasing another account's held ownership."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    previous_job: Literal["atlas-drift-reverify-20261128-controls-v5"]
+    next_job: Literal["atlas-drift-reverify-20261128-controls-v6"]
+    previous_account: Literal["rl"] = "rl"
+    next_account: Literal["eval"] = "eval"
 
 
 class DaytonaControlEndpoint(BaseModel):
@@ -264,3 +289,11 @@ class DaytonaControlEndpoint(BaseModel):
 
     api_url: str = Field(pattern=r"^https://[^/]+(?:/.*)?$")
     target: str = Field(min_length=1, pattern=r"^\S+$")
+    account: ControlAccount = ControlAccount.RL
+    cpu_budget: StrictInt | None = Field(default=None, gt=0, le=256)
+
+    @model_validator(mode="after")
+    def require_eval_budget(self):
+        if self.account is ControlAccount.EVAL and self.cpu_budget is None:
+            raise ValueError("EVAL qualification requires an explicit CPU budget")
+        return self

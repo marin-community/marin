@@ -72,10 +72,19 @@ class DefinitionProcessError(RuntimeError):
 class ControlAdmission:
     """Keep two worst-case role machines reserved until exact absence is established."""
 
-    def __init__(self, connection: DaytonaConnection, output: StoragePath, maximum: int):
+    def __init__(
+        self,
+        connection: DaytonaConnection,
+        output: StoragePath,
+        maximum: int,
+        *,
+        account: Account = Account.RL,
+        cpu_budget: int | None = None,
+    ):
         self.connection = connection
         self.output = output
         self.maximum = maximum
+        self.account, self.cpu_budget = account, cpu_budget
         self.condition = threading.Condition()
         self.active = 0
         self.initial_ownership_verified = False
@@ -89,10 +98,19 @@ class ControlAdmission:
                     self.condition.wait()
                 if self.stopped is not None:
                     raise RuntimeError(self.stopped)
-                report = usage_report(asyncio.run(account_usage(self.connection, ACCOUNT_LIMITS[Account.RL])))
+                report = {
+                    **usage_report(asyncio.run(account_usage(self.connection, ACCOUNT_LIMITS[self.account]))),
+                    "account": self.account.value,
+                    "control_cpu_budget": self.cpu_budget,
+                }
                 seal(str(self.output / f"inventory-{self.inventory_number:05d}.json"), report)
                 self.inventory_number += 1
-                if admitted_control_concurrency(report, unobserved_reserved_sandboxes=2 * self.active) > 0:
+                if (
+                    admitted_control_concurrency(
+                        report, unobserved_reserved_sandboxes=2 * self.active, cpu_budget=self.cpu_budget
+                    )
+                    > 0
+                ):
                     self.active += 1
                     return
                 if self.active:
@@ -100,7 +118,7 @@ class ControlAdmission:
                     # Queue behind them rather than fail a source on our own budget use.
                     self.condition.wait()
                     continue
-                self.stopped = "The RL organization has no measured capacity within the approved share"
+                self.stopped = "The selected organization has no measured capacity within the approved budget"
                 self.condition.notify_all()
                 raise RuntimeError(self.stopped)
 
@@ -215,9 +233,19 @@ class PhysicalPass:
         self.driver = driver
         self.preparation = RegionalPreparation(plan, scratch, str(output))
         self.endpoint = DaytonaControlEndpoint.model_validate(driver.get("daytona"))
-        self.connection = DaytonaConnection(api_key=require_secret("DAYTONA_RL_API_KEY"), **self.endpoint.model_dump())
+        self.connection = DaytonaConnection(
+            api_key=require_secret(self.endpoint.account.credential_name),
+            api_url=self.endpoint.api_url,
+            target=self.endpoint.target,
+        )
         self.connection.client_factory()  # Validate before any source panel or provider admission.
-        self.admission = ControlAdmission(self.connection, output / "capacity", plan.controls_concurrency)
+        self.admission = ControlAdmission(
+            self.connection,
+            output / "capacity",
+            plan.controls_concurrency,
+            account=Account(self.endpoint.account.value),
+            cpu_budget=self.endpoint.cpu_budget,
+        )
 
     def process(self, root: Path, script: str, request: dict, folder: Path, name: str):
         incoming, outgoing = folder / f"{name}-request.json", folder / f"{name}-result.json"

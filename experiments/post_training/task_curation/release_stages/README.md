@@ -684,3 +684,36 @@ maintained `submit-controls` retry command; both submitter and worker verify the
 receipt against the actual archived requests before admitting a new control.
 This ruling is scoped to controls-v4; ordinary ownership
 reconciliation keeps its existing exact-ID requirements.
+
+### Select the qualification account
+
+Physical qualification with declarative image builds uses the dedicated EVAL
+account, as required by the [Daytona runbook](../../../../.agents/ops/daytona.md).
+The sealed driver records the account, endpoint and CPU budget. Submission
+forwards only that account's named credential; the controller and each physical
+arm resolve the same mounted secret. They never copy the EVAL key into the RL
+credential variable. Existing frozen packets and executable definitions stay
+unchanged.
+The named secrets are `DAYTONA_EVAL_API_KEY` and `DAYTONA_RL_API_KEY`; provision
+them through the runbook's secret-resolution path.
+
+For a registered EVAL retry, pass `--daytona-account eval`,
+`--daytona-target us` and `--daytona-cpu-budget 256` to `submit-controls`.
+Admission checks the complete EVAL inventory and reserves two worst-case
+4-vCPU role machines per control. The 256-vCPU budget therefore permits at most
+32 simultaneous controls, below the independent 64-control limit; measured
+account headroom can lower it further. The first control runs alone until its
+ownership cleanup is verified.
+Packet preparation rejects requirements above the runbook's per-sandbox ceiling;
+it does not resize an oversized task to fit this reservation.
+
+The coordinator-authorized controls-v5 to controls-v6 continuation also requires
+`--account-isolation-ruling ruling.json`. The typed JSON contains `message_id`,
+`previous_job`, `next_job`, `previous_account` and `next_account`, binding those
+exact registered jobs and the RL-to-EVAL transition. Both submitter and worker
+verify the prior frozen panel and account. This permits EVAL qualification while
+the failed RL request remains held for its own reconciliation. It neither
+settles that request nor authorizes another RL attempt.
+The operator transcribes the coordinator's explicit approval into this reviewed
+input. `message_id` identifies that Rhizome approval; the JSON itself is not a
+signature or an independent grant of authority.
