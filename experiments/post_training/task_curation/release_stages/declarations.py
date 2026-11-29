@@ -28,7 +28,7 @@ from experiments.post_training.task_curation.release_stages.atlas_drift import D
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
 from experiments.post_training.task_curation.sources import all_sources
-from infra.marina.apps.rl_data_catalog.server.admission import require_catalog_declaration
+from infra.marina.apps.rl_data_catalog.server.admission import require_lifecycle_declaration
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 DECLARATIONS_SUFFIX = "declarations"
@@ -70,11 +70,11 @@ def read_prior_declarations(prior: ArtifactRef) -> dict[str, dict]:
 
 
 def current_declarations(sources_fn=all_sources) -> dict[str, dict]:
-    """The current canonical declarations, each passing the admission gate."""
+    """Canonical lifecycle metadata; Available entries must pass admission."""
     sources = sources_fn()
     current: dict[str, dict] = {}
     for source in sources.values():
-        require_catalog_declaration(source.declaration)
+        require_lifecycle_declaration(source.declaration)
         current[canonical_source_id(source.info.id)] = canonical_declaration(source.declaration).model_dump(mode="json")
     return current
 

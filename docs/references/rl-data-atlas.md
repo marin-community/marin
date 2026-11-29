@@ -368,10 +368,12 @@ duplicates dropped, and the exclusion manifest.
 Every entry has a registered conversion pipeline; there is no inventory-only
 path that substitutes a declared count for conversion.
 
-Catalog publication retains Pending, Excluded and Deprecated metadata when
+The lifecycle inventory retains Pending, Excluded and Deprecated metadata when
 license or population evidence is incomplete. These entries contribute no payload.
 `Available` sources require a canonically passing source license receipt and
-population admission evidence, for both TRAIN and EVAL. Catalog metadata grants
+population admission evidence, for both TRAIN and EVAL. Without license permission,
+lifecycle content is withheld. Generic catalog snapshots still enforce their license
+gate. Lifecycle metadata grants
 no permission to ingest, train on, evaluate or publish the source's data.
 Every Excluded entry carries at least one typed exclusion
 reason with evidence; see

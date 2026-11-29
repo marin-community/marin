@@ -10,7 +10,7 @@ from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import REASON_ROUTES, ExclusionClaim, PendingClaim, PendingStage, SourceStatus
 
 from experiments.post_training.task_curation.source_owners import PENDING_ADMISSION_OWNER, source_owner
-from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
+from infra.marina.apps.rl_data_catalog.server.content_access import lifecycle_content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.restrictions import declaration_restriction
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
@@ -41,7 +41,7 @@ def lifecycle_row(declaration: dict) -> LifecycleRow:
         consumer_findings=tuple(declaration.get("consumer_findings") or ()),
         intended_use=declaration.get("intended_use"),
         data_restriction=declaration_restriction(declaration),
-        content_withheld=content_is_withheld(declaration),
+        content_withheld=lifecycle_content_is_withheld(declaration),
         method_tags=tuple(declaration.get("method_tags") or ()),
         replacement_source_id=declaration.get("replacement_source_id"),
         notes=declaration.get("notes") or "",

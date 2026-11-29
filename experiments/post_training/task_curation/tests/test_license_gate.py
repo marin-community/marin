@@ -23,6 +23,7 @@ from finestore.rl.licenses import (
     check_license,
     require_license,
 )
+from finestore.rl.status_taxonomy import PendingStage, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation import driver
@@ -39,12 +40,18 @@ from experiments.post_training.task_curation.license_binding import (
 from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.pipeline import process_rows
 from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.source import SourceOrigin
 from experiments.post_training.task_curation.tests.admission_fixtures import with_admission_census
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license, with_license
 from experiments.post_training.task_curation.tests.numbers_pipeline import NUMBERS_DATASET, number_source
 from infra.marina.apps.rl_data_catalog.server import license_registry, licensing
-from infra.marina.apps.rl_data_catalog.server.admission import require_catalog_declaration, require_declaration_admission
+from infra.marina.apps.rl_data_catalog.server.admission import (
+    require_catalog_declaration,
+    require_declaration_admission,
+    require_lifecycle_declaration,
+)
+from infra.marina.apps.rl_data_catalog.server.content_access import lifecycle_content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
@@ -483,18 +490,30 @@ def test_catalog_retains_unavailable_metadata_without_admitting_population(tmp_p
         require_declaration_admission(declaration)
     with pytest.raises(ValueError, match="Admission census belongs to another current population"):
         require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
-    require_catalog_declaration(declaration.model_copy(update={"license_receipt": None}))
+    with pytest.raises(ValueError, match="License evidence is missing"):
+        require_catalog_declaration(declaration.model_copy(update={"license_receipt": None}))
 
 
 @pytest.mark.parametrize("status", ["Excluded", "Deprecated", "Pending"])
 @pytest.mark.parametrize("use", ["train", "eval"])
-def test_unlicensed_catalog_metadata_never_becomes_payload_permission(tmp_path, status, use):
+def test_unlicensed_lifecycle_metadata_never_becomes_payload_permission(tmp_path, status, use):
     declaration = with_admission_census(number_source(tmp_path / "input.txt")).declaration.model_copy(
-        update={"status": status, "intended_use": SourceUse(use), "license_receipt": None}
+        update={
+            "status": SourceStatus(status),
+            "intended_use": SourceUse(use),
+            "license_receipt": None,
+            "stage": PendingStage.MEASUREMENTS_PENDING if status == "Pending" else None,
+            "replacement_source_id": "Marin:replacement" if status == "Deprecated" else None,
+        }
     )
-    require_catalog_declaration(declaration)
+    require_lifecycle_declaration(declaration)
+    assert lifecycle_row(declaration.model_dump(mode="json")).content_withheld
+    permitted = declaration.model_dump(mode="json")
+    permitted["data_restriction"] = "open"
+    permitted["license_receipt"] = fixture_license(declaration.id, "fixture/data", "a" * 40).model_dump(mode="json")
+    assert not lifecycle_content_is_withheld(permitted)
     with pytest.raises(ValueError, match="License evidence is missing"):
-        require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
+        require_lifecycle_declaration(declaration.model_copy(update={"status": "Available"}))
     with pytest.raises(ValueError, match="License evidence is missing"):
         require_declaration_admission(declaration)
 
@@ -504,12 +523,13 @@ def test_unlicensed_catalog_metadata_never_becomes_payload_permission(tmp_path, 
         }
     )
     declaration = declaration.model_copy(update={"license_receipt": unknown})
-    require_catalog_declaration(declaration)
+    require_lifecycle_declaration(declaration)
+    assert lifecycle_row(declaration.model_dump(mode="json")).content_withheld
     with pytest.raises(ValueError, match="blocks ingest and admission"):
-        require_catalog_declaration(declaration.model_copy(update={"status": "Available"}))
+        require_lifecycle_declaration(declaration.model_copy(update={"status": "Available"}))
     foreign = unknown.model_copy(update={"source_id": "Marin:another-source"})
     with pytest.raises(ValueError, match="belongs to another source"):
-        require_catalog_declaration(declaration.model_copy(update={"license_receipt": foreign}))
+        require_lifecycle_declaration(declaration.model_copy(update={"license_receipt": foreign}))
 
 
 def test_user_ban_blocks_ingestion_and_counts_but_preserves_archived_evidence(tmp_path, monkeypatch):
