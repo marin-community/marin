@@ -257,14 +257,14 @@ evaluations:
     benchmark: swebench-pro-hard
     protocol: mini-swe-agent
     run:
-      concurrency: 32
+      concurrency: 10
       task_machine:
         image_build: declarative
   swebench-science:
     benchmark: swebench-science
     protocol: pi-xhigh
     run:
-      concurrency: 32
+      concurrency: 16
       task_machine:
         image_build: declarative
   # The same agent benchmarks with Pi, at the context each gives its other harness.
@@ -305,6 +305,6 @@ evaluations:
     benchmark: swebench-pro-hard
     protocol: pi
     run:
-      concurrency: 32
+      concurrency: 16
       task_machine:
         image_build: declarative
