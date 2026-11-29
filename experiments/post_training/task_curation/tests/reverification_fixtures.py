@@ -20,11 +20,11 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
 )
 
 
-def pass_evidence(tmp_path, state, *, unreplayable=False):
+def pass_evidence(tmp_path, state, *, unreplayable=False, source_id="Fixture:source"):
     code = seal(str(tmp_path / "code.json"), {})
     definition = FrozenDefinition(revision="a" * 40, tree_sha="b" * 40, definition_sha256="c" * 64, code=code)
     sample = stratified_sample(
-        "Fixture:source",
+        source_id,
         [
             SampleCandidate(
                 task_id="task",
@@ -39,7 +39,7 @@ def pass_evidence(tmp_path, state, *, unreplayable=False):
     )
     sample_ref = seal(str(tmp_path / "sample.json"), sample.model_dump(mode="json"))
     source = SourceReverification(
-        source_id="Fixture:source",
+        source_id=source_id,
         mode="controls",
         declaration={},
         population={},

@@ -43,8 +43,8 @@ class RuntimeClosure(BaseModel):
     lock_path: str
     lock_sha256: str
     project: str
-    python_version: str = "3.12"
-    platform: str = "linux-x86_64"
+    python_version: Literal["3.12"] = "3.12"
+    platform: Literal["linux-x86_64"] = "linux-x86_64"
     extras: tuple[str, ...] = ()
     module_seeds: tuple[tuple[str, str], ...] = ()
     imported_distributions: tuple[str, ...]
@@ -323,6 +323,9 @@ def runtime_closure(
 ) -> tuple[RuntimeClosure, ...]:
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise ValueError("Runtime closure requires an immutable Git revision")
+    python = subprocess.check_output(["git", "show", f"{revision}:.python-version"], cwd=repo, text=True).strip()
+    if python != "3.12":
+        raise ValueError(f"Runtime closure cannot reuse an unqualified Python profile: {python}")
     recipe = json.loads(recipe_json)
     seeds = [("experiments.post_training.task_curation.release_stages.definition_process", "run_probe")]
     if recipe.get("adapter") != "task-spec-import" or mode == "controls":

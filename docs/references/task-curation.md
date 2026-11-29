@@ -3715,12 +3715,31 @@ old and current executable trees, and the landed collection-driver tree.
 
 Save the physical worker's `CONTROL_RECEIPT` JSON object alongside the preparation
 reference in the release record. These commands produce evidence without changing
-source lifecycle, advancing a catalog pointer or installing a mandatory build
-hook. The hook's receipt-import handoff remains a separate landing after the
-initial pass. `UNAVAILABLE` blocks the build; report it to the coordinator.
+source lifecycle or advancing a catalog pointer. The build hook reads the selected
+qualification authority and rechecks its source inputs against CURRENT.
+`UNAVAILABLE` blocks the build; report it to the coordinator.
 `RECIPE_DRIFT` requires the build to record the measured source's typed exclusion
 before selecting its payload. A complete collection job alone does not authorize
 the next build.
+
+For a partial re-seal, append the new completed qualification index to the prior
+qualification authority. The maintained catalog preserves every old index and
+plan. A source uses the last appended pass that names it: a new typed exclusion cannot
+fall back to an older pass, and sources absent from the new pass keep their
+original evidence. Each freshness record names its own index and the catalog
+that selected it.
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.qualification_catalog \
+  --previous-ref previous-qualifications.ref.json --addition-ref new-pass.ref.json \
+  --artifact-root "$REVERIFICATION_ROOT/qualification-catalog" --output catalog-candidate.json
+```
+
+The default validates the existing chain and the addition against their paired
+receipts without publishing. After review, add `--write` from a clean landed
+checkout and set `--output` to the selected qualification reference file. Land
+that reference through the normal Atlas landing path. Blocked or forged indexes
+cannot enter the catalog.
 
 #### Targeted requalification after an approved harness change
 

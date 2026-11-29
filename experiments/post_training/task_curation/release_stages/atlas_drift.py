@@ -339,7 +339,7 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
             if (
                 qualification.current_revision != evidence.current_revision
                 or qualification.current_input.model_dump(mode="json") != row.get("actor_census_input")
-                or qualification.qualification_index != evidence.qualification_index
+                or qualification.authority != evidence.qualification_index
             ):
                 state, reason, message = (
                     CheckState.UNAVAILABLE,

@@ -172,12 +172,15 @@ def test_measured_census_drift_outranks_missing_examples_pending_guard():
         ("definition", CheckState.REVERIFICATION_REQUIRED),
         ("population", CheckState.UNAVAILABLE),
         ("revision", CheckState.UNAVAILABLE),
+        ("catalog", CheckState.CLEAN),
+        ("foreign-catalog", CheckState.UNAVAILABLE),
     ],
 )
 def test_qualification_seal_checks_current_executable_definition_and_exact_input(change, expected):
     declaration = with_declaration_admission_census(contamination_declarations()[1][1])
     row = declaration.model_dump(mode="json")
     reference = ArtifactRef(uri="https://example.org/index.json", sha256="c" * 64)
+    catalog = ArtifactRef(uri="https://example.org/catalog.json", sha256="d" * 64)
     identity = RecipeIdentity(
         module="fixture",
         symbol="grade",
@@ -196,6 +199,7 @@ def test_qualification_seal_checks_current_executable_definition_and_exact_input
         binding = binding.model_copy(update={"dataset_revision": "foreign-pin"})
     qualification = QualificationFreshness(
         qualification_index=reference,
+        qualification_catalog=(reference if change == "foreign-catalog" else catalog if change == "catalog" else None),
         comparison=reference,
         current_input=binding,
         qualified_revision="a" * 40,
@@ -215,7 +219,7 @@ def test_qualification_seal_checks_current_executable_definition_and_exact_input
         census_uri=reference.uri,
         census_sha256=reference.sha256,
         qualifications={declaration.id: qualification},
-        qualification_index=reference,
+        qualification_index=catalog if change in {"catalog", "foreign-catalog"} else reference,
     )
     report = measure_drift({declaration.id: row}, evidence)
     assert next(check for check in report.checks if check.check == "grader").state is expected

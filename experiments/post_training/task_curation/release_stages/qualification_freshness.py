@@ -15,10 +15,6 @@ from experiments.post_training.task_curation.release_stages.qualification_types 
     QualificationFreshness,
 )
 from experiments.post_training.task_curation.release_stages.recipe_identity import definition_fingerprints
-from experiments.post_training.task_curation.release_stages.reverification_index import (
-    ReverificationIndex,
-    collect_index,
-)
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     SourceReverification,
@@ -28,14 +24,6 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
 )
 from experiments.post_training.task_curation.release_stages.runtime_closure import closure_delta, runtime_closure
 from experiments.post_training.task_curation.source import RlDataSource
-
-
-def read_qualifications(reference: ArtifactRef) -> tuple[ReverificationIndex, ReverificationPlan]:
-    """Recompute the complete index; an unavailable or forged pass cannot become a baseline."""
-    index = ReverificationIndex.model_validate(read_ref(reference))
-    if index.blocked or collect_index(index.plan, index.preparation, index.controls, index.corrections) != index:
-        raise ValueError("Definition qualifications are blocked or differ from their paired evidence")
-    return index, ReverificationPlan.model_validate(read_ref(index.plan))
 
 
 def replay_frozen_digests(
@@ -97,6 +85,8 @@ def measure_qualification_freshness(
     comparison: ArtifactRef,
     current_revision: str,
     frozen_replay: FrozenDigestReplay | None = None,
+    *,
+    catalog: ArtifactRef | None = None,
 ) -> QualificationFreshness:
     """Preserve the original seal while comparing executable code and current configuration."""
     importer = callable_identity(source.pipeline)
@@ -154,6 +144,7 @@ def measure_qualification_freshness(
     )
     return QualificationFreshness(
         qualification_index=index_ref,
+        qualification_catalog=catalog,
         comparison=comparison,
         current_input=planned.current_input,
         qualified_revision=baseline.revision,

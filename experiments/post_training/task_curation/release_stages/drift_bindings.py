@@ -20,9 +20,9 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftEvidence, RecipeBinding
 from experiments.post_training.task_curation.release_stages.census import declared_binding
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.qualification_catalog import read_qualifications
 from experiments.post_training.task_curation.release_stages.qualification_freshness import (
     measure_qualification_freshness,
-    read_qualifications,
     replay_frozen_digests,
 )
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
@@ -68,25 +68,37 @@ def derive_drift_bindings(
     pointer = repo_root / "experiments/post_training/task_curation/release_stages/definition_qualifications.ref.json"
     if qualification_ref is None and pointer.is_file():
         qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
-    qualified, planned, recipe_names, measured_demotions, frozen_replays = {}, {}, {}, {}, {}
+    qualified, planned, recipe_names, measured_demotions, frozen_replays, owners = {}, {}, {}, {}, {}, {}
     if qualification_ref is not None:
-        index, plan = read_qualifications(qualification_ref)
-        qualified = index.qualified
-        measured_demotions = index.demotions
-        planned = {source.source_id: source for source in plan.sources}
-        recipe_names = read_ref(plan.bindings)["census"]
+        collection = read_qualifications(qualification_ref)
+        owners = collection.owners
         by_id = {source.info.id: source for source in sources.values()}
-        importers = {}
-        for frozen in plan.sources:
-            current = by_id.get(frozen.source_id)
-            if current is None or current.pipeline is None:
-                current = configured.get(frozen.source_id)
-            if current is not None and current.pipeline is not None:
-                importer = callable_identity(current.pipeline)
-                while "function" in importer:
-                    importer = importer["function"]
-                importers[frozen.source_id] = importer
-        frozen_replays = replay_frozen_digests(repo_root, index.plan, plan, recipe_names, importers)
+        for entry in collection.passes:
+            local_recipes = read_ref(entry.plan.bindings)["census"]
+            importers = {}
+            for frozen in entry.plan.sources:
+                current = by_id.get(frozen.source_id)
+                if current is None or current.pipeline is None:
+                    current = configured.get(frozen.source_id)
+                if current is not None and current.pipeline is not None:
+                    importer = callable_identity(current.pipeline)
+                    while "function" in importer:
+                        importer = importer["function"]
+                    importers[frozen.source_id] = importer
+            replays = replay_frozen_digests(repo_root, entry.index.plan, entry.plan, local_recipes, importers)
+            for frozen in entry.plan.sources:
+                source_id = frozen.source_id
+                if owners.get(source_id) is not entry:
+                    continue
+                planned[source_id] = frozen
+                recipe_names[source_id] = local_recipes[source_id]
+                if source_id in entry.index.qualified:
+                    qualified[source_id] = entry.index.qualified[source_id]
+                if source_id in replays:
+                    frozen_replays[source_id] = replays[source_id]
+            for source_id, claims in entry.index.demotions.items():
+                if owners.get(source_id) is entry:
+                    measured_demotions[source_id] = claims
     row_exclusions = {source_id: row.row_exclusions for source_id, row in qualified.items() if row.row_exclusions}
     unavailable = {}
     reverification_demotions = {}
@@ -140,10 +152,11 @@ def derive_drift_bindings(
                     original,
                     planned[source_id],
                     recipe_names[source_id]["recipe_definition"],
-                    qualification_ref,
+                    owners[source_id].reference,
                     qualification.comparison,
                     current_revision,
                     frozen_replays.get(source_id),
+                    catalog=qualification_ref if owners[source_id].reference != qualification_ref else None,
                 )
                 recipe_revision = qualification.definition.revision
             recipes[source_id] = RecipeBinding(

@@ -354,7 +354,7 @@ def prepare_plan(
         cluster=cluster,
         prepare_job=prepare_job,
         controls_job=controls_job,
-        controls_concurrency=64,
+        controls_concurrency=32,
         sources=tuple(selected),
         unavailable=unavailable,
         pending=tuple(sorted(pending.intersection(requested))),

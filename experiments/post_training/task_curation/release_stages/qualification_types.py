@@ -46,6 +46,7 @@ class QualificationFreshness(BaseModel):
 
     kind: Literal["atlas-executable-freshness-v1"] = "atlas-executable-freshness-v1"
     qualification_index: ArtifactRef
+    qualification_catalog: ArtifactRef | None = None
     comparison: ArtifactRef
     current_input: ActorCensusInput
     qualified_revision: str
@@ -55,6 +56,10 @@ class QualificationFreshness(BaseModel):
     frozen_digest_replay: FrozenDigestReplay | None = None
     physical_proofs: tuple[ExecutedPhysicalProof, ...] = ()
     runtime_dependencies: RuntimeClosureDelta | None = None
+
+    @property
+    def authority(self) -> ArtifactRef:
+        return self.qualification_catalog or self.qualification_index
 
     @property
     def unchanged(self) -> bool:

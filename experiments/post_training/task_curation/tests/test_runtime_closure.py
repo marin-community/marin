@@ -47,6 +47,7 @@ def write_locks(repo, *, unused="1.0", active="1.0", provider="1.0", gpu="1.0"):
 
 def fixture_repo(repo: Path):
     repo.mkdir()
+    (repo / ".python-version").write_text("3.12\n")
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "fixture@example.test"], cwd=repo, check=True)

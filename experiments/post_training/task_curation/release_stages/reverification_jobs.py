@@ -135,7 +135,7 @@ def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
         plan,
         WorkerSubmission(
             name=plan.prepare_job,
-            resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
+            resources=ResourceSpec(cpu=16, memory="64GiB", disk="200GiB"),
             timeout=Duration.from_hours(12),
             secrets=(),
             references={"reverification-plan-ref.json": plan_ref},
