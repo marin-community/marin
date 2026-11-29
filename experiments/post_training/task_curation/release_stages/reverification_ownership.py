@@ -33,10 +33,22 @@ from shellbox.backends.daytona.usage import inventory_sandboxes
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification_jobs import (
+    REPO_ROOT,
+    require_clean_landed_checkout,
+)
+from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
 
 RULING = "eba4e3411631fe511144ba024d18d873"
 EXECUTION_JOB = "atlas-drift-reverify-20261128-controls-v4"
 GRACE = timedelta(hours=1)
+
+
+class ReconciliationProducer(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    tree_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
 
 
 class UnboundControlAttempt(BaseModel):
@@ -90,6 +102,8 @@ class ControlOwnershipReconciliation(BaseModel):
     kind: Literal["atlas-controls-v4-unbound-reconciliation-v1"] = "atlas-controls-v4-unbound-reconciliation-v1"
     ruling_message_id: Literal["eba4e3411631fe511144ba024d18d873"] = RULING
     attempt: UnboundControlAttempt
+    producer: ReconciliationProducer
+    declared_request_labels: Literal["none-declared"] = "none-declared"
     checked_at: AwareDatetime
     inventory: tuple[SandboxIdentity, ...]
     # The frozen factory did not declare request labels. Search exact request
@@ -124,7 +138,11 @@ def request_matches(name: str, sandbox: SandboxIdentity) -> bool:
 
 
 async def reconcile_unbound_requests(
-    client: AsyncDaytona, attempt: UnboundControlAttempt, *, now: datetime | None = None
+    client: AsyncDaytona,
+    attempt: UnboundControlAttempt,
+    producer: ReconciliationProducer,
+    *,
+    now: datetime | None = None,
 ) -> ControlOwnershipReconciliation:
     """Read the complete org and exact names; retain matches for ledger-owner review."""
     checked_at = now or datetime.now(UTC)
@@ -159,7 +177,7 @@ async def reconcile_unbound_requests(
             )
         )
     return ControlOwnershipReconciliation(
-        attempt=attempt, checked_at=checked_at, inventory=inventory, requests=decisions
+        attempt=attempt, producer=producer, checked_at=checked_at, inventory=inventory, requests=decisions
     )
 
 
@@ -194,7 +212,7 @@ def archived_requests(archive: ArtifactRef) -> tuple[dict[str, str], tuple[str, 
     return hashes, evidence.unbound_requests
 
 
-def terminal_attempt(controls: ArtifactRef, root: str) -> UnboundControlAttempt:
+def terminal_attempt(controls: ArtifactRef, root: str, producer: ReconciliationProducer) -> UnboundControlAttempt:
     """Bind the failed controls to the actual terminal Iris attempt and its archive."""
     document = read_ref(controls)
     if document["driver"]["execution_job"] != EXECUTION_JOB or not document["admission_blocked"]:
@@ -220,6 +238,7 @@ def terminal_attempt(controls: ArtifactRef, root: str) -> UnboundControlAttempt:
         root + "/iris-terminal.json",
         {
             "execution_job": EXECUTION_JOB,
+            "producer": producer.model_dump(mode="json"),
             "task_id": str(task_id),
             "attempt_uid": attempt.attempt_uid,
             "state": attempt.state.value,
@@ -251,6 +270,7 @@ def validate_v4_reconciliation(controls: ArtifactRef, reference: ArtifactRef) ->
     terminal = read_ref(attempt.iris_terminal_evidence)
     if (
         terminal["execution_job"] != EXECUTION_JOB
+        or terminal["producer"] != report.producer.model_dump(mode="json")
         or terminal["attempt_uid"] != attempt.attempt_uid
         or terminal["finished_at"] != attempt.finished_at.isoformat()
         or terminal["lifecycle_archive"] != attempt.lifecycle_archive.model_dump(mode="json")
@@ -266,17 +286,20 @@ def main() -> int:
     parser.add_argument("--controls-ref", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    producer = ReconciliationProducer(
+        revision=require_clean_landed_checkout(), tree_sha=git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}")
+    )
     configure_coreweave_s3()
     controls = ArtifactRef.model_validate_json(args.controls_ref.read_text())
     root = str(StoragePath(controls.uri).parent / "ownership-reconciliations" / uuid4().hex)
-    attempt = terminal_attempt(controls, root)
+    attempt = terminal_attempt(controls, root, producer)
     connection = DaytonaConnection(
         api_key=require_secret("DAYTONA_RL_API_KEY"), api_url="https://app.daytona.io/api", target="us"
     )
 
     async def observe():
         async with connection.client_factory()() as client:
-            return await reconcile_unbound_requests(client, attempt)
+            return await reconcile_unbound_requests(client, attempt, producer)
 
     report = asyncio.run(observe())
     reference = seal(root + "/reconciliation.json", report.model_dump(mode="json"))

@@ -19,11 +19,14 @@ from experiments.post_training.task_curation.release_stages.exposure_probe impor
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.reverification_ownership import (
     ControlOwnershipReconciliation,
+    ReconciliationProducer,
     UnboundControlAttempt,
     archived_requests,
     reconcile_unbound_requests,
     validate_v4_reconciliation,
 )
+
+PRODUCER = ReconciliationProducer(revision="c" * 40, tree_sha="d" * 40)
 
 
 class Provider:
@@ -67,7 +70,9 @@ def test_exact_absence_after_grace_resolves_only_the_owned_requests():
     attempt = failed_attempt()
     foreign = SimpleNamespace(id="foreign", name="other", organization_id="rl", labels={"campaign": "other"})
     client = Provider((foreign,))
-    report = asyncio.run(reconcile_unbound_requests(client, attempt, now=attempt.finished_at + timedelta(hours=2)))
+    report = asyncio.run(
+        reconcile_unbound_requests(client, attempt, PRODUCER, now=attempt.finished_at + timedelta(hours=2))
+    )
     assert report.resolved and report.requests[0].resolution == "NOT-CREATED"
     assert report.requests[0].matching_ids == () and client.reads == ["shellbox-owned"]
     assert report.inventory[0].id == "foreign"
@@ -87,10 +92,10 @@ def test_matching_identity_lookup_failure_or_insufficient_age_never_releases(mat
     now = attempt.finished_at + timedelta(minutes=59 if match == "early" else 61)
     if match == "early":
         with pytest.raises(ValueError, match="more than one hour"):
-            asyncio.run(reconcile_unbound_requests(client, attempt, now=now))
+            asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, now=now))
         assert client.reads == []
     else:
-        report = asyncio.run(reconcile_unbound_requests(client, attempt, now=now))
+        report = asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, now=now))
         assert not report.resolved and report.requests[0].resolution == "UNRESOLVED"
         if match in {"name", "label"}:
             assert report.requests[0].matching_ids == ("owned",)
@@ -135,6 +140,7 @@ def test_archive_binding_preserves_unbound_requests_and_rejects_changed_bytes(tm
         str(tmp_path / "terminal.json"),
         {
             "execution_job": attempt.execution_job,
+            "producer": PRODUCER.model_dump(mode="json"),
             "attempt_uid": attempt.attempt_uid,
             "finished_at": attempt.finished_at.isoformat(),
             "lifecycle_archive": reference.model_dump(mode="json"),
@@ -148,7 +154,9 @@ def test_archive_binding_preserves_unbound_requests_and_rejects_changed_bytes(tm
             "lifecycle_sha256": hashes,
         }
     )
-    report = asyncio.run(reconcile_unbound_requests(Provider(), attempt, now=attempt.finished_at + timedelta(hours=2)))
+    report = asyncio.run(
+        reconcile_unbound_requests(Provider(), attempt, PRODUCER, now=attempt.finished_at + timedelta(hours=2))
+    )
     settlement = seal(str(tmp_path / "settlement.json"), report.model_dump(mode="json"))
     validate_v4_reconciliation(controls, settlement)
     foreign = seal(
