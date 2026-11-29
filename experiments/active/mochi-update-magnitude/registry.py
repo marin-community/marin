@@ -204,6 +204,12 @@ LRS_STEP75 = _rl_ckpt(
     75,
     "LR-study 1e-5 arm; rolling checkpoint, pruned when step 100 lands",
 )
+LR3_STEP50 = _rl_ckpt(
+    "lr-3e-5-final",
+    f"{LR_STEPS}/lr-3e-5/2026.11.28.732/checkpoints/global_step_50/policy",
+    50,
+    "LR-study 3e-5 arm; only retained checkpoint (rolling keep-2 pruned the rest)",
+)
 
 RL_403_1 = _rl_ckpt(
     "rl-403-step1",
@@ -246,6 +252,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         RL_717_30,
         LRS_STEP50,
         LRS_STEP75,
+        LR3_STEP50,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -259,6 +266,8 @@ CONFIG_131 = "131: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.5"
 CONFIG_131_NOCLIP = "131-noclip: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.0"
 # LR-study 1e-5 arm (same config as .131, new pool).
 CONFIG_LRS_1E5 = "lr-s-150: MuonH 1e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-3e-5"
+# LR-study 3e-5 arm.
+CONFIG_LRS_3E5 = "lr-3e-5: MuonH 3e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-s-150"
 
 PAIRS: list[Pair] = [
     # --- RL, .131 config -----------------------------------------------------
@@ -298,6 +307,16 @@ PAIRS: list[Pair] = [
         CONFIG_LRS_1E5,
         "native-native 25-step window at 1e-5; net-per-step here vs the 1-5-step campaign "
         "windows quantifies how much direction cancellation compresses net movement",
+    ),
+    Pair(
+        "lr-3e-5-0to50",
+        SFT_EXP3_EXPORT.id,
+        LR3_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_3E5,
+        "LR-study 3e-5 arm's whole stage (its only retained pair); run in job "
+        "mochi-update-magnitude-lr-3e-5; measured against lrs-0to50 for the matched-window ratio",
     ),
     # --- RL anchored at the hero SFT final -----------------------------------
     Pair(
