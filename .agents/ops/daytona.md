@@ -289,6 +289,15 @@ An empty inventory reports zero usage and a null organization ID, without
 querying snapshots or volumes. Duplicate IDs, mixed organizations or missing
 active allocations fail the reading instead of reporting free capacity.
 
+Each scan requests every page of the account inventory without region or state
+filters, ordered by creation time ascending with 100 rows per page. Activity
+changes and renames do not change that sort key; the query still provides a
+read-time estimate. Duplicate IDs reject the whole scan. The reader awaits SDK
+generator closure in the original async task before retrying, so the provider's
+tracing context closes there too. After three failed scans no capacity report is
+issued and that admission attempt remains blocked. Never deduplicate an
+incomplete scan into a capacity report.
+
 Inventory is an estimate at read time, not a capacity reservation. Re-read it
 before and during submissions, include the entire simultaneous batch, and
 back off when it does not fit. Keep lane admission locks and pending-create
