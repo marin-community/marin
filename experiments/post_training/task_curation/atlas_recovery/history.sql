@@ -1,7 +1,7 @@
 -- Scratch-only typed native history; installed before the common immutability guard.
 CREATE TABLE atlas_recovery.history_attempt (
     run_id UUID NOT NULL REFERENCES atlas_recovery.run,
-    category TEXT NOT NULL CHECK (category IN ('runtime','failed_recovery')),
+    category TEXT NOT NULL CHECK (category IN ('runtime','failed_recovery','metered_failure')),
     job_name TEXT NOT NULL,
     task_name TEXT NOT NULL,
     attempt_uid TEXT NOT NULL CHECK (btrim(attempt_uid)<>''),
@@ -18,7 +18,10 @@ CREATE TABLE atlas_recovery.history_attempt (
         ('runtime','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3/taskforge-image-push-be05f3edd3f2','ba6aaa6654d680d2',2000),
         ('failed_recovery','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg','a342f3f46647cf5c',2000),
         ('failed_recovery','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control','8251905a60661fac',2000),
-        ('failed_recovery','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control','361a1cf9b699d8da',2000))),
+        ('failed_recovery','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control','361a1cf9b699d8da',2000),
+        ('metered_failure','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg-r2','51cb6936f946da57',2000),
+        ('metered_failure','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control-r2','d22873bd87d589e4',2000),
+        ('metered_failure','/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control-r2','d8e8a9a79692a125',2000))),
     CHECK (task_name=job_name || '/0'),
     CHECK (started_at<=finished_at AND finished_at<=observed_at)
 );
@@ -37,6 +40,7 @@ CREATE TABLE atlas_recovery.failed_root_window (
 CREATE FUNCTION atlas_recovery.check_history() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE subject UUID; config atlas_recovery.run; runtime_total BIGINT; failures BIGINT;
     runtime_count BIGINT; failure_count BIGINT; windows BIGINT; bound BIGINT;
+    metered_count BIGINT; metered_total BIGINT;
 BEGIN
     IF TG_TABLE_NAME='run' THEN subject=NEW.id; ELSE subject=NEW.run_id; END IF;
     SELECT * INTO STRICT config FROM atlas_recovery.run WHERE id=subject;
@@ -48,7 +52,10 @@ BEGIN
         FROM atlas_recovery.history_attempt WHERE run_id=subject;
     SELECT count(*),sum(cpu_milliseconds_bound) INTO windows,bound
         FROM atlas_recovery.failed_root_window WHERE run_id=subject;
-    IF runtime_count<>3 OR failure_count<>3 OR windows<>2
+    SELECT count(*),sum(allocated_cpu_milliseconds) INTO metered_count,metered_total
+        FROM atlas_recovery.history_attempt WHERE run_id=subject AND category='metered_failure';
+    IF runtime_count<>3 OR failure_count<>3 OR windows<>2 OR metered_count<>3
+        OR metered_total<>config.metered_failure_cpu_milliseconds
         OR runtime_total<>config.runtime_cpu_milliseconds OR bound<>config.failed_recovery_cpu_milliseconds
         OR failures>bound OR EXISTS (
             SELECT 1 FROM atlas_recovery.history_attempt a

@@ -169,7 +169,7 @@ def prepare_gate(repository: Path, plan: BuildPlan, receipt_ref: RuntimeBuildBin
     now = datetime.now(UTC)
     run_id = uuid4()
     manifest = GateManifest(
-        contract_version=4,
+        contract_version=5,
         id=run_id,
         code=code,
         image_producer=receipt.code,

@@ -31,9 +31,10 @@ CREATE TABLE atlas_recovery.run (
     completed_build_cpu_milliseconds BIGINT NOT NULL CHECK (completed_build_cpu_milliseconds>=0),
     runtime_cpu_milliseconds BIGINT NOT NULL CHECK (runtime_cpu_milliseconds>=0),
     failed_recovery_cpu_milliseconds BIGINT NOT NULL CHECK (failed_recovery_cpu_milliseconds>=0),
+    metered_failure_cpu_milliseconds BIGINT NOT NULL CHECK (metered_failure_cpu_milliseconds>=0),
     preparation_cpu_milliseconds BIGINT NOT NULL
         CHECK (preparation_cpu_milliseconds=prior_build_cpu_milliseconds_bound+completed_build_cpu_milliseconds
-            +runtime_cpu_milliseconds+failed_recovery_cpu_milliseconds),
+            +runtime_cpu_milliseconds+failed_recovery_cpu_milliseconds+metered_failure_cpu_milliseconds),
     max_cpu_millicores BIGINT NOT NULL CHECK (max_cpu_millicores BETWEEN 1 AND 6000),
     max_memory_bytes BIGINT NOT NULL CHECK (max_memory_bytes BETWEEN 1 AND 10737418240),
     max_workloads INTEGER NOT NULL CHECK (max_workloads BETWEEN 1 AND 5),

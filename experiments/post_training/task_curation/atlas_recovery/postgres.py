@@ -5,6 +5,7 @@
 
 import os
 import pwd
+import shutil
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ from typing import BinaryIO
 from finestore.atlas.schema import install_schema
 from iris.client.client import iris_ctx
 from iris.cluster.client import get_job_info
+from iris.cluster.platforms.types import find_free_port
 from rigging.secrets import require_secret
 from rigging.timing import Duration, ExponentialBackoff
 from sqlalchemy import URL, Engine, create_engine, text
@@ -187,9 +189,14 @@ def wait_ready(server: PostgresServer) -> None:
 
 
 @contextmanager
-def postgres_server(root: Path, manifest: GateManifest, port: int) -> Iterator[PostgresServer]:
+def postgres_server(root: Path, manifest: GateManifest, port: int, *, startup_log: Path) -> Iterator[PostgresServer]:
+    port = postgres_port(port)
     with (root / "postgres.log").open("wb") as output:
-        files = initialize_cluster(root, output)
+        try:
+            files = initialize_cluster(root, output)
+        finally:
+            output.flush()
+            preserve_startup_log(root, startup_log)
         process = subprocess.Popen(
             [
                 "gosu",
@@ -209,7 +216,12 @@ def postgres_server(root: Path, manifest: GateManifest, port: int) -> Iterator[P
         engine = _local_engine(files.socket, port, manifest.database_name)
         try:
             server = PostgresServer(files, port, process, admin, engine)
-            wait_ready(server)
+            try:
+                wait_ready(server)
+            finally:
+                # Capture only startup, before credential-bearing role SQL can run.
+                output.flush()
+                preserve_startup_log(root, startup_log)
             yield server
         finally:
             admin.dispose()
@@ -220,6 +232,21 @@ def postgres_server(root: Path, manifest: GateManifest, port: int) -> Iterator[P
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def postgres_port(allocated: int) -> int:
+    """Resolve Iris's K8s port-zero contract for a server that requires a real port."""
+    if allocated == 0:
+        return find_free_port()
+    if not 1 <= allocated <= 65535:
+        raise ValueError("the allocated PostgreSQL port is outside the valid range")
+    return allocated
+
+
+def preserve_startup_log(root: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(root / "postgres.log", destination)
+    destination.chmod(0o600)
 
 
 def seed_database(engine: Engine, manifest: GateManifest) -> None:
@@ -265,7 +292,12 @@ def run_postgres(manifest: GateManifest) -> None:
     if info is None or str(info.job_id) != postgres_job.name or info.worker_region != REGION or context.client is None:
         raise ValueError("scratch PostgreSQL requires the registered in-region root and native task identity")
     with absolute_deadline(manifest.deadline), TemporaryDirectory(prefix="atlas-recovery-pg-") as temporary:
-        with postgres_server(Path(temporary), manifest, context.get_port("postgres")) as server:
+        with postgres_server(
+            Path(temporary),
+            manifest,
+            context.get_port("postgres"),
+            startup_log=Path(os.environ["IRIS_OUTPUT_DIR"]) / "postgres-startup.log",
+        ) as server:
             initialized = False
             try:
                 bootstrap_roles(

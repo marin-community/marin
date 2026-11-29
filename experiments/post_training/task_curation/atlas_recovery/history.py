@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exact native identities and accounting for completed R3 and failed recovery roots."""
+"""Exact native identities and accounting for image builds and failed recovery roots."""
 
 from datetime import UTC, datetime
 
@@ -25,6 +25,11 @@ RUNTIME_IDENTITIES = (
 FAILED_IDENTITIES = (
     (f"{PREFIX}-pg", ("a342f3f46647cf5c",), 2000),
     (f"{PREFIX}-control", ("8251905a60661fac", "361a1cf9b699d8da"), 2000),
+)
+
+METERED_FAILURE_IDENTITIES = (
+    (f"{PREFIX}-pg-r2", ("51cb6936f946da57",), 2000),
+    (f"{PREFIX}-control-r2", ("d22873bd87d589e4", "d8e8a9a79692a125"), 2000),
 )
 
 
@@ -71,6 +76,7 @@ class FailedRootWindow(Record):
 class RecoveryHistory(Record):
     runtime: tuple[JobMetering, JobMetering, JobMetering]
     failed_roots: tuple[FailedRootWindow, FailedRootWindow]
+    metered_failures: tuple[JobMetering, JobMetering]
 
     @model_validator(mode="after")
     def check_identities(self) -> "RecoveryHistory":
@@ -78,12 +84,25 @@ class RecoveryHistory(Record):
             check_attempts(observation, identity)
         for window, identity in zip(self.failed_roots, FAILED_IDENTITIES, strict=True):
             check_attempts(window.metering, identity)
+        for observation, identity in zip(self.metered_failures, METERED_FAILURE_IDENTITIES, strict=True):
+            check_attempts(observation, identity)
         return self
 
     @property
+    def metered_failure_cpu_milliseconds(self) -> int:
+        total = 0
+        for item in self.metered_failures:
+            value = item.allocated_cpu_milliseconds
+            assert value is not None
+            total += value
+        return total
+
+    @property
     def cpu_milliseconds(self) -> int:
-        return sum(item.allocated_cpu_milliseconds for item in self.runtime) + sum(
-            item.cpu_milliseconds_bound for item in self.failed_roots
+        return (
+            sum(item.allocated_cpu_milliseconds for item in self.runtime)
+            + sum(item.cpu_milliseconds_bound for item in self.failed_roots)
+            + self.metered_failure_cpu_milliseconds
         )
 
 
@@ -91,8 +110,10 @@ def read_recovery_history(client: IrisClient) -> RecoveryHistory:
     expected_runtime = {identity[0] for identity in RUNTIME_IDENTITIES}
     if {str(j.job_id) for j in client.list_jobs(prefix=RUNTIME_ROOT)} != expected_runtime:
         raise ValueError("runtime history contains unexpected or missing jobs")
-    for name, _, _ in FAILED_IDENTITIES:
-        if {str(j.job_id) for j in client.list_jobs(prefix=name)} != {name}:
+    for name, _, _ in (*FAILED_IDENTITIES, *METERED_FAILURE_IDENTITIES):
+        subject = JobName.from_wire(name)
+        family = {j.job_id for j in client.list_jobs(prefix=name) if subject.is_ancestor_of(j.job_id)}
+        if family != {subject}:
             raise ValueError("failed pre-harness roots must have no children or replacement allocations")
     runtime = []
     for name, _, cpu in RUNTIME_IDENTITIES:
@@ -121,4 +142,16 @@ def read_recovery_history(client: IrisClient) -> RecoveryHistory:
                 observed_at=datetime.now(UTC),
             )
         )
-    return RecoveryHistory(runtime=tuple(runtime), failed_roots=tuple(failed))
+    metered = []
+    for name, _, cpu in METERED_FAILURE_IDENTITIES:
+        status = client.job_status(JobName.from_wire(name))
+        description = client.describe_task(JobName.from_wire(name).task(0))
+        if (
+            str(status.job_id) != name
+            or status.state != JobState.FAILED
+            or status.resources.cpu_millicores != cpu
+            or any(a.exit_code != 1 for a in description.status.attempts)
+        ):
+            raise ValueError("metered recovery failures differ from the approved R2 roots")
+        metered.append(read_metering(client, job_name=name, cpu_millicores=cpu))
+    return RecoveryHistory(runtime=tuple(runtime), failed_roots=tuple(failed), metered_failures=tuple(metered))

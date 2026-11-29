@@ -15,6 +15,7 @@ from sqlalchemy.engine import make_url
 
 from experiments.post_training.task_curation.atlas_recovery.history import (
     FAILED_IDENTITIES,
+    METERED_FAILURE_IDENTITIES,
     RUNTIME_IDENTITIES,
     FailedRootWindow,
     RecoveryHistory,
@@ -86,6 +87,7 @@ def history_fixture(now: datetime) -> RecoveryHistory:
 
     return RecoveryHistory(
         runtime=tuple(measured(identity) for identity in RUNTIME_IDENTITIES),
+        metered_failures=tuple(measured(identity) for identity in METERED_FAILURE_IDENTITIES),
         failed_roots=tuple(
             FailedRootWindow(
                 metering=measured(identity),
@@ -121,7 +123,7 @@ def gate_manifest():
     now = datetime.now(UTC)
     digest = sha256(b"code fixture").hexdigest()
     return GateManifest(
-        contract_version=4,
+        contract_version=5,
         id=uuid4(),
         code=CodeIdentity(revision="a" * 40, tree_sha256="b" * 64, clean=True),
         image_producer=CodeIdentity(revision="a" * 40, tree_sha256="b" * 64, clean=True),

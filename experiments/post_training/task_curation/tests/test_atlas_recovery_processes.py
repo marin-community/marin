@@ -273,7 +273,7 @@ def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknow
         assert connection.exec_driver_sql(
             "SELECT prior_build_metering_state,prior_build_cpu_milliseconds_bound,"
             "preparation_cpu_milliseconds FROM atlas_recovery.run"
-        ).one() == ("unavailable", 60_000, 84_000)
+        ).one() == ("unavailable", 60_000, 90_000)
         assert connection.exec_driver_sql(
             "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.prior_build_attempt ORDER BY kind"
         ).all() == [("build", 2000), ("root", 1000)]

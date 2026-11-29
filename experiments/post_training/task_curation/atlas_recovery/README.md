@@ -23,8 +23,8 @@ Changed inputs or an expired deadline require a new packet and approval.
 The direct controller is `cw-us-east-02a`, region `US-EAST-02A`.
 `manifest.jobs()` supplies every recovery job name and allocation:
 
-- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg-r2`: 2 CPU, 4 GiB RAM.
-- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control-r2`: 2 CPU, 4 GiB RAM.
+- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-pg-r3`: 2 CPU, 4 GiB RAM.
+- `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-control-r3`: 2 CPU, 4 GiB RAM.
 - At most five deterministic children of the control root: 1 CPU and 1 GiB each,
   at most two concurrently. Each has a five-minute runtime limit; the application-failure
   child has one retry (ten minutes reserved). Other children have zero retries.
@@ -73,7 +73,7 @@ a small local validation image must pass the complete Dockerfile and its
 import/PostgreSQL smoke checks before source freeze.
 
 The successful R3 runtime image and its version-3 producer receipt remain immutable.
-The version-4 recovery manifest separately records the new harness code and workspace,
+The version-5 recovery manifest separately records the new harness code and workspace,
 the original image producer, and package-context equivalence. Preparation compares
 every runtime-context file, normalizing only the exact `atlas.code_revision` Dockerfile
 label. Changed package, lockfile, recipe or configuration bytes require a new image.
@@ -85,6 +85,19 @@ its native wrapper through `bash -lc`, which resets PATH and checks `/app/.venv`
 The image's interpreter lives at `/opt/atlas/.venv`; relying on `python` on PATH
 caused both original recovery roots to exit 127 before the harness started.
 
+Iris's Kubernetes runtime supplies named port `0` for assignment at runtime.
+PostgreSQL requires a positive port, so the server uses the maintained
+`find_free_port` helper when Iris supplies zero and retains a positive assigned
+port. The server, Unix socket client and registered endpoint all use that resolved
+port. Control waits for PostgreSQL's registered endpoint before connecting with its
+isolated role and pinned TLS certificate. A PostgreSQL startup failure therefore
+leaves control waiting for an endpoint that was never registered.
+
+`postgres-startup.log` is copied into the native output directory after `initdb`
+and after server readiness, including failed startup. Copies stop before any
+credential-bearing role SQL runs; later server logs are not exported through this
+diagnostic. A temporary-directory cleanup therefore preserves the startup cause.
+
 The six CPU-hour cap includes the complete history and the new recovery reservation:
 
 | Allocation | CPU-ms | Evidence |
@@ -93,11 +106,14 @@ The six CPU-hour cap includes the complete history and the new recovery reservat
 | Failed R2 runtime build | 1,410,541 | Complete root and build-child attempt lifetimes |
 | Successful R3 runtime build | 458,493 | Complete root, build and push attempt lifetimes |
 | Original recovery roots | 173,692 | Conservative native job-window bounds, retaining all three attempts |
+| Failed recovery R2 | 541,028 | Complete PostgreSQL/control attempt lifetimes, including the configured retry |
 | New recovery run | 12,600,000 | Full root and workload reservation |
-| Total | 15,061,680 | 4.1838 CPU-hours |
+| Total | 15,602,708 | 4.334086 CPU-hours |
 
 The original recovery attempts have 64,390 CPU-ms of observed allocation, recorded
-separately from their conservative window bounds. The completed R3 allocation
+separately from their conservative window bounds. The failed R2 recovery contributes
+its complete 541,028 CPU-ms of attempt allocation; its 608,692 CPU-ms window bound
+remains diagnostic evidence. The completed R3 allocation
 replaces its obsolete future-build reservation. Typed scratch tables preserve all
 attempt identities, timestamps, bounds and package-context digests. Database checks
 reject missing historical rows or undercharged totals. Unknown monetary usage is
@@ -210,5 +226,18 @@ Local storage uses a loopback fixture and fixture credentials only.
 ```bash
 uv run --no-sync pytest \
   experiments/post_training/task_curation/tests/test_atlas_recovery_native_startup.py \
+  -n 0 -m 'docker and manual' -q
+```
+
+The PostgreSQL runtime tests also exercise Iris's named-port-zero contract,
+an assigned positive port, a port collision and `initdb` failure. A real control-role
+connection bootstraps the scratch schema and verifies the shared connection helper,
+TLS, password authentication and the frozen manifest check at the resolved port.
+These tests use the local image and fixture credentials. Native Iris endpoint
+registration and discovery remain part of the real-Iris acceptance run.
+
+```bash
+uv run --no-sync pytest \
+  experiments/post_training/task_curation/tests/test_atlas_recovery_postgres_startup.py \
   -n 0 -m 'docker and manual' -q
 ```

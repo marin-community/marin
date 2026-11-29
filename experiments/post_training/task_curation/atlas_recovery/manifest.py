@@ -80,7 +80,7 @@ class RuntimeBuildBinding(Record):
 
 
 class GateManifest(Record):
-    contract_version: Literal[4]
+    contract_version: Literal[5]
     id: UUID
     code: CodeIdentity
     image_producer: CodeIdentity
@@ -134,7 +134,7 @@ def jobs() -> tuple[GateJob, ...]:
     """Return the exact job names and resource limits for this experiment."""
     infrastructure = (
         GateJob(
-            name=f"{PREFIX}-pg-r2",
+            name=f"{PREFIX}-pg-r3",
             kind=JobKind.POSTGRES,
             case=None,
             cpu_millicores=2000,
@@ -145,7 +145,7 @@ def jobs() -> tuple[GateJob, ...]:
             maximum_runtime=ABSOLUTE_TIMEOUT,
         ),
         GateJob(
-            name=f"{PREFIX}-control-r2",
+            name=f"{PREFIX}-control-r3",
             kind=JobKind.CONTROL,
             case=None,
             cpu_millicores=2000,
@@ -158,7 +158,7 @@ def jobs() -> tuple[GateJob, ...]:
     )
     workloads = tuple(
         GateJob(
-            name=f"{PREFIX}-control-r2/atlas-{intent_id(case).hex}",
+            name=f"{PREFIX}-control-r3/atlas-{intent_id(case).hex}",
             kind=JobKind.REFUSED if case == Case.BUDGET_REFUSAL else JobKind.WORKLOAD,
             case=case,
             cpu_millicores=1000,
