@@ -4,7 +4,7 @@ name: MuonC control-matched AIR matrix LR
 category: Training dynamics and schedules
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7247677624
@@ -30,3 +30,10 @@ trials:
     muonc_anneal_air: 'true'
   commit: d4fc626ece
   priority: interactive
+  loss:
+  - 3.0249
+  delta:
+  - -0.0193
+  steps: 3030
+  baseline: belay-X0281-control 3.0442 (same commit, seed 0)
+  step_time_change: 0%
