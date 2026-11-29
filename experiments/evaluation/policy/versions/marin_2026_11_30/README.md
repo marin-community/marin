@@ -106,6 +106,7 @@ Run, with a known difference:
 | GSM8K | 0-shot "Answer:" prompt, thinking off | lm-eval's gsm8k_cot_llama: 8-shot chain of thought as chat turns, each asking for "The final answer is N", at the thinking-on setting |
 | NUPA | thinking left to the model, replies up to the window | thinking off, as the benchmark specifies; replies up to 16,384 tokens for models that still reason |
 | OlympiadBench | 30 Evalchemy items, 14 of them multimodal physics without their figures, 10 trials, replies up to 32,768 tokens | OE_TO_maths_en_COMP (675 text-only math problems), 1 trial, replies up to 65,536; a multi-part answer needs every part |
+| IFBench | thinking off | the thinking-on setting, final answer graded |
 | SimpleQA Verified | replies up to 2,048 tokens | up to 16,384, for models that reason with thinking off |
 | GraphWalks | 4,096-token reasoning reserve | 24,576 |
 | MRCR | reply must start with the nonce | leading whitespace ignored |
