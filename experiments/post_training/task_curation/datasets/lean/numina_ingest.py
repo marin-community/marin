@@ -25,12 +25,22 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 
-from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean import numina
+from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding
 
 SIDE_INPUT_REPLIES = "replies"
 """The recipe's staged-input key holding the published reply outcomes."""
+
+LEAN_KERNEL_GRADER_IMAGE = Environment(
+    image="envreg.208261-marin-gpu.coreweave.app/marin-community/rollout-images@sha256:"
+    "5fc97b3c7ff2419d7d88fe90eb4f5d88476a8b5d4c9b6961e271f5ccf39eae73"
+)
+"""The campaigns' Lean kernel grader image: LEAN_KERNEL_GRADER_PACKAGES' own build context
+(the pinned Lean, Mathlib and Prime Intellect toolchain with the compiled grader-package
+lock), built and pushed to the region's image registry with the maintained publisher
+credential. The conversion resolves it as-is; an Iris worker cannot run a docker build,
+and the digest pin is the environment's identity."""
 
 
 def _pinned_bytes(url: str, sha256: str, name: str) -> bytes:
@@ -81,7 +91,7 @@ INGEST_CONVERTER = RowConverterBinding(
     convert=convert,
     source_format=SourceFormat.PARQUET,
     task_format=TaskFormat.TASKSPEC,
-    grader=LEAN_KERNEL_GRADER_PACKAGES,
+    grader=LEAN_KERNEL_GRADER_IMAGE,
     controls=numina.NUMINA_CONTROLS,
     select=_select,
 )

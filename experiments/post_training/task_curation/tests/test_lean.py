@@ -446,7 +446,7 @@ def test_the_numina_intake_binding_replays_the_campaign_conversion(tmp_path, mon
 def test_the_numina_intake_binding_selects_human_proof_rows_only():
     assert numina_ingest.INGEST_CONVERTER.select(numina_row(), None)
     assert not numina_ingest.INGEST_CONVERTER.select(dict(numina_row(author="autoformalizer")), None)
-    assert numina_ingest.INGEST_CONVERTER.grader is numina.LEAN_KERNEL_GRADER_PACKAGES
+    assert numina_ingest.INGEST_CONVERTER.grader is numina_ingest.LEAN_KERNEL_GRADER_IMAGE
     assert numina_ingest.INGEST_CONVERTER.controls is numina.NUMINA_CONTROLS
 
 
