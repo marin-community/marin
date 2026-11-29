@@ -194,6 +194,26 @@ keeps those slots held. These lifecycle records do not establish correct
 scoring; run the [grader controls](../../docs/references/task-curation.md#graders-and-controls)
 separately.
 
+For registered Atlas drift controls, an explicit EVAL ledger ruling can bind a
+late creation to its exact requested name and sandbox ID. The maintained
+`reverification_ownership` CLI seals that binding with `--mode discover`; the
+discovery keeps capacity reserved. After the authorized exact-ID cleanup and
+confirmed absence, run from a clean, landed checkout:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_ownership \
+  --mode owned-absence --controls-ref controls.ref.json --ruling ruling.json \
+  --discovery-ref discovery.ref.json --output absence.ref.json
+```
+
+This read-only check requires absence by ID and name plus a full organization
+inventory search for the ID and exact requested name in sandbox names or label
+keys and values. It preserves the created identity as `CREATED-THEN-ABSENT`;
+it never records `NOT-CREATED` for a known creation. Any matching ID, name or
+label independently keeps capacity reserved, as does any lookup error. Retry
+admission accepts a resolved absence receipt as ownership clearance. The command
+does not purge resources or submit a retry.
+
 ## Snapshot preflight and reclamation
 
 Shellbox identifies snapshots for all launchers. One snapshot

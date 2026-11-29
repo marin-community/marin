@@ -232,6 +232,129 @@ class RequestReconciliation(BaseModel):
         return self
 
 
+class OwnedAbsence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    requested_name: str
+    sandbox_id: str
+    absent_by_id: bool
+    absent_by_name: bool
+    lookup_errors: tuple[str, ...]
+    matching_ids: tuple[str, ...]
+    resolution: Literal["CREATED-THEN-ABSENT", "UNRESOLVED"]
+
+    @model_validator(mode="after")
+    def require_exact_absence(self):
+        absent = self.absent_by_id and self.absent_by_name and not self.lookup_errors and not self.matching_ids
+        if (self.resolution == "CREATED-THEN-ABSENT") != absent:
+            raise ValueError("Created ownership clears only with exact ID, name and inventory absence")
+        return self
+
+
+class ControlOwnedAbsence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-controls-owned-absence-v1"] = "atlas-controls-owned-absence-v1"
+    discovery: ArtifactRef
+    producer: ReconciliationProducer
+    checked_at: AwareDatetime
+    inventory: tuple[SandboxIdentity, ...]
+    requests: tuple[OwnedAbsence, ...] = Field(min_length=1)
+    provider_mutations: Literal[0] = 0
+
+    @model_validator(mode="after")
+    def conserved_inventory(self):
+        ids = [row.id for row in self.inventory]
+        names = [row.requested_name for row in self.requests]
+        owned_ids = [row.sandbox_id for row in self.requests]
+        if len(set(ids)) != len(ids) or len(set(names)) != len(names) or len(set(owned_ids)) != len(owned_ids):
+            raise ValueError("Owned absence requires distinct inventory and request identities")
+        for row in self.requests:
+            expected = tuple(
+                sorted(
+                    item.id
+                    for item in self.inventory
+                    if item.id == row.sandbox_id or request_matches(row.requested_name, item)
+                )
+            )
+            if row.matching_ids != expected:
+                raise ValueError("Owned absence differs from its full ID/name/label search")
+        return self
+
+    @property
+    def resolved(self) -> bool:
+        return all(row.resolution == "CREATED-THEN-ABSENT" for row in self.requests)
+
+
+def require_owned_absence_lineage(report: ControlOwnedAbsence, discovery: ControlCreationDiscovery) -> None:
+    """Keep every created identity reserved until the complete discovery is covered."""
+    bindings = {row.requested_name: row.sandbox.id for row in discovery.owned}
+    if (
+        discovery.unmatched
+        or bindings != discovery.ruling.known_created
+        or {row.requested_name: row.sandbox_id for row in report.requests} != bindings
+        or report.checked_at <= discovery.checked_at
+        or report.checked_at - discovery.attempt.finished_at <= GRACE
+    ):
+        raise ValueError("Owned absence must cover the exact ruled discovery after the terminal grace")
+    organizations = {row.sandbox.organization_id for row in discovery.owned}
+    if len(organizations) != 1 or any(row.organization_id not in organizations for row in report.inventory):
+        raise ValueError("Owned absence inventory belongs to another organization")
+
+
+async def reconcile_owned_absence(
+    client: AsyncDaytona,
+    controls: ArtifactRef,
+    discovery_ref: ArtifactRef,
+    producer: ReconciliationProducer,
+) -> ControlOwnedAbsence:
+    """Observe eventual absence of known creations; never delete or claim NOT-CREATED."""
+    discovery = validate_creation_discovery(controls, discovery_ref)
+    if datetime.now(UTC) - discovery.attempt.finished_at <= GRACE:
+        raise ValueError("Owned absence requires more than one hour after the producer stopped")
+    inventory = tuple(
+        SandboxIdentity(id=row.id, organization_id=row.organization_id, name=row.name, labels=row.labels)
+        for row in await inventory_sandboxes(client)
+    )
+    decisions = []
+    for owned in discovery.owned:
+        identifier, name = owned.sandbox.id, owned.requested_name
+        matches = {row.id for row in inventory if row.id == identifier or request_matches(name, row)}
+        absent, errors = [], []
+        for identity in (identifier, name):
+            try:
+                sandbox = await read_provider_call("sandbox.get", partial(client.get, identity))
+                matches.add(sandbox.id)
+                absent.append(False)
+            except DaytonaNotFoundError:
+                absent.append(True)
+            except Exception as failure:
+                absent.append(False)
+                errors.append(f"{identity}: {type(failure).__name__}: {failure}")
+        if matches - {row.id for row in inventory}:
+            raise ValueError("Inventory changed during owned absence checks; repeat the read-only observation")
+        decisions.append(
+            OwnedAbsence(
+                requested_name=name,
+                sandbox_id=identifier,
+                absent_by_id=absent[0],
+                absent_by_name=absent[1],
+                lookup_errors=tuple(errors),
+                matching_ids=tuple(sorted(matches)),
+                resolution="CREATED-THEN-ABSENT" if all(absent) and not errors and not matches else "UNRESOLVED",
+            )
+        )
+    report = ControlOwnedAbsence(
+        discovery=discovery_ref,
+        producer=producer,
+        checked_at=datetime.now(UTC),
+        inventory=inventory,
+        requests=tuple(decisions),
+    )
+    require_owned_absence_lineage(report, discovery)
+    return report
+
+
 class ControlOwnershipReconciliation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -451,8 +574,16 @@ def terminal_attempt(
 
 def validate_ownership_reconciliation(controls: ArtifactRef, reference: ArtifactRef) -> None:
     """Require a complete, hash-bound ledger reconciliation before retry admission."""
+    document = read_ref(reference)
+    if document.get("kind") == "atlas-controls-owned-absence-v1":
+        report = ControlOwnedAbsence.model_validate(document)
+        discovery = validate_creation_discovery(controls, report.discovery)
+        require_owned_absence_lineage(report, discovery)
+        if not report.resolved:
+            raise ValueError("Prior owned sandbox remains unresolved")
+        return
     previous = read_ref(controls)
-    report = ControlOwnershipReconciliation.model_validate(read_ref(reference))
+    report = ControlOwnershipReconciliation.model_validate(document)
     attempt = report.attempt
     if (
         previous["driver"]["execution_job"] != attempt.execution_job
@@ -517,7 +648,8 @@ def main() -> int:
     parser.add_argument("--controls-ref", type=Path, required=True)
     parser.add_argument("--ruling", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--mode", choices=("reconcile", "discover"), default="reconcile")
+    parser.add_argument("--mode", choices=("reconcile", "discover", "owned-absence"), default="reconcile")
+    parser.add_argument("--discovery-ref", type=Path)
     args = parser.parse_args()
     producer = ReconciliationProducer(
         revision=require_clean_landed_checkout(), tree_sha=git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}")
@@ -526,21 +658,32 @@ def main() -> int:
     controls = ArtifactRef.model_validate_json(args.controls_ref.read_text())
     ruling = OwnershipRuling.model_validate_json(args.ruling.read_text())
     root = str(StoragePath(controls.uri).parent / "ownership-reconciliations" / uuid4().hex)
-    attempt = terminal_attempt(controls, root, producer, ruling, require_grace=args.mode != "discover")
+    discovery_ref = None
+    if args.mode == "owned-absence":
+        if args.discovery_ref is None:
+            parser.error("--mode owned-absence requires --discovery-ref")
+        discovery_ref = ArtifactRef.model_validate_json(args.discovery_ref.read_text())
+        discovery = validate_creation_discovery(controls, discovery_ref)
+        if discovery.ruling != ruling:
+            raise ValueError("Owned absence ruling differs from the sealed discovery")
+        attempt = discovery.attempt
+    else:
+        attempt = terminal_attempt(controls, root, producer, ruling, require_grace=args.mode != "discover")
     connection = DaytonaConnection(
         api_key=require_secret(ruling.account.credential_name), api_url="https://app.daytona.io/api", target="us"
     )
 
     async def observe():
         async with connection.client_factory()() as client:
+            if discovery_ref is not None:
+                return await reconcile_owned_absence(client, controls, discovery_ref, producer)
             if args.mode == "discover":
                 return await discover_owned_creations(client, attempt, producer, ruling)
             return await reconcile_unbound_requests(client, attempt, producer, ruling)
 
     report = asyncio.run(observe())
-    reference = seal(
-        root + ("/discovery.json" if args.mode == "discover" else "/reconciliation.json"), report.model_dump(mode="json")
-    )
+    filename = {"discover": "discovery.json", "reconcile": "reconciliation.json", "owned-absence": "owned-absence.json"}
+    reference = seal(root + "/" + filename[args.mode], report.model_dump(mode="json"))
     if args.mode == "discover":
         validate_creation_discovery(controls, reference)
     args.output.write_text(reference.model_dump_json() + "\n")

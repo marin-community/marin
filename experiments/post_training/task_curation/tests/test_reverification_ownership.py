@@ -57,7 +57,7 @@ class Provider:
         if self.read_failure:
             raise self.read_failure
         for row in self.inventory:
-            if row.name == name:
+            if row.name == name or row.id == name:
                 return row
         raise DaytonaNotFoundError("absent")
 
@@ -369,7 +369,8 @@ def test_eval_absent_request_requires_explicit_account_scope_and_full_grace():
         )
 
 
-def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_controls(tmp_path):
+@pytest.fixture
+def sealed_owned_discovery(tmp_path):
     contents = (
         json.dumps(
             {
@@ -436,6 +437,11 @@ def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_contro
         unmatched=(),
     )
     ref = seal(str(tmp_path / "discovery.json"), report.model_dump(mode="json"))
+    return controls, ref, report, path, raw
+
+
+def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_controls(tmp_path, sealed_owned_discovery):
+    controls, ref, report, path, raw = sealed_owned_discovery
     assert ownership.validate_creation_discovery(controls, ref) == report
     with pytest.raises(ValueError):
         validate_ownership_reconciliation(controls, ref)
@@ -443,7 +449,7 @@ def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_contro
         str(tmp_path / "foreign.json"),
         {
             "admission_blocked": "other",
-            "driver": {"execution_job": ruling.execution_job, "daytona": {"account": "eval"}},
+            "driver": {"execution_job": report.ruling.execution_job, "daytona": {"account": "eval"}},
         },
     )
     with pytest.raises(ValueError, match="differs from its stopped EVAL"):
@@ -451,3 +457,55 @@ def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_contro
     path.write_bytes(raw + b"changed")
     with pytest.raises(ValueError, match="differs from its digest"):
         ownership.validate_creation_discovery(controls, ref)
+
+
+@pytest.mark.parametrize("identity", ["name", "renamed-id", "label", "lookup-error"])
+def test_owned_absence_retains_present_or_unreadable_creations(tmp_path, sealed_owned_discovery, identity):
+    controls, discovery, _, _, _ = sealed_owned_discovery
+    row = SimpleNamespace(
+        id="late-owned" if identity != "label" else "replacement",
+        name="shellbox-owned" if identity == "name" else "other",
+        organization_id="eval-org",
+        labels={"request": "shellbox-owned"} if identity == "label" else {},
+    )
+    client = Provider(
+        (row,), read_failure=ValueError("authorization unavailable") if identity == "lookup-error" else None
+    )
+    report = asyncio.run(ownership.reconcile_owned_absence(client, controls, discovery, PRODUCER))
+    ref = seal(str(tmp_path / "absence.json"), report.model_dump(mode="json"))
+    assert not report.resolved and report.provider_mutations == 0
+    assert report.requests[0].resolution == "UNRESOLVED"
+    with pytest.raises(ValueError, match="owned sandbox remains unresolved"):
+        validate_ownership_reconciliation(controls, ref)
+
+
+def test_owned_absence_releases_exact_creation_with_discovery_lineage(tmp_path, sealed_owned_discovery):
+    controls, discovery, original, archive, raw = sealed_owned_discovery
+    foreign = SimpleNamespace(id="foreign", name="other", organization_id="eval-org", labels={})
+    client = Provider((foreign,))
+    report = asyncio.run(ownership.reconcile_owned_absence(client, controls, discovery, PRODUCER))
+    assert report.resolved and report.provider_mutations == 0
+    assert report.requests[0].resolution == "CREATED-THEN-ABSENT"
+    assert client.reads == ["late-owned", "shellbox-owned"]
+    ref = seal(str(tmp_path / "absence.json"), report.model_dump(mode="json"))
+    validate_ownership_reconciliation(controls, ref)
+    assert ownership.validate_creation_discovery(controls, discovery) == original
+    foreign_controls = seal(
+        str(tmp_path / "foreign-controls.json"),
+        {
+            "admission_blocked": "other",
+            "driver": {"execution_job": original.attempt.execution_job, "daytona": {"account": "eval"}},
+        },
+    )
+    with pytest.raises(ValueError, match="differs from its stopped EVAL"):
+        validate_ownership_reconciliation(foreign_controls, ref)
+    archive.write_bytes(raw + b"changed")
+    with pytest.raises(ValueError, match="differs from its digest"):
+        validate_ownership_reconciliation(controls, ref)
+
+
+def test_owned_absence_rejects_inventory_from_another_account(sealed_owned_discovery):
+    controls, discovery, _, _, _ = sealed_owned_discovery
+    foreign = SimpleNamespace(id="foreign", name="other", organization_id="rl-org", labels={})
+    with pytest.raises(ValueError, match="another organization"):
+        asyncio.run(ownership.reconcile_owned_absence(Provider((foreign,)), controls, discovery, PRODUCER))
