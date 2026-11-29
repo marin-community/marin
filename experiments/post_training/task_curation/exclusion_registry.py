@@ -46,6 +46,25 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    # The openswe_other ruling (coordinator, 2026-11-29): option (b) — the
+    # license-ban stands with the verified-scope evidence recorded; a dedicated
+    # license sweep, keep-only release and atlas-repair run queue as a later
+    # wave after the current repairs.
+    "TaskTrove:GAIR__OpenSWE__openswe_other": (
+        ExclusionClaim(
+            reason=ExclusionReason.LICENSE_BAN,
+            evidence=_note(
+                "License-ban by ruling #11497; the per-task base-commit license verification does not "
+                "cover this source: its scope (21,137 covered + 2,927 license_changed + 314 "
+                "license_missing + 1 unlocated) resolves exactly to the openswe_oss keep rows, and "
+                "this source's 2,420 keep-partition rows were never per-task verified — no released "
+                "artifact carries them. Coordinator ruling 2026-11-29 (option b): leave Excluded with "
+                "this verified-scope evidence as the reason the ban cannot lift yet; a dedicated "
+                "license sweep over its keep rows, a keep-only release and an atlas-repair run queue "
+                "as a later wave."
+            ),
+        ),
+    ),
     # The 2026-11-29 backfilled-variant ruling (coordinator, repair-census): a
     # requirement-backfilled variant replaces its parent only when the parent
     # carries a recorded defect the variant measurably fixes. Both parents serve
