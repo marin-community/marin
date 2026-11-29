@@ -100,6 +100,8 @@ def rollout_spec_settings(yaml_path: Path | None = None) -> dict:
     return yaml.safe_load(path.read_text())["task_spec"]
 
 
+IMAGE_BACKEND_JOB_TTL = 1800
+"""The maintained campaign image backend's child-job TTL (ingest_stages.backend's value)."""
 IRIS_CONTROL_MACHINE = {
     "backend": "iris",
     "cpus": 2,
@@ -214,12 +216,20 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     does not carry (the 2026-12-01 smoke10 finding).
     """
     bridge_delivered_secrets()
-    from experiments.post_training.task_curation.ingest_stages.backend import (  # noqa: PLC0415
-        campaign_machines,
-    )
+    # The maintained factory and its controller binding, imported directly:
+    # ingest_stages.backend's module chain pulls the marin execution stack (jax),
+    # which the vendor environment does not carry (the smoke15 finding). The
+    # binding is campaign_machines' exact construction: the enclosing job's
+    # controller with the maintained job TTL and no secret env.
+    from iris.client import get_job_info  # noqa: PLC0415
+    from shellbox.backends.iris.machine import IrisMachineFactory  # noqa: PLC0415
 
-    machines = campaign_machines()
-    image_factory = machines.image_factory
+    job = get_job_info()
+    image_factory = (
+        IrisMachineFactory(controller_url=job.controller_address, job_ttl=IMAGE_BACKEND_JOB_TTL, secret_env=None)
+        if job is not None and job.controller_address is not None
+        else None
+    )
     if image_factory is None:
         raise RuntimeError(
             "the control stage runs outside an Iris job; the in-region image backend needs the enclosing controller"
