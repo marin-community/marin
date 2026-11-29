@@ -597,6 +597,48 @@ for entry in os.scandir("/proc"):
     on_machine(factory, SPEC, scenario)
 
 
+# Opens and closes machines as a subreaper, the role a container's PID 1 worker has,
+# then prints how many of its children remain zombies.
+SUBREAPER_CLOSE_PROGRAM = """
+import asyncio, ctypes, os
+from pathlib import Path
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.machine import HostImage, MachineSpec
+
+PR_SET_CHILD_SUBREAPER = 36
+assert ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+
+async def main():
+    factory = LocalMachineFactory()
+    for _ in range(3):
+        machine = await factory.create(MachineSpec(HostImage(), workdir="/app"))
+        await machine.close()
+
+asyncio.run(main())
+zombies = 0
+for stat in Path("/proc").glob("[0-9]*/stat"):
+    try:
+        fields = stat.read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        continue
+    zombies += fields[0] == "Z" and int(fields[1]) == os.getpid()
+print(zombies)
+"""
+
+
+@pytest.mark.requires_linux_procfs
+def test_closing_machines_leaves_no_zombie_init_in_a_subreaper(factory):
+    """A closed machine's guest init, orphaned to the worker, does not linger as a zombie.
+
+    Each zombie init pins its machine's removed cgroups, so a long-lived container
+    worker that grades through many machines would otherwise grow without bound.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", SUBREAPER_CLOSE_PROGRAM], capture_output=True, text=True, check=True, timeout=120
+    )
+    assert result.stdout.strip() == "0", result.stderr
+
+
 def test_the_guest_init_reaps_an_orphaned_background_process(factory):
     """A guest process orphaned by its command's exit is collected when it dies.
 
