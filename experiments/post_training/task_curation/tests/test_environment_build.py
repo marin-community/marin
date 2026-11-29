@@ -132,6 +132,7 @@ def test_environment_image_replays_the_declared_setup(monkeypatch) -> None:
     assert reference == BUILT
     dockerfile = pushed["dockerfile"]
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\n")
+    assert "ENV PIP_IGNORE_INSTALLED=1" in dockerfile
     assert "COPY actor.lock /locks/actor.lock" in dockerfile
     assert "COPY grader.lock /tests/locks/grader.lock" in dockerfile
     assert "apt-get update && apt-get install -y git" in dockerfile

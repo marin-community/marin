@@ -93,6 +93,13 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
         target = directory / Path(path).name
         target.write_bytes(data)
     lines = [f"FROM {environment.docker_image}"]
+    has_pip = any("pip install" in command for command in environment.setup_commands)
+    if has_pip:
+        # Locked installs upgrade distro-owned packages on Debian bases (python:3.10-slim
+        # ships wheel without a RECORD); pip refuses the uninstall and the declared setup
+        # exits 1. The bake installs the declared locks over them, byte-verbatim commands
+        # unchanged; after baking the setup is cleared, so nothing replays at runtime.
+        lines.append("ENV PIP_IGNORE_INSTALLED=1")
     for path in sorted(files):
         lines.append(f"COPY {Path(path).name} {path}")
     for command in environment.setup_commands:
