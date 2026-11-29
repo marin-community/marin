@@ -4,6 +4,7 @@
 """Mandatory drift decisions demote sources and refuse unavailable checks."""
 
 import pytest
+from finestore.rl.curation import RuledTaskExclusion
 from finestore.rl.status_taxonomy import ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 
 from experiments.post_training.task_curation.release_stages.atlas_drift import (
@@ -220,3 +221,41 @@ def test_qualification_seal_checks_current_executable_definition_and_exact_input
     assert next(check for check in report.checks if check.check == "grader").state is expected
     assert not any(check.state is CheckState.DRIFT for check in report.checks)
     assert report.blocked is (expected is not CheckState.CLEAN)
+
+
+def test_sample_replacement_cannot_silently_ship_the_ruled_out_task():
+    declaration = with_declaration_admission_census(contamination_declarations()[1][1])
+    row = declaration.model_dump(mode="json")
+    reference = ArtifactRef(uri="https://example.org/paired-index.json", sha256="d" * 64)
+    exclusion = RuledTaskExclusion(
+        task_id="failed-environment-row",
+        reason="environment-build-failed",
+        ruling="https://example.org/row-ruling",
+        evidence=[reference.model_dump(mode="json")],
+    )
+    evidence = DriftEvidence(
+        census={declaration.id: {"declaration": row, "inventory": {"retained_tasks": declaration.task_count}}},
+        recipes={},
+        counts={declaration.id: count_evidence(declaration, 0, 0)},
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+        qualification_index=reference,
+        row_exclusions={declaration.id: (exclusion,)},
+    )
+    # The regional bundle receives a serialized build assessment, so the task
+    # decision must survive that boundary independently of the sampled pass.
+    received = DriftEvidence.model_validate_json(evidence.model_dump_json())
+    report = measure_drift({declaration.id: row}, received)
+    task_check = next(check for check in report.checks if check.check == "task-exclusions")
+    assert task_check.state is CheckState.UNAVAILABLE
+    assert task_check.evidence.uri == reference.uri
+    with pytest.raises(ValueError, match="task-exclusions"):
+        report.declarations({declaration.id: row})
+    # A source withheld by the full-filtration guard ships no payload; the
+    # outstanding row decision must not turn that honest Pending into Excluded.
+    pending_row = {**row, "oracle_filtration": None, "no_oracle_static_retention": None}
+    pending_evidence = received.model_copy(update={"counts": {}})
+    pending_report = measure_drift({declaration.id: pending_row}, pending_evidence)
+    assert not pending_report.blocked
+    assert pending_report.declarations({declaration.id: pending_row})[declaration.id]["status"] == "Pending"

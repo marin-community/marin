@@ -6,7 +6,7 @@
 from dataclasses import replace
 from enum import StrEnum
 
-from finestore.rl.curation import QualifiedSourceDeclaration
+from finestore.rl.curation import OracleFiltrationEvidence, QualifiedSourceDeclaration, RuledTaskExclusion
 from finestore.rl.status_taxonomy import (
     ExclusionClaim,
     ExclusionEvidence,
@@ -173,6 +173,7 @@ class DriftEvidence(BaseModel):
     qualifications: dict[str, QualificationFreshness] = Field(default_factory=dict)
     qualification_index: ArtifactRef | None = None
     reverification_demotions: dict[str, tuple[ExclusionClaim, ...]] = Field(default_factory=dict)
+    row_exclusions: dict[str, tuple[RuledTaskExclusion, ...]] = Field(default_factory=dict)
 
 
 def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftReport:
@@ -292,6 +293,28 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
             continue
         if source_id in pending:
             continue
+        required_exclusions = evidence.row_exclusions.get(source_id, ())
+        if required_exclusions:
+            raw_filtration = row.get("oracle_filtration")
+            applied = OracleFiltrationEvidence.model_validate(raw_filtration).ruled_exclusions if raw_filtration else []
+            missing = [exclusion.task_id for exclusion in required_exclusions if exclusion not in applied]
+            checks.append(
+                DriftCheck(
+                    source_id=source_id,
+                    check="task-exclusions",
+                    state=CheckState.UNAVAILABLE if missing else CheckState.CLEAN,
+                    evidence=ExclusionEvidence(
+                        kind=ExclusionEvidenceKind.RECEIPT,
+                        message=(
+                            f"Full current-pin filtration must apply ruled task exclusions before admission: {missing}"
+                            if missing
+                            else "Full current-pin filtration carries every ruled task exclusion"
+                        ),
+                        uri=evidence.qualification_index.uri if evidence.qualification_index else None,
+                        sha256=evidence.qualification_index.sha256 if evidence.qualification_index else None,
+                    ),
+                )
+            )
         recipe = evidence.recipes.get(source_id)
         if recipe is None:
             state, reason, message = (

@@ -3672,7 +3672,11 @@ original seeded order. It seals that decision before executing the replacement's
 current oracle/noop pair. Every other task in the original panel must already have
 a conclusive passed CURRENT oracle/noop pair, and every other included source
 panel must be `MATCHED` or `CURRENT_QUALIFIED`. Those proofs remain linked to their
-original artifacts. The qualification index retains the typed row exclusion.
+original artifacts. The qualification index retains the typed row exclusion. The build check carries
+that decision independently of the sampled pass. An Available source must bind
+the same ruled exclusion in its complete current-pin filtration receipt before
+it can ship. A source held Pending by the full-filtration guard ships no payload;
+its missing full receipt is never replaced by the sampled controls.
 If the replacement's build fails, the pass stops for coordinator review; it cannot
 trigger another substitution.
 

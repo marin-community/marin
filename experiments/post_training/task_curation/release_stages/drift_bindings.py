@@ -74,6 +74,7 @@ def derive_drift_bindings(
         measured_demotions = index.demotions
         planned = {source.source_id: source for source in plan.sources}
         recipe_names = read_ref(plan.bindings)["census"]
+    row_exclusions = {source_id: row.row_exclusions for source_id, row in qualified.items() if row.row_exclusions}
     unavailable = {}
     reverification_demotions = {}
     for source in sources.values():
@@ -152,6 +153,7 @@ def derive_drift_bindings(
         qualifications=qualifications,
         qualification_index=qualification_ref,
         reverification_demotions=reverification_demotions,
+        row_exclusions=row_exclusions,
     )
 
 
