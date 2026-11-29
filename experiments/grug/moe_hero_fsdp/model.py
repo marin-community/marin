@@ -28,7 +28,7 @@ except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 from levanter.compat.hf_checkpoints import HFCheckpointConverter
-from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT
+from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT, _CHECKPOINT_SELECTED_EXPERTS
 from levanter.grug.attention import (
     AttentionMask,
     GrugAttentionImplementation,
@@ -66,6 +66,14 @@ _CE_BLOCK_SIZES = BlockSizes(v_block_size=4096)
 # the tag worth its C2C traffic: keeping it stops the backward from re-running the expert GEMMs and
 # the expert-weight all-gather that feeds them.
 _MOE_OFFLOAD_NAMES = (_CHECKPOINT_DISPATCH_OUTPUT,)
+# The top-k expert choice stays on device beside it: recomputed, a near-tie can flip it and send the
+# offloaded output's gradients to other tokens and experts.
+OFFLOAD_MOE_REMAT_POLICY = jax.checkpoint_policies.save_and_offload_only_these_names(
+    names_which_can_be_saved=(_CHECKPOINT_SELECTED_EXPERTS,),
+    names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
+    offload_src="device",
+    offload_dst="pinned_host",
+)
 # The embedding is fully replicated for a local lookup. The language-model head
 # is replicated across racks and FSDP-sharded within each rack.
 _EMBED_PARTITION_SPEC = P(None, None)
@@ -938,12 +946,7 @@ class Transformer(eqx.Module):
         if cfg.remat_mode == "save_moe":
             remat_policy = jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
         elif cfg.remat_mode == "offload_moe":
-            remat_policy = jax.checkpoint_policies.save_and_offload_only_these_names(
-                names_which_can_be_saved=(),
-                names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
-                offload_src="device",
-                offload_dst="pinned_host",
-            )
+            remat_policy = OFFLOAD_MOE_REMAT_POLICY
         else:
             remat_policy = None
 
