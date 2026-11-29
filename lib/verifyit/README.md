@@ -65,11 +65,13 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
-Default math grading reads the last sentence of an unboxed final line. It takes the text after
-`is`, `equals`, or an opening `Answer:` when present and removes a trailing period. An unboxed
-candidate must parse as a whole expression to earn credit. Each member of a LIST answer parses
-separately. A reference that fails whole-expression parsing makes the task invalid. TaskCompendium
-rejects such a row during conversion as `invalid_reference`.
+Default math grading reads the last nonempty line of an unboxed reply. An explicit claim such as
+`The answer is`, `Final answer:`, or `**Answer:**` supplies the value. Explanations introduced by
+`because` or `, which` end the claim. LaTeX groups keep their contents, including words and punctuation.
+The grader removes enclosing Markdown bold and a trailing period, then parses the whole expression.
+An unparseable unboxed candidate scores zero. Each member of a LIST answer parses separately. A reference
+that fails whole-expression parsing makes the task invalid. TaskCompendium rejects such a row during
+conversion as `invalid_reference`.
 
 Scalar `MathSpec` contracts may set `positive_symbols = ["a_1", "a_2"]` when the public problem
 explicitly states those symbols are positive. If ordinary comparison fails, the grader checks

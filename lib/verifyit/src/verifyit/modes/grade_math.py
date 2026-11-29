@@ -36,8 +36,8 @@ from verifyit.grade import (
     read_output,
     scored,
 )
-from verifyit.modes.extract import BOXED, extract_boxed, last_line, strip_math_delimiters
-from verifyit.numeric import NumericCandidateError, extract_numeric_candidate, numeric_literal
+from verifyit.modes.extract import BOXED, extract_boxed, final_math_claim, last_line, strip_math_delimiters
+from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
@@ -60,10 +60,9 @@ def _timeout() -> int:
 
 
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
-# Use the sentence and claim boundaries from the Polaris grader.
-FINAL_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
-FINAL_CLAIM = re.compile(r"\b(?:is|equals)\s+|^answer:\s*", re.IGNORECASE)
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
+PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
+TEXT_ALTERNATIVE = re.compile(r"(?<=\S)\s*\\(?:text|mbox|mathrm)\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
@@ -195,9 +194,13 @@ def _parse_reference(text: str) -> tuple[list, bool]:
 
 
 def _parse_final_expression(text: str, strip_units: bool) -> list:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
+
     value = strip_math_delimiters(text)
-    if not value:
+    if not value or TEXT_ALTERNATIVE.search(value):
         return []
+    if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
+        value = quantity[1]
     # Preserve whole numeric percentages across the supported ANTLR versions.
     if suffix := PERCENT_SUFFIX.search(value):
         try:
@@ -208,7 +211,13 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
             from sympy import Rational  # noqa: PLC0415
 
             return [Rational(percentage.numerator, percentage.denominator * 100)]
-    parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
+    try:
+        parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
+    except InvalidTask:
+        raise
+    except (Exception, TimeoutException):
+        # An unsupported expression or exhausted candidate parser cannot earn credit.
+        return []
     return parsed
 
 
@@ -649,11 +658,7 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     if spec.profile is not MathProfile.ANCHORED:
         return grade_math_candidate(spec, line)
 
-    sentence = FINAL_SENTENCE.split(line)[-1]
-    claims = list(FINAL_CLAIM.finditer(sentence))
-    candidate = sentence[claims[-1].end() :] if claims else sentence
-    candidate = candidate.strip().removesuffix(".").rstrip()
-    return _grade_extracted_math(spec, candidate, _parse_final_expression)
+    return _grade_extracted_math(spec, final_math_claim(line), _parse_final_expression)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
