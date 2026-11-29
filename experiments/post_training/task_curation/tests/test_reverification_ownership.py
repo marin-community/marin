@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import zstandard
 from daytona import DaytonaNotFoundError
+from daytona_api_client_async import SandboxState
 from iris.client.workload import TaskOutputArchiveState
 from iris.resources.state import TaskState
 
@@ -266,3 +267,187 @@ def test_terminal_receipt_keeps_usable_lifecycle_evidence_after_iris_archive_exp
     assert archived_requests(recorded.lifecycle_archive)[1] == ("shellbox-owned",)
     terminal = json.loads(Path(recorded.iris_terminal_evidence.uri).read_text())
     assert terminal["original_iris_archive"] == reference.model_dump(mode="json")
+
+
+def eval_ruling(known=None):
+    return OwnershipRuling(
+        message_id="2" * 32,
+        execution_job="atlas-drift-reverify-20261128-controls-v7",
+        account="eval",
+        known_created=known or {},
+        policy="reconcile-stopped-eval-controls",
+    )
+
+
+def test_eval_discovery_binds_late_creation_without_settling_or_deleting():
+    attempt = failed_attempt("atlas-drift-reverify-20261128-controls-v7").model_copy(
+        update={"account": ownership.ControlAccount.EVAL}
+    )
+    ruling = eval_ruling({"shellbox-owned": "late-owned"})
+    row = SimpleNamespace(
+        id="late-owned",
+        name="shellbox-owned",
+        organization_id="eval-org",
+        labels={"code-toolbox-language": "python"},
+        state=SandboxState.BUILDING_SNAPSHOT,
+        created_at=None,
+        updated_at=None,
+        last_activity_at=None,
+        snapshot=None,
+        build_info=None,
+    )
+    client = Provider((row,))
+    report = asyncio.run(ownership.discover_owned_creations(client, attempt, PRODUCER, ruling))
+    assert not report.resolved and report.provider_mutations == 0
+    assert report.owned[0].sandbox.id == "late-owned"
+    assert report.owned[0].observed_state == "building_snapshot"
+    assert client.reads == ["shellbox-owned"]
+    assert ownership.ControlCreationDiscovery.model_validate_json(report.model_dump_json()) == report
+    # Even a later absent name cannot relabel the known creation as NOT-CREATED.
+    absent = Provider()
+    with pytest.raises(ValueError, match=r"Known created.*exact-ID"):
+        asyncio.run(
+            reconcile_unbound_requests(absent, attempt, PRODUCER, ruling, now=attempt.finished_at + timedelta(hours=2))
+        )
+    assert absent.reads == []
+
+
+@pytest.mark.parametrize("mismatch", ["account", "name", "id"])
+def test_eval_discovery_refuses_foreign_execution_or_identity(mismatch):
+    attempt = failed_attempt("atlas-drift-reverify-20261128-controls-v7").model_copy(
+        update={"account": ownership.ControlAccount.EVAL}
+    )
+    ruling = eval_ruling({"shellbox-owned": "late-owned"})
+    row = SimpleNamespace(
+        id="foreign" if mismatch == "id" else "late-owned",
+        name="foreign" if mismatch == "name" else "shellbox-owned",
+        organization_id="eval-org",
+        labels={},
+        state=SandboxState.BUILDING_SNAPSHOT,
+        created_at=None,
+        updated_at=None,
+        last_activity_at=None,
+        snapshot=None,
+        build_info=None,
+    )
+    if mismatch == "account":
+        attempt = attempt.model_copy(update={"account": ownership.ControlAccount.RL})
+    with pytest.raises(ValueError):
+        asyncio.run(ownership.discover_owned_creations(Provider((row,)), attempt, PRODUCER, ruling))
+
+
+def test_eval_absent_request_requires_explicit_account_scope_and_full_grace():
+    attempt = failed_attempt("atlas-drift-reverify-20261128-controls-v8").model_copy(
+        update={"account": ownership.ControlAccount.EVAL}
+    )
+    ruling = eval_ruling().model_copy(update={"execution_job": attempt.execution_job})
+    client = Provider()
+    with pytest.raises(ValueError, match="more than one hour"):
+        asyncio.run(
+            reconcile_unbound_requests(
+                client, attempt, PRODUCER, ruling, now=attempt.finished_at + timedelta(minutes=59)
+            )
+        )
+    report = asyncio.run(
+        reconcile_unbound_requests(client, attempt, PRODUCER, ruling, now=attempt.finished_at + timedelta(minutes=61))
+    )
+    assert report.resolved and report.kind == "atlas-controls-unbound-reconciliation-v3"
+    assert report.attempt.account is ownership.ControlAccount.EVAL
+    with pytest.raises(ValueError):
+        OwnershipRuling(
+            message_id="2" * 32,
+            execution_job=attempt.execution_job,
+            account="rl",
+            policy="reconcile-stopped-eval-controls",
+        )
+    with pytest.raises(ValueError, match="explicitly declare"):
+        OwnershipRuling(
+            message_id="2" * 32,
+            execution_job=attempt.execution_job,
+            account="eval",
+            policy="reconcile-stopped-eval-controls",
+        )
+
+
+def test_owned_discovery_keeps_actual_request_archive_and_rejects_foreign_controls(tmp_path):
+    contents = (
+        json.dumps(
+            {
+                "kind": "daytona_sandbox_lifecycle",
+                "schema_version": 1,
+                "event": "create_requested",
+                "requested_name": "shellbox-owned",
+                "sandbox_id": None,
+            }
+        )
+        + "\n"
+    ).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as bundle:
+        member = tarfile.TarInfo("control-ownership/owned.jsonl")
+        member.size = len(contents)
+        bundle.addfile(member, io.BytesIO(contents))
+    raw = zstandard.ZstdCompressor().compress(buffer.getvalue())
+    path = tmp_path / "lifecycle.tar.zst"
+    path.write_bytes(raw)
+    archive = ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    hashes, requests = archived_requests(archive)
+    ruling = eval_ruling({"shellbox-owned": "late-owned"})
+    controls = seal(
+        str(tmp_path / "controls.json"),
+        {
+            "admission_blocked": "unbound",
+            "driver": {"execution_job": ruling.execution_job, "daytona": {"account": "eval"}},
+        },
+    )
+    attempt = failed_attempt(ruling.execution_job).model_copy(
+        update={
+            "account": ownership.ControlAccount.EVAL,
+            "controls": controls,
+            "lifecycle_archive": archive,
+            "lifecycle_sha256": hashes,
+            "unbound_requests": requests,
+        }
+    )
+    terminal = seal(
+        str(tmp_path / "terminal.json"),
+        {
+            "account": "eval",
+            "execution_job": ruling.execution_job,
+            "attempt_uid": attempt.attempt_uid,
+            "producer": PRODUCER.model_dump(mode="json"),
+            "finished_at": attempt.finished_at.isoformat(),
+            "lifecycle_archive": archive.model_dump(mode="json"),
+            "original_iris_archive": archive.model_dump(mode="json"),
+        },
+    )
+    attempt = attempt.model_copy(update={"iris_terminal_evidence": terminal})
+    creation = ownership.OwnedCreation(
+        requested_name="shellbox-owned",
+        sandbox=ownership.SandboxIdentity(id="late-owned", name="shellbox-owned", organization_id="eval-org", labels={}),
+        observed_state="building_snapshot",
+    )
+    report = ownership.ControlCreationDiscovery(
+        ruling=ruling,
+        attempt=attempt,
+        producer=PRODUCER,
+        checked_at=attempt.finished_at + timedelta(minutes=1),
+        owned=(creation,),
+        unmatched=(),
+    )
+    ref = seal(str(tmp_path / "discovery.json"), report.model_dump(mode="json"))
+    assert ownership.validate_creation_discovery(controls, ref) == report
+    with pytest.raises(ValueError):
+        validate_ownership_reconciliation(controls, ref)
+    foreign = seal(
+        str(tmp_path / "foreign.json"),
+        {
+            "admission_blocked": "other",
+            "driver": {"execution_job": ruling.execution_job, "daytona": {"account": "eval"}},
+        },
+    )
+    with pytest.raises(ValueError, match="differs from its stopped EVAL"):
+        ownership.validate_creation_discovery(foreign, ref)
+    path.write_bytes(raw + b"changed")
+    with pytest.raises(ValueError, match="differs from its digest"):
+        ownership.validate_creation_discovery(controls, ref)

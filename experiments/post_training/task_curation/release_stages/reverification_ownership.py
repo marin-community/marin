@@ -12,7 +12,7 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
 import zstandard
@@ -33,6 +33,7 @@ from shellbox.backends.daytona.usage import inventory_sandboxes
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification import ControlAccount
 from experiments.post_training.task_curation.release_stages.reverification_jobs import (
     REPO_ROOT,
     require_clean_landed_checkout,
@@ -47,8 +48,22 @@ class OwnershipRuling(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     message_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    execution_job: RuledExecution
-    policy: Literal["not-created-after-one-hour-exact-name-and-label-search"]
+    execution_job: str = Field(pattern=r"^atlas-drift-reverify-[0-9]{8}-controls-v[0-9]+$")
+    account: ControlAccount = ControlAccount.RL
+    known_created: dict[str, str] = Field(default_factory=dict)
+    policy: Literal["not-created-after-one-hour-exact-name-and-label-search", "reconcile-stopped-eval-controls"]
+
+    @model_validator(mode="after")
+    def scoped_account_authority(self):
+        if self.account is ControlAccount.RL and (
+            self.execution_job not in get_args(RuledExecution)
+            or self.policy != "not-created-after-one-hour-exact-name-and-label-search"
+            or self.known_created
+        ):
+            raise ValueError("RL ownership authority covers only the exact ruled v4/v5 attempts")
+        if self.account is ControlAccount.EVAL and "known_created" not in self.model_fields_set:
+            raise ValueError("An EVAL ruling must explicitly declare known created identities, even when empty")
+        return self
 
 
 class ReconciliationProducer(BaseModel):
@@ -61,7 +76,8 @@ class ReconciliationProducer(BaseModel):
 class UnboundControlAttempt(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    execution_job: RuledExecution
+    execution_job: str = Field(pattern=r"^atlas-drift-reverify-[0-9]{8}-controls-v[0-9]+$")
+    account: ControlAccount = ControlAccount.RL
     attempt_uid: str
     controls: ArtifactRef
     iris_terminal_evidence: ArtifactRef
@@ -86,6 +102,119 @@ class SandboxIdentity(BaseModel):
     labels: dict[str, str]
 
 
+class OwnedCreation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    requested_name: str
+    ownership: Literal["OWNED"] = "OWNED"
+    provenance: Literal["asynchronous-create-discovered-after-producer-terminal"] = (
+        "asynchronous-create-discovered-after-producer-terminal"
+    )
+    sandbox: SandboxIdentity
+    observed_state: str
+    created_at: AwareDatetime | None = None
+    updated_at: AwareDatetime | None = None
+    last_activity_at: AwareDatetime | None = None
+    snapshot: str | None = None
+    build_snapshot_ref: str | None = None
+    build_created_at: AwareDatetime | None = None
+    build_updated_at: AwareDatetime | None = None
+    build_dockerfile_sha256: str | None = None
+
+    @model_validator(mode="after")
+    def exact_name_binding(self):
+        if self.requested_name != self.sandbox.name or not self.sandbox.id or not self.sandbox.organization_id:
+            raise ValueError("Asynchronous ownership discovery requires the exact requested sandbox name")
+        return self
+
+
+class ControlCreationDiscovery(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-controls-owned-create-discovery-v1"] = "atlas-controls-owned-create-discovery-v1"
+    ruling: OwnershipRuling
+    attempt: UnboundControlAttempt
+    producer: ReconciliationProducer
+    checked_at: AwareDatetime
+    owned: tuple[OwnedCreation, ...]
+    unmatched: tuple[str, ...]
+    provider_mutations: Literal[0] = 0
+    resolved: Literal[False] = False
+
+    @model_validator(mode="after")
+    def conserved_requests(self):
+        if (
+            self.ruling.account is not ControlAccount.EVAL
+            or self.attempt.account is not self.ruling.account
+            or self.ruling.execution_job != self.attempt.execution_job
+            or self.checked_at < self.attempt.finished_at
+        ):
+            raise ValueError("Discovery must bind the exact stopped EVAL execution")
+        names = [row.requested_name for row in self.owned] + list(self.unmatched)
+        ids = [row.sandbox.id for row in self.owned]
+        if (
+            len(set(names)) != len(names)
+            or set(names) != set(self.attempt.unbound_requests)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("Discovery must preserve every requested name and distinct owned sandbox")
+        bound = {row.requested_name: row.sandbox.id for row in self.owned}
+        if any(bound.get(name) != identifier for name, identifier in self.ruling.known_created.items()):
+            raise ValueError("Discovery differs from the ledger owner's known exact created identities")
+        return self
+
+
+async def discover_owned_creations(
+    client: AsyncDaytona,
+    attempt: UnboundControlAttempt,
+    producer: ReconciliationProducer,
+    ruling: OwnershipRuling,
+) -> ControlCreationDiscovery:
+    """Bind late create responses by exact name; discovery never releases or deletes resources."""
+    if (
+        ruling.account is not ControlAccount.EVAL
+        or attempt.account is not ruling.account
+        or ruling.execution_job != attempt.execution_job
+    ):
+        raise ValueError("Discovery must bind the exact stopped EVAL execution")
+    owned, unmatched = [], []
+    for name in attempt.unbound_requests:
+        try:
+            row = await read_provider_call("sandbox.get", partial(client.get, name))
+        except DaytonaNotFoundError:
+            unmatched.append(name)
+            continue
+        owned.append(
+            OwnedCreation(
+                requested_name=name,
+                sandbox=SandboxIdentity(
+                    id=row.id, organization_id=row.organization_id, name=row.name, labels=row.labels
+                ),
+                observed_state=row.state.value,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                last_activity_at=row.last_activity_at,
+                snapshot=row.snapshot,
+                build_snapshot_ref=row.build_info.snapshot_ref if row.build_info else None,
+                build_created_at=row.build_info.created_at if row.build_info else None,
+                build_updated_at=row.build_info.updated_at if row.build_info else None,
+                build_dockerfile_sha256=(
+                    hashlib.sha256(row.build_info.dockerfile_content.encode()).hexdigest()
+                    if row.build_info and row.build_info.dockerfile_content is not None
+                    else None
+                ),
+            )
+        )
+    return ControlCreationDiscovery(
+        ruling=ruling,
+        attempt=attempt,
+        producer=producer,
+        checked_at=datetime.now(UTC),
+        owned=tuple(owned),
+        unmatched=tuple(unmatched),
+    )
+
+
 class RequestReconciliation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -106,9 +235,11 @@ class RequestReconciliation(BaseModel):
 class ControlOwnershipReconciliation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["atlas-controls-v4-unbound-reconciliation-v1", "atlas-controls-unbound-reconciliation-v2"] = (
-        "atlas-controls-unbound-reconciliation-v2"
-    )
+    kind: Literal[
+        "atlas-controls-v4-unbound-reconciliation-v1",
+        "atlas-controls-unbound-reconciliation-v2",
+        "atlas-controls-unbound-reconciliation-v3",
+    ] = "atlas-controls-unbound-reconciliation-v2"
     ruling: OwnershipRuling
     attempt: UnboundControlAttempt
     producer: ReconciliationProducer
@@ -122,8 +253,12 @@ class ControlOwnershipReconciliation(BaseModel):
 
     @model_validator(mode="after")
     def conserved_requests(self):
-        if self.ruling.execution_job != self.attempt.execution_job:
+        if self.ruling.execution_job != self.attempt.execution_job or self.ruling.account is not self.attempt.account:
             raise ValueError("Ownership ruling belongs to another execution")
+        if self.ruling.known_created:
+            raise ValueError("Known created sandboxes require exact-ID settlement; NOT-CREATED cannot apply")
+        if self.kind != "atlas-controls-unbound-reconciliation-v3" and self.attempt.account is not ControlAccount.RL:
+            raise ValueError("Historical RL receipt schemas cannot settle an EVAL execution")
         if self.kind == "atlas-controls-v4-unbound-reconciliation-v1" and self.attempt.execution_job != (
             "atlas-drift-reverify-20261128-controls-v4"
         ):
@@ -162,8 +297,10 @@ async def reconcile_unbound_requests(
 ) -> ControlOwnershipReconciliation:
     """Read the complete org and exact names; retain matches for ledger-owner review."""
     checked_at = now or datetime.now(UTC)
-    if ruling.execution_job != attempt.execution_job:
+    if ruling.execution_job != attempt.execution_job or ruling.account is not attempt.account:
         raise ValueError("Ownership ruling belongs to another execution")
+    if ruling.known_created:
+        raise ValueError("Known created sandboxes require exact-ID settlement; NOT-CREATED cannot apply")
     if checked_at - attempt.finished_at <= GRACE:
         raise ValueError("Ledger ruling requires more than one hour after all creation has stopped")
     inventory = tuple(
@@ -195,7 +332,17 @@ async def reconcile_unbound_requests(
             )
         )
     return ControlOwnershipReconciliation(
-        attempt=attempt, producer=producer, ruling=ruling, checked_at=checked_at, inventory=inventory, requests=decisions
+        kind=(
+            "atlas-controls-unbound-reconciliation-v3"
+            if ruling.account is ControlAccount.EVAL
+            else "atlas-controls-unbound-reconciliation-v2"
+        ),
+        attempt=attempt,
+        producer=producer,
+        ruling=ruling,
+        checked_at=checked_at,
+        inventory=inventory,
+        requests=decisions,
     )
 
 
@@ -237,16 +384,21 @@ def archived_requests(archive: ArtifactRef) -> tuple[dict[str, str], tuple[str, 
 
 
 def terminal_attempt(
-    controls: ArtifactRef, root: str, producer: ReconciliationProducer, ruling: OwnershipRuling
+    controls: ArtifactRef,
+    root: str,
+    producer: ReconciliationProducer,
+    ruling: OwnershipRuling,
+    *,
+    require_grace: bool = True,
 ) -> UnboundControlAttempt:
     """Bind the failed controls to the actual terminal Iris attempt and its archive."""
     document = read_ref(controls)
     if (
         document["driver"]["execution_job"] != ruling.execution_job
-        or (document["driver"].get("daytona") or {}).get("account", "rl") != "rl"
+        or (document["driver"].get("daytona") or {}).get("account", "rl") != ruling.account.value
         or not document["admission_blocked"]
     ):
-        raise ValueError("Ledger ruling does not bind this blocked RL execution")
+        raise ValueError("Ledger ruling does not bind this blocked control execution/account")
     task_id = JobName.from_wire(f"/benfeuer/{ruling.execution_job}/0")
     with connect_controller(cluster_name="cw-us-east-02a") as endpoint:
         with IrisClient.remote(endpoint.url, credentials=endpoint.credentials) as client:
@@ -258,7 +410,7 @@ def terminal_attempt(
     if attempt.state not in TERMINAL_TASK_STATES or attempt.finished_at is None:
         raise ValueError("Creation has not conclusively stopped")
     finished_at = datetime.fromtimestamp(attempt.finished_at.epoch_seconds(), UTC)
-    if datetime.now(UTC) - finished_at <= GRACE:
+    if require_grace and datetime.now(UTC) - finished_at <= GRACE:
         raise ValueError("Ledger ruling requires more than one hour after all creation has stopped")
     if archive is None or archive.state is not TaskOutputArchiveState.UPLOADED:
         raise ValueError("Iris ownership archive is unavailable")
@@ -274,6 +426,7 @@ def terminal_attempt(
         root + "/iris-terminal.json",
         {
             "execution_job": ruling.execution_job,
+            "account": ruling.account.value,
             "producer": producer.model_dump(mode="json"),
             "task_id": str(task_id),
             "attempt_uid": attempt.attempt_uid,
@@ -285,6 +438,7 @@ def terminal_attempt(
     )
     return UnboundControlAttempt(
         execution_job=ruling.execution_job,
+        account=ruling.account,
         attempt_uid=attempt.attempt_uid,
         controls=controls,
         iris_terminal_evidence=terminal,
@@ -302,13 +456,15 @@ def validate_ownership_reconciliation(controls: ArtifactRef, reference: Artifact
     attempt = report.attempt
     if (
         previous["driver"]["execution_job"] != attempt.execution_job
-        or (previous["driver"].get("daytona") or {}).get("account", "rl") != "rl"
+        or (previous["driver"].get("daytona") or {}).get("account", "rl") != attempt.account.value
         or not previous["admission_blocked"]
         or attempt.controls != controls
         or not report.resolved
     ):
         raise ValueError("Prior control ownership remains unresolved or belongs to another attempt")
     terminal = read_ref(attempt.iris_terminal_evidence)
+    if report.kind == "atlas-controls-unbound-reconciliation-v3" and terminal.get("account") != attempt.account.value:
+        raise ValueError("Ownership settlement differs from its terminal account evidence")
     if (
         terminal["execution_job"] != attempt.execution_job
         or terminal["producer"] != report.producer.model_dump(mode="json")
@@ -317,7 +473,7 @@ def validate_ownership_reconciliation(controls: ArtifactRef, reference: Artifact
         or terminal["lifecycle_archive"] != attempt.lifecycle_archive.model_dump(mode="json")
     ):
         raise ValueError("Ownership settlement differs from its terminal Iris evidence")
-    if report.kind == "atlas-controls-unbound-reconciliation-v2":
+    if report.kind != "atlas-controls-v4-unbound-reconciliation-v1":
         original = ArtifactRef.model_validate(terminal["original_iris_archive"])
         if original.sha256 != attempt.lifecycle_archive.sha256:
             raise ValueError("Durable lifecycle archive differs from its original Iris digest")
@@ -326,11 +482,42 @@ def validate_ownership_reconciliation(controls: ArtifactRef, reference: Artifact
         raise ValueError("Ownership settlement differs from the actual lifecycle archive")
 
 
+def validate_creation_discovery(controls: ArtifactRef, reference: ArtifactRef) -> ControlCreationDiscovery:
+    """Verify owned-ID lineage without treating discovery as cleanup or released capacity."""
+    previous = read_ref(controls)
+    report = ControlCreationDiscovery.model_validate(read_ref(reference))
+    attempt = report.attempt
+    terminal = read_ref(attempt.iris_terminal_evidence)
+    if (
+        attempt.controls != controls
+        or previous["driver"]["execution_job"] != attempt.execution_job
+        or (previous["driver"].get("daytona") or {}).get("account") != ControlAccount.EVAL.value
+        or not previous["admission_blocked"]
+        or terminal["account"] != ControlAccount.EVAL.value
+        or terminal["execution_job"] != attempt.execution_job
+        or terminal["attempt_uid"] != attempt.attempt_uid
+        or terminal["producer"] != report.producer.model_dump(mode="json")
+        or terminal["finished_at"] != attempt.finished_at.isoformat()
+        or terminal["lifecycle_archive"] != attempt.lifecycle_archive.model_dump(mode="json")
+    ):
+        raise ValueError("Owned creation discovery differs from its stopped EVAL execution")
+    original = ArtifactRef.model_validate(terminal["original_iris_archive"])
+    hashes, requests = archived_requests(attempt.lifecycle_archive)
+    if (
+        original.sha256 != attempt.lifecycle_archive.sha256
+        or hashes != attempt.lifecycle_sha256
+        or requests != attempt.unbound_requests
+    ):
+        raise ValueError("Owned creation discovery differs from the actual creation request archive")
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--controls-ref", type=Path, required=True)
     parser.add_argument("--ruling", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--mode", choices=("reconcile", "discover"), default="reconcile")
     args = parser.parse_args()
     producer = ReconciliationProducer(
         revision=require_clean_landed_checkout(), tree_sha=git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}")
@@ -339,29 +526,35 @@ def main() -> int:
     controls = ArtifactRef.model_validate_json(args.controls_ref.read_text())
     ruling = OwnershipRuling.model_validate_json(args.ruling.read_text())
     root = str(StoragePath(controls.uri).parent / "ownership-reconciliations" / uuid4().hex)
-    attempt = terminal_attempt(controls, root, producer, ruling)
+    attempt = terminal_attempt(controls, root, producer, ruling, require_grace=args.mode != "discover")
     connection = DaytonaConnection(
-        api_key=require_secret("DAYTONA_RL_API_KEY"), api_url="https://app.daytona.io/api", target="us"
+        api_key=require_secret(ruling.account.credential_name), api_url="https://app.daytona.io/api", target="us"
     )
 
     async def observe():
         async with connection.client_factory()() as client:
+            if args.mode == "discover":
+                return await discover_owned_creations(client, attempt, producer, ruling)
             return await reconcile_unbound_requests(client, attempt, producer, ruling)
 
     report = asyncio.run(observe())
-    reference = seal(root + "/reconciliation.json", report.model_dump(mode="json"))
+    reference = seal(
+        root + ("/discovery.json" if args.mode == "discover" else "/reconciliation.json"), report.model_dump(mode="json")
+    )
+    if args.mode == "discover":
+        validate_creation_discovery(controls, reference)
     args.output.write_text(reference.model_dump_json() + "\n")
     print(
         json.dumps(
             {
                 "receipt": reference.model_dump(mode="json"),
                 "resolved": report.resolved,
-                "requests": len(report.requests),
+                "requests": len(attempt.unbound_requests),
                 "provider_mutations": 0,
             }
         )
     )
-    return int(not report.resolved)
+    return 0 if args.mode == "discover" else int(not report.resolved)
 
 
 if __name__ == "__main__":
