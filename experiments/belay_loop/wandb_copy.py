@@ -43,12 +43,13 @@ def copy_one(path: str) -> str:
 
     api = wandb.Api(timeout=120)
     src = api.run(path)
-    try:
-        done = api.run(f"{DST_ENTITY}/{DST_PROJECT}/{src.id}")
-        if done.state == "finished":
-            return f"skip {src.id} (already copied)"
-    except Exception:
-        pass
+    for cand in (src.id, f"{src.id}-copy"):
+        try:
+            done = api.run(f"{DST_ENTITY}/{DST_PROJECT}/{cand}")
+            if done.state == "finished":
+                return f"skip {cand} (already copied)"
+        except Exception:
+            pass
     settings = wandb.Settings(silent=True)
     for name in ("x_disable_stats", "_disable_stats"):
         try:
@@ -58,9 +59,16 @@ def copy_one(path: str) -> str:
             continue
     config = dict(src.config)
     config["copied_from"] = src.url
-    run = wandb.init(entity=DST_ENTITY, project=DST_PROJECT, id=src.id, name=src.name, config=config,
-                     tags=list(src.tags or []) + ["copied-from-understanding-sam"], group=src.group,
-                     notes=f"Copied from {src.url}", resume="allow", settings=settings)
+    kwargs = dict(entity=DST_ENTITY, project=DST_PROJECT, name=src.name, config=config,
+                  tags=list(src.tags or []) + ["copied-from-understanding-sam"], group=src.group,
+                  notes=f"Copied from {src.url}", resume="allow", settings=settings)
+    try:
+        run = wandb.init(id=src.id, **kwargs)
+    except Exception as e:
+        # A half-written copy that was deleted leaves its id unusable (W&B 410 "previously created and deleted").
+        if "previously created and deleted" not in str(e):
+            raise
+        run = wandb.init(id=f"{src.id}-copy", **kwargs)
     rows = 0
     for row in src.scan_history(page_size=500):
         step = row.get("_step")
