@@ -28,11 +28,10 @@ from taskforge.sandbox.images import BUILD_LIMITS, build_digest, docker_build_fr
 
 from experiments.post_training.task_curation.atlas_recovery.bindings import iris_client
 from experiments.post_training.task_curation.atlas_recovery.deadline import absolute_deadline
-from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, REGION
+from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, PUBLISHER_TIMEOUT, REGION
 from experiments.post_training.task_curation.atlas_recovery.metering import read_metering
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimePublished
 
-BUILD_TIMEOUT = 18 * 60
 BUILD_MEMORY_BYTES = 8 * 1024**3
 BUILD_DISK_BYTES = 40 * 1024**3
 MAX_CONTEXT_BYTES = 16 * 1024**2
@@ -85,7 +84,7 @@ def _publish_runtime(spec: ImageBuildSpec) -> None:
     credential = RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV))
     policy = ImageJobPolicy(
         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
-        timeout=Duration.from_seconds(BUILD_TIMEOUT),
+        timeout=Duration.from_seconds(PUBLISHER_TIMEOUT),
         scheduling_timeout=Duration.from_seconds(120),
     )
     with TemporaryDirectory(prefix="atlas-runtime-context-") as directory:

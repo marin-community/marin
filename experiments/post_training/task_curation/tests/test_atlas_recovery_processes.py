@@ -185,9 +185,11 @@ def test_fresh_budget_caller_refuses_before_marker_and_retains_the_unknown_reser
         assert connection.execute(text("SELECT sum(cost_microunits) FROM atlas_ledger.run_usage")).scalar_one() == 110
 
 
-def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_rows(
+@pytest.mark.parametrize("overrun_job", [None, "fixture-build", "fixture-push"])
+def test_runtime_provenance_enforces_child_cpu_reservations_and_preserves_unknown_root_usage(
     recovery_engine,
     gate_manifest,
+    overrun_job,
 ):
     # Synthetic provider observations exercise storage semantics only. They are
     # never reported as an actual image build or real Iris gate evidence.
@@ -195,6 +197,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
     start = gate_manifest.started_at
 
     def metering(name, cpu, finished):
+        elapsed = 1081 if overrun_job is not None and name == build_root + "/" + overrun_job else 1
         return JobMetering(
             job_name=name,
             state=MeteringState.COMPLETE if finished else MeteringState.PARTIAL,
@@ -205,8 +208,8 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
                     attempt_uid="fixture-" + str(cpu),
                     cpu_millicores=cpu,
                     started_at=start,
-                    finished_at=start + timedelta(seconds=1) if finished else None,
-                    observed_at=start + timedelta(seconds=2),
+                    finished_at=start + timedelta(seconds=elapsed) if finished else None,
+                    observed_at=start + timedelta(seconds=elapsed + 1),
                 ),
             ),
         )
@@ -237,6 +240,10 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
     manifest = gate_manifest.model_copy(
         update={"runtime_build": gate_manifest.runtime_build.model_copy(update={"sha256": sha256(data).hexdigest()})}
     )
+    if overrun_job is not None:
+        with pytest.raises(ValueError):
+            verify_build_evidence(manifest, VersionedBytes(data, "fixture"))
+        return
     verified = verify_build_evidence(manifest, VersionedBytes(data, "fixture"))
     with recovery_engine.begin() as connection:
         install_controls(connection, manifest)

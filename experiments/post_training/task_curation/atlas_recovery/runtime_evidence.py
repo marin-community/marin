@@ -9,7 +9,12 @@ from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.conditional_object import VersionedBytes, conditional_object
 from sqlalchemy import Connection, text
 
-from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, GateManifest
+from experiments.post_training.task_curation.atlas_recovery.manifest import (
+    ABSOLUTE_TIMEOUT,
+    BUILD_ROOT,
+    PUBLISHER_TIMEOUT,
+    GateManifest,
+)
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimePublished
 
 
@@ -46,9 +51,9 @@ def verify_build_evidence(manifest: GateManifest, value: VersionedBytes) -> Runt
     ):
         raise ValueError("runtime child identities escape the registered build root")
     for metering, job_name, cpu, maximum in (
-        (receipt.build_metering, receipt.build_job_id, 2000, 2_400_000),
-        (receipt.push_metering, receipt.push_job_id, 2000, 2_400_000),
-        (receipt.root_metering, BUILD_ROOT, 1000, 2_700_000),
+        (receipt.build_metering, receipt.build_job_id, 2000, 2000 * PUBLISHER_TIMEOUT),
+        (receipt.push_metering, receipt.push_job_id, 2000, 2000 * PUBLISHER_TIMEOUT),
+        (receipt.root_metering, BUILD_ROOT, 1000, 1000 * ABSOLUTE_TIMEOUT),
     ):
         if metering.job_name != job_name or any(
             attempt.job_name != job_name or attempt.cpu_millicores != cpu for attempt in metering.attempts
