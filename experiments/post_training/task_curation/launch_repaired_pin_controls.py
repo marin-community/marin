@@ -165,7 +165,9 @@ def submit(name: str, command: str, *, secret_values: Mapping[str, str], revisio
         entrypoint=(Entrypoint.from_command("bash", "-c", probe_command(revision) if probe else command)),
         name=name,
         resources=(
-            ResourceSpec(cpu=1, memory="1GB")
+            # The probe fetches and unpacks the revision's tree and builds the
+            # vendor environment: the same shape the stage's fetch needs.
+            ResourceSpec(cpu=2, memory="8GB", disk="20GB")
             if probe
             else ResourceSpec(cpu=8, memory="32GB", disk="200GB", device=gpu_device("GB200", 1))
         ),
