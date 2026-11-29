@@ -115,7 +115,7 @@ def intent_id(case: Case) -> UUID:
 
 
 def jobs() -> tuple[GateJob, ...]:
-    """Return the exact names and maxima approved in recovery proposal R1."""
+    """Return the exact job names and resource limits for this experiment."""
     infrastructure = (
         GateJob(
             name=f"{PREFIX}-pg",

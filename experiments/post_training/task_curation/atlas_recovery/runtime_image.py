@@ -23,7 +23,12 @@ RUNTIME_PACKAGES = ("iris", "finestore", "rigging", "finelog", "taskcompendium",
 
 
 def dockerfile(revision: str, iris_date: str) -> str:
-    """Bake Python dependencies and PostgreSQL 16 before any no-setup gate job starts."""
+    """Return Dockerfile text for the pinned PostgreSQL 16 runtime and Python dependencies.
+
+    Args:
+        revision: Marin checkout Git revision recorded in the image's code-revision label.
+        iris_date: Iris tree's last commit date (YYYY-MM-DD), stored in IRIS_REVISION_DATE.
+    """
     return f"""FROM {UV_BASE} AS uv
 FROM {POSTGRES_BASE}
 COPY --from=uv /uv /usr/local/bin/uv
