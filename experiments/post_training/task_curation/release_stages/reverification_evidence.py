@@ -4,11 +4,15 @@
 """Read bounded task proofs from verified regional qualification artifacts."""
 
 import hashlib
+import re
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from shutil import copyfileobj
+from urllib.parse import unquote, urlsplit
 
 import ijson
+from huggingface_hub import hf_hub_download
 from ijson.common import ObjectBuilder
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.oracle_filter import (
@@ -26,6 +30,34 @@ from experiments.post_training.task_curation.release_stages.reverification impor
 )
 
 
+def qualification_location(uri: str) -> StoragePath:
+    """Use the authenticated Hub reader for immutable dataset resolve URLs."""
+    url = urlsplit(uri)
+    if url.scheme != "https" or url.hostname != "huggingface.co":
+        return StoragePath(uri)
+    parts = url.path.lstrip("/").split("/", 5)
+    if (
+        len(parts) != 6
+        or parts[0] != "datasets"
+        or parts[3] != "resolve"
+        or re.fullmatch(r"[0-9a-f]{40}", parts[4]) is None
+        or not parts[5]
+        or url.query
+        or url.fragment
+        or url.username
+        or url.password
+    ):
+        raise ValueError("Qualification Hub artifacts require an immutable dataset resolve URL")
+    return StoragePath(
+        hf_hub_download(
+            repo_id=f"{parts[1]}/{parts[2]}",
+            filename=unquote(parts[5]),
+            revision=parts[4],
+            repo_type="dataset",
+        )
+    )
+
+
 def stage_verified(reference: ArtifactRef, destination: Path) -> Path:
     """Stream immutable bytes to the regional worker, checking their digest before use."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -33,7 +65,7 @@ def stage_verified(reference: ArtifactRef, destination: Path) -> Path:
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=destination.name + ".", delete=False) as output:
             temporary = Path(output.name)
             try:
-                with StoragePath(reference.uri).open("rb") as incoming:
+                with qualification_location(reference.uri).open("rb") as incoming:
                     copyfileobj(incoming, output)
                 output.flush()
                 with temporary.open("rb") as verified:
@@ -55,7 +87,9 @@ def selected_filter_evidence(path: Path, task_ids: set[str]) -> dict:
     count = 0
     identifiers = set()
     with path.open("rb") as stream:
-        for prefix, event, value in ijson.parse(stream, use_float=True):
+        for prefix, event, value in ijson.parse(stream):
+            if isinstance(value, Decimal):
+                value = float(value)
             if prefix == "tasks" and event == "map_key":
                 if value in identifiers:
                     raise ValueError("Qualification artifact repeats a task ID")

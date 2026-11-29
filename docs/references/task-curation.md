@@ -3725,6 +3725,10 @@ qualification authority and rechecks its source inputs against CURRENT.
 before selecting its payload. A complete collection job alone does not authorize
 the next build.
 
+Pinned Hugging Face qualification URLs use the authenticated Hub reader and keep
+their original SHA checks. Streamed qualification JSON preserves integer seeds
+larger than 64 bits while decoding fractional numbers as floats.
+
 For a partial re-seal, append the new completed qualification index to the prior
 qualification authority. The maintained catalog preserves every old index and
 plan. A source uses the last appended pass that names it: a new typed exclusion cannot

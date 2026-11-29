@@ -33,6 +33,7 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.datasets.native_harbor import native_task
 from experiments.post_training.task_curation.oracle_filter import native_requirements
 from experiments.post_training.task_curation.release_stages import reverification_controls as control_worker
+from experiments.post_training.task_curation.release_stages import reverification_evidence
 from experiments.post_training.task_curation.release_stages.definition_process import (
     freeze_value,
     thaw_value,
@@ -405,7 +406,10 @@ def test_verified_filter_stream_keeps_dot_ids_and_rejects_incomplete_population(
     document = {
         "input_rows": 3,
         "conversion_rejections": 1,
-        "tasks": {"task.with.dots": {"outcome": "static_retained"}, "other": {"large": [1, 2]}},
+        "tasks": {
+            "task.with.dots": {"outcome": "static_retained", "reward": 0.1, "config_seed": 2**127},
+            "other": {"config_seed": 2**128},
+        },
         "header_after_tasks": {"version": "sealed"},
     }
     source = tmp_path / "filter.json"
@@ -413,7 +417,7 @@ def test_verified_filter_stream_keeps_dot_ids_and_rejects_incomplete_population(
     reference = ArtifactRef(uri=str(source), sha256=hashlib.sha256(source.read_bytes()).hexdigest())
     staged = stage_verified(reference, tmp_path / "cache/filter.json")
     selected = selected_filter_evidence(staged, {"task.with.dots"})
-    assert selected["tasks"] == {"task.with.dots": {"outcome": "static_retained"}}
+    assert selected["tasks"] == {"task.with.dots": {"outcome": "static_retained", "reward": 0.1, "config_seed": 2**127}}
     assert selected["header_after_tasks"] == {"version": "sealed"}
     document["input_rows"] = 4
     staged.write_text(json.dumps(document))
@@ -421,6 +425,42 @@ def test_verified_filter_stream_keeps_dot_ids_and_rejects_incomplete_population(
         selected_filter_evidence(staged, {"task.with.dots"})
     with pytest.raises(ValueError, match="digest"):
         stage_verified(reference, staged)
+
+
+def test_private_hub_receipt_uses_pinned_authenticated_download_and_still_checks_digest(tmp_path, monkeypatch):
+    receipt = tmp_path / "private.json"
+    receipt.write_text('{"sealed":true}')
+    revision = "a" * 40
+    calls = []
+
+    def download(**kwargs):
+        calls.append(kwargs)
+        return str(receipt)
+
+    monkeypatch.setattr(reverification_evidence, "hf_hub_download", download)
+    reference = ArtifactRef(
+        uri=f"https://huggingface.co/datasets/fixture/private/resolve/{revision}/receipts/oracle-filter.json",
+        sha256=hashlib.sha256(receipt.read_bytes()).hexdigest(),
+    )
+    output = stage_verified(reference, tmp_path / "verified/filter.json")
+    assert output.read_bytes() == receipt.read_bytes()
+    assert calls == [
+        {
+            "repo_id": "fixture/private",
+            "filename": "receipts/oracle-filter.json",
+            "revision": revision,
+            "repo_type": "dataset",
+        }
+    ]
+    receipt.write_text('{"sealed":false}')
+    with pytest.raises(ValueError, match="digest"):
+        stage_verified(reference, tmp_path / "tampered/filter.json")
+    assert not (tmp_path / "tampered/filter.json").exists()
+    with pytest.raises(ValueError, match="immutable"):
+        stage_verified(
+            reference.model_copy(update={"uri": reference.uri.replace(revision, "main")}),
+            tmp_path / "mutable/filter.json",
+        )
 
 
 def candidates():
