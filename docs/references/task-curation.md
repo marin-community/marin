@@ -3728,7 +3728,9 @@ driver archives. For tasks with collected oracle and noop artifacts, equal typed
 `emit-task` scope hashes permit reuse even when the full hashes differ. This scope
 includes `definition_process.py`, `reverification_packet.py` and
 `reverification_physical.py`, with only the unreachable suffix of `run_probe`
-after its unconditional task-emission return removed. A static-audit change in
+after its unconditional task-emission return removed. Whole-function compiler
+flags and name bindings used by the emitted prefix remain part of the scope.
+A static-audit change in
 that suffix does not invalidate physical controls. Static samples keep the
 full-script comparison. Changes before the return, in packet preparation or in
 the physical control worker require re-verification; an unrecognized emission

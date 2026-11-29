@@ -5,10 +5,12 @@
 
 import ast
 import hashlib
+import symtable
 from collections.abc import Callable
 from copy import deepcopy
 from functools import cache
 from pathlib import Path
+from types import CodeType
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.qualification_types import (
@@ -66,9 +68,45 @@ def emit_scripts_digest(repo: Path, revision: str) -> str | None:
             branch = function.body[index]
             if not isinstance(branch, ast.If) or branch.orelse or not isinstance(branch.body[-1], ast.Return):
                 return None
+            complete = deepcopy(function)
             function.body = function.body[: index + 1]
+            digest.update(emission_compilation_digest(complete, function).encode())
         digest.update(module.encode())
         digest.update(ast.dump(tree, include_attributes=False).encode())
+    return digest.hexdigest()
+
+
+def emission_compilation_digest(complete: ast.FunctionDef, emitted: ast.FunctionDef) -> str:
+    """Bind compiler flags and prefix name resolution affected by the entire function."""
+    compiled = compile(ast.Module(body=[complete], type_ignores=[]), "<physical-worker>", "exec", dont_inherit=True)
+    code = next(value for value in compiled.co_consts if isinstance(value, CodeType) and value.co_name == complete.name)
+    digest = hashlib.sha256(str(code.co_flags).encode())
+    full = symtable.symtable(ast.unparse(complete), "<physical-worker>", "exec").get_children()[0]
+    prefix = symtable.symtable(ast.unparse(emitted), "<physical-worker>", "exec").get_children()[0]
+    pending = [(full, prefix)]
+    while pending:
+        whole, selected = pending.pop()
+        if (whole.get_name(), whole.get_type()) != (selected.get_name(), selected.get_type()):
+            raise ValueError("The emitted worker's lexical scopes do not match the complete function")
+        digest.update(f"{selected.get_name()}:{selected.get_type()}".encode())
+        for symbol in sorted(selected.get_symbols(), key=lambda value: value.get_name()):
+            actual = whole.lookup(symbol.get_name())
+            digest.update(actual.get_name().encode())
+            digest.update(
+                bytes(
+                    (
+                        actual.is_local(),
+                        actual.is_global(),
+                        actual.is_free(),
+                        actual.is_nonlocal(),
+                        actual.is_parameter(),
+                    )
+                )
+            )
+        children = selected.get_children()
+        if len(whole.get_children()) < len(children):
+            raise ValueError("The emitted worker lost a lexical scope")
+        pending.extend(zip(whole.get_children()[: len(children)], children, strict=True))
     return digest.hexdigest()
 
 

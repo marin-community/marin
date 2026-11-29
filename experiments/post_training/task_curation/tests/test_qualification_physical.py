@@ -197,3 +197,33 @@ def test_packet_and_control_changes_still_require_reverification(tmp_path, modul
     assert physical_proofs(repo, source, reference, original)[0].emit_scope is not None
     changed = commit_file(repo, module.replace(".", "/") + ".py", "def run(request):\n    return None\n")
     assert not physical_proofs(repo, source, reference, changed)[0].unchanged
+
+
+@pytest.mark.parametrize("mutation", ["generator", "local-binding"])
+def test_unreachable_tail_cannot_change_python_emission_semantics(tmp_path, mutation):
+    repo = tmp_path / "repo"
+    fixture_repo(repo)
+    worker = PHYSICAL_SCRIPTS[0].replace(".", "/") + ".py"
+    text = "def normalize(task):\n    return task\n\n" + EMIT_WORKER.replace(
+        'task = request["task"]', 'task = normalize(request["task"])'
+    )
+    original = commit_file(repo, worker, text)
+    source, reference, _ = recorded_comparison(tmp_path / "receipts", repo, original)
+    reference = observed_comparison(tmp_path, reference, True)
+    namespace = {}
+    exec(text, namespace)
+    assert namespace["run_probe"]({"task": 1, "mode": "emit-task"}) == {"task": 1}
+    altered = (
+        text + "    yield None\n"
+        if mutation == "generator"
+        else text.replace('return {"retained": True}', 'normalize = None\n        return {"retained": True}')
+    )
+    namespace = {}
+    exec(altered, namespace)
+    if mutation == "generator":
+        assert not isinstance(namespace["run_probe"]({"task": 1, "mode": "emit-task"}), dict)
+    else:
+        with pytest.raises(UnboundLocalError):
+            namespace["run_probe"]({"task": 1, "mode": "emit-task"})
+    updated = commit_file(repo, worker, altered)
+    assert not physical_proofs(repo, source, reference, updated)[0].unchanged
