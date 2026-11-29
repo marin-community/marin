@@ -565,3 +565,33 @@ The coordinator preregistered and approved `/benfeuer/mochi-update-magnitude-lr-
 The first drift CLI invocation failed locally while resolving `env:CW_KEY_ID`, before job creation. A fresh Iris prefix query confirmed no job existed; the failed attempt and log were retained, the approved credential source loaded, and the corrected invocation accepted the registered root. It did not restart a running job. The separate published registry revision `c0e09a71fe` corrects L10's future pair path to its accepted calendar version `2026.11.29.733`; L3's submitted measurement uses the exact approved earlier revision.
 
 S's observed task0 peak rose from 519 GiB at full51 to 554 GiB at full72, against its unchanged 704 GiB request. This remains below the 750 GiB escalation threshold; the trend was reported to the coordinator. Running training jobs remain unchanged, and .734 waits for the next training vacancy after L10.
+
+### 2026-11-29 03:28 EST — L3 initializer-to-final drift measured
+
+The registered regional CPU measurement succeeded. Its fixed sample compares the actual initializer export2100 to L3 final native50 on approved source `f0f8453d85fcaed32257f18044ab3bed3a88e4b6`. Expert alignment was identity. The headline as-stored endpoint movement is **0.0922% attention, 0.0814% expert banks and 0.0914% shared/dense MLP**.
+
+The denominator is the sampled initializer weight norm. “Net/update” below is the 50-step endpoint displacement divided by 50, not the mean norm of the 50 actual updates. The [recorded .131 baseline](https://github.com/marin-community/marin/issues/12438#issuecomment-7244349198) is a single adjacent 33→34 update on a different run/data mix. The ratios are descriptive interval-normalized comparisons; they do not isolate the causal effect of increasing MuonH LR. A matched same-pool 50-update control drift has not been measured.
+
+| Group | L3 stage rel | L3 net/update | .131 adjacent-step rel | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Attention | 9.221897e-04 | 1.844379e-05 | 1.010209e-05 | 1.826× |
+| Expert banks | 8.142751e-04 | 1.628550e-05 | 9.112407e-06 | 1.787× |
+| Shared/dense MLP | 9.139777e-04 | 1.827955e-05 | 1.003941e-05 | 1.821× |
+| Router | 1.091776e-04 | 2.183551e-06 | 3.410020e-06 | 0.640× |
+| Norm scales | 2.185741e-05 | 4.371482e-07 | 3.365959e-07 | 1.299× |
+| Embedding/output | 1.774517e-05 | 3.549033e-07 | 5.586281e-07 | 0.635× |
+
+Rounding both endpoints to BF16 gives:
+
+| Group | BF16 stage rel | BF16 net/update |
+| --- | ---: | ---: |
+| Attention | 7.648598e-04 | 1.529720e-05 |
+| Expert banks | 6.649898e-04 | 1.329980e-05 |
+| Shared/dense MLP | 7.443126e-04 | 1.488625e-05 |
+| Router | 7.038379e-05 | 1.407676e-06 |
+| Norm scales | 1.670251e-05 | 3.340502e-07 |
+| Embedding/output | 4.316704e-06 | 8.633408e-08 |
+
+Coverage: 942 valid metric rows (471 slices in each land), plus four failed `attn_gate` slice records at layers0/16/32/47 with the known shape mismatch. The conv/gate aggregate is partial and its sample differs from the baseline, so its ratio is omitted. These are the author's fixed sampled groups, not a full-model dense census. All six headline groups have matching element and tensor coverage to the baseline. No Micro210 effect is inferred from the drift measurement.
+
+Outputs: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-update-magnitude/results/summary-20261129T081005.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-update-magnitude%2Fresults%2Fsummary-20261129T081005.json)) and `rows-20261129T081005.jsonl`. Baseline raw summary is `summary-20261128T150044.json`, pair `rl-131-33to34`. The comparison, coverage and interval caveat are saved at `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0328/l3-drift-comparison.json`. Only small result metadata was read locally; checkpoints stayed in-region and read-only.
