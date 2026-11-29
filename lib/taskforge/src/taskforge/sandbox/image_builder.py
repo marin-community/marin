@@ -36,7 +36,9 @@ serve back what was pushed. No Dockerfile change fixes those.
 
 The builder takes the credential at construction and reads no secret store itself, so it runs on
 a host without ``gcloud`` or Google credentials, such as a coordinator in an Iris task. The
-credential is the Secret Manager secret ``SECRET_NAME``, a JSON object with ``registry``, ``user``
+in-task client retains that task's native identity; external callers use the resolved desktop
+credentials. Neither path forwards unrelated mounted secrets to the image jobs.
+The credential is the Secret Manager secret ``SECRET_NAME``, a JSON object with ``registry``, ``user``
 and ``password``. ``registry_credential_json`` reads it with ``gcloud`` and is for laptops only:
 ``scripts/build_image_job.py`` parses its result in process. A coordinator job receives it as the
 Iris secret ``REGISTRY_CREDENTIAL_ENV``, a file under ``rigging.secrets.SECRETS_DIR``
@@ -390,7 +392,11 @@ class IrisImageBuilder:
         tag = f"build-{digest.removeprefix('sha256:')[:32]}-{run_id}"
         destination = f"{self.credential.registry}/{repository}:{tag}"
         with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
-            client = IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
             try:
                 build_job = submit_job(
                     client,
@@ -449,7 +455,11 @@ class IrisImageBuilder:
         destination = f"{credential.registry}/{repository}:{tag}"
         start = time.monotonic()
         with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
-            client = IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
             jobs: list[Job] = []
             try:
                 build_job = submit_job(
