@@ -4,7 +4,11 @@
 """Exercise alert replay and exact-owned teardown without live cloud resources."""
 
 import copy
+import hashlib
 import json
+import logging
+import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -238,3 +242,116 @@ def test_fresh_heartbeat_after_tick_started_is_not_misclassified_as_unhealthy():
     native[0].last_heartbeat.epoch_ms = int(current.timestamp() * 1000)
     observation = watch.slice_observation(Iris([native]), SID, current - timedelta(minutes=5))
     assert observation.healthy
+
+
+def test_permission_error_fence_cannot_terminate_main(monkeypatch, tmp_path, caplog):
+    """A blocked CPU guard must not kill the monitor: main logs the fence and continues."""
+    ownership = {
+        "owner": "/benfeuer/controller",
+        "slices": [{"slice_id": SID, "zone": "us-central2-b", "state": "created"}],
+    }
+    seed = json.dumps(ownership).encode()
+    root = "gs://marin-us-central2/campaign/regional-monitor/test-r4"
+    writes: list[tuple[str, dict]] = []
+
+    class FakeFence:
+        def read(self):
+            return SimpleNamespace(data=seed, version=7)
+
+        def write(self, data, expected_version=None):
+            return 8
+
+        def version(self):
+            return 7
+
+    class FakeState:
+        def read(self):
+            return None
+
+        def write(self, data, expected_version=None):
+            return 1
+
+    class FakeLease:
+        def try_acquire(self):
+            return True
+
+        def refresh(self):
+            return None
+
+        def release(self):
+            return None
+
+    class FakeLogs:
+        def get_table_schema(self, name):
+            return {"name": name}
+
+        def query(self, sql, *, max_rows):
+            return pa.Table.from_pylist([])
+
+        def close(self):
+            return None
+
+    @contextmanager
+    def fake_http_client(**kwargs):
+        yield SimpleNamespace()
+
+    def fake_conditional_object(path):
+        return FakeFence() if path.endswith("ownership.json") else FakeState()
+
+    monkeypatch.setattr(watch, "conditional_object", fake_conditional_object)
+    monkeypatch.setattr(watch, "create_lock", lambda path: FakeLease())
+
+    @contextmanager
+    def fake_lease_refresh(lease):
+        yield
+
+    monkeypatch.setattr(watch, "lease_refresh", fake_lease_refresh)
+    monkeypatch.setattr(watch, "LogClient", SimpleNamespace(connect=lambda *a, **k: FakeLogs()))
+    monkeypatch.setattr(
+        watch,
+        "iris_ctx",
+        lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=lambda name: "https://logs.fake")),
+    )
+    monkeypatch.setattr(
+        watch,
+        "get_job_info",
+        lambda: SimpleNamespace(credentials=SimpleNamespace(interceptors=lambda: []), worker_region="us-central2"),
+    )
+    monkeypatch.setattr(watch.httpx, "Client", fake_http_client)
+    monkeypatch.setattr(
+        watch, "CloudGcpService", lambda *a, **k: InMemoryGcpService(ServiceMode.DRY_RUN, project_id="test")
+    )
+    monkeypatch.setattr(
+        watch,
+        "guard_tick",
+        lambda *a, **k: (_ for _ in ()).throw(
+            PermissionError("compute.instances.delete missing from test-sa@example.iam.gserviceaccount.com")
+        ),
+    )
+    monkeypatch.setattr(watch, "write_json", lambda path, value: writes.append((path, value)))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "difficulty_regional_watch.py",
+            "--root",
+            root,
+            "--run-prefix",
+            RUNS,
+            "--ownership",
+            str(tmp_path / "ownership.json"),
+            "--ownership-sha256",
+            hashlib.sha256(seed).hexdigest(),
+            "--once",
+        ],
+    )
+
+    with caplog.at_level(logging.INFO, logger="scripts.ops.difficulty_regional_watch"):
+        watch.main()  # Must return; the fence error must not terminate main.
+
+    blocked = [row for row in caplog.records if row.getMessage() == "DIFFICULTY_CPU_GUARD_BLOCKED"]
+    assert blocked, "the guard-blocked fence error must stay visible"
+    heartbeats = [value for path, value in writes if path.endswith("/heartbeat.json")]
+    assert heartbeats and heartbeats[0]["owner"] == "/benfeuer/controller"
+    assert heartbeats[0]["guard_error"].startswith("PermissionError")
+    assert "compute.instances.delete" in heartbeats[0]["guard_error"]
