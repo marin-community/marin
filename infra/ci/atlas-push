@@ -82,6 +82,21 @@ if [[ -n $registry_update ]]; then
     || { echo "ABORTED: registry selection changed or would lose entries; rebase and rebuild the update" >&2; exit 10; }
 fi
 
+echo "== registry pointer deletion gate (ruling 2026-11-29: a rebase take must not silently drop admission pointers)" >&2
+# A landing whose net diff DELETES an admission pointer must declare it explicitly in the
+# commit message (RegistryPointer-Removal: <filename>); five qualification pointers were
+# silently lost this way before the gate existed.
+deleted_pointers=$(git diff --diff-filter=D --name-only "$tip..HEAD" -- \
+  experiments/post_training/task_curation/datasets/ingest_admissions/ || true)
+if [[ -n $deleted_pointers ]]; then
+  while IFS= read -r pointer; do
+    pointer_name=$(basename "$pointer")
+    grep -q "RegistryPointer-Removal: $pointer_name" <(git log --format=%B "$tip..HEAD") \
+      || { echo "ABORTED: landing deletes admission pointer $pointer_name without a 'RegistryPointer-Removal: $pointer_name' declaration in its commit message" >&2; exit 11; }
+  done <<< "$deleted_pointers"
+  echo "   declared pointer removal(s) accepted" >&2
+fi
+
 echo "== lint (branch changes)" >&2
 ./infra/pre-commit.py --changed-files || { echo "ABORTED: lint failed on the landing head" >&2; exit 4; }
 echo "== author tests: $test_cmd" >&2
