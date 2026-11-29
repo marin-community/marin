@@ -1,0 +1,114 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The ruled-exclusion document and the backend stage's seeded replacement.
+
+A coordinator ruling may exclude one task from a source's qualification; the
+exclusion binds through the checked-in document (reusing the release agent's
+``RuledTaskExclusion`` schema) and the backend stage's sampled controls
+replace the excluded task with the next same-stratum task in the original
+seeded order — deterministic, no hand-picking.
+"""
+
+import json
+
+import pytest
+from finestore.rl.curation import RuledTaskExclusion
+
+from experiments.post_training.task_curation.ingest_stages import ruled_exclusions
+from experiments.post_training.task_curation.ingest_stages.backend import apply_ruled_exclusions
+
+SOURCE = "Test:fixture-source"
+OTHER = "Test:other-source"
+
+
+def _entry(task_id: str, reason: str = "environment/collect-timeout") -> dict:
+    return {
+        "task_id": task_id,
+        "reason": reason,
+        "ruling": "Coordinator ruling 2026-11-29: typed row-level exclusion with sealed control evidence.",
+        "evidence": [{"uri": "s3://stub/receipt.json", "sha256": "a" * 64}],
+    }
+
+
+def _row(task_id: str) -> dict:
+    grader_kind = "script" if "script" in task_id else "verifyit"
+    return {
+        "task_spec": json.dumps(
+            {
+                "id": task_id,
+                "grader": {"kind": grader_kind},
+                "context": {"events": []},
+                "environment_requirements": {"command_semantics": "linux_process"},
+            }
+        )
+    }
+
+
+def test_the_loader_reads_the_checked_in_document():
+    entries = ruled_exclusions.load_ruled_exclusions("TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3")
+    assert len(entries) == 1
+    assert isinstance(entries[0], RuledTaskExclusion)
+    assert entries[0].reason == "environment/collect-timeout"
+    assert entries[0].evidence[0].sha256.startswith("097e901c")
+    assert ruled_exclusions.load_ruled_exclusions("Test:never-ruled") == ()
+    assert ruled_exclusions.ruled_excluded_task_ids("Test:never-ruled") == frozenset()
+
+
+def test_a_repeated_task_id_in_the_document_refuses():
+    with pytest.raises(ValueError, match="repeats task task-1"):
+        ruled_exclusions.RuledExclusionDocument.model_validate(
+            {"sources": {SOURCE: [_entry("task-1"), _entry("task-1")]}}
+        )
+
+
+def test_ruled_tasks_are_replaced_by_the_next_same_stratum_task(monkeypatch):
+    monkeypatch.setattr(
+        ruled_exclusions,
+        "load_ruled_exclusions",
+        lambda source_id: () if source_id != SOURCE else (RuledTaskExclusion.model_validate(_entry("task-1-script")),),
+    )
+    rows = [_row(f"task-{i}-script") for i in range(1, 6)] + [_row("task-2-verifyit")]
+    selected = [row for row in rows if json.loads(row["task_spec"])["id"] in {"task-1-script", "task-3-script"}]
+    kept, applied = apply_ruled_exclusions(SOURCE, rows, selected)
+    assert len(applied) == 1
+    assert applied[0]["task_id"] == "task-1-script"
+    assert applied[0]["reason"] == "environment/collect-timeout"
+    # The replacement is the next same-stratum (script-grader) task in seeded order.
+    assert applied[0]["replacement"] not in {"task-1-script"}
+    replacement_kinds = [
+        json.loads(row["task_spec"])["grader"]["kind"]
+        for row in kept
+        if json.loads(row["task_spec"])["id"] == applied[0]["replacement"]
+    ]
+    assert replacement_kinds == ["script"]
+    assert len(kept) == len(selected)
+
+
+def test_the_replacement_fails_closed_when_no_same_stratum_task_remains(monkeypatch):
+    """No same-stratum candidate remains: the pass stops rather than borrowing
+    another stratum (the release flow's replacement rule)."""
+    monkeypatch.setattr(
+        ruled_exclusions,
+        "load_ruled_exclusions",
+        lambda source_id: () if source_id != SOURCE else (RuledTaskExclusion.model_validate(_entry("task-1-verifyit")),),
+    )
+    rows = [_row("task-1-verifyit"), _row("task-9-script")]
+    selected = [row for row in rows if json.loads(row["task_spec"])["id"] == "task-1-verifyit"]
+    with pytest.raises(ValueError, match="no same-stratum replacement candidate remains"):
+        apply_ruled_exclusions(SOURCE, rows, selected)
+
+
+def test_exhausting_the_population_refuses(monkeypatch):
+    monkeypatch.setattr(
+        ruled_exclusions,
+        "load_ruled_exclusions",
+        lambda source_id: () if source_id != SOURCE else (RuledTaskExclusion.model_validate(_entry("task-1-script")),),
+    )
+    rows = [_row("task-1-script"), _row("task-2-script")]
+    selected = [row for row in rows if json.loads(row["task_spec"])["id"] == "task-1-script"]
+    applied = apply_ruled_exclusions(SOURCE, rows, selected)[1]
+    assert applied[0]["replacement"] == "task-2-script"
+    rows = [_row("task-1-script")]
+    with pytest.raises(ValueError, match="no same-stratum replacement candidate remains"):
+        apply_ruled_exclusions(SOURCE, rows, [_row("task-1-script")])

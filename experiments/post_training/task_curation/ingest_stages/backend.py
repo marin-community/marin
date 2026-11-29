@@ -51,6 +51,7 @@ from experiments.post_training.task_curation.difficulty_config import (
     TOGETHER_API_KEY_ENV,
     TOGETHER_BASE_URL,
 )
+from experiments.post_training.task_curation.ingest_stages import ruled_exclusions
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
     REGISTRY_CREDENTIAL_ENV,
@@ -166,6 +167,81 @@ def baked_sample(
                 receipt.append({"task_id": task.id, **entry})
         tasks[task.id] = task
     return [tasks[task.id] for task in sampled], receipt
+
+
+def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Swap ruled-excluded sampled tasks for the next same-stratum tasks in seeded order.
+
+    The checked-in ruled-exclusion document names coordinator-ruled task
+    exclusions for the source, reusing the release agent's
+    ``RuledTaskExclusion`` schema. A sampled task the document rules out never
+    runs controls: the sample replaces it with the next non-excluded candidate
+    of the same grader-kind stratum in the original seeded order —
+    deterministic, no hand-picking. When no same-stratum candidate remains the
+    pass fails closed rather than borrowing another stratum (the release flow's
+    replacement rule). The waived task stays in the population; the ruling and
+    its evidence bind through the stage receipt. Returns the replacement sample
+    and the applied rulings for the stage receipt.
+    """
+    exclusions = ruled_exclusions.load_ruled_exclusions(source_id)
+    if not exclusions:
+        return selected, []
+    excluded_ids = {entry.task_id for entry in exclusions}
+    by_id = {entry.task_id: entry for entry in exclusions}
+    kept = [row for row in selected if json.loads(row["task_spec"])["id"] not in excluded_ids]
+    selected_ids = {json.loads(row["task_spec"])["id"] for row in selected}
+    applied = []
+    for row in selected:
+        task_id = json.loads(row["task_spec"])["id"]
+        entry = by_id.get(task_id)
+        if entry is None:
+            continue
+        applied.append(
+            {
+                "task_id": task_id,
+                "reason": entry.reason,
+                "ruling": entry.ruling,
+                "evidence": [{"uri": ref.uri, "sha256": ref.sha256} for ref in entry.evidence],
+            }
+        )
+    ordered = sorted(
+        rows, key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]})
+    )
+    replacements: list[dict] = []
+    taken = selected_ids | excluded_ids
+    strata = {task_id: _grader_stratum(json.loads(row["task_spec"])) for task_id, row in by_task_rows(rows).items()}
+    for entry in applied:
+        want = strata.get(entry["task_id"])
+        replacement = next(
+            (
+                row
+                for row in ordered
+                if json.loads(row["task_spec"])["id"] not in taken
+                and strata.get(json.loads(row["task_spec"])["id"]) == want
+            ),
+            None,
+        )
+        if replacement is None:
+            raise ValueError(
+                f"no same-stratum replacement candidate remains for ruled-excluded task {entry['task_id']}; "
+                "the pass stops rather than borrowing another stratum"
+            )
+        replacement_id = json.loads(replacement["task_spec"])["id"]
+        taken.add(replacement_id)
+        kept.append(replacement)
+        replacements.append(replacement_id)
+        entry["replacement"] = replacement_id
+    kept.sort(key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]}))
+    return kept, applied
+
+
+def _grader_stratum(task_spec: dict) -> str:
+    grader = task_spec.get("grader") or {}
+    return str(grader.get("kind"))
+
+
+def by_task_rows(rows: list[dict]) -> dict[str, dict]:
+    return {json.loads(row["task_spec"])["id"]: row for row in rows}
 
 
 def sampled_task_controls(
@@ -340,6 +416,7 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     )
     if count != population.task_count:
         raise ValueError("oracle sample input count differs from the declared population")
+    selected, ruled = apply_ruled_exclusions(job.execution.policy.source_id, rows, selected)
     controls = load_converter(job.execution.policy.converter_module).controls
     if controls.golden is None and any(
         has_oracle_solution(TaskSpec.model_validate_json(row["task_spec"])) for row in rows
@@ -373,7 +450,13 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
             {"builds": environment_builds}, prefix_join(root, "environment-builds.json")
         ),
         "oracle": seal_manifest(
-            {"population_count": count, "sample_count": len(selected), "seed": CONTROL_SEED, "outcomes": outcomes},
+            {
+                "population_count": count,
+                "sample_count": len(selected),
+                "seed": CONTROL_SEED,
+                "ruled_exclusions": ruled,
+                "outcomes": outcomes,
+            },
             prefix_join(root, "oracle.json"),
         ),
     }

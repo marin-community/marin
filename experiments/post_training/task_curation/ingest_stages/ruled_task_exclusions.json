@@ -1,0 +1,17 @@
+{
+  "sources": {
+    "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": [
+      {
+        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-8c96f73efcdc4cf387f12afaf202ea877cd34a2e714e1df7c237cf639f82e724",
+        "reason": "environment/collect-timeout",
+        "ruling": "Coordinator ruling 2026-11-29: the task's noop grading control timed out collecting grading inputs in two consecutive backend-oracle runs (the grader harness hangs on an empty submission), a measured task-level defect; the row is excluded from the qualification and the sampled controls replace it with the next same-stratum task in the original seeded order.",
+        "evidence": [
+          {
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/cdd5f34dc99103324df58dc2e0474081360f3aae/atlas-ingest/13622801529897766872ce3fc55798c642a3dca835b41a88121eb75a6d12cdb6/backend-oracle/2026.11.29.0949/attempts/e77261b14b14436989e4d03c32b824e2/refused-controls.json",
+            "sha256": "097e901c4ca1fa7f22ec188ce5e86c1e7c144c5ffc175ea9bf2df948f8c167fe"
+          }
+        ]
+      }
+    ]
+  }
+}
