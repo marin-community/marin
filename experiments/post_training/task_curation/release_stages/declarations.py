@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from finestore.rl.status_taxonomy import SourceStatus
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
@@ -76,6 +77,15 @@ def current_declarations(sources_fn=all_sources) -> dict[str, dict]:
         require_catalog_declaration(source.declaration)
         current[canonical_source_id(source.info.id)] = canonical_declaration(source.declaration).model_dump(mode="json")
     return current
+
+
+def payload_declarations(sources_fn=all_sources) -> dict[str, dict]:
+    """Return admitted payload declarations; lifecycle records remain catalog-owned."""
+    return {
+        source_id: declaration
+        for source_id, declaration in current_declarations(sources_fn).items()
+        if declaration["status"] == SourceStatus.AVAILABLE
+    }
 
 
 def verify_repo_state(repo_root: Path, inputs: DeclarationInputs) -> str:
@@ -168,7 +178,7 @@ def run_declarations(
     try:
         inputs.validate()
         verify_repo_state(repo_root, inputs)
-        current = current_declarations(lambda: apply_demotions(sources_fn(), inputs.drift_demotions))
+        current = payload_declarations(lambda: apply_demotions(sources_fn(), inputs.drift_demotions))
         prior = read_prior_declarations(inputs.prior_declarations)
         unknown_targets = [target for target in inputs.targets if target not in prior and target not in current]
         if unknown_targets:

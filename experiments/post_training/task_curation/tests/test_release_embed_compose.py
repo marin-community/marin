@@ -346,6 +346,19 @@ def test_compose_plan_drops_planned_removals_from_the_retained_curriculum(tmp_pa
         compose.compose_plan(document, expected, ("Marin:never-retained",))
 
 
+def test_compose_withdraws_an_unaligned_catalog_row_without_creating_payload(tmp_path):
+    document, expected = _composition(tmp_path)
+    old = compose.read_reference(document["old_release"])
+    metadata = _declaration("metadata-only").model_dump(mode="json")
+    old["inventory"].append(metadata)
+    document["old_release"] = _seal_json(tmp_path, "old-with-metadata.json", old).model_dump(mode="json")
+    plan = compose.compose_plan(document, expected, (metadata["id"],))
+    release = compose.compose_release(plan, document, {"uri": "/sealed/inputs.json", "sha256": "a" * 64})
+    assert release.task_count == 5
+    assert metadata["id"] not in {row.id for row in release.inventory}
+    assert {row.source_id for row in release.sources} == {"Marin:retained", "Marin:admitted"}
+
+
 def test_compose_plan_reads_an_earlier_generation_retained_inventory(tmp_path):
     """A retained release sealed in the r39-era declaration form (with the removed name) upgrades."""
     document, expected = _composition(tmp_path)

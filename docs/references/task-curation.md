@@ -3725,6 +3725,13 @@ qualification authority and rechecks its source inputs against CURRENT.
 before selecting its payload. A complete collection job alone does not authorize
 the next build.
 
+Only Available declarations enter the population and curriculum payload. A status
+change withdraws that source's prior assignments even when its dataset pin is
+unchanged. Pending, Excluded and Deprecated sources remain in the sealed catalog
+lifecycle inventory, including rows without pins or measured populations. Their
+catalog presence satisfies explicit metadata inclusion obligations without adding
+training tasks.
+
 Pinned Hugging Face qualification URLs use the authenticated Hub reader and keep
 their original SHA checks. Streamed qualification JSON preserves integer seeds
 larger than 64 bits while decoding fractional numbers as floats.

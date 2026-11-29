@@ -1993,6 +1993,7 @@ def _snapshot_publication_step(
             "prior_declarations_uri": plan.pins.prior_declarations.uri,
             "drift_demotions": plan.drift_demotions,
             "refresh_rules": plan.refresh_rules,
+            "catalog_source_ids": tuple(row.id for row in plan.lifecycle_inventory),
         }
 
     return _stage_step(

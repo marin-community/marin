@@ -228,7 +228,8 @@ def compose_plan(document: dict, expected_fresh_task_count: int, removed_sources
     if fresh_task_count != expected_fresh_task_count:
         raise ValueError(f"fresh populations carry {fresh_task_count} tasks, expected {expected_fresh_task_count}")
     removed = frozenset(removed_sources)
-    unknown = sorted(removed - {source.source_id for source in old.sources})
+    known = {source.source_id for source in old.sources} | {declaration.id for declaration in old.inventory}
+    unknown = sorted(removed - known)
     if unknown:
         raise ValueError(f"planned removals are absent from the retained curriculum: {unknown[:5]}")
     replaced = fresh_targets & archived_sources.keys()

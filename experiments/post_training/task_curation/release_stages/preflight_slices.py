@@ -669,6 +669,7 @@ def _snapshot_publication_witness(plan: ReleasePlan, selection: SliceSelection) 
         deliberate_exclusions=plan.deliberate_exclusions,
         drift_demotions=plan.drift_demotions,
         refresh_rules=plan.refresh_rules,
+        catalog_source_ids=tuple(row.id for row in plan.lifecycle_inventory),
         expected_source_count=plan.expected_source_count,
         expected_contract_count=plan.expected_contract_count,
         expected_contract_tasks=plan.expected_contract_tasks,

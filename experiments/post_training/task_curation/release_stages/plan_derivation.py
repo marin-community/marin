@@ -602,14 +602,23 @@ def derive_release_plan(
     artifact_version = _freeze_artifact_version(repo_root, config.freeze_source_revision)
 
     sources = sources_fn()
-    declared = declarations_stage.current_declarations(lambda: sources)
+    catalog_declarations = declarations_stage.current_declarations(lambda: sources)
+    declared = declarations_stage.payload_declarations(lambda: sources)
     declared_ids = sorted(declared)
     if not declared_ids:
         raise ValueError("the frozen declarations layer carries no sources")
 
     prior = prior_catalog_reader(deployment.catalog_root, query)
     prior_ids = set(prior.source_ids)
-    removed_ids = {row.source_id for row in config.removed_sources}
+    lifecycle_by_id = {row.id: row for row in lifecycle}
+    nonpayload = set(catalog_declarations) - set(declared)
+    if nonpayload - lifecycle_by_id.keys():
+        raise ValueError(
+            "Non-payload sources must remain in the sealed lifecycle inventory: "
+            + str(sorted(nonpayload - lifecycle_by_id.keys())[:5])
+        )
+    withdrawn = prior_ids & (nonpayload | {row.id for row in lifecycle if row.status.value != "Available"})
+    removed_ids = {row.source_id for row in config.removed_sources} | withdrawn
     unknown_removed = sorted(removed_ids - prior_ids)
     if unknown_removed:
         raise ValueError(f"removed sources the prior release never declared: {unknown_removed[:5]}")
@@ -627,7 +636,9 @@ def derive_release_plan(
 
     prior_pins = _verify_prior_pins(config)
     prior_declarations = _verify_prior_pin(prior_pins["declarations"], "prior_release.declarations")
-    inclusion_checks = require_refresh_inclusions(declared_ids, prior_declarations, refresh_rules)
+    inclusion_checks = require_refresh_inclusions(
+        set(declared_ids) | lifecycle_by_id.keys(), prior_declarations, refresh_rules
+    )
 
     # The authoritative prior is the served catalog state. A fresh cut finds the
     # catalog still serving the config's pinned prior snapshot; a re-cut of this
@@ -664,7 +675,7 @@ def derive_release_plan(
         for source_id, row in previous.items()
         if source_id in declared and fingerprint_input(row) != fingerprint_input(declared[source_id])
     }
-    deliberate_ids = set(DELIBERATE_EXCLUSIONS)
+    deliberate_ids = set(DELIBERATE_EXCLUSIONS) - withdrawn
     unknown_deliberate = sorted(deliberate_ids - prior_ids)
     if unknown_deliberate:
         raise ValueError(f"deliberate exclusions the prior release never declared: {unknown_deliberate[:5]}")
@@ -695,8 +706,10 @@ def derive_release_plan(
     unknown_exclusions = sorted(exclusion_ids - set(prior.review_panel_source_ids))
     if unknown_exclusions:
         raise ValueError(f"QC exclusions the prior load holds no panel for: {unknown_exclusions[:5]}")
-    copy_exclusions = exclusion_ids | (
-        changed_review_sources(prior_declarations, declared) & set(prior.review_panel_source_ids)
+    copy_exclusions = (
+        exclusion_ids
+        | removed_ids
+        | (changed_review_sources(prior_declarations, declared) & set(prior.review_panel_source_ids))
     )
     expected_panels = len(set(prior.review_panel_source_ids) - copy_exclusions)
     selected_qc_sources = {
@@ -822,6 +835,9 @@ def derive_release_plan(
         "deriving_head": head,
         "artifact_version": artifact_version,
         "refresh_inclusions": [row.model_dump(mode="json") for row in inclusion_checks],
+        "payload_withdrawals": {
+            source_id: lifecycle_by_id[source_id].model_dump(mode="json") for source_id in sorted(withdrawn)
+        },
         "measured": {
             "declared_source_count": len(declared_ids),
             "prior_source_count": len(prior.source_ids),

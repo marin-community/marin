@@ -25,12 +25,13 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
-from experiments.post_training.task_curation.catalog_identity import canonical_declaration, verify_population_coverage
+from experiments.post_training.task_curation.catalog_identity import verify_population_coverage
 from experiments.post_training.task_curation.catalog_snapshot import (
     PublicationSource,
     publish_assembly_snapshot,
 )
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
+from experiments.post_training.task_curation.release_stages.declarations import payload_declarations
 from experiments.post_training.task_curation.release_stages.manifest import (
     ArtifactRef,
     sealed_contract_rows,
@@ -42,7 +43,6 @@ from experiments.post_training.task_curation.release_stages.refresh_inclusions i
 from experiments.post_training.task_curation.source import SourceInfo
 from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
 from experiments.post_training.task_curation.sources import all_sources
-from infra.marina.apps.rl_data_catalog.server.admission import require_catalog_declaration
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 
@@ -68,6 +68,7 @@ class SnapshotPublicationInputs:
     deliberate_exclusions: tuple[str, ...] = ()
     drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
     refresh_rules: tuple[SourceRefreshRule, ...] = ()
+    catalog_source_ids: tuple[str, ...] = ()
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -153,14 +154,9 @@ class _CarriedDeclarationSource:
 def verify_current_declarations(inputs: SnapshotPublicationInputs) -> dict[str, dict]:
     """Current declarations must cover exactly the release population with no drift."""
     sources = apply_demotions(all_sources(), inputs.drift_demotions)
-    current = {
-        canonical_source_id(source.info.id): canonical_declaration(source.declaration).model_dump(mode="json")
-        for source in sources.values()
-    }
+    current = payload_declarations(lambda: sources)
     if len(current) != inputs.expected_source_count:
         raise ValueError(f"{len(current)} current declarations, expected {inputs.expected_source_count}")
-    for source in sources.values():
-        require_catalog_declaration(source.declaration)
     return current
 
 
@@ -195,7 +191,7 @@ def verify_no_prior_drift(
     """
     prior = json.loads(StoragePath(prior_declarations_uri).read_text())
     still_declared = sorted(set(inputs.removed_sources) & set(current))
-    require_refresh_inclusions(current, prior, inputs.refresh_rules)
+    require_refresh_inclusions(set(current) | set(inputs.catalog_source_ids), prior, inputs.refresh_rules)
     if still_declared:
         raise ValueError(f"planned removals are still declared: {still_declared[:4]}")
     drift = []

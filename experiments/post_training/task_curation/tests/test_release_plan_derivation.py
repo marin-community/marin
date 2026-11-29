@@ -20,7 +20,14 @@ from types import SimpleNamespace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.curation import ActorCensusInput, QualifiedSourceDeclaration, SourceOrigin, source_identifier
+from finestore.rl.curation import (
+    ActorCensusInput,
+    QualifiedSourceDeclaration,
+    SourceDeclaration,
+    SourceOrigin,
+    source_identifier,
+)
+from finestore.rl.status_taxonomy import ExclusionClaim, PendingClaim, PendingStage, SourceStatus
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import Backend
@@ -55,6 +62,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     graph_nodes,
     release_graph,
 )
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_inventory
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.plan_derivation import (
     derive_release_plan,
@@ -408,6 +416,7 @@ def _derive(
     catalog_source_ids: tuple[str, ...] = (RETAINED_ID,),
     contract_tasks: dict[str, int] | None = None,
     refresh_rules: tuple[SourceRefreshRule, ...] = (),
+    lifecycle: tuple = (),
 ) -> plan_derivation.DerivedRelease:
     """Run the real derivation over the fixture layer with injected boundaries."""
     receipts = contract_tasks if contract_tasks is not None else {TARGET_ID: 2}
@@ -415,6 +424,7 @@ def _derive(
     return derive_release_plan(
         config,
         refresh_rules=refresh_rules,
+        lifecycle=lifecycle,
         repo_root=REPO_ROOT,
         query=_applet_query(PRIOR_LOAD_ID, PRIOR_CURRICULUM_LOAD_ID, panels, available),
         sources_fn=lambda: layer,
@@ -745,6 +755,82 @@ def test_derivation_targets_changed_existing_populations(
         assert plan.qc_exclusions == ()
         assert derived.receipt["measured"]["qc_copy_exclusions"] == []
         assert plan.expected_browse_source_count == plan.expected_selected_panels == 1
+
+
+@pytest.mark.parametrize("status", [SourceStatus.PENDING, SourceStatus.EXCLUDED, SourceStatus.DEPRECATED])
+def test_status_demotion_withdraws_unchanged_prior_payload_and_keeps_unpinned_catalog_row(
+    tmp_path, frozen_layer, deployment, monkeypatch, status
+):
+    layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
+    prior = _prior_pins(tmp_path, _declaration_dump(layer))
+    claim = ExclusionClaim.model_validate(
+        {
+            "reason": "execution-requirement-missing",
+            "evidence": {
+                "kind": "receipt",
+                "message": "Measured missing runtime contract",
+                "uri": "https://example.test/control",
+                "sha256": "a" * 64,
+            },
+        }
+    )
+    old_input = layer[RETAINED_ID].declaration.actor_census_input
+    layer[RETAINED_ID].declaration = layer[RETAINED_ID].declaration.model_copy(
+        update={
+            "status": status,
+            "exclusion_claims": [claim] if status is SourceStatus.EXCLUDED else [],
+            "stage": PendingStage.MEASUREMENTS_PENDING if status is SourceStatus.PENDING else None,
+            "pending_claims": (
+                [PendingClaim(reason="filtration-incomplete", evidence=claim.evidence)]
+                if status is SourceStatus.PENDING
+                else []
+            ),
+            "replacement_source_id": TARGET_ID if status is SourceStatus.DEPRECATED else None,
+        }
+    )
+    unpinned_id = "Marin:unpinned-fixture"
+    unpinned = _declaration(unpinned_id, "unmeasured").model_dump(mode="json")
+    unpinned = {key: value for key, value in unpinned.items() if key in SourceDeclaration.model_fields}
+    unpinned.update(
+        status="Excluded",
+        exclusion_claims=[claim.model_dump(mode="json")],
+        dataset_id=None,
+        dataset_revision=None,
+        pipeline=None,
+        task_count=None,
+    )
+    layer[unpinned_id] = SimpleNamespace(
+        info=SimpleNamespace(id=unpinned_id, oracle_filtration=None),
+        declaration=SourceDeclaration.model_validate(unpinned),
+    )
+    lifecycle = lifecycle_inventory(_declaration_dump(layer), (), ())
+    monkeypatch.setattr(plan_derivation, "DELIBERATE_EXCLUSIONS", {RETAINED_ID: "Legacy pin hold"})
+    rules = (
+        SourceRefreshRule(source_id=unpinned_id, inclusion_obligation=InclusionObligation(ruling="Include metadata")),
+    )
+    derived = _derive(
+        tmp_path,
+        layer,
+        _config(prior),
+        monkeypatch,
+        panels=[RETAINED_ID],
+        available=[RETAINED_ID],
+        lifecycle=lifecycle,
+        refresh_rules=rules,
+    )
+    plan = ReleasePlan.model_validate(derived.plan_document)
+    assert plan.targets == (TARGET_ID,) and plan.removed_sources == (RETAINED_ID,)
+    assert plan.deliberate_exclusions == ()
+    assert set(plan.populations) == {TARGET_ID} and plan.expected_population_tasks == 2
+    assert plan.expected_panels == 0
+    assert {row.id: row.status for row in plan.lifecycle_inventory} == {
+        RETAINED_ID: status,
+        TARGET_ID: SourceStatus.AVAILABLE,
+        unpinned_id: SourceStatus.EXCLUDED,
+    }
+    assert layer[RETAINED_ID].declaration.actor_census_input == old_input
+    assert derived.receipt["payload_withdrawals"][RETAINED_ID]["status"] == status.value
+    assert derived.receipt["refresh_inclusions"][0]["source_id"] == unpinned_id
 
 
 def test_derivation_applies_config_policy(tmp_path, frozen_layer, deployment, monkeypatch):
