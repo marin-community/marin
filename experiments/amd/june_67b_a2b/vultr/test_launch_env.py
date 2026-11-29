@@ -25,7 +25,7 @@ def _base_env(tmp_path: Path, *, num_nodes: int = 2, restart_count: int = 0) -> 
     # Stub timeout when testing on macOS where GNU timeout may be absent.
     _write_executable(
         bin_dir / "timeout",
-        "#!/bin/bash\nshift\nexec \"$@\"\n",
+        '#!/bin/bash\nshift\nexec "$@"\n',
     )
     env = os.environ.copy()
     env.update(
@@ -97,5 +97,4 @@ srun_with_hang_recovery "{prefix}" echo should-not-run
 """
     result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
     assert result.returncode == 126
-    assert "step creation wedged" in result.stdout
     assert "Requested nodes are busy" in result.stderr

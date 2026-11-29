@@ -40,10 +40,7 @@ run_phase() {
     echo "=== $name attempt $attempt exit $rc end $(date -u +%FT%T)"
     rotate_rank_logs "logs/e2e/$name" "attempt$attempt"
     [ $rc -eq 0 ] && return 0
-    if [ $rc -eq 126 ] && [ -n "${SLURM_JOB_ID:-}" ]; then
-      scontrol requeue "$SLURM_JOB_ID"
-      exit 0
-    fi
+    [ $rc -eq 126 ] && requeue_slurm_job
     attempt=$((attempt + 1))
     [ $attempt -gt "$MAX_RESTARTS" ] && return $rc
   done

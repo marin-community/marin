@@ -38,15 +38,20 @@ export TRITON_CACHE_DIR=/tmp/$USER/triton-$SLURM_JOB_ID XDG_CACHE_HOME=/tmp/$USE
 export NCCL_NET_PLUGIN=librccl-anp.so NCCL_IB_TC=104 NCCL_MIN_NCHANNELS=32 HSA_FORCE_FINE_GRAIN_PCIE=1 \
   NCCL_GDR_FLUSH_DISABLE=1 NCCL_GDRCOPY_ENABLE=0 NCCL_IB_PCI_RELAXED_ORDERING=1 NCCL_IGNORE_CPU_AFFINITY=1 \
   RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0
-ANP_DIR=/tmp/$USER/anp-${SLURM_JOB_ID:-$$}
-if ! timeout "${ANP_SETUP_TIMEOUT:-120}" srun --ntasks-per-node=1 \
-  bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"; then
-  echo "=== ALERT job ${SLURM_JOB_ID:-local} failed to stage ANP plugin on ${SLURM_JOB_NODELIST:-unknown}" >&2
+# requeue_slurm_job: requeue the current Slurm allocation onto healthy nodes and exit 0, or return 126 outside Slurm.
+requeue_slurm_job() {
   if [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
     scontrol requeue "$SLURM_JOB_ID"
     exit 0
   fi
-  return 126 2>/dev/null || exit 126
+  return 126
+}
+
+ANP_DIR=/tmp/$USER/anp-${SLURM_JOB_ID:-$$}
+if ! timeout "${ANP_SETUP_TIMEOUT:-120}" srun --ntasks-per-node=1 \
+  bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"; then
+  echo "=== ALERT job ${SLURM_JOB_ID:-local} failed to stage ANP plugin on ${SLURM_JOB_NODELIST:-unknown}" >&2
+  requeue_slurm_job || return 126 2>/dev/null || exit 126
 fi
 export LD_LIBRARY_PATH=$ANP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
