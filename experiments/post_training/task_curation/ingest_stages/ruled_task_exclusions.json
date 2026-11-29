@@ -11,6 +11,17 @@
             "sha256": "097e901c4ca1fa7f22ec188ce5e86c1e7c144c5ffc175ea9bf2df948f8c167fe"
           }
         ]
+      },
+      {
+        "task_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3-fdbeba265125099ce3d41898c779d0a0c8fe8f07d7e1c5e150191f7b8c1e53a0",
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-29 (difficulty-lane finding, ses_dd84428f): the task's own /tests/test_state.py defines run_script() returning a bare CompletedProcess on success (return result) while main() unpacks two values (result, err = run_script(deliverable, env)), so the grader crashes with TypeError: cannot unpack non-iterable CompletedProcess object exactly when the deliverable runs; the deliverable cannot be graded. Verified in the pinned population at upstream row tasks.parquet:5758 (the sealed attempt names the same task content under the difficulty campaign's task-trove-* id). The row is excluded from the qualification and drops from the retained population.",
+        "evidence": [
+          {
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/8f326a634184b96d6390bd8ab02ab7aecb9828731ae3f9e1c7d6293696898fb2/trials/48c10bb7706cf6d30ceed7c8725447a5f285a17cb2201a4b9e49711f94c19ec7/attempts/c2f5c8f0e209b6e6d87abc8f730dfbba61625e71f0023557fe8f04030bd8bb61/00/attempt.json",
+            "sha256": "26a4e544849626ea65880a3b54356192e4ce1959cadbb886e0c60968ea702280"
+          }
+        ]
       }
     ]
   }

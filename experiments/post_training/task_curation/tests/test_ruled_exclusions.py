@@ -47,10 +47,10 @@ def _row(task_id: str) -> dict:
 
 def test_the_loader_reads_the_checked_in_document():
     entries = ruled_exclusions.load_ruled_exclusions("TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3")
-    assert len(entries) == 1
-    assert isinstance(entries[0], RuledTaskExclusion)
-    assert entries[0].reason == "environment/collect-timeout"
-    assert entries[0].evidence[0].sha256.startswith("097e901c")
+    assert len(entries) == 2
+    assert all(isinstance(entry, RuledTaskExclusion) for entry in entries)
+    assert {entry.reason for entry in entries} == {"environment/collect-timeout", "grader/defect"}
+    assert all(entry.evidence[0].sha256 for entry in entries)
     assert ruled_exclusions.load_ruled_exclusions("Test:never-ruled") == ()
 
 
