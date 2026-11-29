@@ -68,17 +68,16 @@ def setup_resource_files(task: TaskSpec, *, grader: bool) -> dict[str, bytes]:
 
     The setup replays on the machine the runtime prepares for the role: the actor's
     machine stages ``all`` and worker resources at their declared paths below ``/``,
-    and the grader's machine stages the verifier resources below ``/tests``. The build
-    context carries all of them — a declared setup may read any staged resource,
-    including ones a setup command references only through a script it invokes.
+    and the grader's machine stages the same resources again — a workspace grader
+    replays the actor's setup, and the actor lock rides as a worker resource both
+    machines see — plus its verifier resources below ``/tests``.
     """
     files: dict[str, bytes] = {}
+    for resource in (*task.resources.all, *task.resources.worker):
+        files[f"/{resource.path}"] = resource_bytes(resource)
     if grader:
         for resource in task.resources.verifier:
             files[f"/tests/{resource.path}"] = resource_bytes(resource)
-    else:
-        for resource in (*task.resources.all, *task.resources.worker):
-            files[f"/{resource.path}"] = resource_bytes(resource)
     return files
 
 
@@ -89,8 +88,12 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
     if "@" not in environment.docker_image:
         raise ValueError(f"The declared base must be digest-pinned: {environment.docker_image}")
     directory.mkdir(parents=True, exist_ok=True)
+    mirrors: dict[str, str] = {}
     for path, data in files.items():
-        target = directory / Path(path).name
+        mirror = Path(path).relative_to("/").as_posix()
+        mirrors[path] = mirror
+        target = directory / mirror
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     lines = [f"FROM {environment.docker_image}"]
     has_pip = any("pip install" in command for command in environment.setup_commands)
@@ -101,7 +104,7 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
         # unchanged; after baking the setup is cleared, so nothing replays at runtime.
         lines.append("ENV PIP_IGNORE_INSTALLED=1")
     for path in sorted(files):
-        lines.append(f"COPY {Path(path).name} {path}")
+        lines.append(f"COPY {mirrors[path]} {path}")
     for command in environment.setup_commands:
         lines.append(f"RUN {command}")
     if not environment.setup_commands:

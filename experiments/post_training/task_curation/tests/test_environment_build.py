@@ -36,6 +36,7 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     referenced_lock_paths,
     rewrite_baked,
     setup_resource_files,
+    write_context,
 )
 
 PINNED_BASE = "python:3.10-slim@sha256:" + "7" * 64
@@ -98,7 +99,7 @@ def _captured_build(monkeypatch, *, image: str = BUILT) -> dict:
     pushed = {}
 
     def fake_publish(context, repository, *, controller_url, credential):
-        for name in ("actor.lock", "grader.lock"):
+        for name in ("locks/actor.lock", "tests/locks/grader.lock"):
             if (context / name).exists():
                 pushed[name] = (context / name).read_bytes()
         pushed["dockerfile"] = (context / "Dockerfile").read_text()
@@ -133,17 +134,30 @@ def test_environment_image_replays_the_declared_setup(monkeypatch) -> None:
     dockerfile = pushed["dockerfile"]
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\n")
     assert "ENV PIP_IGNORE_INSTALLED=1" in dockerfile
-    assert "COPY actor.lock /locks/actor.lock" in dockerfile
-    assert "COPY grader.lock /tests/locks/grader.lock" in dockerfile
+    assert "COPY locks/actor.lock /locks/actor.lock" in dockerfile
+    assert "COPY tests/locks/grader.lock /tests/locks/grader.lock" in dockerfile
     assert "apt-get update && apt-get install -y git" in dockerfile
     assert "--require-hashes -r /locks/actor.lock" in dockerfile
-    assert pushed["actor.lock"] == ACTOR_LOCK.encode() and pushed["grader.lock"] == GRADER_LOCK.encode()
+    assert pushed["locks/actor.lock"] == ACTOR_LOCK.encode()
+    assert pushed["tests/locks/grader.lock"] == GRADER_LOCK.encode()
     assert identity
 
 
 def test_bake_environment_rewrites_both_roles(monkeypatch) -> None:
     """The actor and grader environments are rewritten to built images with their setup
-    cleared; the declared bytes are untouched inside the build."""
+    cleared; the declared bytes are untouched inside the build. The grader machine
+    stages the actor machine's resources too — a workspace grader replays the actor
+    setup — so its build carries the actor lock beside its verifier resources."""
+    grader_files: list[tuple[str, ...]] = []
+    real_write = write_context
+
+    def spying_write(environment, files, directory):
+        grader_files.append(tuple(sorted(files)))
+        return real_write(environment, files, directory)
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.write_context", spying_write
+    )
     _captured_build(monkeypatch)
     task = mix_task(
         setup=(
@@ -167,6 +181,8 @@ def test_bake_environment_rewrites_both_roles(monkeypatch) -> None:
     assert task.grader.environment.docker_image == BUILT
     assert task.grader.environment.setup_commands == ()
     assert task.grader.collect
+    assert "/locks/actor.lock" in grader_files[1] and "/tests/locks/grader.lock" in grader_files[1]
+    assert "/tests/locks/grader.lock" not in grader_files[0]
 
 
 def test_rewrite_baked_uses_an_existing_image_without_rebuilding(monkeypatch) -> None:
@@ -260,4 +276,14 @@ def test_the_bake_context_covers_the_lock_and_the_grader_setup_paths():
         "/setup_files/calibforge-fixtures.tar.gz",
     }
     grader_files = setup_resource_files(task, grader=True)
-    assert set(grader_files) == {"/tests/locks/grader-setup.sh", "/tests/test.sh", "/tests/locks/grader.lock"}
+    # The grader machine stages everything the actor machine stages (a workspace grader
+    # replays the actor setup, so the actor lock must be present) plus its verifier
+    # resources below /tests.
+    assert set(grader_files) == {
+        "/locks/actor.lock",
+        "/setup_files/calibforge-initialize.sh",
+        "/setup_files/calibforge-fixtures.tar.gz",
+        "/tests/locks/grader-setup.sh",
+        "/tests/test.sh",
+        "/tests/locks/grader.lock",
+    }
