@@ -289,6 +289,16 @@ class JourneyWorld:
         self._check_invariants()
         return ref
 
+    def submit_durable(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        """Admit or recover a frozen submission and track its public job ref."""
+        receipt = self.controller.submit_job(request)
+        self._jobs[receipt.job_id] = JobRef(receipt.job_id, request.replicas)
+        self.trace.append(f"submit_durable {receipt.job_id}")
+        self._check_invariants()
+        return receipt
+
     def assign_topology(self, task: TaskRef, topology: dict[str, str], *, attempt_id: int | None = None) -> None:
         self.backend.queue_observation(
             task.wire_id,

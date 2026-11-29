@@ -46,6 +46,9 @@ class InProcessPeerConnection:
     ) -> controller_pb2.Controller.LaunchJobResponse:
         self._require_reachable()
         with identity_scope(_PEER_IDENTITY):
+            if request.submission_id:
+                receipt = self._controller.submit_job(request)
+                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
             return self._controller.launch_job(request)
 
     def federation_sync(

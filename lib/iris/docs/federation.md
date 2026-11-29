@@ -8,6 +8,43 @@ lands on CoreWeave.
 This page is the job model. For the auth, networking, and DNS that carry a handoff, see
 [`coreweave.md`](coreweave.md).
 
+## Durable submissions
+
+`IrisClient.submit_durable(request)` accepts a prepared `LaunchJobRequest` and
+returns an admission receipt. Set `request.submission_id` to a caller-selected
+UUID and `request.existing_job_policy` to `EXISTING_JOB_POLICY_ERROR`. Record the
+UUID and immutable execution inputs before dispatch; retry the same prepared
+request after a lost response or caller restart. Resolve secret values only in
+memory through the normal secret binding.
+
+The client refreshes hop freshness but does not build a workspace, inherit an
+environment, or resolve execution defaults. The fingerprint covers the submitted
+protobuf spec, normalizing inline workspace/workdir bytes to content digests and
+excluding the submission UUID and client revision date. Changing execution inputs
+under an existing UUID returns `ALREADY_EXISTS`. Do not reconstruct a retry from
+job status: admission may have resolved defaults in the stored request.
+
+The receipt and job admission commit in one SQLite transaction. Identical retries
+return the original request digest, admission UUID, canonical job ID and submission
+timestamp. Receipts have no expiry and remain in controller checkpoints after
+normal job-history pruning. They establish admission, not current liveness: a job
+name may later identify another incarnation. Match the stored request's
+`submission_id` before attaching to a job found under the same name.
+
+Caller scope comes from the authenticated principal and, for native tasks, its
+owning job. A federation parent persists that scope and forwards it with the
+unchanged UUID over the authenticated handoff. The peer adds the parent cluster
+and asserted submitting user to its receipt namespace. Both local task creation
+and parent-side federation queueing commit their receipts with admission.
+
+`SubmitJob` is a separate RPC. An older controller or peer cannot silently ignore
+the contract; no client falls back to `LaunchJob`. Durable admission currently
+requires the `ERROR` name policy; replacement and attachment policies remain on
+`LaunchJob`. Before rolling back controller code, pause durable dispatch and
+preserve the receipt table and existing jobs; resume only with the durable RPC
+available. Controller rollout and rollback still follow the
+[deployment procedure](../../../.agents/skills/use-iris/references/controller-rollout.md).
+
 ## Routing: classify at submit, place on the tick
 
 Peer placement is not decided at submit. Submit only *classifies* a job; the controller's

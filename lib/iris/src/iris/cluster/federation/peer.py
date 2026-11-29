@@ -27,6 +27,7 @@ from rigging.timing import Timestamp
 from iris.cluster.backends.rpc.backend import EXEC_IN_CONTAINER_MAX_TIMEOUT
 from iris.cluster.config import PeerConfig
 from iris.cluster.runtime.profile import DEFAULT_PROFILE_DURATION_SECONDS
+from iris.cluster.submission import validate_receipt
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
@@ -147,6 +148,10 @@ class _PeerRpcConnection:
     def launch_job(
         self, request: controller_pb2.Controller.LaunchJobRequest
     ) -> controller_pb2.Controller.LaunchJobResponse:
+        if request.submission_id:
+            receipt = self._client.submit_job(request, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS)
+            validate_receipt(request, receipt)
+            return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
         return self._client.launch_job(request, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS)
 
     def kick_tasks(

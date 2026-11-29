@@ -1639,6 +1639,12 @@ class Controller:
         )
         return path, result
 
+    def submit_job(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        """Submit a caller-scoped request through durable admission."""
+        return self._service.submit_job(request, None)
+
     def launch_job(
         self,
         request: controller_pb2.Controller.LaunchJobRequest,

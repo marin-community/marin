@@ -25,6 +25,7 @@ from iris.cluster.log_keys import build_log_source
 from iris.cluster.runtime.entrypoint import build_runtime_entrypoint
 from iris.cluster.runtime.env import with_slice_topology_env
 from iris.cluster.stats.tables import TASK_STATUS_NAMESPACE, TASK_STATUS_STORAGE_POLICY, TaskStatusRow
+from iris.cluster.submission import validate_receipt
 from iris.cluster.types import (
     EndpointAccess,
     Entrypoint,
@@ -146,6 +147,24 @@ class RemoteClusterClient:
         # Deferred so CLI calls that never push status (submit_job, list_jobs,
         # get_status) don't spawn a finelog flush thread.
         self._task_status_table = None
+
+    def submit_durable(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        """Submit a frozen request with its caller-persisted UUID; never fall back.
+
+        Only hop freshness is refreshed. All execution inputs, including any
+        workspace and secrets, must already be present in the request.
+        """
+        frozen = controller_pb2.Controller.LaunchJobRequest()
+        frozen.CopyFrom(request)
+        frozen.client_revision_date = client_revision_date()
+        timeout = max(self._timeout_ms, LAUNCH_JOB_TIMEOUT_FLOOR_MS)
+        receipt = call_with_retry(
+            f"submit_job({frozen.name})", lambda: self._client.submit_job(frozen, timeout_ms=timeout)
+        )
+        validate_receipt(frozen, receipt)
+        return receipt
 
     def submit_job(
         self,

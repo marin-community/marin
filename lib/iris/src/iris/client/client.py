@@ -914,6 +914,16 @@ class IrisClient:
         """Address one numbered Attempt."""
         return Attempt(self, ref.task_id, ref.require_attempt())
 
+    def submit_durable(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        """Submit a prepared spec with its persisted UUID and retain its receipt.
+
+        This path does not rebuild workspaces or inherit environment values.
+        Retry the same frozen request after an ambiguous response.
+        """
+        return self._cluster_client.submit_durable(request)
+
     def submit(
         self,
         entrypoint: Entrypoint,
