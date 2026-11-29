@@ -101,6 +101,12 @@ def main() -> None:
     parser.add_argument("--manifest-root", required=True, help="The object-storage root the manifests stage under.")
     parser.add_argument("--job-stamp", required=True, help="The registered job-name stamp, e.g. 20261201a.")
     parser.add_argument("--shards", type=int, default=SHARDS)
+    parser.add_argument(
+        "--row-limit",
+        type=int,
+        default=None,
+        help="Limit each release's manifest to its first N rows (the one-row smoke verification).",
+    )
     args = parser.parse_args()
 
     configure_coreweave_s3()
@@ -112,6 +118,8 @@ def main() -> None:
         ("lego", args.lego_repo, args.lego_revision, args.lego_root),
     ):
         rows = control_rows(repo, revision, slug)
+        if args.row_limit is not None:
+            rows = rows[: args.row_limit]
         print(f"{slug}: {len(rows)} control rows")
         manifest = manifest_uri(
             rows, f"{args.manifest_root.rstrip('/')}/repaired-pin-controls-{args.job_stamp}/{slug}-manifest.json"
