@@ -41,10 +41,10 @@ from rigging.secrets import require_secret
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import ModelTurn, TaskRolloutSpec
 from skyrl_gym.rollout_specs import ShellHarnessSettings, shell_harness
+from skyrl_train.dataset.tasks import canonical_task_spec
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
-from taskcompendium.models import TaskSpec
-
-from experiments.post_training.long_loop.campaign_runtime import bind_runtime
+from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.runtime.integrity import require_integrity_contract
 
 LOGGER = logging.getLogger(__name__)
 
@@ -106,6 +106,45 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     settings["task_machine_by_dataset"] = {dataset: dict(LOCAL)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(LOCAL)}
     return TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
+
+
+def bind_runtime(row: dict, environment: dict) -> dict:
+    """Lower the unchanged task through the native adapter, retaining published sizing.
+
+    Promoted from the repair lane's validated campaign lowering (which the proof
+    machinery executed through the container's tree): the settings merge preserves
+    the published sizing, the native recipe's image-machine template selects the
+    backend, and the native lowering applies the TaskSpec's declared allocation
+    minima and deadlines before any overlay.
+    """
+    task = TaskSpec.model_validate_json(row["task_spec"])
+    require_integrity_contract(task)
+    settings = {
+        **environment,
+        "harness_by_dataset": dict(environment["harness_by_dataset"]),
+        "task_machine_by_dataset": dict(environment["task_machine_by_dataset"]),
+        "verifier_machine_by_dataset": dict(environment.get("verifier_machine_by_dataset", {})),
+    }
+    dataset = task.source.dataset
+    runtime = json.loads(row["runtime"]) if isinstance(row.get("runtime"), str) else row.get("runtime", {})
+    if "harbor" in task.tags and isinstance(task.grader, NoGrader):
+        settings["harness_by_dataset"][task.source.dataset] = "harbor_trial"
+    if runtime.get("task_machine") is not None:
+        settings["task_machine_by_dataset"][dataset] = {
+            **environment["task_machine_by_dataset"].get(dataset, environment["image_verifier"]),
+            **{key: value for key, value in runtime["task_machine"].items() if value is not None},
+        }
+    if runtime.get("verifier_machine") is not None:
+        shape = {key: value for key, value in runtime["verifier_machine"].items() if value is not None}
+        for field in ("image_verifier", "package_verifier"):
+            settings[field] = {**environment[field], **shape}
+        if dataset in settings["verifier_machine_by_dataset"]:
+            settings["verifier_machine_by_dataset"][dataset] = {
+                **settings["verifier_machine_by_dataset"][dataset],
+                **shape,
+            }
+    lowered = canonical_task_spec(task, settings)
+    return {**row, "task_rollout_spec": lowered.model_dump_json()}
 
 
 def oracle_commands(task: dict) -> list[str]:
