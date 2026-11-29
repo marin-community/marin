@@ -135,7 +135,12 @@ def execute(args: argparse.Namespace) -> dict:
             assert_checkout_allowed(REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log)
             assert_checkout_allowed(worker_root, policy, witness, args.landing_log)
             if args.publish_from_execution:
-                return run_execution(args, execution, witness, completion)
+                completed = run_execution(args, execution, witness, completion)
+                return {
+                    "phase": WorkerPhase.PUBLICATION.value,
+                    "source_id": policy.source_id,
+                    "report": completed.model_dump(mode="json"),
+                }
             return run_execution(
                 args, execution, witness, partial(complete_and_land, args=args, worker_root=worker_root)
             )
