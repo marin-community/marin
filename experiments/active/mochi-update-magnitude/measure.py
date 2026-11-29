@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import fsspec
 import numpy as np
 import registry
+from botocore.exceptions import BotoCoreError, ClientError
 from expert_perm import ROUTER_TENSOR, router_expert_permutations
 from megatron_map import LEVANTER_SHAPES, build_mapping, qkv_row_index
 from readers import (
@@ -907,6 +908,53 @@ def _save_mapping(mapping_dir: str, checkpoint_id: str, mapping: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
+def wait_for_checkpoints(checkpoint_ids: list[str], budget_seconds: int) -> None:
+    """Wait (bounded, in-region) until each named checkpoint's directory exists.
+
+    For transient checkpoints that only exist while a training run is live. Polls
+    the checkpoint root from inside this job on a 30 s cadence until every named
+    checkpoint exists or the budget runs out; raises on timeout.
+    """
+
+    import time
+
+    targets = []
+    for ckpt_id in checkpoint_ids:
+        ckpt = CHECKPOINTS.get(ckpt_id)
+        if ckpt is None:
+            raise ValueError(f"unknown checkpoint id for --wait-for: {ckpt_id}")
+        targets.append(ckpt)
+    deadline = time.monotonic() + budget_seconds
+    pending = list(targets)
+    while pending:
+        remaining = [c for c in pending if not _checkpoint_exists(c.uri)]
+        if not remaining:
+            break
+        if time.monotonic() > deadline:
+            missing = ", ".join(c.id for c in remaining)
+            raise TimeoutError(f"--wait-for timed out; still missing: {missing}")
+        logger.info(
+            "waiting for %d checkpoint(s): %s (budget left %.0fs)",
+            len(remaining),
+            ", ".join(c.id for c in remaining),
+            deadline - time.monotonic(),
+        )
+        time.sleep(30)
+    for c in targets:
+        logger.info("checkpoint present: %s (%s)", c.id, c.uri)
+
+
+def _checkpoint_exists(uri: str) -> bool:
+    # A wait-poll treats absent-and-transient-errors alike: the next 30 s poll
+    # retries, and the budget timeout fails loudly if the checkpoint never lands.
+    fs, _ = fsspec.url_to_fs(uri)
+    try:
+        fs.ls(uri, detail=False)
+        return True
+    except (FileNotFoundError, OSError, ClientError, BotoCoreError):
+        return False
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -917,9 +965,25 @@ def main() -> None:
     parser.add_argument(
         "--limit-tensors", type=int, default=None, help="read only the first N simple slice requests (smoke tests)"
     )
+    parser.add_argument(
+        "--wait-for",
+        nargs="*",
+        default=None,
+        help="checkpoint ids to wait for (bounded in-region S3 wait) before measuring; "
+        "for transient checkpoints that appear while a run is live",
+    )
+    parser.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=5400,
+        help="total budget for --wait-for across all named checkpoints",
+    )
     args = parser.parse_args()
 
     configure_object_storage()
+
+    if args.wait_for:
+        wait_for_checkpoints(args.wait_for, args.wait_seconds)
 
     pairs = registry.pairs_for(args.stage, args.pairs)
     logger.info("measuring %d pairs: %s", len(pairs), [p.id for p in pairs])
