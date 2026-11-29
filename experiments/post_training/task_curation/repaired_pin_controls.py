@@ -144,6 +144,11 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     }, platform.machine()  # the job's Linux arm64 and the macOS rehearsal
     settings = rollout_spec_settings()
     settings["session"]["max_turns"] = 8
+    # The graders' delivery + collect chains run minutes inside the arm64 task
+    # images; the vendor default's 300 s verifier deadline expired there
+    # (the next unexercised step after smoke19's scheduling fix).
+    settings["session"]["verifier_timeout"] = 3600
+    settings["session"]["attempt_timeout"] = 3600
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
     settings["task_machine_by_dataset"] = {dataset: dict(IRIS_CONTROL_MACHINE)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
@@ -252,6 +257,11 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
         IrisMachineFactory(
             controller_url=job.controller_address,
             job_ttl=IMAGE_BACKEND_JOB_TTL,
+            # The child pods pull the multi-GB pinned images inside their own
+            # start wait; the factory's default 600 s scheduling deadline expired
+            # mid-pull in smoke19 (its own loop, separate from the engine's
+            # asyncio.timeout that smoke18 exhausted).
+            scheduling_timeout=3600,
             secret_env=None,
             pool="gb200",
         )
