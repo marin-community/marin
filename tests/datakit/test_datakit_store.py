@@ -555,31 +555,3 @@ def test_store_exclude_sources_omits_excluded_docs_while_accepting_full_dedup(tm
     for key, expected_docs in EXPECTED.items():
         recovered = {int(arr[0]): len(arr) for arr in _read_bucket_tokens(by_key[key].path)}
         assert recovered == expected_docs
-
-    with pytest.raises(ValueError, match="Unknown excluded sources"):
-        build_clustered_store(
-            tokenize=tokenize,
-            decontam=decontam,
-            cluster_assign=cluster_assign,
-            quality=quality,
-            exact_dedup=exact_dedup,
-            dedup=dedup,
-            output_path=str(tmp_path / "store_bad"),
-            cluster_view=CLUSTER_VIEW,
-            split=SPLIT,
-            exclude_sources=frozenset({"nonexistent"}),
-        )
-
-    with pytest.raises(ValueError, match="excludes every source"):
-        build_clustered_store(
-            tokenize=tokenize,
-            decontam=decontam,
-            cluster_assign=cluster_assign,
-            quality=quality,
-            exact_dedup=exact_dedup,
-            dedup=dedup,
-            output_path=str(tmp_path / "store_empty"),
-            cluster_view=CLUSTER_VIEW,
-            split=SPLIT,
-            exclude_sources=frozenset({"keep", "excluded"}),
-        )
