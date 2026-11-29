@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import pathlib
+import queue
 import socket
 import sys
 import threading
@@ -387,6 +388,14 @@ def _locks_may_be_removed(directory: str) -> bool:
     return not (os.path.exists(path) and _writer_lease_is_live(path))
 
 
+def has_live_writer_lease(checkpoint_dir: str) -> bool:
+    """Whether ``checkpoint_dir`` is a local/NFS directory with an active checkpoint writer lease."""
+    directory = _checkpoint_directory(checkpoint_dir)
+    if directory is None:
+        return False
+    return not _locks_may_be_removed(directory)
+
+
 class _WriterLease:
     """Names the save that currently owns a checkpoint directory."""
 
@@ -496,13 +505,16 @@ def _revalidate_directory(directory: str) -> None:
 
     An NFS client answers later lookups from its directory cache and can keep opening the inode
     from before another client replaced the file. ``statx(AT_STATX_FORCE_SYNC)`` refreshes that
-    cache. A kernel without ``statx`` leaves the cache as it is.
+    cache. A kernel or platform without ``statx`` leaves the cache as it is.
     """
-    buffer = ctypes.create_string_buffer(256)
     libc = ctypes.CDLL(None, use_errno=True)
-    libc.statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
-    libc.statx.restype = ctypes.c_int
-    if libc.statx(_AT_FDCWD, os.fsencode(directory), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) == 0:
+    statx = getattr(libc, "statx", None)
+    if statx is None:
+        return
+    buffer = ctypes.create_string_buffer(256)
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    statx.restype = ctypes.c_int
+    if statx(_AT_FDCWD, os.fsencode(directory), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) == 0:
         return
     error = ctypes.get_errno()
     if error == errno.ENOSYS:
@@ -1290,54 +1302,45 @@ def _future_error(fut: ts.Future) -> BaseException | None:
     return None
 
 
-def _publish_array_metadata(
-    checkpoint_dir: str,
-    context: ts.Context,
-    tspecs: Sequence[dict],
-    commit_order: _CommitOrder | None,
-) -> None:
-    """Process 0 commits every array's metadata, and the others wait before opening it.
-
-    Opening ``zarr.json`` reads the manifest without the lock. On NFS that read fails with
-    ESTALE when another client's commit replaces the manifest, so the others then open with
-    the metadata this published instead of reading it back.
-    """
-    if jax.process_index() == 0:
-        base = ts.KvStore.open(
-            {"driver": KVSTORE_DRIVER, "base": build_kvstore_spec(checkpoint_dir)},
-            context=context,
-        ).result()
-        _commit_array_metadata(base, context, tspecs, commit_order)
-    jax_utils.barrier_sync()
-
-
 def _write_each_chunk(
     jobs: Sequence[_CheckpointWrite],
     tspecs: Sequence[dict],
     config: TensorStoreWriteConfig,
     context: ts.Context,
-    checkpoint_dir: str,
     commit_order: _CommitOrder | None,
-    *,
-    published_metadata: bool,
 ) -> tuple[HostByteBudget, list[ts.Future]]:
     """Commit every chunk on its own as soon as it is staged."""
     gate = HostByteBudget(config.max_staged_host_bytes)
     commit_futures: list[ts.Future] = []
     tspec_by_path = {tspec["kvstore"].get("path", ""): tspec for tspec in tspecs}
     stores: dict[str, ts.Future] = {}
-    base: ts.KvStore | None = None
+    commit_queue: queue.SimpleQueue[Callable[[], None] | None] | None = None
+    remaining_lock = threading.Lock()
+    remaining_commits = len(jobs)
+
+    if commit_order is not None and jobs:
+        work_queue: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        commit_queue = work_queue
+
+        def drain_commits() -> None:
+            while (task := work_queue.get()) is not None:
+                task()
+
+        threading.Thread(target=drain_commits, daemon=True).start()
+
+    def finish_ordered_commit() -> None:
+        nonlocal remaining_commits
+        if commit_queue is None:
+            return
+        with remaining_lock:
+            remaining_commits -= 1
+            if remaining_commits == 0:
+                commit_queue.put(None)
 
     def store_for(path: str) -> ts.Future:
         store = stores.get(path)
         if store is None:
-            if base is None:
-                store = ts.open(ts.Spec(tspec_by_path[path]), create=True, open=True, context=context)
-            else:
-                # assume_metadata skips the unlocked manifest read that fails with ESTALE while
-                # another client commits.
-                spec = {"driver": ARRAY_DRIVER, "metadata": tspec_by_path[path]["metadata"]}
-                store = ts.open(spec, kvstore=_array_kvstore(base, path), assume_metadata=True, context=context)
+            store = ts.open(ts.Spec(tspec_by_path[path]), create=True, open=True, context=context)
             # Start I/O without waiting; staging never depends on open completion.
             store.force()
             stores[path] = store
@@ -1350,12 +1353,15 @@ def _write_each_chunk(
             data = await job.stage()
         except BaseException:
             gate.release(job.num_bytes)
+            finish_ordered_commit()
             raise
 
         promise, commit_future = ts.Promise.new()
         commit_futures.append(commit_future)
         # Fires on failure as well as success, so a failed commit cannot strand the budget.
         commit_future.add_done_callback(lambda _: gate.release(job.num_bytes))
+        if commit_queue is not None:
+            commit_future.add_done_callback(lambda _: finish_ordered_commit())
 
         def store_opened(future: ts.Future) -> None:
             try:
@@ -1365,7 +1371,7 @@ def _write_each_chunk(
                 # for large bfloat16 chunks. Let it copy the staged snapshot instead.
                 write = target.write(data)
                 write.commit.add_done_callback(write_finished)
-                if commit_order is None:
+                if commit_order is None or commit_queue is None:
                     write.commit.force()
                     return
                 order = commit_order
@@ -1386,7 +1392,7 @@ def _write_each_chunk(
                     if not commit_future.done():
                         promise.set_exception(error)
 
-            threading.Thread(target=publish_latest, daemon=True).start()
+            commit_queue.put(publish_latest)
 
         def write_finished(future: ts.Future) -> None:
             error = _future_error(future)
@@ -1398,14 +1404,8 @@ def _write_each_chunk(
         store_future.add_done_callback(store_opened)
 
     async def write_all():
-        nonlocal base
         # Open every store before any staging wait, so one array's open never queues behind
         # another array's budget wait.
-        if published_metadata:
-            base = await ts.KvStore.open(
-                {"driver": KVSTORE_DRIVER, "base": build_kvstore_spec(checkpoint_dir)},
-                context=context,
-            )
         for job in jobs:
             store_for(job.path)
         await asyncio.gather(*(issue_write(job) for job in jobs))
@@ -1504,27 +1504,17 @@ def _serialize_arrays(
         # new OCDBT database (#6785). Give each save bounded caches and copy concurrency of its own.
         context = _tensorstore_write_context(config, file_io_locking)
         jobs = _checkpoint_writes(arrays, tspecs, plans)
-        # Each process chooses from its own share; both lock-file paths reach one metadata barrier.
-        use_waves = file_io_locking == "lockfile" and sum(job.num_bytes for job in jobs) > config.max_staged_host_bytes
+        # Multi-process lock-file saves batch writes into manifest waves even when they fit the
+        # host budget, avoiding per-chunk lock contention and thread proliferation across NFS clients.
+        use_waves = file_io_locking == "lockfile" and (
+            jax.process_count() > 1 or sum(job.num_bytes for job in jobs) > config.max_staged_host_bytes
+        )
         if use_waves:
             gate, commit_futures = _write_in_manifest_waves(
                 jobs, tspecs, config, checkpoint_dir, context, commit_order
             )
         else:
-            # A fitting multi-process save still commits each chunk on its own, and those commits
-            # replace the manifest while another process may be opening it.
-            published_metadata = file_io_locking == "lockfile" and jax.process_count() > 1 and bool(tspecs)
-            if published_metadata:
-                _publish_array_metadata(checkpoint_dir, context, tspecs, commit_order)
-            gate, commit_futures = _write_each_chunk(
-                jobs,
-                tspecs,
-                config,
-                context,
-                checkpoint_dir,
-                commit_order,
-                published_metadata=published_metadata,
-            )
+            gate, commit_futures = _write_each_chunk(jobs, tspecs, config, context, commit_order)
         if writer_lease is not None:
             _release_lease_when_commits_finish(writer_lease, commit_futures)
             handed_off = True

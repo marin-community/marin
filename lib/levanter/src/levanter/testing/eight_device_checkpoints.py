@@ -207,6 +207,38 @@ def resave_after_interrupted_save_across_processes() -> list[np.ndarray]:
         return _run_on_distributed_processes(_resave_after_interrupted_save, f"{tmpdir}/step-10")
 
 
+def _fitting_multi_process_save(process_id: int, coordinator: str, checkpoint_path: str) -> np.ndarray:
+    with _distributed_process(process_id, coordinator):
+        mesh = Mesh(np.array(jax.devices()), ("replica",))
+        split = NamedSharding(mesh, P("replica"))
+        values = np.arange(DISTRIBUTED_ARRAY_SIZE, dtype=np.float32)
+        with jax.set_mesh(mesh):
+            _save_halves(checkpoint_path, split, values)
+            restored = tree_deserialize_leaves_tensorstore(
+                checkpoint_path,
+                {
+                    name: jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split)
+                    for name in _SHARED_ARRAY_NAMES
+                },
+            )
+            return np.stack(
+                [
+                    np.asarray(multihost_utils.process_allgather(restored[name], tiled=True))
+                    for name in _SHARED_ARRAY_NAMES
+                ]
+            )
+
+
+def fitting_multi_process_save_manifest_versions() -> tuple[int, list[np.ndarray]]:
+    """Save three arrays fitting the staging budget across two processes and return OCDBT generation count."""
+    with TemporaryDirectory() as tmpdir:
+        checkpoint_path = f"{tmpdir}/step-10"
+        restored = _run_on_distributed_processes(_fitting_multi_process_save, checkpoint_path)
+        base = ts.KvStore.open({"driver": "file", "path": checkpoint_path}).result()
+        manifest = ts.ocdbt.dump(base).result()
+        return manifest["versions"][-1]["generation_number"], restored
+
+
 def _save_and_restore_a_bare_array(process_id: int, coordinator: str, checkpoint_path: str) -> np.ndarray:
     with _distributed_process(process_id, coordinator):
         mesh = Mesh(np.array(jax.devices()), ("replica",))

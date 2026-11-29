@@ -646,6 +646,16 @@ def test_a_multi_process_save_of_a_bare_array_restores():
         np.testing.assert_array_equal(restored, values)
 
 
+def test_a_multi_process_lock_file_save_uses_manifest_waves_even_within_budget():
+    """A two-process save of three arrays commits once for metadata and once per process wave (4 generations)."""
+    generations, restored_per_process = eight_device_checkpoints.fitting_multi_process_save_manifest_versions()
+    assert generations == 4
+    values = np.arange(eight_device_checkpoints.DISTRIBUTED_ARRAY_SIZE, dtype=np.float32)
+    expected = np.stack([values + offset for offset in range(len(eight_device_checkpoints._SHARED_ARRAY_NAMES))])
+    for restored in restored_per_process:
+        np.testing.assert_array_equal(restored, expected)
+
+
 def test_a_single_process_save_keeps_default_locking(tmp_path):
     assert tensorstore_serialization._file_io_locking(TensorStoreWriteConfig(), str(tmp_path)) is None
     explicit = TensorStoreWriteConfig(file_io_locking="os")

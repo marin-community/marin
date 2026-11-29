@@ -176,12 +176,12 @@ share fits under `max_staged_host_bytes` returns while the commits drain, and a 
 rolls through it.
 
 When several processes save to a local or NFS path, each OCDBT manifest commit takes a lock
-file that every other writer waits on. Each process chooses its commit path from its own
-staged bytes. A save that does not fit in `max_staged_host_bytes` batches each staging wave
-into one atomic manifest commit. A save that fits, and every save that is not using lock
-files, commits each chunk as soon as it is staged, which overlaps staging with storage I/O.
-In either path, one process publishes the array metadata before the others open the arrays,
-and the others open it without reading it back. Before each manifest commit, the writer
+file that every other writer waits on. Multi-process lock-file saves always batch each staging
+wave into one atomic manifest commit (as do single-process lock-file saves that exceed
+`max_staged_host_bytes`). One process publishes the array metadata before the others open the
+arrays, and each process commits only its own staged waves. Single-process saves that fit in
+`max_staged_host_bytes`, and saves that do not use lock files, commit each chunk as soon as it
+is staged, which overlaps staging with storage I/O. Before each manifest commit, the writer
 refreshes the directory and holds a commit-order lock until the commit finishes, so it
 rewrites the manifest the previous client published instead of a cached copy. A save also
 publishes a writer lease for its lifetime. Lock files left in the directory are removed only

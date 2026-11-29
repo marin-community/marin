@@ -10,6 +10,7 @@ import logging
 import os
 import pathlib
 import queue
+import re
 import resource
 import sys
 import threading
@@ -43,6 +44,7 @@ from levanter._debug_logging import flush_debug_output
 from levanter.tensorstore_serialization import (
     TensorStoreReadConfig,
     TensorStoreWriteConfig,
+    has_live_writer_lease,
     tree_deserialize_leaves_tensorstore,
     tree_serialize_leaves_tensorstore,
 )
@@ -52,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 CHECKPOINT_METADATA_FILENAME = "metadata.json"
 _OBJECT_STORE_SCHEMES = frozenset({"s3", "s3a", "gs", "gcs"})
+_STEP_DIR_RE = re.compile(r"step-\d+")
 
 _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_SNAPSHOT)
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
@@ -539,6 +542,14 @@ class Checkpointer:
                     "Found prior temporary checkpoints %s. They will be cleaned up after saving a new checkpoint.",
                     [record.path for record in self._temporary_checkpoints],
                 )
+            incomplete_checkpoints = self._discover_incomplete_checkpoints()
+            if incomplete_checkpoints:
+                logger.info(
+                    "Found abandoned incomplete checkpoints %s; queueing for removal.",
+                    incomplete_checkpoints,
+                )
+                for path in incomplete_checkpoints:
+                    self._rm_checkpoint(path)
 
     def load_checkpoint(
         self,
@@ -685,6 +696,16 @@ class Checkpointer:
                     records_by_path[record.path] = record
 
         return sorted(records_by_path.values(), key=_temporary_checkpoint_sort_key)
+
+    def _discover_incomplete_checkpoints(self) -> list[str]:
+        search_paths = [self.base_path]
+        if self.temporary_base_path is not None:
+            search_paths.append(self.temporary_base_path)
+
+        incomplete: set[str] = set()
+        for search_path in search_paths:
+            incomplete.update(_discover_incomplete_checkpoint_paths_single(search_path))
+        return sorted(incomplete)
 
     def _record_temporary_checkpoint(self, checkpoint_path: str) -> None:
         record = _temporary_checkpoint_record(checkpoint_path)
@@ -1240,20 +1261,13 @@ def _discover_checkpoint_candidates_single(
     return sorted(candidates, key=_checkpoint_candidate_sort_key)
 
 
-def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSystem | None = None) -> list[str]:
-    """Discover valid checkpoint directories in a single root path.
-
-    Uses a single delimited listing of the root. Globbing ``<root>/*`` instead would make object
-    stores enumerate every object below the root -- every tensorstore chunk of every saved step --
-    only to discard all but the first level.
-    """
+def _list_child_directories(
+    checkpoint_path: str, fs: AbstractFileSystem | None = None
+) -> tuple[AbstractFileSystem, list[str]]:
     fs, _ = _get_fs_and_plain_path(checkpoint_path, fs=fs)
     base_path_protocol = urllib.parse.urlparse(str(checkpoint_path)).scheme
 
-    def is_checkpoint_dir(path: str):
-        return fs.exists(os.path.join(path, CHECKPOINT_METADATA_FILENAME))
-
-    def maybe_unstrip_protocol(path: str):
+    def maybe_unstrip_protocol(path: str) -> str:
         if base_path_protocol != "" and urllib.parse.urlparse(path).scheme == "":
             return f"{base_path_protocol}://{path}"
         return path
@@ -1263,9 +1277,37 @@ def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSyst
     except FileNotFoundError:
         entries = []
 
-    ckpt_dirs = [maybe_unstrip_protocol(e["name"]) for e in entries if e["type"] == "directory"]
+    return fs, [maybe_unstrip_protocol(e["name"]) for e in entries if e["type"] == "directory"]
+
+
+def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSystem | None = None) -> list[str]:
+    """Discover valid checkpoint directories in a single root path.
+
+    Uses a single delimited listing of the root. Globbing ``<root>/*`` instead would make object
+    stores enumerate every object below the root -- every tensorstore chunk of every saved step --
+    only to discard all but the first level.
+    """
+    fs, ckpt_dirs = _list_child_directories(checkpoint_path, fs=fs)
     ckpt_dirs.append(checkpoint_path)
-    return sorted(d for d in ckpt_dirs if is_checkpoint_dir(d))
+    return sorted(d for d in ckpt_dirs if fs.exists(prefix_join(d, CHECKPOINT_METADATA_FILENAME)))
+
+
+def _discover_incomplete_checkpoint_paths_single(
+    checkpoint_path: str, fs: AbstractFileSystem | None = None
+) -> list[str]:
+    """Discover abandoned ``step-*`` directories lacking ``metadata.json`` and an active writer lease."""
+    fs, child_dirs = _list_child_directories(checkpoint_path, fs=fs)
+    incomplete: list[str] = []
+    for candidate in child_dirs:
+        name = os.path.basename(candidate.rstrip("/"))
+        if not _STEP_DIR_RE.fullmatch(name):
+            continue
+        if fs.exists(prefix_join(candidate, CHECKPOINT_METADATA_FILENAME)):
+            continue
+        if has_live_writer_lease(candidate):
+            continue
+        incomplete.append(candidate)
+    return sorted(incomplete)
 
 
 def _get_fs_and_plain_path(path, fs=None):
