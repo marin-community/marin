@@ -288,7 +288,8 @@ def test_unbound_create_preserves_physical_evidence_without_scoring_or_releasing
         assert evidence.extractfile("consumed-packet/task.toml").read() == b"[environment]\n"
 
 
-def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path):
+@pytest.mark.parametrize("maximum", [1, 64])
+def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path, maximum):
     class Inventory:
         async def __aenter__(self):
             return self
@@ -311,11 +312,22 @@ def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path):
             return rows()
 
     connection = SimpleNamespace(client_factory=lambda: Inventory)
-    admission = ControlAdmission(connection, StoragePath(str(tmp_path / "capacity")), maximum=1)
+    admission = ControlAdmission(connection, StoragePath(str(tmp_path / "capacity")), maximum=maximum)
     admission.acquire()
+    entered = threading.Event()
+
+    def acquire_next():
+        entered.set()
+        admission.acquire()
+
     with ThreadPoolExecutor(max_workers=1) as workers:
-        waiting = workers.submit(admission.acquire)
+        waiting = workers.submit(acquire_next)
         try:
+            assert entered.wait(timeout=5)
+            # The initial ownership check holds the next request even when the
+            # org budget permits 64. Exercise the wait through the public call.
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.1)
             admission.release(False)
             with pytest.raises(RuntimeError, match="remains unresolved"):
                 waiting.result(timeout=5)
@@ -589,6 +601,10 @@ def test_full_owned_budget_queues_until_exact_control_cleanup(tmp_path, monkeypa
     monkeypatch.setattr(control_worker, "account_usage", account)
     monkeypatch.setattr(control_worker, "usage_report", lambda usage: usage)
     admission = ControlAdmission(None, StoragePath(str(tmp_path / "capacity")), maximum=64)
+    # Establish the initial cleanup before exercising the independent shared-budget queue.
+    admission.acquire()
+    admission.release(True)
+    calls.clear()
     admission.acquire()
     with ThreadPoolExecutor(max_workers=1) as workers:
         waiting = workers.submit(admission.acquire)

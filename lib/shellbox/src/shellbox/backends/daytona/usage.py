@@ -171,7 +171,7 @@ async def _read_inventory_once(client: AsyncDaytona) -> list[AsyncSandbox]:
     return sandboxes
 
 
-async def _inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
+async def inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
     """Read every sandbox across all SDK result pages and account regions.
 
     Re-reads the whole inventory up to ``INVENTORY_READ_ATTEMPTS`` times with a short
@@ -196,7 +196,7 @@ async def _inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
 
 async def account_usage_from_client(client: AsyncDaytona, limits: OrganizationLimits) -> AccountUsage:
     """Aggregate allocations using provider compute and disk quota rules."""
-    sandboxes = await _inventory_sandboxes(client)
+    sandboxes = await inventory_sandboxes(client)
     organization_ids = {sandbox.organization_id for sandbox in sandboxes}
     if len(organization_ids) > 1 or (sandboxes and not all(organization_ids)):
         raise ValueError("Sandbox inventory must identify exactly one organization")

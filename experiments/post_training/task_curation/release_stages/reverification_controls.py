@@ -78,13 +78,14 @@ class ControlAdmission:
         self.maximum = maximum
         self.condition = threading.Condition()
         self.active = 0
+        self.initial_ownership_verified = False
         self.stopped = None
         self.inventory_number = 0
 
     def acquire(self):
         with self.condition:
             while True:
-                while self.active == self.maximum and self.stopped is None:
+                while self.active >= (self.maximum if self.initial_ownership_verified else 1) and self.stopped is None:
                     self.condition.wait()
                 if self.stopped is not None:
                     raise RuntimeError(self.stopped)
@@ -109,6 +110,7 @@ class ControlAdmission:
                 self.stopped = "An owned sandbox or create request remains unresolved; further admission is blocked"
             else:
                 self.active -= 1
+                self.initial_ownership_verified = True
             self.condition.notify_all()
 
 
