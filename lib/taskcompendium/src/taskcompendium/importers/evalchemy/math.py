@@ -53,6 +53,25 @@ def gsm8k_cot_multiturn_template() -> MultiturnTemplate:
     return MultiturnTemplate("gsm8k_cot", gsm8k_cot_prompt, gsm8k_cot_target, gsm8k_cot_fewshot())
 
 
+def gsm8k_cot_llama_prompt(doc: Document) -> str:
+    return (
+        "Given the following problem, reason and give a final answer to the problem.\nProblem: "
+        + doc["question"]
+        + '\nYour response should end with "The final answer is [answer]" where [answer] is the response to the'
+        " problem.\n"
+    )
+
+
+def gsm8k_cot_llama_multiturn_template() -> MultiturnTemplate:
+    """lm-eval's ``gsm8k_cot_llama`` under ``--apply_chat_template --fewshot_as_multiturn``."""
+    return MultiturnTemplate(
+        "gsm8k_cot_llama",
+        gsm8k_cot_llama_prompt,
+        gsm8k_cot_target,
+        FewshotPolicy(8, FewshotSampling.FIRST, examples=tuple(pinned_prompts()["gsm8k_cot_llama"])),
+    )
+
+
 def minerva_prompt(doc: Document) -> str:
     return "Problem:\n" + doc["problem"] + "\n\nSolution:"
 

@@ -133,9 +133,11 @@ def test_publication_compiles_selected_fewshots_and_retains_duplicate_rows(tmp_p
     assert published.declaration.type == "eval"
 
 
-def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_path):
+def _published_gsm8k_chat_case(tmp_path, protocol_name):
     selection = tmp_path / "eval.yaml"
-    selection.write_text("evaluations:\n  selected:\n    benchmark: gsm8k\n    protocol: cot-chat\n    num_fewshot: 8\n")
+    selection.write_text(
+        f"evaluations:\n  selected:\n    benchmark: gsm8k\n    protocol: {protocol_name}\n    num_fewshot: 8\n"
+    )
     (selected,) = load_evaluations(selection)
     (source,) = evaluation_benchmarks()[selected.benchmark].resolve(
         selected.protocol, selected.num_fewshot, model_format=PromptFormat.CHAT
@@ -160,7 +162,7 @@ def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_p
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
             publish_evaluation_corpus(
-                recipe, protocol, dataset.item_builder, context, str(source_root), output, protocol_name="cot-chat"
+                recipe, protocol, dataset.item_builder, context, str(source_root), output, protocol_name=protocol_name
             )
     finally:
         client.shutdown()
@@ -170,8 +172,14 @@ def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_p
     assert published.sampling is not None and published.sampling.stop == ()
     assert published.sampling.chat_template_kwargs == {}
     assert case.item.operation.response_selection == "final_only"
+    assert [event.role for event in case.task.context.events] == ["user", "assistant"] * 8 + ["user"]
+    (config,) = [json.loads(resource_bytes(item)) for item in case.task.resources.verifier if item.path == "config.json"]
+    return case, published, config
+
+
+def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_path):
+    case, _, config = _published_gsm8k_chat_case(tmp_path, "cot-chat")
     events = case.task.context.events
-    assert [event.role for event in events] == ["user", "assistant"] * 8 + ["user"]
     assert events[0].content == (
         "Q: There are 15 trees in the grove. Grove workers will plant trees in the grove today. "
         "After they are done, there will be 21 trees. How many trees did the grove workers plant today?\nA:"
@@ -181,10 +189,34 @@ def test_gsm8k_cot_chat_sends_demonstrations_as_turns_and_grades_the_reply(tmp_p
         "So there must have been 21 - 15 = 6. The answer is 6."
     )
     assert events[-1].content == "Q: Which integer is even?\nA:"
-    (config,) = [json.loads(resource_bytes(item)) for item in case.task.resources.verifier if item.path == "config.json"]
     assert score("gsm8k_cot", config, "Two is even. The answer is 2.").detail["metrics"] == {
         "exact_match,flexible-extract": 1.0,
         "exact_match,strict-match": 1.0,
+    }
+
+
+def test_gsm8k_cot_llama_sends_lm_eval_chat_turns_and_grades_strict_match(tmp_path):
+    case, published, config = _published_gsm8k_chat_case(tmp_path, "cot-llama")
+    events = case.task.context.events
+    # lm-eval gsm8k-cot-llama.yaml doc_to_text and the first fewshot target, rendered without a target delimiter.
+    assert events[0].content == (
+        "Given the following problem, reason and give a final answer to the problem.\n"
+        "Problem: There are 15 trees in the grove. Grove workers will plant trees in the grove today. "
+        "After they are done, there will be 21 trees. How many trees did the grove workers plant today?\n"
+        'Your response should end with "The final answer is [answer]" where [answer] is the response to the problem.\n'
+    )
+    assert events[1].content == (
+        "There are 15 trees originally. Then there were 21 trees after some more were planted. "
+        "So there must have been 21 - 15 = 6. The final answer is 6"
+    )
+    assert events[15].content.endswith("23 - 15 is 8. The final answer is 8")
+    assert events[-1].content.startswith(
+        "Given the following problem, reason and give a final answer to the problem.\nProblem: Which integer is even?\n"
+    )
+    assert published.primary_metric == "exact_match,strict-match"
+    assert score("gsm8k_cot_llama", config, "Two is even. The final answer is 2").detail["metrics"] == {
+        "exact_match,strict-match": 1.0,
+        "exact_match,flexible-extract": 1.0,
     }
 
 
