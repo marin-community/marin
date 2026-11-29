@@ -13,7 +13,7 @@ from taskcompendium.pipeline.models import ImportRejection
 
 from experiments.post_training.task_curation.datasets.lean import proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
-from experiments.post_training.task_curation.datasets.lean.eval_overlap import statement_key
+from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     Contract,
     GraderFailure,
@@ -325,6 +325,10 @@ def test_eval_overlap_matches_statements_that_differ_only_in_binder_names_and_sp
     theirs = statement_key("theorem aime_1 (x y : Nat) (h1 : x = y) : x^2 = y ^ 2 := rfl")
     assert ours is not None and ours == theirs
     assert ours != statement_key("theorem aime_2 (x y : Nat) (h1 : x = y) : x ^ 3 = y ^ 3 := by")
+
+
+def test_the_reviewed_eval_overlaps_are_left_out_of_training():
+    assert REVIEWED_OVERLAPS.keys() <= EVAL_OVERLAP
 
 
 def test_the_fixture_rows_used_as_golden_controls_have_passing_proofs():

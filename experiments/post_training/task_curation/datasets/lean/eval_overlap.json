@@ -19,10 +19,18 @@
   "putnam.json": {
    "url": "https://raw.githubusercontent.com/trishullab/PutnamBench/f423c173cef31a61fc3e69cbe606c8bc31fcb229/informal/putnam.json",
    "sha256": "b2be6223c8790076e50735ef8f99e5b31c3ec9fe60d87dee00cec820b0a9c7d1"
+  },
+  "lean_proof_bench_v2.csv": {
+   "url": "https://raw.githubusercontent.com/google-deepmind/superhuman/80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1/imobench/lean_proof_bench_v2.csv",
+   "sha256": "ffc48aecb1290a90582c1b0634f40ea38b86c15891ce081011c5c55905e1c2f3"
   }
  },
  "threshold": 0.2,
+ "reviewed": {
+  "62e924b4-6d70-563a-9c8e-191a2c7a2396": "IMO-LeanProofBench:PB-Basic-003"
+ },
  "overlapping": [
+  "007c64c7-fa77-5f6d-aa7b-e1f2ca56d174",
   "06c49753-805c-56d8-8d25-a0e91b8e9a86",
   "06e49358-6e0f-5910-9f87-5a7d73ec6804",
   "06f83365-ada4-5979-9513-f3a48545a9e8",
@@ -105,6 +113,7 @@
   "60e97ffa-a6de-53bd-9973-07ae9b26eb1d",
   "61c149e9-b110-55c4-b1a7-e81ed1ee6d8b",
   "622922df-2428-5c16-ab7e-dc8cae67a54f",
+  "62e924b4-6d70-563a-9c8e-191a2c7a2396",
   "63f93fa4-71cf-5cdc-8320-539cb768009a",
   "641291ae-7847-55c3-b8d5-a34b046a8843",
   "644e9d00-ee49-5950-87c1-20b1731f53cd",

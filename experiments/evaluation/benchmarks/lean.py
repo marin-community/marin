@@ -66,7 +66,11 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.lean.eval_overlap import MINIF2F_REVISION, PUTNAMBENCH_REVISION
+from experiments.post_training.task_curation.datasets.lean.eval_overlap import (
+    IMO_BENCH_REVISION,
+    MINIF2F_REVISION,
+    PUTNAMBENCH_REVISION,
+)
 from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract, without_comments
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_GRADE,
@@ -142,7 +146,6 @@ PUTNAMBENCH_ANSWER_SLOT = re.compile(
 layout of every answer problem at the pinned commit."""
 PUTNAMBENCH_DOCSTRING = re.compile(r"/--(?P<informal>(?:(?!-/).)*)-/\s*\Z", re.DOTALL)
 
-IMO_BENCH_REVISION = "80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1"
 IMO_BENCH_URL = (
     f"https://raw.githubusercontent.com/google-deepmind/superhuman/{IMO_BENCH_REVISION}/imobench/lean_proof_bench_v2.csv"
 )
