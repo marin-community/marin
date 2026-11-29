@@ -7,7 +7,14 @@ import json
 from pathlib import Path
 
 import pytest
+from huggingface_hub import hf_hub_download
 
+from experiments.post_training.task_curation.datasets.rst_requalify import HEREDOC_REPAIRED_IDS as RST_IDS
+from experiments.post_training.task_curation.datasets.rst_requalify import REPOSITORY as RST_REPO
+from experiments.post_training.task_curation.datasets.rst_requalify import REVISION as RST_REV
+from experiments.post_training.task_curation.datasets.terminal_lego.requalify import HEREDOC_REPAIRED_IDS as LEGO_IDS
+from experiments.post_training.task_curation.datasets.terminal_lego.requalify import REPOSITORY as LEGO_REPO
+from experiments.post_training.task_curation.datasets.terminal_lego.requalify import REVISION as LEGO_REV
 from experiments.post_training.task_curation.ingest_stages.eligibility import eligible_requalify
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     IngestConfig,
@@ -129,23 +136,6 @@ def test_requalification_block_is_typed() -> None:
 
 def test_pinned_heredoc_ids_match_the_pinned_inventories() -> None:
     """The converters' pinned id constants are exactly the pinned inventories' changed rows."""
-    from huggingface_hub import hf_hub_download
-
-    from experiments.post_training.task_curation.datasets.rst_requalify import (
-        HEREDOC_REPAIRED_IDS as RST_IDS,
-    )
-    from experiments.post_training.task_curation.datasets.rst_requalify import REPOSITORY as RST_REPO
-    from experiments.post_training.task_curation.datasets.rst_requalify import REVISION as RST_REV
-    from experiments.post_training.task_curation.datasets.terminal_lego.requalify import (
-        HEREDOC_REPAIRED_IDS as LEGO_IDS,
-    )
-    from experiments.post_training.task_curation.datasets.terminal_lego.requalify import (
-        REPOSITORY as LEGO_REPO,
-    )
-    from experiments.post_training.task_curation.datasets.terminal_lego.requalify import (
-        REVISION as LEGO_REV,
-    )
-
     for repository, revision, ids in (
         (RST_REPO, RST_REV, RST_IDS),
         (LEGO_REPO, LEGO_REV, LEGO_IDS),

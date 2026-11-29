@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets.rst_requalify import INGES
 from experiments.post_training.task_curation.datasets.terminal_lego.requalify import INGEST_CONVERTER as LEGO_BINDING
 from experiments.post_training.task_curation.ingest_stages import backend
 from experiments.post_training.task_curation.ingest_stages.backend import (
+    apply_ruled_exclusions,
     repair_inventory,
     requalify_image_twins,
     substitute_image_twins,
@@ -269,8 +270,6 @@ def test_requalify_converter_controls_carry_the_oracle_golden() -> None:
 
 def test_apply_ruled_exclusions_drops_without_replacement_for_defect_scopes() -> None:
     """The defect scope drops ruled rows; the sample path swaps them (its own contract)."""
-    from experiments.post_training.task_curation.ingest_stages.backend import apply_ruled_exclusions
-
     rows = [
         {"task_spec": json.dumps({"id": f"t{i}", "grader": {"kind": "script"}, "source": {"row": f"r{i}"}})}
         for i in range(4)
