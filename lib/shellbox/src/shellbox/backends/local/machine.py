@@ -1076,16 +1076,24 @@ class LocalMachine:
 
     async def _destroy(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
+        # Let bwrap reap its guest init before killing the host launcher. A
+        # cgroup-wide kill first can orphan that init before bwrap reaps it.
+        if self._init_pidfd is not None:
+            try:
+                signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if self._keeper is not None:
+                try:
+                    async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+                        await self._keeper.wait()
+                except TimeoutError:
+                    logger.warning("Guest init exited without releasing its host launcher; forcing cleanup")
         if self._cgroup is not None:
             self._cgroup.kill()
-        # Kill the verified, pinned guest init before its host launcher. An
-        # immediate close can otherwise race bwrap's parent-death setup and
-        # leave the init holding the launcher's stderr pipe open.
-        for descriptor in (self._init_pidfd, self._keeper_pidfd):
-            if descriptor is None:
-                continue
+        if self._keeper_pidfd is not None:
             try:
-                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                signal.pidfd_send_signal(self._keeper_pidfd, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
