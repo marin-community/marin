@@ -42,7 +42,7 @@ from experiments.post_training.task_curation.prebuilt import (
 from experiments.post_training.task_curation.remediation_binding import StaticRetentionBinding
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt
 from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
-from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
+from experiments.post_training.task_curation.sample_qc_binding import RetainedPlanIdentity, SampleQCReceipt
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.tests.admission_fixtures import (
     actor_census_input,
@@ -365,6 +365,51 @@ def test_byte_identical_repin_panel_binds_the_selected_pin_without_a_lineage(adm
     assert bound.info.quality_result == repinned.review.result
     assert bound.info.independent_qc.panel_currency is SamplePanelCurrency.CURRENT_PIN
     assert "re-pin" in bound.info.independent_qc.method
+
+
+def test_retention_plan_superset_panel_binds_the_selected_pin(admitted_release):
+    """A typed-drop retention binds its pre-retention panel through the plan identity.
+
+    The retained release dropped a task, so no zero-drop lineage exists and the
+    panel's digest differs from the served census; the plan's frozen input identity
+    pins the reviewed population and ties it to the served count.
+    """
+    source, receipt = admitted_release
+    selected = with_consumer_receipt(bind_oracle_admitted_release(source, receipt))
+    panel = receipt.sample.review.panel
+    pre_retention = receipt.sample.model_copy(
+        update={
+            "review": receipt.sample.review.model_copy(
+                update={
+                    "panel": panel.model_copy(
+                        update={
+                            "dataset_id": "open-thoughts/TaskTrove",
+                            "dataset_revision": "0" * 40,
+                            "converter_version": "c" * 40,
+                            "task_specs_sha256": "e" * 64,
+                            "retained_tasks": panel.retained_tasks + 1,
+                        }
+                    )
+                }
+            )
+        }
+    )
+    plan = RetainedPlanIdentity(
+        source_id=source.info.id,
+        dataset_id="open-thoughts/TaskTrove",
+        dataset_revision="0" * 40,
+        converter_version="c" * 40,
+        task_specs_sha256="e" * 64,
+        unique_count=panel.retained_tasks + 1,
+        retained_count=panel.retained_tasks,
+        combined_drop_count=1,
+        evidence_url="memory://plan/evidence.json",
+    )
+    bound = bind_selected_source_content(source, selected, pre_retention, None, retention_plan=plan)
+
+    assert bound.info.quality_result == pre_retention.review.result
+    assert bound.info.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
+    assert "typed drops" in bound.info.independent_qc.method
 
 
 def test_archived_original_sample_does_not_replace_filtered_sample(admitted_release):

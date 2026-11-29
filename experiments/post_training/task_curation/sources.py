@@ -134,6 +134,7 @@ from experiments.post_training.task_curation.remediation_binding import (
     bind_archived_retained_release,
     bind_retained_release,
     retained_lineage,
+    retained_plan_identity,
 )
 from experiments.post_training.task_curation.retirement import retired_admission_source_ids
 from experiments.post_training.task_curation.source import RlDataSource
@@ -690,6 +691,11 @@ def all_sources() -> dict[str, RlDataSource]:
     lineages = {
         source_id: retained_lineage(receipt) for source_id, receipt in retained_records.items() if source_id in sources
     }
+    retention_plans = {
+        source_id: retained_plan_identity(receipt)
+        for source_id, receipt in retained_records.items()
+        if source_id in sources
+    }
     selected = {
         source_id: (
             source
@@ -701,6 +707,7 @@ def all_sources() -> dict[str, RlDataSource]:
                 full_content.get(source_id),
                 retained_lineage=lineages.get(source_id),
                 content_identity=content_identities.get(source_id),
+                retention_plan=retention_plans.get(source_id),
             )
         )
         for source_id, source in sources.items()

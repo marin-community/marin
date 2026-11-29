@@ -6,7 +6,7 @@
 from dataclasses import replace
 
 from finestore.rl.curation import ActorCensusInput, ContentEvidenceReference, IndependentQC, SamplePanelCurrency
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from taskcompendium.pipeline.models import ReviewRecord
 
 from experiments.post_training.task_curation.content_identity import ContentIdentityReceipt
@@ -135,12 +135,71 @@ def panel_matches_identity(
     )
 
 
+class RetainedPlanIdentity(BaseModel):
+    """The frozen pre-retention population identity a retention plan seals.
+
+    A ``ReleasePlan`` records the reviewed input population's pin, converter version,
+    digest and unique count plus the typed drops that produced the served population.
+    A SAMPLE panel drawn on that input population is exact evidence for it, and the
+    plan is the typed-drop evidence tying it to the served census (ruling
+    2026-11-29: content identity is authoritative across the retention delta).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: SourceId
+    dataset_id: str
+    dataset_revision: str
+    converter_version: str
+    task_specs_sha256: str
+    unique_count: int = Field(ge=0)
+    retained_count: int = Field(ge=0)
+    combined_drop_count: int = Field(ge=0)
+    evidence_url: str
+
+    @model_validator(mode="after")
+    def _conservation(self) -> "RetainedPlanIdentity":
+        if self.retained_count > self.unique_count:
+            raise ValueError("A retention plan cannot serve more tasks than its input population holds")
+        return self
+
+
+def plan_matches_receipt(receipt: "SampleQCReceipt", actor: ActorCensusInput, plan: RetainedPlanIdentity) -> bool:
+    """Whether the panel reviewed the plan's input population and the census serves its retained output.
+
+    The panel is drawn on the pre-retention population the plan froze: identical pin,
+    converter version, digest and unique count. The bound census must measure exactly
+    the plan's retained count, so the only reviewed-but-unserved tasks are the plan's
+    typed drops.
+    """
+    panel = receipt.review.panel
+    return (
+        receipt.source_id == plan.source_id
+        and actor.measured_tasks == plan.retained_count
+        and (
+            panel.dataset_id,
+            panel.dataset_revision,
+            panel.converter_version,
+            panel.task_specs_sha256,
+            panel.retained_tasks,
+        )
+        == (
+            plan.dataset_id,
+            plan.dataset_revision,
+            plan.converter_version,
+            plan.task_specs_sha256,
+            plan.unique_count,
+        )
+    )
+
+
 def bind_sample_result[ConfigT: CatalogConfig](
     source: RlDataSource[ConfigT],
     receipt: SampleQCReceipt | None,
     *,
     retained_lineage: RetainedLineageProof | None = None,
     content_identity: ContentIdentityReceipt | None = None,
+    retention_plan: RetainedPlanIdentity | None = None,
 ) -> RlDataSource[ConfigT]:
     """Attach exact-input content evidence while preserving execution qualification."""
     if receipt is None:
@@ -196,6 +255,31 @@ def bind_sample_result[ConfigT: CatalogConfig](
                         independent_qc=IndependentQC(
                             verdict=result.verdict,
                             method=lineage_note("", retained_lineage, "Archived SAMPLE content panel"),
+                            reviewed=result.reviewed,
+                            evidence_url=receipt.review.path,
+                            panel_currency=SamplePanelCurrency.ARCHIVED_LINEAGE,
+                        ),
+                    ),
+                )
+            if retention_plan is not None and plan_matches_receipt(receipt, actor, retention_plan):
+                result = receipt.review.result
+                return replace(
+                    source,
+                    info=replace(
+                        source.info,
+                        quality_result=result,
+                        independent_qc=IndependentQC(
+                            verdict=result.verdict,
+                            method=(
+                                f"SAMPLE content panel: seed {panel.sample_seed}, {panel.sample_size} selected / "
+                                f"{panel.retained_tasks} pre-retention tasks; pinned reviewer; execution "
+                                "qualification pending; the panel reviewed the retention plan's input population "
+                                f"{panel.dataset_id}@{panel.dataset_revision} (converter "
+                                f"{panel.converter_version[:12]}), and the served pin {dataset.name}@{dataset.revision} "
+                                f"(converter {source.version[:12]}) retains {retention_plan.retained_count} of them "
+                                f"after {retention_plan.combined_drop_count} typed drops, so the panel covers a "
+                                "superset of the served population"
+                            ),
                             reviewed=result.reviewed,
                             evidence_url=receipt.review.path,
                             panel_currency=SamplePanelCurrency.ARCHIVED_LINEAGE,

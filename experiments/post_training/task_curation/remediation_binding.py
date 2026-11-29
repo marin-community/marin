@@ -37,6 +37,7 @@ from experiments.post_training.task_curation.retained_release import (
     import_retained,
     import_taskspec_carry,
 )
+from experiments.post_training.task_curation.sample_qc_binding import RetainedPlanIdentity
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceReference
 from experiments.post_training.task_curation.within_source_binding import bind_within_source_dedup
 from infra.marina.apps.rl_data_catalog.server.admission import require_private_release
@@ -316,6 +317,28 @@ def retained_lineage(receipt: RetainedReleaseReceipt) -> RetainedLineageProof | 
         original_input=actor,
         original_unique_count=dedup.unique_count,
         retained_content_sha256=publication.retained_content_sha256,
+    )
+
+
+def retained_plan_identity(receipt: RetainedReleaseReceipt) -> RetainedPlanIdentity:
+    """The retention plan's frozen input-population identity for SAMPLE panel binding.
+
+    Every retained release seals its reviewed input population (the plan's source
+    pin, converter version, digest and unique count) and the typed drops that
+    produced the served population, so a panel drawn before the retention decision
+    still binds exactly through the plan.
+    """
+    plan, publication = receipt.publication.plan, receipt.publication
+    return RetainedPlanIdentity(
+        source_id=receipt.source_id,
+        dataset_id=plan.source_dataset_id,
+        dataset_revision=plan.source_revision,
+        converter_version=plan.converter_version,
+        task_specs_sha256=plan.task_specs_sha256,
+        unique_count=plan.unique_count,
+        retained_count=plan.retained_count,
+        combined_drop_count=plan.combined_drop_count,
+        evidence_url=publication.evidence_url,
     )
 
 

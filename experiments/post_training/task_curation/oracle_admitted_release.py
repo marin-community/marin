@@ -58,6 +58,7 @@ from experiments.post_training.task_curation.remediation_binding import (
 )
 from experiments.post_training.task_curation.retained_grading import RetainedGrading
 from experiments.post_training.task_curation.sample_qc_binding import (
+    RetainedPlanIdentity,
     SampleQCReceipt,
     bind_sample_result,
     panel_matches_current_census,
@@ -285,6 +286,7 @@ def bind_selected_source_content(
     full_content: FullContentResultBinding | None,
     retained_lineage: RetainedLineageProof | None = None,
     content_identity: ContentIdentityReceipt | None = None,
+    retention_plan: RetainedPlanIdentity | None = None,
 ) -> RlDataSource:
     """Attach current content after pin selection and validate archived original evidence.
 
@@ -292,8 +294,10 @@ def bind_selected_source_content(
     receipt pinned to the original population validates against it instead of
     failing the post-retention pin, and its proof is recorded on the retained
     declaration. A ``content_identity`` receipt extends that proof to a panel
-    recorded against a byte-identical re-serialization of the same pin. Anything
-    else still raises.
+    recorded against a byte-identical re-serialization of the same pin. A
+    ``retention_plan`` covers typed-drop retentions: the panel reviewed the plan's
+    frozen pre-retention population and the plan ties it to the served census.
+    Anything else still raises.
     """
     dataset = selected.dataset
     if sample is not None and (
@@ -303,16 +307,24 @@ def bind_selected_source_content(
     ):
         if retained_lineage is not None:
             selected = bind_sample_result(
-                selected, sample, retained_lineage=retained_lineage, content_identity=content_identity
+                selected,
+                sample,
+                retained_lineage=retained_lineage,
+                content_identity=content_identity,
+                retention_plan=retention_plan,
             )
+        elif retention_plan is not None:
+            # A typed-drop retention: bind the plan's pre-retention panel onto the
+            # selected source, recording the delta instead of failing the pin.
+            selected = bind_sample_result(selected, sample, retention_plan=retention_plan)
         elif selected.dataset is not None and panel_matches_current_census(sample, selected.info.actor_census_input):
             # A byte-identical re-pin without a zero-drop lineage: the panel reviewed exactly
             # the served population's bytes, so it binds the selected source at the current pin.
             selected = bind_sample_result(selected, sample, content_identity=content_identity)
         else:
-            bind_sample_result(original, sample, content_identity=content_identity)
+            bind_sample_result(original, sample, content_identity=content_identity, retention_plan=retention_plan)
     else:
-        selected = bind_sample_result(selected, sample, content_identity=content_identity)
+        selected = bind_sample_result(selected, sample, content_identity=content_identity, retention_plan=retention_plan)
     if full_content is not None and not matches_full_content_input(selected, full_content):
         if retained_lineage is not None:
             selected = bind_full_content_result(selected, full_content, retained_lineage=retained_lineage)
