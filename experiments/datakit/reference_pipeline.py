@@ -362,6 +362,7 @@ class StoreConfig:
     """
 
     fuzzy_exempt_sources: tuple[str, ...] = FUZZY_DEDUP_EXEMPT_SOURCES
+    exclude_sources: tuple[str, ...] = ()
     task_count: int | None = 192
     partition_processes: int = 32
     max_parallel_bucket_writes: int = DEFAULT_PARALLEL_BUCKET_WRITES
@@ -946,9 +947,13 @@ def reference_datakit_steps(
             f"Fuzzy cluster plan minimum_size ({fuzzy.plan.minimum_size}) exceeds "
             f"text max_cluster_size ({fuzzy.text.max_cluster_size})"
         )
-    unknown_exempt = set(scale.store.fuzzy_exempt_sources) - (all_sources().keys() | sources.keys())
+    known_sources = all_sources().keys() | sources.keys()
+    unknown_exempt = set(scale.store.fuzzy_exempt_sources) - known_sources
     if unknown_exempt:
         raise ValueError(f"Unknown fuzzy-exempt sources: {sorted(unknown_exempt)!r}")
+    unknown_excluded = set(scale.store.exclude_sources) - known_sources
+    if unknown_excluded:
+        raise ValueError(f"Unknown excluded sources: {sorted(unknown_excluded)!r}")
     zephyr_steps = zephyr_datakit_steps(sources, scale, zephyr_context, output_prefix)
     exact_dedup = zephyr_steps.exact_dedup
     embed_steps = build_per_source_embed_steps(sources, scale, output_prefix)
@@ -1072,6 +1077,7 @@ def reference_datakit_steps(
             cluster_view=cluster.cluster_view,
             split=SPLIT,
             fuzzy_exempt_sources=frozenset(scale.store.fuzzy_exempt_sources) & per_source.keys(),
+            exclude_sources=frozenset(scale.store.exclude_sources) & per_source.keys(),
             worker_resources=scale.store.worker,
             max_workers=scale.pool.n_workers,
             task_count=scale.store.task_count,
@@ -1086,17 +1092,20 @@ def reference_datakit_steps(
 
     # Task partitioning determines the number and contents of leaf caches.
     # Tokenizer and quality bucket edges are already captured by dependencies.
+    store_hash_attrs: dict[str, object] = {
+        "cluster_view": cluster.cluster_view,
+        "split": SPLIT,
+        "task_count": scale.store.task_count,
+        "fuzzy_exempt_sources": sorted(scale.store.fuzzy_exempt_sources),
+        "v": 4,
+    }
+    if scale.store.exclude_sources:
+        store_hash_attrs["exclude_sources"] = sorted(scale.store.exclude_sources)
     store = StepSpec(
         name="datakit/store",
         output_path_prefix=output_prefix,
         deps=store_deps,
-        hash_attrs={
-            "cluster_view": cluster.cluster_view,
-            "split": SPLIT,
-            "task_count": scale.store.task_count,
-            "fuzzy_exempt_sources": sorted(scale.store.fuzzy_exempt_sources),
-            "v": 4,
-        },
+        hash_attrs=store_hash_attrs,
         fn=_store_fn,
     )
 

@@ -88,6 +88,7 @@ class ClusteredStoreData(BaseModel):
     buckets: list[BucketCacheStats]
     source_names: list[str]
     fuzzy_exempt_sources: list[str] = []
+    excluded_sources: list[str] = []
     tokenizer: str
     counters: dict[str, int | float]
 
@@ -584,6 +585,7 @@ def build_clustered_store(
     cluster_view: int = 40,
     split: str = "train",
     fuzzy_exempt_sources: frozenset[str] = frozenset(),
+    exclude_sources: frozenset[str] = frozenset(),
     worker_resources: ResourceConfig | None = None,
     max_workers: int = 4096,
     task_count: int | None = None,
@@ -595,6 +597,8 @@ def build_clustered_store(
     Args:
         fuzzy_exempt_sources: Registry source names that keep fuzzy matches.
             Exact duplicate and decontamination filters still apply.
+        exclude_sources: Source names omitted from the materialized store while
+            still accepting upstream global dedup artifacts built over all sources.
         task_count: Split input shards round-robin across this many tasks. When
             omitted, each input shard becomes one task.
         max_parallel_bucket_writes: Bucket caches finalized concurrently per
@@ -607,6 +611,11 @@ def build_clustered_store(
         raise ValueError("build_clustered_store: tokenize is empty")
     if unknown := fuzzy_exempt_sources - tokenize.keys():
         raise ValueError(f"Unknown fuzzy-exempt sources: {sorted(unknown)!r}")
+    if unknown_excluded := exclude_sources - tokenize.keys():
+        raise ValueError(f"Unknown excluded sources: {sorted(unknown_excluded)!r}")
+    included_sources = sorted(tokenize.keys() - exclude_sources)
+    if not included_sources:
+        raise ValueError("build_clustered_store: exclude_sources excludes every source")
     for label, d in (("decontam", decontam), ("cluster_assign", cluster_assign), ("quality", quality)):
         if set(d) != set(tokenize):
             missing = sorted(set(tokenize) - set(d))
@@ -676,9 +685,8 @@ def build_clustered_store(
             split=split,
         )
 
-    source_names = sorted(tokenize)
-    with ThreadPoolExecutor(max_workers=min(32, len(source_names))) as executor:
-        per_source_specs = executor.map(resolve_source_shards, source_names)
+    with ThreadPoolExecutor(max_workers=min(32, len(included_sources))) as executor:
+        per_source_specs = executor.map(resolve_source_shards, included_sources)
         shard_specs = [spec for source_specs in per_source_specs for spec in source_specs]
     if not shard_specs:
         raise ValueError("No input shards resolved -- nothing to do")
@@ -686,8 +694,10 @@ def build_clustered_store(
     resolved_task_count = len(shard_specs) if task_count is None else min(task_count, len(shard_specs))
     batched_specs = [shard_specs[i::resolved_task_count] for i in range(resolved_task_count)]
     logger.info(
-        "build_clustered_store: %d sources, %d input shards -> %d map-only tasks -> %s",
+        "build_clustered_store: %d/%d sources (%d excluded), %d input shards -> %d map-only tasks -> %s",
+        len(included_sources),
         len(tokenize),
+        len(exclude_sources),
         len(shard_specs),
         len(batched_specs),
         output_path,
@@ -744,15 +754,16 @@ def build_clustered_store(
     artifact_counters = dict(outcome.counters)
     artifact_counters.update(durable_counters)
 
-    tokenizer = next(iter(tokenize.values())).tokenizer
+    tokenizer = tokenize[included_sources[0]].tokenizer
     artifact = ClusteredStoreData(
         cache_path=output_path,
         cluster_view=cluster_view,
         bucket_edges=bucket_edges,
         split=split,
         buckets=buckets,
-        source_names=sorted(tokenize),
-        fuzzy_exempt_sources=sorted(fuzzy_exempt_sources),
+        source_names=included_sources,
+        fuzzy_exempt_sources=sorted(fuzzy_exempt_sources - exclude_sources),
+        excluded_sources=sorted(exclude_sources),
         tokenizer=tokenizer,
         counters=artifact_counters,
     )

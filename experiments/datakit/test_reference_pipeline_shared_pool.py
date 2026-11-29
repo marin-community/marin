@@ -3,6 +3,7 @@
 
 """Lifecycle of the shared Zephyr pool during a reference DAG run."""
 
+import dataclasses
 import threading
 import time
 
@@ -10,7 +11,13 @@ import pytest
 from marin.execution.step_spec import StepSpec
 
 from experiments.datakit import reference_pipeline
-from experiments.datakit.reference_pipeline import DatakitSteps, run_reference_steps
+from experiments.datakit.reference_pipeline import (
+    SMOKE_SCALE,
+    DatakitSteps,
+    StoreConfig,
+    reference_datakit_steps,
+    run_reference_steps,
+)
 
 
 class _RecordingPool:
@@ -91,3 +98,38 @@ def test_failed_pool_release_check_fails_the_run(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="status file read failed"):
         run_reference_steps(steps, pool, max_concurrent=1)
     assert events == ["pool-start", "tokenize", "pool-stop"]
+
+
+def test_store_exclude_sources_changes_only_store_hash_and_reuses_upstream(tmp_path):
+    prefix = str(tmp_path)
+    sources = {
+        "src_a": StepSpec(name="norm/src_a", output_path_prefix=prefix, fn=lambda op: None),
+        "institutional_books": StepSpec(name="norm/institutional_books", output_path_prefix=prefix, fn=lambda op: None),
+    }
+    base_scale = dataclasses.replace(SMOKE_SCALE, store=StoreConfig(fuzzy_exempt_sources=()))
+    filtered_scale = dataclasses.replace(
+        SMOKE_SCALE,
+        store=StoreConfig(fuzzy_exempt_sources=(), exclude_sources=("institutional_books",)),
+    )
+
+    base = reference_datakit_steps(
+        sources,
+        quality_model=f"{prefix}/quality_model",
+        quality_model_version="test-v1",
+        scale=base_scale,
+        output_prefix=prefix,
+    )
+    filtered = reference_datakit_steps(
+        sources,
+        quality_model=f"{prefix}/quality_model",
+        quality_model_version="test-v1",
+        scale=filtered_scale,
+        output_prefix=prefix,
+    )
+
+    assert "exclude_sources" not in base.output_buckets.hash_attrs
+    assert filtered.output_buckets.hash_attrs["exclude_sources"] == ["institutional_books"]
+    assert base.output_buckets.output_path != filtered.output_buckets.output_path
+    assert [dep.output_path for dep in base.output_buckets.deps] == [
+        dep.output_path for dep in filtered.output_buckets.deps
+    ]

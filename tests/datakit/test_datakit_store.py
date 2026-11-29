@@ -512,3 +512,74 @@ def test_tokenized_shard_without_chunk_index_is_rejected(tmp_path):
 
     with pytest.raises(RuntimeError, match="no chunk_index column"):
         list(iter_tokenized_documents(path))
+
+
+def test_store_exclude_sources_omits_excluded_docs_while_accepting_full_dedup(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    tok_a, decon_a, assign_a, qual_a, exact_a, dedup_a = _build_inputs(tmp_path / "keep")
+    tok_b, decon_b, assign_b, qual_b, exact_b, dedup_b = _build_inputs(tmp_path / "excluded")
+
+    tokenize = {"keep": tok_a["src"], "excluded": tok_b["src"]}
+    decontam = {"keep": decon_a["src"], "excluded": decon_b["src"]}
+    cluster_assign = {"keep": assign_a["src"], "excluded": assign_b["src"]}
+    quality = {"keep": qual_a["src"], "excluded": qual_b["src"]}
+    exact_dedup = GlobalExactDedupData(
+        sources={**exact_a.sources, **exact_b.sources},
+        counters={},
+    )
+    dedup = ClusterVerifiedFuzzyDupsAttrData(
+        sources={**dedup_a.sources, **dedup_b.sources},
+        rule=dedup_a.rule,
+        counters={},
+    )
+
+    output_path = str(tmp_path / "store_filtered")
+    artifact = build_clustered_store(
+        tokenize=tokenize,
+        decontam=decontam,
+        cluster_assign=cluster_assign,
+        quality=quality,
+        exact_dedup=exact_dedup,
+        dedup=dedup,
+        output_path=output_path,
+        cluster_view=CLUSTER_VIEW,
+        split=SPLIT,
+        exclude_sources=frozenset({"excluded"}),
+        task_count=1,
+    )
+
+    assert artifact.source_names == ["keep"]
+    assert artifact.excluded_sources == ["excluded"]
+    by_key = {(b.cluster_id, b.quality_bucket): b for b in artifact.buckets}
+    assert set(by_key) == set(EXPECTED)
+    for key, expected_docs in EXPECTED.items():
+        recovered = {int(arr[0]): len(arr) for arr in _read_bucket_tokens(by_key[key].path)}
+        assert recovered == expected_docs
+
+    with pytest.raises(ValueError, match="Unknown excluded sources"):
+        build_clustered_store(
+            tokenize=tokenize,
+            decontam=decontam,
+            cluster_assign=cluster_assign,
+            quality=quality,
+            exact_dedup=exact_dedup,
+            dedup=dedup,
+            output_path=str(tmp_path / "store_bad"),
+            cluster_view=CLUSTER_VIEW,
+            split=SPLIT,
+            exclude_sources=frozenset({"nonexistent"}),
+        )
+
+    with pytest.raises(ValueError, match="excludes every source"):
+        build_clustered_store(
+            tokenize=tokenize,
+            decontam=decontam,
+            cluster_assign=cluster_assign,
+            quality=quality,
+            exact_dedup=exact_dedup,
+            dedup=dedup,
+            output_path=str(tmp_path / "store_empty"),
+            cluster_view=CLUSTER_VIEW,
+            split=SPLIT,
+            exclude_sources=frozenset({"keep", "excluded"}),
+        )
