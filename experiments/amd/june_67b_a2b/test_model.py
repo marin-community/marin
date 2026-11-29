@@ -4,6 +4,7 @@
 """The AMD copy of the June model against June's own, on four CPU devices (its Pallas kernels in the interpreter)."""
 
 import dataclasses
+import re
 
 import equinox as eqx
 import jax
@@ -158,3 +159,21 @@ def test_amd_model_rejects_june_configs_it_does_not_implement(change):
     # The copy shares June's GrugModelConfig, so a field it silently ignored would break that contract: it must raise.
     with pytest.raises(ValueError):
         amd.Transformer.init(dataclasses.replace(CONFIG, **change), key=jax.random.key(0))
+
+
+def test_remat_saves_each_layers_expert_choice_for_the_backward(capsys):
+    # The remat policy saves ring_filtered's dispatched rows, so the backward must reuse the forward's top-k choice: a
+    # recomputed one can flip on a near-tie and send the saved rows' gradients to other tokens and experts.
+    with use_test_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        tokens = jax.random.randint(jax.random.key(1), (BATCH, CONFIG.max_seq_len), 0, CONFIG.vocab_size)
+        model = jax.jit(amd.Transformer.init, static_argnums=0)(CONFIG, key=jax.random.key(0))
+        params, static = eqx.partition(model, eqx.is_array)
+        jax.ad_checkpoint.print_saved_residuals(
+            lambda p: eqx.combine(p, static).next_token_loss(tokens, jnp.ones(tokens.shape)), params
+        )
+    saved_int_shapes = {
+        tuple(int(d) for d in m.groups())
+        for m in re.finditer(r"i32\[(\d+),(\d+)(?:@\([^)]*\))?,(\d+)\]", capsys.readouterr().out)
+    }
+    expert_choice = (CONFIG.num_layers, BATCH * CONFIG.max_seq_len, CONFIG.num_experts_per_token)
+    assert expert_choice in saved_int_shapes
