@@ -15,7 +15,11 @@ from experiments.post_training.task_curation.oversight_binding import bind_deriv
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
 from experiments.post_training.task_curation.registry import read_registry_json
-from experiments.post_training.task_curation.remediation_binding import RetainedReleaseReceipt, bind_retained_release
+from experiments.post_training.task_curation.remediation_binding import (
+    RetainedReleaseReceipt,
+    bind_retained_release,
+    retained_plan_identity,
+)
 from experiments.post_training.task_curation.sample_qc_binding import (
     SampleQCReceipt,
     bind_sample_result,
@@ -65,7 +69,10 @@ def qualified_source(record: IngestAdmission) -> RlDataSource:
     retained = replace(retained, info=replace(retained.info, task_format=TaskFormat.TASKSPEC, oversight=None))
     if record.sample is not None:
         require_sample_qualification(record.sample)
-        retained = bind_sample_result(retained, record.sample)
+        # The publication's panel was drawn on the plan's pre-retention input population
+        # (the flow samples before the retention decision), so it binds through the plan
+        # the same way the selected-source router binds it.
+        retained = bind_sample_result(retained, record.sample, retention_plan=retained_plan_identity(record.retained))
     return bind_derived_oversight(retained, record.sample, None)
 
 
