@@ -659,3 +659,31 @@ The typed coverage counts were also filled for v2-mix-019 (.721):432; v2-mix-026
 The count audit exposed a separate .719 consistency issue: its EvalDash benchmark rewards weighted by the recorded scored counts reconstruct0.5885478453288298, while its native logged `eval/all/avg_score` is0.5862276597139805. Both report431 scored, and the difference is1/431. The native tracker score was retained; the discrepancy was sent to the coordinator for reconciliation. No replay or score replacement was performed.
 
 The [#12103 arm note](https://github.com/marin-community/marin/issues/12103#issuecomment-7252809099) now explicitly states that the original issue specified a fixed `adam_lr`/`lr` ratio. Original L3/L10 departed from that design by keeping ordinary Adam fixed while scaling MuonH and AdamH output-head rates. L3r/L10r restore the specified ratio. S's step-50 replicate measures **rollout/async variance under a shared seed**, rather than independent-seed variance. All base seeds remain20261020. This wording is also corrected in the launcher guide on landed source `1cb837972522f3dd6317c6431d21e8aa1820a7ac`; executable launch behavior is identical to9902954d44. No running job changed.
+
+
+### 2026-11-29 09:04 EST — L3 final evaluation, S validation history and cgroup launch gate
+
+L3 `.732` completed its canonical final-step50 Micro210 at07:58 EST: **0.5667113167907867**, **432/434 scored**, with two infrastructure exclusions. [EvalDash](https://marina.oa.dev/evaldash/runs/mochi-lr-steps%2Flr-3e-5%2Fmicro210-2026.11.28.732-2026.11.23-together) published20 metric and coverage tasks. The native pooled result equals the weighted EvalDash record. Model-manifest SHA256 is `522b8830fee7114da688d71d5bee1744ad56257722e09b3f9868e02ddffaa306`; frozen policy SHA256 is `9d850b9f05c13c7a56df4c0bd9db23e7c805c505018cd330b175519ddca2057e`. Training used source `d0f0621e8e`, the recorded .715 initializer and cohort731, MuonH/AdamH3e-5 and ordinary Adam2.307692307692308e-6,144 GB200s on08a at production priority. The score difference from control .715 is−0.04517910391734514; coverage differs432 versus422, so this subtraction is descriptive. Matched 50-update movement remains3.06–3.10× for MuonH groups and approximately1× for ordinary Adam groups; the earlier unequal-window comparison remains superseded.
+
+The coordinator requested raw reward windows without interpretation. The following data comes from each run's own marin-hub `telemetry_v1.marinskyrl` `training_metric_value` channel `reward/avg_raw_reward`, bounded by full policy-step completion markers. Control .715's50 values were independently re-read in two bounded hub queries. Values below are means over the indicated optimizer steps.
+
+| Window | S .731 | Control .715 | L10 .733 |
+| --- | ---: | ---: | ---: |
+| 1–10 | 0.496864681542 | 0.491504981806 | 0.505511969077 |
+| 11–20 | 0.526357594328 | 0.508337814832 | 0.512207191214 |
+| 21–30 | 0.528632090741 | 0.519268584212 | — |
+| 31–40 | 0.527660279449 | 0.520823197667 | — |
+| 41–50 | 0.539384577553 | 0.511727291010 | — |
+| 51–60 | 0.527499578766 | — | — |
+| 61–70 | 0.550338614395 | — | — |
+| 71–80 | 0.567170465039 | — | — |
+| 81–90 | 0.562650748239 | — | — |
+| 91–100 | 0.555283057154 | — | — |
+
+At the08:01 cutoff, partial S101–104 mean was0.562048294575; partial L10 21–27 mean was0.525668956490. The08:54 refresh completes S101–110 at0.5746612843041814 and L10 21–30 at0.5031946117892353. S validation50 was0.4644808743169399; validation100 was0.4918032786885246. Both scored183 of194 attempted from the nominal200-row in-training subset, with11 excluded; the six rows outside the attempted aggregate remain a coverage limitation. `best_checkpoint.json` confirms step100, and the typed tracker was corrected. Control .715 has no validation curve.
+
+Read-only task0 cgroup probes distinguish kernel charges from Iris sampled working-set values. At08:29 S's raw container peak was648.169GiB against704GiB, with151.928GiB `memory.stat/percpu` and58,216 dying memory-controller groups. At08:56 its raw peak was658.625GiB, current631.564GiB, `percpu`155.083GiB and59,425 dying memory groups (118,872 total dying descendants). These are observed kernel counters on `6.17.13-155-gdec5393c-coreweave-arm64`, rather than summed process RSS. The kernel file-cache lifetime mechanism is consistent with the [upstream memcg report](https://lore.kernel.org/linux-mm/ebdhvcwygvnfejai5azhg3sjudsjorwmlcvmzadpkhexoeq3tb@5gj5y2exdhpn/); the exact retained-page source has not been proven. Static S/L10 FD inventories do not establish an FD leak. No live process, checkpoint or job was changed.
+
+Coordinator433/436/442 supersedes the earlier queue and memory proposal. S continues unchanged. Keep three training roots; L10r `.736` takes the next training vacancy, then recovery `.734`. L3r `.735` is extended to250 updates and remains blocked until a tested fix is landed and a future live run shows flat dying-cgroup counts for at least one hour. Its planned protocol adds validation before training (step0) and every25 updates, EMA-window5 best selection, and separate unseen-so-far/already-trained validation task-ID reporting. The200 validation rows remain in training. Record the extra step25 `eval_drain` versus L3. Preregister an early standalone step50 export/Micro210, then reuse that result for coincident best/final selections. MuonH/AdamH3e-5, ordinary Adam6.923076923076923e-6, initializer export2100, cohort731 and seed20261020 remain fixed. The protocol implementation and cgroup fix are not yet landed or production-verified.
+
+Small evidence files are at `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0900/`: `l3-micro210-result-summary.json`, `reward-windows-and-validation-0810.json`, and `hourly-0900-summary.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-metrics%2F2026.11.29.0900%2F)). The issue table remains the sole run-state record; this entry records the scientific evidence and changed launch decision.
