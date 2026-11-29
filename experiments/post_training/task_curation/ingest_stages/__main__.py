@@ -104,9 +104,6 @@ def execute(args: argparse.Namespace) -> dict:
             preflight = worker_preflight(local, witness, worker_root)
             if args.publish_from_execution:
                 jobs = [job_name(execution, WorkerPhase.PUBLICATION)]
-                completion = partial(
-                    submit_worker, phase=WorkerPhase.PUBLICATION, repo_root=worker_root, landing_log=args.landing_log
-                )
             else:
                 jobs = [
                     job_name(execution, WorkerPhase.PREPARE),
@@ -135,12 +132,9 @@ def execute(args: argparse.Namespace) -> dict:
             assert_checkout_allowed(REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log)
             assert_checkout_allowed(worker_root, policy, witness, args.landing_log)
             if args.publish_from_execution:
-                completed = run_execution(args, execution, witness, completion)
-                return {
-                    "phase": WorkerPhase.PUBLICATION.value,
-                    "source_id": policy.source_id,
-                    "report": completed.model_dump(mode="json"),
-                }
+                return run_execution(
+                    args, execution, witness, partial(publish_and_land, args=args, worker_root=worker_root)
+                )
             return run_execution(
                 args, execution, witness, partial(complete_and_land, args=args, worker_root=worker_root)
             )
@@ -184,18 +178,8 @@ def run_execution(
         return completion(execution, witness)
 
 
-def complete_and_land(
-    execution: IngestExecution,
-    witness: SourceWitness,
-    *,
-    args: argparse.Namespace,
-    worker_root: Path,
-) -> dict:
-    """The run mode's completion: the prepare and sample stages, the complete worker, the
-    qualification landing and the terminal requester claim."""
-    prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log)
-    review_sample(prepared, execution, REPO_ROOT)
-    completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, args.landing_log)
+def land_and_claim(args: argparse.Namespace, execution: IngestExecution, completed: ArtifactRef) -> dict:
+    """Land the completed worker's qualification and claim the queue row's terminal verdict."""
     revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
     outputs = read_ref(completed)["outputs"]
     declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
@@ -212,6 +196,34 @@ def complete_and_land(
     }
     alert(args.watchdog_feed, "atlas-ingest-complete", execution.policy.source_id, result)
     return result
+
+
+def complete_and_land(
+    execution: IngestExecution,
+    witness: SourceWitness,
+    *,
+    args: argparse.Namespace,
+    worker_root: Path,
+) -> dict:
+    """The run mode's completion: the prepare and sample stages, the complete worker, the
+    qualification landing and the terminal requester claim."""
+    prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log)
+    review_sample(prepared, execution, REPO_ROOT)
+    completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, args.landing_log)
+    return land_and_claim(args, execution, completed)
+
+
+def publish_and_land(
+    execution: IngestExecution,
+    witness: SourceWitness,
+    *,
+    args: argparse.Namespace,
+    worker_root: Path,
+) -> dict:
+    """The publish continuation's completion: the publication worker, the qualification
+    landing and the terminal requester claim."""
+    completed = submit_worker(execution, witness, WorkerPhase.PUBLICATION, worker_root, args.landing_log)
+    return land_and_claim(args, execution, completed)
 
 
 def measure_only(
