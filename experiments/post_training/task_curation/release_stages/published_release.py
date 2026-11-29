@@ -164,13 +164,20 @@ def checker_document(ref: ArtifactRef, phase: str, inputs: PublishedReleaseInput
     return checker
 
 
-def selected_loads(checker: dict) -> tuple[str, str, str]:
+@dataclass(frozen=True)
+class SelectedLoads:
+    catalog_load_id: str
+    curriculum_load_id: str
+    snapshot_id: str
+
+
+def selected_loads(checker: dict) -> SelectedLoads:
     observed = checker["evidence_after"]
     catalog = observed["selected"]
     curriculum = [row for row in observed["curriculum"] if row["name"] == "latest"]
     if len(curriculum) != 1:
         raise ValueError("Published release requires one actual selected curriculum load")
-    return catalog["load_id"], curriculum[0]["load_id"], catalog["snapshot_id"]
+    return SelectedLoads(catalog["load_id"], curriculum[0]["load_id"], catalog["snapshot_id"])
 
 
 def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
@@ -216,7 +223,7 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
         raise ValueError("Published release requires the successful full hosted browser sweep")
     postpublish = checker_document(inputs.checks.postpublish, "postpublish", inputs)
     loads = selected_loads(postpublish)
-    if loads != selected_loads(hosted) or loads[2] != inputs.snapshot_id:
+    if loads != selected_loads(hosted) or loads.snapshot_id != inputs.snapshot_id:
         raise ValueError("Published load readbacks disagree with each other or the frozen snapshot")
     strict = read_ref(inputs.checks.strict_after)
     if (
@@ -258,10 +265,10 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
         release_id=inputs.release_id,
         source_revision=inputs.source_revision,
         code_revision=package["code_revision"],
-        catalog_load_id=loads[0],
+        catalog_load_id=loads.catalog_load_id,
         catalog_root=inputs.catalog_root,
-        curriculum_load_id=loads[1],
-        snapshot_id=loads[2],
+        curriculum_load_id=loads.curriculum_load_id,
+        snapshot_id=loads.snapshot_id,
         lifecycle_schema_version=inputs.lifecycle_schema_version,
         canonical=canonical_refs,
         public=PublicEvidence(location=inputs.public, provenance=public_ref),
