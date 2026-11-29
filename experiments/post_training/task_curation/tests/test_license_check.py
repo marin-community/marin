@@ -398,3 +398,18 @@ def test_package_license_is_bound_to_the_exact_wheel_without_downloading_it(monk
     with pytest.raises(ValueError, match="does not bind"):
         license_resolution.resolve_license(target)
     license_resolution._primary_license.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "identifier", ["cc0", "cc0-with-notice", "cc0-1.0-with-notice", "cc0 with notice", "cc0-with-bytedance-notice"]
+)
+@pytest.mark.parametrize("kind", ["dataset_card", "license_file"])
+def test_nonstandard_cc0_ids_remain_unreviewed(identifier, kind):
+    content = (
+        f"---\nlicense: {identifier}\n---\n" if kind == "dataset_card" else f"SPDX-License-Identifier: {identifier}\n"
+    ).encode()
+    entry = license_evidence("https://example.test/license", content, kind)
+    record = fixture_license("fixture", "fixture/data", "a" * 40).model_copy(update={"evidence": [entry]})
+    assert entry.license_ids == [identifier]
+    with pytest.raises(ValueError, match="blocks ingest"):
+        require_license(record, record.source_id, "train", ban=None)

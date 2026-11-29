@@ -13,8 +13,6 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 from finestore.rl.licenses import (
-    LicenseCheckVerdict,
-    LicenseDecisionKind,
     LicenseEvidence,
     LicenseReceipt,
     LicenseVerdict,
@@ -143,7 +141,7 @@ def hub_license_card_value(identifiers: list[str]) -> str | list[str]:
     """
     known = sorted(identifier for identifier in identifiers if identifier in HUB_LICENSE_IDS)
     if not known:
-        raise ValueError(f"no checked licence identifier is in the Hub's taxonomy: {sorted(identifiers)}")
+        return "other"
     if len(known) != len(identifiers) and "other" not in known:
         known.append("other")
     return known[0] if len(known) == 1 else known
@@ -404,22 +402,19 @@ def require_publication_license(
     require_license(receipt, source_id, use, ban=None)
 
 
-def lineage_folder_identifier(record: dict) -> str:
-    """The folder's accepted upstream license identifier from its approved lineage decision.
+def lineage_folder_identifiers(record: dict, *, use: str) -> tuple[str, ...]:
+    """Read a folder's identifiers from typed evidence under the shared policy."""
+    receipt = LicenseReceipt.model_validate(record)
+    require_publication_license(receipt, receipt.source_id, receipt.dataset_id, use)
+    return receipt.license_ids
 
-    The repackager ruling (repackager-license-follows-upstream-20261116) licenses each
-    folder under its original upstream. A folder's PASS analog is an approved decision
-    whose rationale names the accepted identifier ("accepted ... as MIT"); the parse is
-    fail-closed so an ambiguous record stops the publication.
-    """
-    source_id = record.get("source_id", "")
-    approved = [d for d in record.get("decisions", []) if d.get("approved")]
-    if not approved:
-        raise ValueError(f"Folder lineage lacks an approved decision: {source_id}")
-    match = re.search(r"as ([A-Za-z0-9._+-]+)\b", approved[-1].get("rationale", ""))
-    if match is None:
-        raise ValueError(f"Folder lineage decision does not name an accepted license identifier: {source_id}")
-    return match.group(1)
+
+def lineage_folder_identifier(record: dict, *, use: str = "train") -> str:
+    """Read the single grant required by older folder-publication callers."""
+    identifiers = lineage_folder_identifiers(record, use=use)
+    if len(identifiers) != 1:
+        raise ValueError("Single-grant publication requires one license identifier")
+    return identifiers[0]
 
 
 def prepare_license_publication(
@@ -502,52 +497,42 @@ def prepare_license_publication(
             record = lineage.get(folder)
             if record is None:
                 raise ValueError(f"Folder lineage receipt lacks the included folder: {folder}")
-            identifier = lineage_folder_identifier(record)
-            identifiers.add(identifier.lower())
+            if record.get("source_id") != folder:
+                raise ValueError(f"Folder license receipt names another source: {folder}")
+            folder_identifiers = lineage_folder_identifiers(record, use=use)
+            identifiers.update(identifier.lower() for identifier in folder_identifiers)
             license_table.append(
                 {
                     "folder": folder,
                     "upstream": f"{record.get('dataset_id')}@{record.get('revision')}",
-                    "identifier": identifier,
+                    "identifier": folder_identifiers[0] if len(folder_identifiers) == 1 else list(folder_identifiers),
                     "receipt_sha256": hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
                 }
             )
-            evidence_urls.update(record.get("decisions", [])[-1].get("evidence_urls", []))
+            evidence_urls.update(
+                url for decision in record.get("decisions", []) for url in decision.get("evidence_urls", [])
+            )
             evidence_urls.update(
                 item["url"]
                 for item in record.get("evidence", [])
                 if isinstance(item, dict) and item.get("url", "").startswith("https://huggingface.co/")
             )
         ordered = sorted(identifiers)
-        metadata["license"] = ordered[0] if len(ordered) == 1 else "other"
+        metadata["license"] = hub_license_card_value(ordered) if len(ordered) == 1 else "other"
         metadata["license_evidence_urls"] = sorted(evidence_urls)
     else:
-        check = check_license(receipt)
-        if check.verdict is LicenseCheckVerdict.PASS:
-            # The published card states the licence set the checker verified at the
-            # resolved source — every permissive item's identifier, not just the first
-            # citation — so a source repaired at ingest to permissive-only items carries
-            # its whole set forward (user ruling 2026-11-27). The upstream card's own
-            # declared field stays archived.
-            identifiers = sorted(
-                {
-                    identifier.lower()
-                    for item in source_evidence
-                    if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED
-                    for identifier in item.license_ids
-                }
-                - {"missing"}
-            )
-            if not identifiers:
-                raise ValueError("Publication has no checked permissive license evidence for its resolved source")
-            metadata["license"] = hub_license_card_value(identifiers)
-        elif "license" not in metadata:
-            identifiers = sorted(
-                {identifier for item in source_evidence for identifier in item.license_ids} - {"missing"}
-            )
-            if license_verdict(tuple(identifiers)) is not LicenseVerdict.ALLOWED:
-                raise ValueError("Checked grant supplies no publishable permissive license identifier")
-            metadata["license"] = hub_license_card_value(identifiers)
+        identifiers = sorted(
+            {
+                identifier.lower()
+                for item in source_evidence
+                if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED
+                for identifier in item.license_ids
+            }
+            - {"missing"}
+        )
+        if not identifiers:
+            raise ValueError("Publication has no checked permissive license evidence for its resolved source")
+        metadata["license"] = hub_license_card_value(identifiers)
         metadata["license_evidence_urls"] = sorted(
             {
                 item.url
@@ -591,81 +576,20 @@ def licensed_dataset_card(body: str, publication: LicensePublication, *, pretty_
 
 
 def check_publication(source_id: str, dataset_id: str, revision: str, use: str, *, lineage: dict | None = None) -> dict:
-    """Require the publication's licence: the source's ingest record governs every revision.
+    """Check the ingest record, or a new source's pinned evidence, under shared policy.
 
-    A source_id with an ingest record passes on that record — the gate looks the licence
-    up by source_id, never re-resolves the new repo@revision card, and never refuses a
-    revision for lacking its own upstream pin declaration (ruling 2026-11-27). Bans still
-    apply at every revision. A source without a record is being ingested by this
-    publication: the full ban-and-doubt check runs at this pin, and a card-check
-    escalation stays blocked unless the receipts registry binds this exact repo@revision
-    to a user-cleared parent lineage exception covering the publication's use. Fail
-    verdicts never clear: a restricted or banned pin fails its own publication — except
-    at a repackager pin whose folder-lineage receipt carries an approved per-folder
-    decision (the repackager-license-follows-upstream ruling): the license follows each
-    included folder's original upstream, so the repackager's own empty card does not
-    fail the publication.
+    Folder lineage is publication provenance and cannot override a failed check.
     """
     ingest = read_license_receipts(LICENSE_RECEIPT_INDEX).get(source_id)
-    if ingest is not None:
-        # Ingest-time provenance: bans first (they stay at every revision), then the
-        # record's own verdict and use scope. The new pin is never resolved.
-        require_unbanned(source_id, dataset_id, ingest, use)
-        require_license(ingest, source_id, use, ban=None)
-        result = check_license(ingest, source_license_ban(source_id, dataset_id, ingest, use))
-        evidence = {
-            **result.model_dump(mode="json"),
-            "receipt": ingest.model_dump(mode="json"),
-            "ingest_record": {"dataset_id": ingest.dataset_id, "revision": ingest.revision},
-        }
-        if result.verdict is LicenseCheckVerdict.PASS:
-            return evidence
-        exception = next(
-            (
-                decision
-                for decision in ingest.decisions
-                if decision.kind is LicenseDecisionKind.EXCEPTION and decision.approved and use in decision.scope
-            ),
-            None,
+    receipt = ingest
+    if receipt is None:
+        target = LicenseTarget(
+            source_id, dataset_id, revision, f"https://huggingface.co/datasets/{dataset_id}/tree/{revision}"
         )
-        if exception is not None:
-            # require_license already cleared this record for the use; report the carry.
-            return {
-                **evidence,
-                "verdict": LicenseCheckVerdict.PASS.value,
-                "ingest_exception": exception.model_dump(mode="json"),
-            }
-        raise ValueError(f"Published pin failed its exact-pin license check: {json.dumps(evidence)}")
-    target = LicenseTarget(
-        source_id, dataset_id, revision, f"https://huggingface.co/datasets/{dataset_id}/tree/{revision}"
-    )
-    receipt = resolve_license(target)
+        receipt = resolve_license(target)
+    require_publication_license(receipt, source_id, dataset_id, use)
     result = check_license(receipt, source_license_ban(source_id, dataset_id, receipt, use))
     evidence = {**result.model_dump(mode="json"), "receipt": receipt.model_dump(mode="json")}
-    if result.verdict is LicenseCheckVerdict.PASS:
-        return evidence
-    if result.verdict is LicenseCheckVerdict.FAIL and lineage is not None:
-        record = lineage.get(source_id)
-        resolved = (result.dataset_id, result.revision)
-        wrapper = evidence.get("receipt", {}).get("resolved_source") or {}
-        wrapper_pin = (wrapper.get("dataset_id"), wrapper.get("revision"))
-        if record is None or (record.get("dataset_id"), record.get("revision")) not in (resolved, wrapper_pin):
-            record = None
-            for candidate in lineage.values():
-                pin = (candidate.get("dataset_id"), candidate.get("revision"))
-                if pin in (resolved, wrapper_pin):
-                    record = candidate
-                    break
-        if record is not None:
-            identifier = lineage_folder_identifier(record)
-            return {
-                **evidence,
-                "verdict": LicenseCheckVerdict.PASS.value,
-                "folder_lineage": {
-                    "source_id": record.get("source_id"),
-                    "upstream": f"{record.get('dataset_id')}@{record.get('revision')}",
-                    "identifier": identifier,
-                    "receipt_sha256": hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
-                },
-            }
-    raise ValueError(f"Published pin failed its exact-pin license check: {json.dumps(evidence)}")
+    if ingest is not None:
+        evidence["ingest_record"] = {"dataset_id": ingest.dataset_id, "revision": ingest.revision}
+    return evidence

@@ -45,7 +45,39 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
     )
 
 
+def _unreviewed_license(document_url: str, document_sha256: str, description: str) -> ExclusionClaim:
+    return ExclusionClaim(
+        reason=ExclusionReason.LICENSE_BAN,
+        binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.RECEIPT,
+            message=(
+                f"Canonical license needs_review: {description}. "
+                "Doubt fails closed for every use, including eval. "
+                "The sealed population remains lineage. Re-admission requires a shared policy ruling at "
+                "https://github.com/marin-community/marin/issues/12467."
+            ),
+            uri=document_url,
+            sha256=document_sha256,
+        ),
+    )
+
+
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified": (
+        _unreviewed_license(
+            "https://huggingface.co/datasets/PrimeIntellect/Multi-SWE-RL-Verified/resolve/64b3ebf62750b1373e26106cfc658a1861809d0f/README.md",
+            "adac6ad9e5b4ff00c73ba51e3932e27e60166821b173d755ece6c6549835908b",
+            "the pinned card declares other / cc0-with-bytedance-notice, not standard CC0-1.0",
+        ),
+    ),
+    "Evalchemy:lambada_openai": (
+        _unreviewed_license(
+            "https://huggingface.co/datasets/EleutherAI/lambada_openai/resolve/900124bf3b8235c6daf21033af9948b3f07346c4/README.md",
+            "2a7f96fbf8fa6859e3d0dd1bb165611b57319b21b7ac442b6a1e1a53410f51f9",
+            "the pinned README names Modified MIT; the historical eval-only approval does not override the classifier",
+        ),
+    ),
     # The openswe_other ruling (coordinator, 2026-11-29): option (b) — the
     # license-ban stands with the verified-scope evidence recorded; a dedicated
     # license sweep, keep-only release and atlas-repair run queue as a later
@@ -1154,14 +1186,13 @@ def manual_exclusion_claims(source_id: str) -> tuple[ExclusionClaim, ...]:
 
 
 def preserves_measured_population(source_id: str) -> bool:
-    """Keep sealed lineage when actual controls only invalidate current execution.
+    """Keep lineage only for explicitly marked execution and license exclusions.
 
-    Measurement-incomplete dispositions and every other exclusion retain their
-    existing metadata-only binding behavior (coordinator ruling341).
+    Unmarked exclusions retain their metadata-only binding behavior.
     """
     claims = manual_exclusion_claims(source_id)
     return bool(claims) and all(
-        claim.reason is ExclusionReason.EXECUTION_REQUIREMENT_MISSING
+        claim.reason in {ExclusionReason.EXECUTION_REQUIREMENT_MISSING, ExclusionReason.LICENSE_BAN}
         and claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
         for claim in claims
     )

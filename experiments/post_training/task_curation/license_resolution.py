@@ -117,17 +117,15 @@ def _license_ids(text: str, kind: str) -> list[str]:
             if body_ids in (["missing"], ["custom"]):
                 return ["missing"]
             return body_ids
-        if value == "other" and _license_alias(str(metadata.get("license_name", ""))) == "cc0-1.0":
-            return ["cc0-1.0"]
         values = [str(item) for item in value] if isinstance(value, list) else [str(value)]
-        return [_license_alias(value) for value in values]
+        return values
     if kind == "package_metadata":
         return [json.loads(text)["info"].get("license_expression") or "missing"]
     if kind in {"repository_tree", "github_license_api", "readme_notice"}:
         return []
     spdx = re.findall(r"SPDX-License-Identifier:\s*([^\n]+)", text)
     if spdx:
-        return [_license_alias(value.strip()) for value in spdx]
+        return [value.strip() for value in spdx]
     lowered = text.lower()
     if cc := CC_LICENSE_TITLE.search(text):
         conditions = cc["conditions"].lower()
@@ -164,18 +162,6 @@ def _license_ids(text: str, kind: str) -> list[str]:
     if not text.strip():
         return ["missing"]
     return ["custom"]
-
-
-def _license_alias(value: str) -> str:
-    if value.strip().lower() in {
-        "cc0",
-        "cc0-with-notice",
-        "cc0-1.0-with-notice",
-        "cc0 with notice",
-        "cc0-with-bytedance-notice",
-    }:
-        return "cc0-1.0"
-    return value
 
 
 def _readme_license_lines(text: str) -> list[tuple[int, str]]:

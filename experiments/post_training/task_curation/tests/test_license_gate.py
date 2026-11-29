@@ -228,7 +228,8 @@ def test_scoped_exception_is_preserved_and_cannot_override_a_ban():
         issue_url=BANNED_SOURCES_ISSUE,
     )
     receipt = LicenseReceipt.model_validate_json(receipt.model_copy(update={"decisions": [approval]}).model_dump_json())
-    require_license(receipt, receipt.source_id, "train", ban=None)
+    with pytest.raises(ValueError, match="blocks ingest"):
+        require_license(receipt, receipt.source_id, "train", ban=None)
     assert receipt.decisions[0].issue_url == BANNED_SOURCES_ISSUE
     with pytest.raises(ValueError, match="blocks ingest"):
         require_license(receipt, receipt.source_id, "eval", ban=None)
@@ -236,7 +237,8 @@ def test_scoped_exception_is_preserved_and_cannot_override_a_ban():
         require_license(receipt.model_copy(update={"source_id": "Other:source"}), receipt.source_id, "train", ban=None)
     # Informational provenance flags alone do not override a dataset-level grant or scoped user decision.
     for flag in ("bundled_third_party", "model_generated_outputs"):
-        require_license(receipt.model_copy(update={flag: True}), receipt.source_id, "train", ban=None)
+        with pytest.raises(ValueError, match="blocks ingest"):
+            require_license(receipt.model_copy(update={flag: True}), receipt.source_id, "train", ban=None)
     ban = approval.model_copy(update={"kind": LicenseDecisionKind.BAN, "approved": False})
     with pytest.raises(ValueError, match="bans this source"):
         require_license(receipt.model_copy(update={"decisions": [approval, ban]}), receipt.source_id, "train", ban=None)

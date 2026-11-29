@@ -9,9 +9,6 @@ import pytest
 from finestore.rl.licenses import (
     LICENSE_RESOLVER_VERSION,
     LicenseBan,
-    LicenseCheck,
-    LicenseCheckRule,
-    LicenseCheckVerdict,
     LicenseDecision,
     LicenseReceipt,
     LicenseSourcePin,
@@ -136,8 +133,8 @@ def test_hub_license_card_value_maps_unknown_identifiers_to_other():
     )
     assert value == ["apache-2.0", "bsd-2-clause", "cc0-1.0", "mit", "other"]
     assert license_publication.hub_license_card_value(["mit"]) == "mit"
-    with pytest.raises(ValueError):
-        license_publication.hub_license_card_value(["made-up-licence-1"])
+    assert license_publication.hub_license_card_value(["made-up-licence-1"]) == "other"
+    assert license_publication.hub_license_card_value(["bsd-2-clause-patent"]) == "other"
 
 
 def test_publication_card_maps_unknown_identifiers_to_other(tmp_path, monkeypatch):
@@ -158,90 +155,58 @@ def test_publication_card_maps_unknown_identifiers_to_other(tmp_path, monkeypatc
 
 
 def test_publication_states_folder_lineage_license(tmp_path, monkeypatch):
-    card = b"---\nlicense: apache-2.0\n---\n# Dataset\n\n## License\nLicensed under Apache License 2.0.\n"
-    """The repackager ruling: the card states each included folder's upstream license."""
-    folder_notice = b"Folder-lineage attribution.\n"
-    snapshot_hub(
-        tmp_path, monkeypatch, {"README.md": card, "endless_v2/README.md": card, "endless_v2/NOTICE": folder_notice}
-    )
-    lineage = {
-        "FWeindel:validated-tasks/endless_v2": {
-            "source_id": "FWeindel:validated-tasks/endless_v2",
-            "dataset_id": "FWeindel/validated-tasks",
-            "revision": REVISION,
-            "decisions": [
-                {
-                    "kind": "exception",
-                    "approved": True,
-                    "rationale": "accepts Endless v1-v3 from obiwan96/endless-terminals@2" * 40 + " as MIT.",
-                    "evidence_urls": [PREFIX + "endless_v2"],
-                }
-            ],
+    card = b"---\nlicense: apache-2.0\n---\n"
+    folder_card = b"---\nlicense: mit\n---\n"
+    snapshot_hub(tmp_path, monkeypatch, {"README.md": card, "endless_v2/README.md": folder_card})
+    folder = "FWeindel:validated-tasks/endless_v2"
+    folder_receipt = source_receipt(folder_card)
+    record = folder_receipt.model_copy(
+        update={
+            "source_id": folder,
             "evidence": [
-                {
-                    "url": PREFIX + "endless_v2/README.md",
-                    "kind": "dataset_card",
-                    "sha256": hashlib.sha256(card).hexdigest(),
-                    "license_ids": ["missing"],
-                }
+                item.model_copy(update={"url": PREFIX + "endless_v2/README.md"}) for item in folder_receipt.evidence
             ],
-        },
-    }
+        }
+    ).model_dump(mode="json")
     publication = license_publication.prepare_license_publication(
         source_receipt(card),
         tmp_path / "published",
         use="train",
-        lineage=lineage,
-        folders=["FWeindel:validated-tasks/endless_v2"],
+        lineage={folder: record},
+        folders=[folder],
     )
     assert publication.metadata["license"] == "mit"
-    assert len(publication.license_table) == 1
-    assert publication.license_table[0]["identifier"] == "MIT"
-    assert publication.license_table[0]["folder"] == "FWeindel:validated-tasks/endless_v2"
-    files = {path.name: path.read_bytes() for path in publication.notice_files}
-    assert files["UPSTREAM_endless_v2_NOTICE"] == folder_notice
+    assert publication.license_table[0]["identifier"] == "mit"
+    assert (tmp_path / "published" / "UPSTREAM_endless_v2_README.md").read_bytes() == folder_card
 
 
 def test_publication_states_other_for_divergent_folder_licenses(tmp_path, monkeypatch):
-    card = b"---\nlicense: apache-2.0\n---\n# Dataset\n\n## License\nLicensed under Apache License 2.0.\n"
-    """Several folders with different accepted identifiers publish license: other."""
-    snapshot_hub(tmp_path, monkeypatch, {"README.md": card, "endless_v2/README.md": card})
-    lineage = {}
-    for folder, identifier in (("endless_v2", "MIT"), ("endless_v3", "Apache-2.0")):
-        lineage[f"FWeindel:validated-tasks/{folder}"] = {
-            "source_id": f"FWeindel:validated-tasks/{folder}",
-            "dataset_id": "FWeindel/validated-tasks",
-            "revision": REVISION,
-            "decisions": [
-                {
-                    "kind": "exception",
-                    "approved": True,
-                    "rationale": f"explicitly accepts the folder as {identifier}.",
-                    "evidence_urls": [PREFIX + folder],
-                }
-            ],
-            "evidence": [],
-        }
+    card = b"---\nlicense: apache-2.0\n---\n"
+    snapshot_hub(tmp_path, monkeypatch, {"README.md": card})
+    lineage = {
+        folder: (
+            source_receipt(f"---\nlicense: {identifier}\n---\n".encode())
+            .model_copy(update={"source_id": folder})
+            .model_dump(mode="json")
+        )
+        for folder, identifier in (("endless_v2", "mit"), ("endless_v3", "apache-2.0"))
+    }
     publication = license_publication.prepare_license_publication(
         source_receipt(card), tmp_path / "published", use="train", lineage=lineage, folders=sorted(lineage)
     )
     assert publication.metadata["license"] == "other"
-    assert {row["identifier"] for row in publication.license_table} == {"MIT", "Apache-2.0"}
+    assert {row["identifier"] for row in publication.license_table} == {"mit", "apache-2.0"}
 
 
-def test_lineage_folder_identifier_requires_an_approved_decision():
-    with pytest.raises(ValueError, match="lacks an approved decision"):
+def test_folder_lineage_requires_canonical_typed_evidence():
+    record = source_receipt(b"---\nlicense: other\n---\n")
+    with pytest.raises(ValueError):
+        license_publication.lineage_folder_identifier(record.model_dump(mode="json"))
+    with pytest.raises(ValueError):
         license_publication.lineage_folder_identifier(
             {
-                "source_id": "fixture:folder",
-                "decisions": [{"kind": "exception", "approved": False, "rationale": "accepts it as MIT"}],
-            }
-        )
-    with pytest.raises(ValueError, match="does not name"):
-        license_publication.lineage_folder_identifier(
-            {
-                "source_id": "fixture:folder",
-                "decisions": [{"kind": "exception", "approved": True, "rationale": "no identifier here"}],
+                "source_id": "folder",
+                "decisions": [{"approved": True, "rationale": "accepts it as MIT"}],
             }
         )
 
@@ -279,14 +244,8 @@ def test_publication_preserves_folder_lineage_license_documents(tmp_path, monkey
     "card,expected",
     [
         (
-            b"---\nlicense: other\nlicense_name: cc0-with-bytedance-notice\n"
-            b"license_link: https://example.test/notice\n---\n"
-            b"CC0 1.0 with attribution notice.\nCopyright Example Authors.\n",
-            {
-                "license": "cc0-1.0",
-                "license_name": "cc0-with-bytedance-notice",
-                "license_link": "https://example.test/notice",
-            },
+            b"---\nlicense: bsd-2-clause-patent\nlicense_link: https://example.test/notice\n---\n",
+            {"license": "other", "license_link": "https://example.test/notice"},
         ),
         (
             b"---\nlicense: apache-2.0\n---\n# Dataset\n\n## License\nLicensed under Apache License 2.0.\n",
@@ -294,9 +253,7 @@ def test_publication_preserves_folder_lineage_license_documents(tmp_path, monkey
         ),
     ],
 )
-def test_publication_preserves_custom_notice_and_grant_when_readme_evidence_repeats(
-    tmp_path, monkeypatch, card, expected
-):
+def test_publication_preserves_notices_and_checked_grant(tmp_path, monkeypatch, card, expected):
     notice = b"Preserve this original attribution exactly.\n"
     snapshot_hub(tmp_path, monkeypatch, {"README.md": card, "NOTICE": notice})
     publication = license_publication.prepare_license_publication(
@@ -321,17 +278,12 @@ def test_publication_preserves_custom_notice_and_grant_when_readme_evidence_repe
     }
 
 
-def test_pass_receipt_card_states_the_checker_verified_license(tmp_path, monkeypatch):
-    card = (
-        b"---\nlicense: other\nlicense_name: cc0-with-bytedance-notice\n---\n"
-        b"License mirrors upstream: ByteDance licenses the dataset under CC0.\n"
-    )
+def test_custom_cc0_card_cannot_publish_as_standard_cc0(tmp_path, monkeypatch):
+    card = b"---\nlicense: other\nlicense_name: cc0-with-bytedance-notice\n---\n"
     snapshot_hub(tmp_path, monkeypatch, {"README.md": card})
-    publication = license_publication.prepare_license_publication(
-        source_receipt(card), tmp_path / "published", use="train"
-    )
-    assert publication.metadata["license"] == "cc0-1.0"
-    assert b"license: other" in (tmp_path / "published" / "UPSTREAM_README.md").read_bytes()
+    with pytest.raises(ValueError, match="blocks ingest"):
+        license_publication.prepare_license_publication(source_receipt(card), tmp_path / "published", use="train")
+    assert not (tmp_path / "published").exists()
 
 
 def test_publication_license_ids_use_the_hub_card_spelling(tmp_path, monkeypatch):
@@ -463,7 +415,7 @@ def test_new_private_pin_rechecks_restrictive_terms(tmp_path, monkeypatch):
     receipt = source_receipt(b"---\nlicense: cc-by-nc-4.0\n---\n")
     monkeypatch.setattr(license_publication, "resolve_license", lambda target: receipt)
     monkeypatch.setattr(license_publication, "source_license_ban", lambda source, dataset, actual, use=None: None)
-    with pytest.raises(ValueError, match="Published pin failed"):
+    with pytest.raises(ValueError, match="blocks ingest"):
         license_publication.check_publication(receipt.source_id, "open-athena/new-private-pin", "c" * 40, "train")
 
 
@@ -556,54 +508,30 @@ def registered_lineage(monkeypatch, receipt: LicenseReceipt) -> None:
     monkeypatch.setattr(license_publication, "read_license_receipts", lambda path: {receipt.source_id: receipt})
 
 
-def test_check_publication_passes_on_the_ingest_record_exception(tmp_path, monkeypatch):
-    """A user-cleared exception recorded at ingest carries to every revision of the source."""
+def test_check_publication_rejects_nonpassing_ingest_exception(tmp_path, monkeypatch):
     receipt = lineage_receipt(REVISION, ["train"])
     registered_lineage(monkeypatch, receipt)
-    evidence = license_publication.check_publication(receipt.source_id, receipt.dataset_id, receipt.revision, "train")
-    assert evidence["verdict"] == "PASS"
-    assert evidence["rule_id"] == "F2"
-    assert evidence["ingest_exception"]["scope"] == ["train"]
-    assert evidence["ingest_exception"]["approved"] is True
+    with pytest.raises(ValueError, match="blocks ingest"):
+        license_publication.check_publication(receipt.source_id, receipt.dataset_id, receipt.revision, "train")
 
 
-def test_check_publication_clears_a_repackager_fail_on_the_folder_lineage_at_ingest(tmp_path, monkeypatch):
-    """The repackager ruling at ingest: the folder lineage carries the pass at a repackager pin."""
-    receipt = lineage_receipt(REVISION, ["train"])
+@pytest.mark.parametrize("identifier", ["other", "cc-by-nc-4.0"])
+def test_folder_approval_cannot_override_a_failed_publication(tmp_path, monkeypatch, identifier):
+    receipt = source_receipt(f"---\nlicense: {identifier}\n---\n".encode())
     monkeypatch.setattr(license_publication, "read_license_receipts", lambda path: {})
     monkeypatch.setattr(license_publication, "resolve_license", lambda target: receipt)
-    failing = LicenseCheck(
-        source_id=receipt.source_id,
-        dataset_id=receipt.dataset_id,
-        revision=receipt.revision,
-        verdict=LicenseCheckVerdict.FAIL,
-        rule_id=LicenseCheckRule.MISSING,
-        quote="L1: ---",
-        evidence_url=PREFIX + "README.md",
-    )
-    monkeypatch.setattr(license_publication, "check_license", lambda actual, ban=None: failing)
     lineage = {
         receipt.source_id: {
             "source_id": receipt.source_id,
             "dataset_id": receipt.dataset_id,
             "revision": receipt.revision,
-            "decisions": [
-                {
-                    "kind": "exception",
-                    "approved": True,
-                    "rationale": "explicitly accepts the folder's upstream as MIT.",
-                    "evidence_urls": [PREFIX + "endless_v2"],
-                }
-            ],
-            "evidence": [],
+            "decisions": [{"approved": True, "rationale": "accepted as MIT", "scope": ["train"]}],
         }
     }
-    evidence = license_publication.check_publication(
-        receipt.source_id, receipt.dataset_id, receipt.revision, "train", lineage=lineage
-    )
-    assert evidence["verdict"] == "PASS"
-    assert evidence["folder_lineage"]["identifier"] == "MIT"
-    assert evidence["folder_lineage"]["upstream"] == f"{receipt.dataset_id}@{receipt.revision}"
+    with pytest.raises(ValueError, match="blocks ingest"):
+        license_publication.check_publication(
+            receipt.source_id, receipt.dataset_id, receipt.revision, "train", lineage=lineage
+        )
 
 
 def test_check_publication_ignores_an_exception_out_of_scope(tmp_path, monkeypatch):

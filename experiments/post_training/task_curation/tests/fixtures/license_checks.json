@@ -24,8 +24,8 @@
         "text": "---\nlicense: other\nlicense_name: cc0-with-bytedance-notice\n---\n"
       }
     ],
-    "verdict": "PASS",
-    "rule": "P1"
+    "verdict": "FAIL",
+    "rule": "F2"
   },
   {
     "source_id": "P0:PrimeIntellect/SWE-Lego-Real-Data-Verified",

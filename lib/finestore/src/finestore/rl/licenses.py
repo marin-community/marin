@@ -100,6 +100,7 @@ def _one_license_verdict(card_id: str) -> LicenseVerdict:
 
 LICENSE_RESOLVER_VERSION = "atlas-license-v2"
 LICENSE_REGISTRY_ISSUE = "https://github.com/marin-community/marin/issues/11497"
+DATASET_CARD_KIND = "dataset_card"
 
 
 class LicenseClass(StrEnum):
@@ -235,12 +236,10 @@ class LicenseReceipt(BaseModel):
 
 
 class LicenseBanException(BaseModel):
-    """A recorded reversing ruling that narrows one ban to a single use at a verified revision.
+    """Provenance for a source-scoped ban reversal at one upstream pin and use.
 
-    The exception applies only on an exact match: the same source, and a receipt either
-    pinned at the exception's revision or resolving its license (resolved source or
-    wrapper chain) to that revision, at the exception's use. Every other revision, use,
-    or a missing receipt stays banned.
+    This record does not change the shared license classifier. Callers must still
+    obtain a passing license check after resolving the applicable registry ban.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -286,7 +285,7 @@ def require_license(
 ) -> None:
     """Fail closed on a source's licence record: missing evidence, bans, scope, verdict.
 
-    A licence is ingest-time provenance (user ruling 2026-11-27): the record binds the
+    A licence is ingest-time provenance: the record binds the
     source_id once at ingest and every revision of that source inherits it, so this
     check evaluates the record itself and never compares pins. A new upstream dataset
     is a new source and is licensed at its own ingest. ``ban`` is the source's registry
@@ -302,11 +301,10 @@ def require_license(
     if receipt.resolver_version != LICENSE_RESOLVER_VERSION:
         raise ValueError(f"License receipt needs resolution with the current resolver: {source_id}")
     scoped = [item for item in receipt.decisions if use in item.scope]
-    decisions = {item.kind: item for item in scoped}
     if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
         raise ValueError(f"License decision bans this source: {source_id}")
     check = check_license(receipt, ban)
-    if check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
+    if check.verdict is not LicenseCheckVerdict.PASS:
         raise ValueError(
             f"License {receipt.classification.value} blocks ingest and admission: {source_id}; "
             f"{check.verdict.value} {check.rule_id.value}: {check.quote} ({check.evidence_url})"
@@ -364,7 +362,7 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
         None,
     )
     terms = next((item for item in evidence if item.unidentified_third_party_terms), None)
-    card = next((item for item in evidence if item.kind == "dataset_card"), None)
+    card = next((item for item in evidence if item.kind == DATASET_CARD_KIND), None)
     signals = [item for item in evidence if set(item.license_ids) - {MISSING_LICENSE_ID}]
     permissive = [item for item in signals if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED]
     unknown = [item for item in signals if license_verdict(tuple(item.license_ids)) is not LicenseVerdict.ALLOWED]
@@ -381,7 +379,6 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
     elif not signals:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, evidence[0]
     elif unknown:
-        # An unknown licence id fails closed: the licence table does not recognize it.
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, unknown[0]
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]

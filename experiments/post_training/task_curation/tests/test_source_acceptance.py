@@ -379,12 +379,14 @@ def test_nemotron_gym_math_v5_is_deprecated_in_favor_of_the_qa_repair():
     "reason,preserve",
     [
         (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, True),
+        (ExclusionReason.LICENSE_BAN, True),
+        (ExclusionReason.LICENSE_BAN, False),
         (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, False),
         (ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE, False),
         (ExclusionReason.STATIC_RETENTION_ZERO, False),
     ],
 )
-def test_runtime_demotion_preserves_sealed_measurements_without_changing_other_dispositions(
+def test_marked_demotion_preserves_sealed_measurements_without_changing_other_dispositions(
     tmp_path, monkeypatch, reason, preserve
 ):
     measured = _admitted_fixture(tmp_path)

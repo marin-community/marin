@@ -657,8 +657,8 @@ def all_sources() -> dict[str, RlDataSource]:
         raise ValueError("A source cannot select both empty and admitted oracle releases")
     originals = sources_before_oracle_filtration()
     sources = dict(originals)
-    # Ordinary claims skip admission-evidence bindings. A measured runtime
-    # demotion explicitly preserves those bindings as population lineage. Its
+    # Ordinary claims skip admission-evidence bindings. Explicit execution and
+    # license exclusions preserve those bindings as population lineage. The
     # claims-registry exclusion is the status, and the evidence re-seals at its
     # declared pin through atlas-repair (the measurement-receipts-incomplete
     # ruling 2026-11-30).

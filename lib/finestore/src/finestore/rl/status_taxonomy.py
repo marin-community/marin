@@ -690,7 +690,7 @@ class ExclusionEvidence(BaseModel):
 
 
 class ExclusionBinding(StrEnum):
-    """Whether a measured runtime demotion retains its existing population lineage."""
+    """Whether an execution or license exclusion retains measured population lineage."""
 
     PRESERVE_MEASURED_POPULATION = "preserve-measured-population"
 
@@ -705,14 +705,14 @@ class ExclusionClaim(BaseModel):
     binding: ExclusionBinding | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def measured_runtime_binding(self):
+    def measured_population_binding(self):
         if self.binding is not None and (
-            self.reason is not ExclusionReason.EXECUTION_REQUIREMENT_MISSING
+            self.reason not in {ExclusionReason.EXECUTION_REQUIREMENT_MISSING, ExclusionReason.LICENSE_BAN}
             or self.evidence.kind is not ExclusionEvidenceKind.RECEIPT
             or not self.evidence.uri
             or not self.evidence.sha256
         ):
-            raise ValueError("Preserved measured population requires a receipt-backed runtime demotion")
+            raise ValueError("Preserved population requires a receipt-backed execution or license exclusion")
         return self
 
     @property
