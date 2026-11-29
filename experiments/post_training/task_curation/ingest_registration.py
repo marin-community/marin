@@ -10,7 +10,7 @@ from finestore.rl.curation import TaskFormat
 from pydantic import BaseModel, ConfigDict
 
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode, UpstreamPin
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
@@ -69,6 +69,29 @@ def qualified_source(record: IngestAdmission) -> RlDataSource:
     return bind_derived_oversight(retained, record.sample, None)
 
 
+def require_repair_lineage(
+    previous: RlDataSource | None,
+    *,
+    upstream: UpstreamPin,
+    plan_source_dataset_id: str,
+    plan_source_revision: str,
+) -> None:
+    """A landed repair supersedes the row's previous lineage.
+
+    The strict match — the policy's upstream equals the registered source's dataset —
+    covers an unchanged pin. When the lineage drifted, the declared pin moved to the
+    repair's own release while the legacy binding kept an older one, the admission still
+    applies if its sealed receipt binds the policy's declared conversion input: the same
+    superseded-by-repair-admission relation the declaration audit accepts. Anything else
+    is a real mismatch and fails.
+    """
+    if (plan_source_dataset_id, plan_source_revision) == (upstream.repository, upstream.revision):
+        return
+    dataset = None if previous is None else previous.dataset
+    if dataset is None or (dataset.name, dataset.revision) != (upstream.repository, upstream.revision):
+        raise ValueError("Repair qualification no longer matches its original Atlas pin")
+
+
 def registered_sources(sources: dict[str, RlDataSource]) -> dict[str, RlDataSource]:
     """Apply source-specific immutable qualifications after the legacy receipt chains."""
     documents = {path.name: read_registry_json(path) for path in sorted(REGISTRATION_DIRECTORY.glob("*.json"))}
@@ -78,12 +101,11 @@ def registered_sources(sources: dict[str, RlDataSource]) -> dict[str, RlDataSour
         if record.policy.mode is IngestMode.INGEST and source_id in result:
             raise ValueError("An ingested source now conflicts with another Atlas declaration")
         if record.policy.mode is IngestMode.REPAIR:
-            previous = result.get(source_id)
-            dataset = None if previous is None else previous.dataset
-            if dataset is None or (dataset.name, dataset.revision) != (
-                record.policy.upstream.repository,
-                record.policy.upstream.revision,
-            ):
-                raise ValueError("Repair qualification no longer matches its original Atlas pin")
+            require_repair_lineage(
+                result.get(source_id),
+                upstream=record.policy.upstream,
+                plan_source_dataset_id=record.retained.publication.plan.source_dataset_id,
+                plan_source_revision=record.retained.publication.plan.source_revision,
+            )
         result[source_id] = qualified_source(record)
     return result

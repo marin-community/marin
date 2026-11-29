@@ -95,7 +95,7 @@ def test_extract_prefix_matches_dot_slash_members(tmp_path):
 def test_the_full_archive_path_runs_end_to_end(tmp_path, monkeypatch):
     """crane fetch, rootfs extraction, executor placement, the kaniko invocation, the
     upload, and the manifest — one local pass, no cluster."""
-    endpoint, server = FakeObjectStore().serve()
+    endpoint, _server = FakeObjectStore().serve()
     monkeypatch.setattr(image_archive, "ENDPOINT", endpoint)
     monkeypatch.setattr(
         image_archive,
@@ -109,7 +109,7 @@ def test_the_full_archive_path_runs_end_to_end(tmp_path, monkeypatch):
     argv = tmp_path / "kaniko-argv.txt"
     rootfs = rootfs_tar(tmp_path, argv)
     crane_archive = crane_tgz(tmp_path, rootfs)
-    context = context_tgz(tmp_path)
+    context_tgz(tmp_path)
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     monkeypatch.setenv("CRANE_URL", f"file://{crane_archive}")
