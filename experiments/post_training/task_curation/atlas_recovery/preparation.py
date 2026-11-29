@@ -51,8 +51,9 @@ def reviewed_code(repository: Path) -> CodeIdentity:
     if not sha_in_landing_log(revision) and not sha_is_ancestor(revision, atlas_landed_tip(repository), repository):
         raise ValueError("recovery code must land through atlas-push before artifact preparation")
     files = collect_workspace_files(repository)
-    if any(path.is_symlink() for path in files):
-        raise ValueError("the reviewed workspace cannot dereference external symlinks")
+    included = set(files)
+    if any(path.resolve() not in included for path in files):
+        raise ValueError("workspace links must resolve to included files within the checkout")
     digest = canonical_sha256(
         {path.relative_to(repository).as_posix(): sha256(path.read_bytes()).hexdigest() for path in files}
     )
