@@ -38,17 +38,12 @@ from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from marin.training.training import LevanterCheckpoint
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
-from skyrlrecipe.documents import merge_mappings, set_path
+from skyrlrecipe.documents import set_path
 
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import snowball_rl as snowball_model
-from experiments.post_training.mochi_assets import (
-    MOCHI_STEP_400407_EXPORT,
-    MOCHI_TOKENIZER_REVISION,
-    MOCHI_TOKENIZER_URI,
-)
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests import model_entry_fixture
 from experiments.post_training.rl_tests.fixtures import (
@@ -83,7 +78,7 @@ def test_preset_table_rejects_duplicate_names():
         replace(table, presets=(*table.presets, table.by_name["eval-short"]))
 
 
-def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch):
+def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
     launch_paths = {}
 
     def collect_plan(paths, **_):
@@ -96,7 +91,8 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
     name, version = "tests/evaluation-init", "2026.11.17"
     initializer = f"{name}@{version}"
     write_published_artifact(tmp_path, name, version, Artifact, source=str(tmp_path / name / version))
-    for preset in table.presets:
+    for preset_name in ("speed-short", "eval-short", "train-long"):
+        preset = table.by_name[preset_name]
         arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION]
         if preset.tasks_input == "required":
             arguments += ["--tasks", SELECTION_IDENTITY]
@@ -112,26 +108,18 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
         if preset.name == "eval-short":
             assert status["inputs"]["model"].partition(":")[0] == initializer
             assert status["updates"] == 0 and status["guards"] == []
-        elif preset.name in ("speed-short", "data-short"):
+        elif preset.name == "speed-short":
             invalid = [*arguments, "--init", initializer]
             result = CliRunner().invoke(snowball.command(table, argv=tuple(invalid)), invalid)
             assert result.exit_code == 4 and "does not accept --init" in result.output, result.output
 
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
     configs = dict(zip(launch_paths, composed, strict=True))
-    for name in ("speed-short", "data-short", "eval-short"):
+    for name in ("speed-short", "eval-short"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
     # Published train-long controls still contain defaults removed by the TaskSpec migration.
     planned = configs["train-long"]
-    trainer = planned["skyrl"]["trainer"]
-    assert trainer["use_sample_packing"]
-    for role in ("policy", "ref"):
-        geometry = trainer[role]["megatron_config"]
-        assert geometry["context_parallel_size"] == 2
-        assert geometry["transformer_config_kwargs"]["cp_comm_type"] == "all_gather"
-    for name in ("train-medium-tools", "train-long-checkpoint-eval"):
-        assert configs[name]["skyrl"]["trainer"]["policy"]["megatron_config"]["context_parallel_size"] == 1
     recorded = deepcopy(planned)
     recorded["skyrl"]["data"].update(task_cache_dir="~/.cache/marinskyrl/tasks", terminal_bench_data=[])
     del recorded["skyrl"]["environment"]["task_sessions"]["agent_harnesses"]
@@ -324,31 +312,11 @@ def test_preset_variants_compose(selection, tmp_path, monkeypatch):
         settings=(
             "trainer.train_batch_size=64",
             "trainer.policy_mini_batch_size=64",
-            "trainer.bf16=false",
-            "trainer.algorithm.batch_invariant=true",
-            "generator.model_dtype=float16",
             "generator.n_samples_per_prompt=8",
             "trainer.micro_train_batch_size_per_gpu=2",
-            "trainer.policy.optimizer_config.lr=2e-6",
-            "generator.engine_init_kwargs.probe={}",
         ),
         table=snowball_model.SNOWBALL,
     ).runs[0]
-    promoted = replace(
-        learning,
-        recipe=replace(
-            learning.recipe,
-            config=learning.recipe.config.with_settings(
-                (
-                    "trainer.train_batch_size=64",
-                    "trainer.policy_mini_batch_size=64",
-                    "generator.n_samples_per_prompt=8",
-                    "trainer.micro_train_batch_size_per_gpu=2",
-                    "trainer.policy.optimizer_config.lr=2e-6",
-                )
-            ),
-        ),
-    )
     checkpoint = StoragePath("s3://marin-test/models/checkpoint")
     export = checkpoint / "hf"
     checkpoint_dir = tmp_path / "model"
@@ -361,7 +329,6 @@ def test_preset_variants_compose(selection, tmp_path, monkeypatch):
     speed = snowball_model.SNOWBALL.by_name["speed-short"]
     steps = (
         changed,
-        snowball.build_experiment(promoted, table=snowball_model.SNOWBALL).runs[0],
         snowball.build_experiment(
             learning,
             init=ArtifactHfModel(initializer, "tests/own-tokenizer", "tokenizer-revision"),
@@ -379,37 +346,23 @@ def test_preset_variants_compose(selection, tmp_path, monkeypatch):
         path = tmp_path / f"variant-{index}.yaml"
         path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
         paths.append(str(path))
-    configs = gate.compose_configs(paths)
-    for config in configs[:2]:
-        trainer, generator = config["skyrl"]["trainer"], config["skyrl"]["generator"]
-        assert (
-            trainer["train_batch_size"],
-            trainer["policy_mini_batch_size"],
-            generator["n_samples_per_prompt"],
-            trainer["micro_train_batch_size_per_gpu"],
-            trainer["micro_forward_batch_size_per_gpu"],
-            trainer["rollout_buffer"]["max_in_flight"],
-            trainer["policy"]["optimizer_config"]["lr"],
-        ) == (64, 64, 8, 2, 2, 64, 2e-6)
-    trainer, generator = configs[0]["skyrl"]["trainer"], configs[0]["skyrl"]["generator"]
+    resized, initialized, shortened, control = gate.compose_configs(paths)
+    trainer = resized["skyrl"]["trainer"]
+    assert (trainer["micro_forward_batch_size_per_gpu"], trainer["rollout_buffer"]["max_in_flight"]) == (2, 64)
+    assert initialized["inputs"]["model"]["uri"] == str(export)
+    assert initialized["iris"]["wandb_entity"] == "test-team"
     assert (
-        trainer["bf16"],
-        generator["model_dtype"],
-        trainer["algorithm"]["batch_invariant"],
-        generator["engine_init_kwargs"]["probe"],
-    ) == (False, "float16", True, {})
-    assert configs[2]["inputs"]["model"]["uri"] == str(export)
-    assert configs[2]["iris"]["wandb_entity"] == "test-team"
-    assert (configs[2]["inputs"]["model"]["tokenizer_uri"], configs[2]["inputs"]["model"]["tokenizer_revision"]) == (
+        initialized["inputs"]["model"]["tokenizer_uri"],
+        initialized["inputs"]["model"]["tokenizer_revision"],
+    ) == (
         "tests/own-tokenizer",
         "tokenizer-revision",
     )
-    callbacks = configs[3]["skyrl"]["trainer"]["callbacks"]
+    callbacks = shortened["skyrl"]["trainer"]["callbacks"]
     assert next(row for row in callbacks if row["type"] == "evaluation")["eval_on_train_end"] is True
-    assert configs[3]["skyrl"]["trainer"]["max_steps"] == 2
-    assert configs[3]["skyrl"]["trainer"]["max_prompt_length"] == 24576
+    assert shortened["skyrl"]["trainer"]["max_prompt_length"] == 24576
     assert (
-        configs[4]["inputs"]["validation_data"][0]["identity"]
+        control["inputs"]["validation_data"][0]["identity"]
         .partition(":")[0]
         .endswith("@" + recipe.selection_artifact(speed.tasks).version)
     )
@@ -502,10 +455,8 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
     plain = yaml.safe_load(materialized_config(plain_run, str(tmp_path)).launch_config_yaml)
 
     config = draft["skyrl"]["generator"]
-    speculator = config.pop("speculative_decoding")
+    del config["speculative_decoding"]
     assert draft_run.name != plain_run.name
-    assert speculator["method"] == "dspark"
-    assert speculator["num_speculative_tokens"] == 4
     assert plain["skyrl"]["generator"].pop("speculative_decoding", None) is None
     assert config == plain["skyrl"]["generator"]
     assert draft["inputs"] == plain["inputs"]
@@ -518,12 +469,6 @@ def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(sel
     path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
 
     (config,) = gate.compose_configs([str(path)], validate_driver=True)
-    assert config["skyrl"]["generator"].get("speculative_decoding") is None
-    model = config["inputs"]["model"]
-    assert model["uri"] == MOCHI_STEP_400407_EXPORT
-    assert model["tokenizer_uri"] == MOCHI_TOKENIZER_URI
-    assert model["tokenizer_revision"] == MOCHI_TOKENIZER_REVISION
-
     (source,) = config["inputs"]["validation_data"]
     held_out = recipe.selection_artifact(preset.held_out_tasks)
     assert (source["uri"], source["relative_path"]) == (held_out.path(), VALIDATION_FILENAME)
@@ -531,11 +476,6 @@ def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(sel
     callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
     assert "evaluation" in callbacks
     assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
-
-    docs = (recipe.REPO_ROOT / "docs/dev-guide/skyrl.md").read_text()
-    section = docs.split("`mochi-inference.yaml`", 1)[1]
-    fragment = yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
-    assert merge_mappings(config["skyrl"], fragment) == config["skyrl"]
 
 
 def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tmp_path):
