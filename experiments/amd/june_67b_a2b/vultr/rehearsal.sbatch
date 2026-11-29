@@ -38,8 +38,12 @@ run_phase() {
         --validation-root "$VAL" --output-root "$OUT" ${STEPS:+--steps "$STEPS"} "$@"
     rc=$?
     echo "=== $name attempt $attempt exit $rc end $(date -u +%FT%T)"
-    for t in 0 1; do mv -f "logs/e2e/$name-$t.log" "logs/e2e/$name-$t.attempt$attempt.log" 2>/dev/null; done
+    rotate_rank_logs "logs/e2e/$name" "attempt$attempt"
     [ $rc -eq 0 ] && return 0
+    if [ $rc -eq 126 ] && [ -n "${SLURM_JOB_ID:-}" ]; then
+      scontrol requeue "$SLURM_JOB_ID"
+      exit 0
+    fi
     attempt=$((attempt + 1))
     [ $attempt -gt "$MAX_RESTARTS" ] && return $rc
   done

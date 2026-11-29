@@ -5,7 +5,7 @@
 # and defines srun_with_hang_recovery. rehearsal.py refuses to start multi-node without the settings marked
 # "checked" below and logs them all at startup.
 
-WORK=/work/openathena-ihodes/asartran
+WORK=${WORK:-/work/openathena-ihodes/asartran}
 
 # Pinned stack: JAX 0.12.0 on ROCm 10.1 (the `rocm` extra). The settings below were tested on it.
 # jax-rocm10-plugin 0.12.1 (and 0.12.1.post1) has an exact, deterministic embedding scatter-add; it is not adopted.
@@ -18,6 +18,8 @@ export LD_LIBRARY_PATH=$(echo "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v '^/
 
 # Checkpoints keep many files open at once. The compute nodes refuse raising the soft limit past the hard limit.
 ulimit -n "$(ulimit -Hn)"
+# Cap glibc malloc arenas so background checkpoint threads do not steadily grow host RSS across saves.
+export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-4}
 
 # Checked. With Tree or LL, a cross-node all-reduce can read a peer's input before it is written, which doubles
 # the loss on some steps. Simple costs about 21% step time on the 67B step; NCCL_ALGO=Ring hangs at startup.
@@ -36,15 +38,24 @@ export TRITON_CACHE_DIR=/tmp/$USER/triton-$SLURM_JOB_ID XDG_CACHE_HOME=/tmp/$USE
 export NCCL_NET_PLUGIN=librccl-anp.so NCCL_IB_TC=104 NCCL_MIN_NCHANNELS=32 HSA_FORCE_FINE_GRAIN_PCIE=1 \
   NCCL_GDR_FLUSH_DISABLE=1 NCCL_GDRCOPY_ENABLE=0 NCCL_IB_PCI_RELAXED_ORDERING=1 NCCL_IGNORE_CPU_AFFINITY=1 \
   RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0
-ANP_DIR=/tmp/$USER/anp-$SLURM_JOB_ID
-srun --ntasks-per-node=1 bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"
+ANP_DIR=/tmp/$USER/anp-${SLURM_JOB_ID:-$$}
+if ! timeout "${ANP_SETUP_TIMEOUT:-120}" srun --ntasks-per-node=1 \
+  bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"; then
+  echo "=== ALERT job ${SLURM_JOB_ID:-local} failed to stage ANP plugin on ${SLURM_JOB_NODELIST:-unknown}" >&2
+  if [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
+    scontrol requeue "$SLURM_JOB_ID"
+    exit 0
+  fi
+  return 126 2>/dev/null || exit 126
+fi
 export LD_LIBRARY_PATH=$ANP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
 
-# /home is over quota; keep W&B's files on /work.
-export WANDB_API_KEY=$(cat $WORK/secrets/wandb_api_key) WANDB_ENTITY=marin-community WANDB_RESUME=allow
-export WANDB_DIR=$WORK/wandb/files WANDB_CACHE_DIR=$WORK/wandb/cache WANDB_CONFIG_DIR=$WORK/wandb/config \
-  WANDB_DATA_DIR=$WORK/wandb/data
+# Keep W&B's active write buffers on node-local /tmp so checkpoint saves on /work NFS cannot stall logging.
+export WANDB_API_KEY=${WANDB_API_KEY:-$(cat "$WORK/secrets/wandb_api_key")} WANDB_ENTITY=marin-community WANDB_RESUME=allow
+WANDB_LOCAL=${WANDB_LOCAL:-/tmp/$USER/wandb-${SLURM_JOB_ID:-$$}}
+export WANDB_DIR=${WANDB_DIR:-$WANDB_LOCAL/files} WANDB_CACHE_DIR=${WANDB_CACHE_DIR:-$WANDB_LOCAL/cache} \
+  WANDB_CONFIG_DIR=${WANDB_CONFIG_DIR:-$WORK/wandb/config} WANDB_DATA_DIR=${WANDB_DATA_DIR:-$WANDB_LOCAL/data}
 mkdir -p "$WANDB_DIR" "$WANDB_CACHE_DIR" "$WANDB_CONFIG_DIR" "$WANDB_DATA_DIR"
 
 # With the ANP plugin, RCCL communicator creation sometimes never completes: two ranks never join XLA's
@@ -52,14 +63,35 @@ mkdir -p "$WANDB_DIR" "$WANDB_CACHE_DIR" "$WANDB_CONFIG_DIR" "$WANDB_DATA_DIR"
 STUCK_TIMEOUT=${STUCK_TIMEOUT:-300}
 STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
+# If Slurm refuses step creation because an allocated node is wedged, fail fast so the batch script can requeue.
+STEP_CREATION_TIMEOUT=${STEP_CREATION_TIMEOUT:-120}
+POLL_INTERVAL=${POLL_INTERVAL:-10}
+STOP_GRACE=${STOP_GRACE:-30}
 # A collective can also hang mid-run, with no abort and no non-finite value. The longest gap between two logged
 # steps of a healthy 67B run is a checkpoint save plus an eval; HANG_TIMEOUT must exceed it.
 HANG_TIMEOUT=${HANG_TIMEOUT:-2700}
 # entity/project/run-id of a W&B run to post an alert to when a hang is detected; unset, the alert is only logged.
 HANG_ALERT_WANDB=${HANG_ALERT_WANDB:-}
 
+# rank_logs PREFIX: print existing per-node rank logs PREFIX-<rank>.log for ranks 0..N-1.
+rank_logs() {
+  local prefix=$1 n=${SLURM_JOB_NUM_NODES:-1} t
+  for ((t = 0; t < n; t++)); do
+    [ -e "$prefix-$t.log" ] && printf '%s\n' "$prefix-$t.log"
+  done
+}
+
+# rotate_rank_logs PREFIX SUFFIX: rename existing rank logs to PREFIX-<rank>.r<restart>.<SUFFIX>.log.
+rotate_rank_logs() {
+  local prefix=$1 suffix=$2 restart=${SLURM_RESTART_COUNT:-0} f
+  while IFS= read -r f; do
+    mv -f "$f" "${f%.log}.r${restart}.${suffix}.log"
+  done < <(rank_logs "$prefix")
+}
+
 # last_logged_step LOG...: the highest step any of the logs has logged metrics for, empty if none.
 last_logged_step() {
+  [ "$#" -gt 0 ] || return 0
   tail -qc 1000000 "$@" 2>/dev/null | grep -o '"event": "log", "step": [0-9]*' | grep -o '[0-9]*$' | sort -n | tail -1
 }
 
@@ -79,58 +111,82 @@ run.finish()
 PYEOF
 }
 
-# stop_srun PID: stop an srun step, killing its tasks if they ignore SIGTERM for 30 s.
+# stop_srun PID: stop an srun step, killing its tasks if they ignore SIGTERM for STOP_GRACE s.
 stop_srun() {
-  kill -TERM "$1"
-  sleep 30
-  kill -KILL "$1" 2>/dev/null
-  wait "$1"
+  local pid=$1 waited=0
+  kill -TERM "$pid" 2>/dev/null
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$STOP_GRACE" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
 }
 
 # srun_with_hang_recovery LOG_PREFIX ARGS...: srun one process per node with all 8 GPUs, writing each task's output
-# to LOG_PREFIX-<task>.log (tasks 0-9).
+# to LOG_PREFIX-<task>.log (tasks 0..SLURM_JOB_NUM_NODES-1).
+# Step creation: if srun reports wedged/busy nodes for STEP_CREATION_TIMEOUT seconds before any step logs, it kills
+# srun and returns 126 so the caller can scontrol requeue the job onto healthy nodes.
 # Startup: if no task logs a step within STUCK_TIMEOUT seconds of the first "Initialize clique ... may be stuck"
 # warning, or within STARTUP_TIMEOUT seconds of launch, it kills the step and launches again, up to STARTUP_RETRIES
-# times; a hung attempt's logs are kept as LOG_PREFIX-<task>.hung<N>.log.
+# times; a hung attempt's logs are kept as LOG_PREFIX-<task>.r<restart>.hung<N>.log.
 # Mid-run: once a step is logged, if no later step is logged within HANG_TIMEOUT seconds, it raises hang_alert,
 # kills the step and returns 125, so the caller restarts from the latest checkpoint. Otherwise returns srun's status.
 srun_with_hang_recovery() {
   local prefix=$1; shift
-  local retry=0 pid start stuck_since step last_step progress_at
+  local retry=0 pid start stuck_since wedged_since step last_step progress_at rc srun_err="$prefix.srun.err"
+  local -a logs
   while :; do
-    srun --ntasks-per-node=1 --gpus-per-node=8 --kill-on-bad-exit=1 --output="$prefix-%t.log" "$@" &
+    : > "$srun_err"
+    srun --ntasks-per-node=1 --gpus-per-node=8 --kill-on-bad-exit=1 --output="$prefix-%t.log" "$@" 2>"$srun_err" &
     pid=$!
     start=$SECONDS
     stuck_since=
+    wedged_since=
     last_step=
     while kill -0 "$pid" 2>/dev/null; do
-      sleep 10
-      step=$(last_logged_step "$prefix"-[0-9].log)
+      sleep "$POLL_INTERVAL"
+      logs=()
+      while IFS= read -r f; do logs+=("$f"); done < <(rank_logs "$prefix")
+      step=$(last_logged_step "${logs[@]}")
       if [ -n "$step" ]; then
         if [ "$step" != "$last_step" ]; then
           last_step=$step
           progress_at=$SECONDS
         elif [ $((SECONDS - progress_at)) -ge "$HANG_TIMEOUT" ]; then
-          hang_alert "job $SLURM_JOB_ID ($prefix) logged no step after step $last_step for $((SECONDS - progress_at)) s; killing it to resume from the latest checkpoint"
+          hang_alert "job ${SLURM_JOB_ID:-local} ($prefix) logged no step after step $last_step for $((SECONDS - progress_at)) s; killing it to resume from the latest checkpoint"
           stop_srun "$pid"
+          cat "$srun_err" >&2
           return 125
         fi
         continue
       fi
-      if [ -z "$stuck_since" ] && grep -qs 'Initialize clique.*may be stuck' "$prefix"-[0-9].log; then
+      if [ -z "$wedged_since" ] && grep -qE 'step creation (temporarily|still) disabled|Requested nodes are busy|Unable to create step' "$srun_err"; then
+        wedged_since=$SECONDS
+      fi
+      if [ -n "$wedged_since" ] && [ $((SECONDS - wedged_since)) -ge "$STEP_CREATION_TIMEOUT" ]; then
+        hang_alert "job ${SLURM_JOB_ID:-local} ($prefix) step creation wedged for $((SECONDS - wedged_since)) s; returning 126 for requeue"
+        stop_srun "$pid"
+        cat "$srun_err" >&2
+        return 126
+      fi
+      if [ -z "$stuck_since" ] && [ "${#logs[@]}" -gt 0 ] && grep -qs 'Initialize clique.*may be stuck' "${logs[@]}"; then
         stuck_since=$SECONDS
       fi
       if { [ -n "$stuck_since" ] && [ $((SECONDS - stuck_since)) -ge "$STUCK_TIMEOUT" ]; } ||
         [ $((SECONDS - start)) -ge "$STARTUP_TIMEOUT" ]; then
-        hang_alert "job $SLURM_JOB_ID ($prefix) startup hang after $((SECONDS - start)) s (retry $retry of $STARTUP_RETRIES)"
+        hang_alert "job ${SLURM_JOB_ID:-local} ($prefix) startup hang after $((SECONDS - start)) s (retry $retry of $STARTUP_RETRIES)"
         stop_srun "$pid"
-        for f in "$prefix"-[0-9].log; do mv -f "$f" "${f%.log}.hung$retry.log"; done
+        cat "$srun_err" >&2
+        rotate_rank_logs "$prefix" "hung$retry"
         retry=$((retry + 1))
         [ "$retry" -gt "$STARTUP_RETRIES" ] && return 124
         continue 2
       fi
     done
     wait "$pid"
-    return $?
+    rc=$?
+    cat "$srun_err" >&2
+    return "$rc"
   done
 }

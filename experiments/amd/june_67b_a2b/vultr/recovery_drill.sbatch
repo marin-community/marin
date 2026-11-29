@@ -44,6 +44,10 @@ while :; do
   rc=$?
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"
   [ $rc -eq 0 ] && break
+  if [ $rc -eq 126 ] && [ -n "${SLURM_JOB_ID:-}" ]; then
+    scontrol requeue "$SLURM_JOB_ID"
+    exit 0
+  fi
   attempt=$((attempt + 1))
   [ $attempt -gt "$MAX_RESTARTS" ] && break
 done
