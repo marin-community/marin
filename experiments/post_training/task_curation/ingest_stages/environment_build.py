@@ -13,7 +13,6 @@ the maintained taskforge Iris image builder, the controls run on that image offl
 the artifact digest is recorded in the receipt.
 """
 
-import asyncio
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -44,6 +43,10 @@ from taskforge.sandbox.images import BUILD_LIMITS, docker_build_from_directory
 
 BUILD_TIMEOUT_SECONDS = 3600
 BUILD_SCHEDULING_TIMEOUT_SECONDS = 7200
+BUILD_MEMORY_BYTES = 32 * 1024**3
+"""TaskTrove environments install multi-gigabyte ML stacks (torch, CUDA, tensorflow);
+the builder's default 4 GiB build job is under-sized for them (the OOMKilled prepare
+build at dd31a3aa5d80), so the ingest route raises the build job's memory."""
 ROLLOUT_REPOSITORY = "marin-community/rollout-images"
 """The repository under ghcr.io/marin-community/ that task images push to."""
 
@@ -120,7 +123,7 @@ def _publish_with_builder(context: Path, repository: str, *, controller_url: str
         policy=policy,
     )
     build = docker_build_from_directory(context, BUILD_LIMITS)
-    return asyncio.run(builder.publish(build, repository))
+    return builder.publish_with_timings(build, repository, memory_bytes=BUILD_MEMORY_BYTES).image
 
 
 def environment_image(
