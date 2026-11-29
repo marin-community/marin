@@ -6054,6 +6054,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "daytona" },
     { name = "marin-core" },
     { name = "marin-deploy" },
     { name = "marin-ducky" },
@@ -6072,6 +6073,7 @@ dependencies = [
     { name = "seaborn" },
     { name = "shortuuid" },
     { name = "sqlalchemy" },
+    { name = "tenacity" },
     { name = "tomli" },
     { name = "watchdog" },
     { name = "xmltodict" },
@@ -6095,6 +6097,7 @@ pipeline = [
 [package.metadata]
 requires-dist = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "daytona", specifier = ">=0.200.2" },
     { name = "flash-attn-4", extras = ["cu13"], marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = ">=4.0.0b28,<4.1" },
     { name = "jax", extras = ["cuda13"], marker = "extra == 'pipeline'", specifier = "==0.11.0" },
     { name = "jax-triton", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==0.3.1" },
@@ -6122,6 +6125,7 @@ requires-dist = [
     { name = "seaborn", specifier = ">=0.13" },
     { name = "shortuuid" },
     { name = "sqlalchemy", specifier = ">=2" },
+    { name = "tenacity", specifier = ">=9.1.2" },
     { name = "tomli", specifier = ">=2.0" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==2.11.0+cpu", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "marin-root", extra = "pipeline" } },
     { name = "triton", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = ">=3.6.0,<3.7" },
@@ -10632,6 +10636,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/80/cc/44f2d81d8f9093aad81c3467a5bf5718d2b5f786e887b6e4adcfc17ec6b9/tcolorpy-0.1.7.tar.gz", hash = "sha256:0fbf6bf238890bbc2e32662aa25736769a29bf6d880328f310c910a327632614", size = 299437, upload-time = "2024-12-29T15:24:23.847Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/05/a2/ed023f2edd1e011b4d99b6727bce8253842d66c3fbf9ed0a26fc09a92571/tcolorpy-0.1.7-py3-none-any.whl", hash = "sha256:26a59d52027e175a37e0aba72efc99dda43f074db71f55b316d3de37d3251378", size = 8096, upload-time = "2024-12-29T15:24:21.33Z" },
+]
+
+[[package]]
+name = "tenacity"
+version = "9.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/9e/497c1c8ebe5a5b5d1d4a7511aea22c0bb1a97e3170d98abdef0e1b34265a/tenacity-9.2.1.tar.gz", hash = "sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839", size = 58261, upload-time = "2026-10-07T12:13:01.633Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/26/1ff2b0721ac66a3ec5b1402b333110b352ab0a8724052ac279a7b82d40c4/tenacity-9.2.1-py3-none-any.whl", hash = "sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e", size = 32310, upload-time = "2026-10-07T12:13:00.102Z" },
 ]
 
 [[package]]

@@ -9,7 +9,10 @@ end; the controls' machines run on the EVAL account with declarative builds
 
 import base64
 import hashlib
+import io
 import json
+import sys
+import tarfile
 
 from taskcompendium.integrity import SharedDependencyState
 from taskcompendium.models import (
@@ -150,6 +153,45 @@ def test_convert_refuses_a_row_that_already_declares_a_grader():
     assert isinstance(result, ImportRejection)
     assert result.kind == ImportFailureKind.SOURCE_DEFECT
     assert result.reason == "v7_grader_present"
+
+
+def test_census_native_identity_runs_the_harbor_chain():
+    """The first native-row census died importing the vendored harbor machinery
+    (harbor.environments.daytona.machine_spec) — the import chain the census's
+    identity count reaches through the row's native tar. The reproduction drives
+    that chain on a fixture row's tar."""
+    from experiments.post_training.task_curation.daytona_identity import (  # noqa: PLC0415
+        count_task_identities,
+    )
+
+    # the pod's submission exports the vendored root as PYTHONPATH; the test
+    # harness mirrors it (the census's native path imports the vendored machinery)
+    sys.path.insert(0, "vendor/harbor/src")
+
+    task = task_spec()
+    task_toml = b"""[environment]
+cpus = 4
+memory_mb = 8192
+storage_mb = 4096
+
+[verifier]
+timeout_sec = 750.0
+
+[agent]
+timeout_sec = 1800.0
+"""
+    dockerfile = b"FROM ubuntu:24.04\nWORKDIR /testbed\n"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in (("task.toml", task_toml), ("environment/Dockerfile", dockerfile)):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, __import__("io").BytesIO(data))
+    result = count_task_identities([(task.source.row, buffer.getvalue())])
+    # the harbor chain ran: one distinct snapshot identity for the row's tar
+    assert result.distinct == 1
+    assert not result.failures
+    assert not result.execution_failures
 
 
 def test_delivered_files_hash_every_verifier_resource():
