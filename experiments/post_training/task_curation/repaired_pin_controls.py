@@ -221,7 +221,7 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     # which the vendor environment does not carry (the smoke15 finding). The
     # binding is campaign_machines' exact construction: the enclosing job's
     # controller with the maintained job TTL and no secret env.
-    from iris.client import get_job_info  # noqa: PLC0415
+    from iris.cluster.client.job_info import get_job_info  # noqa: PLC0415
     from shellbox.backends.iris.machine import IrisMachineFactory  # noqa: PLC0415
 
     job = get_job_info()
