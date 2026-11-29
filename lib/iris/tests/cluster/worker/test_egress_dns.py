@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from iris.cluster.worker.egress_dns import EgressDnsFilters, HostResolver, read_host_resolver
+from iris.cluster.worker.egress_dns import DnsFilter, DomainAllowlist, EgressDnsFilters, HostResolver, read_host_resolver
 
 _RCODE_REFUSED = 5
 _ANSWER_ADDRESS = bytes([192, 0, 2, 1])
@@ -74,10 +74,10 @@ def upstream_port() -> Iterator[int]:
 
 @pytest.fixture
 def filter_port() -> int:
-    """A port for filters; a collision on a filter's address only moves it to the next one."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """Choose a port free for both UDP and TCP before filters bind their addresses."""
+    udp, tcp = _bind_upstream()
+    with udp, tcp:
+        return udp.server_address[1]
 
 
 @pytest.fixture
@@ -131,6 +131,31 @@ def _resolves(address: tuple[str, int], name: str, transport: str = "udp") -> bo
     assert rcode == 0
     assert response.endswith(_ANSWER_ADDRESS)
     return True
+
+
+def test_filter_port_skips_tcp_collision_and_serves_both_protocols(request, monkeypatch):
+    udp, tcp = _bind_upstream()
+    occupied_port = udp.server_address[1]
+    udp.server_close()
+    bind = socket.socket.bind
+    candidates = iter([occupied_port])
+
+    def bind_candidate(sock, address):
+        # Reproduce the OS selecting a UDP-free port already held by TCP.
+        if sock.type == socket.SOCK_DGRAM and address == ("127.0.0.1", 0):
+            address = (address[0], next(candidates, 0))
+        return bind(sock, address)
+
+    with tcp:
+        monkeypatch.setattr(socket.socket, "bind", bind_candidate)
+        port = request.getfixturevalue("filter_port")
+        resolver = DnsFilter("127.0.0.1", port, DomainAllowlist([], []), ("127.0.0.1", occupied_port))
+        resolver.start()
+        try:
+            for transport in ("udp", "tcp"):
+                assert not _resolves(resolver.address, "unlisted.example", transport)
+        finally:
+            resolver.stop()
 
 
 @pytest.mark.parametrize("transport", ["udp", "tcp"])
