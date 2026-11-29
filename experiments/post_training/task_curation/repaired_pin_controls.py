@@ -177,7 +177,7 @@ def declares_storage(entry: dict) -> bool:
     return (runtime.get("task_machine") or {}).get("storage_mb") is not None
 
 
-DELIVERED_SECRET_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+DELIVERED_SECRET_NAMES = ("GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
 """The secret names the job request carries; the launcher's SECRET_REFERENCE_NAMES mirrors it."""
 
 
@@ -208,15 +208,17 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     """
     bridge_delivered_secrets()
     factories = task_machine_factories(
-        OmegaConf.create(
-            {
-                "local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"},
-                # The graders' delivery path selects the Daytona backend (the campaign's
-                # image_verifier template); reuse the existing factory, keyed by the RL org.
-                "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 30},
-            }
-        )
+        OmegaConf.create({"local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"}})
     )
+    # The graders' delivery path selects the Daytona backend; the controls run it
+    # on the EVAL account with declarative builds (the acceptance-controls path,
+    # 3bea588213): no named snapshots, so the RL quota and the cross-lane lock
+    # disappear.
+    from experiments.post_training.task_curation.acceptance_controls import (  # noqa: PLC0415
+        eval_task_machine_factory,
+    )
+
+    factories["daytona"] = eval_task_machine_factory()
     prepare_disk_root(DISK_ROOT)
     if any(declares_storage(entry) for entry in rows):
         from rigging.secrets import get_secret  # noqa: PLC0415

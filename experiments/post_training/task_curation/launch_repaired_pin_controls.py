@@ -35,7 +35,7 @@ RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}
 CLUSTER = "cw-us-east-08a"
 CLUSTER_CONFIG = "/Users/benfeuer/.config/marin/clusters/cw-us-east-08a.yaml"
 SHARDS = 3
-SECRET_REFERENCE_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+SECRET_REFERENCE_NAMES = ("GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
 """The secret names the control shards' job request carries; the stage mirrors this tuple."""
 GHCR_AUTH_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
 """The GHCR pull config the pinned images' registry auth needs, resolved per submission."""
@@ -235,7 +235,6 @@ def main() -> None:
 
     configure_coreweave_s3()
     secret_sources = {
-        "DAYTONA_RL_API_KEY": require_secret("DAYTONA_RL_API_KEY"),
         "GHCR_AUTH": resolve_secret_spec(GHCR_AUTH_SPEC).value,
         "HF_TOKEN": require_secret("HF_TOKEN"),
         "CW_KEY_ID": require_secret("CW_KEY_ID"),
