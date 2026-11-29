@@ -595,3 +595,27 @@ Rounding both endpoints to BF16 gives:
 Coverage: 942 valid metric rows (471 slices in each land), plus four failed `attn_gate` slice records at layers0/16/32/47 with the known shape mismatch. The conv/gate aggregate is partial and its sample differs from the baseline, so its ratio is omitted. These are the author's fixed sampled groups, not a full-model dense census. All six headline groups have matching element and tensor coverage to the baseline. No Micro210 effect is inferred from the drift measurement.
 
 Outputs: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-update-magnitude/results/summary-20261129T081005.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-update-magnitude%2Fresults%2Fsummary-20261129T081005.json)) and `rows-20261129T081005.jsonl`. Baseline raw summary is `summary-20261128T150044.json`, pair `rl-131-33to34`. The comparison, coverage and interval caveat are saved at `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0328/l3-drift-comparison.json`. Only small result metadata was read locally; checkpoints stayed in-region and read-only.
+
+### 2026-11-29 04:07 EST — Matched-window correction and step-25 measurement ownership
+
+The [author's matched-window result on #12438](https://github.com/marin-community/marin/issues/12438#issuecomment-7253492532) supersedes the interim ~1.8× MuonH comparison in the 03:28 entry. That earlier ratio used L3's initializer→50 endpoint divided by 50 against a one-update campaign baseline. The new control is S's same initializer→50, on the same .715 pool, with Adam fixed. Over matched 50-update windows, tripling MuonH LR gives **3.06–3.10× movement in the MuonH groups**, while sampled Adam groups remain **1.00–1.01×**. L3's raw absolute movement has not changed.
+
+| Group | L3 stage rel | S stage rel | L3 endpoint/50 | S endpoint/50 | Matched ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Attention (MuonH) | 9.221897e-04 | 3.015838e-04 | 1.844379e-05 | 6.031676e-06 | 3.058× |
+| Expert banks (MuonH) | 8.142751e-04 | 2.628628e-04 | 1.628550e-05 | 5.257257e-06 | 3.098× |
+| Shared/dense MLP (MuonH) | 9.139777e-04 | 2.991665e-04 | 1.827955e-05 | 5.983331e-06 | 3.055× |
+| Router (Adam) | 1.091776e-04 | 1.083437e-04 | 2.183551e-06 | 2.166874e-06 | 1.008× |
+| Embedding/output (Adam) | 1.774517e-05 | 1.779946e-05 | 3.549033e-07 | 3.559893e-07 | 0.997× |
+| Conv/gate (partial Adam sample) | 3.271471e-05 | 3.269386e-05 | 6.542943e-07 | 6.538772e-07 | 1.001× |
+| Norm scales (mixed) | 2.185741e-05 | 1.195290e-05 | 4.371482e-07 | 2.390580e-07 | 1.829× |
+
+These remain window nets, not averages of the individual update norms; gradient-direction cancellation can vary between runs. Equal window lengths remove the earlier comparison's unequal-window confound. The conv/gate group has matching partial coverage on both sides, with the shared known `attn_gate` exclusions. Movement does not establish a Micro210 benefit. The original unequal-window table is retained above as history and is superseded as an LR comparison.
+
+The #91 L3 tracker note and its drift comment were corrected in place; the #12103 arm note now cites the matched result. The source summaries are `summary-20261129T081005.json` (L3) and `summary-20261129T085908.json` (S windows), under `s3://marin-us-east-08a/marin/users/benfeuer/mochi-update-magnitude/results/`. The corrected comparison is `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0407/l3-matched-window-comparison.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-metrics%2F2026.11.29.0407%2Fl3-matched-window-comparison.json)).
+
+Step-25 ownership was explicitly deduplicated by the coordinator: the measurement author owns already registered `/benfeuer/mochi-update-magnitude-lr-1e-4-init25`, pair `lr-1e-4-0to25` on maintained source `12f25aed8b`. The campaign agent will not submit another job. The coordinator will wake that worker after L10 native25 commits; no local poller or tight wake was installed. L10 was at full2 at03:57:55.835 EST when checked, so the capture is future work.
+
+S init→25 is unavailable: direct fsutil listing returned FileNotFoundError, and the checkpoint-root listing at04:05 EST contained only global_step50,75,80 plus metadata. That fact was sent to the measurement author. The later matched 50-update L10:S comparison will use retained S50. No live retention or running job was changed.
+
+L3's export succeeded; its Micro210 child `mochi-lr-steps-lr-3e-5-micro210-2026.11.28.732-a99dd5b07b12` is running since03:49:55.475 EST. The root is waiting on that child, not stalled, and no duplicate eval was launched.
