@@ -3,14 +3,20 @@
 
 """Staged work retains the deferred source's hold and append-only task ruling."""
 
+from pathlib import Path
+
 import pytest
 from finestore.rl.curation import ContentEvidenceReference, RuledTaskExclusion
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.qualification_catalog import (
+    QualificationCatalogRelocation,
+    QualificationDeferralCatalog,
     publish_catalog,
     publish_deferrals,
     read_qualifications,
+    regionalize_deferral_requests,
 )
 from experiments.post_training.task_curation.release_stages.reverification_deferral import (
     ReverificationDeferral,
@@ -90,6 +96,27 @@ def test_partial_pass_preserves_deferral_and_task_ruling_past_a_later_source_dec
     assert "Fixture:A" not in collection.owners["Fixture:A"].index.qualified
     assert collection.owners["Fixture:A"].index.deferred["Fixture:A"] == deferred
     assert collection.row_exclusions["Fixture:A"] == (row,)
+    staged_request = ArtifactRef.model_validate(read_ref(held)["request"])
+    assert staged_request.uri != request.uri and staged_request.sha256 == request.sha256
+    request_path = Path(request.uri)
+    original_bytes = request_path.read_bytes()
+    legacy = seal(
+        str(tmp_path / "legacy-local-dependency.json"),
+        QualificationDeferralCatalog(previous=catalog, request=request).model_dump(mode="json"),
+    )
+    migrated = regionalize_deferral_requests(legacy, str(tmp_path / "worker-catalog"))
+    request_path.unlink()
+    staged = read_qualifications(migrated)
+    assert staged.deferrals == collection.deferrals
+    assert staged.row_exclusions == collection.row_exclusions
+    assert staged.passes == collection.passes
+    relocation = next((tmp_path / "worker-catalog/relocations").glob("*.json"))
+    archived_request = ArtifactRef.model_validate(read_ref(migrated)["request"])
+    assert Path(archived_request.uri).read_bytes() == original_bytes
+    receipt = QualificationCatalogRelocation.model_validate_json(relocation.read_bytes())
+    assert receipt.original == legacy and receipt.staged == migrated
+    assert receipt.requests[0].original == request and receipt.requests[0].staged == archived_request
+    request_path.write_bytes(original_bytes)
     later = publish_index(
         collect_index(*pass_evidence(tmp_path / "later", "failed", source_id="Fixture:A")), str(tmp_path / "later/index")
     )

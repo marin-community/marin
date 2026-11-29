@@ -31,12 +31,7 @@ SUPERSEDED_REPLACEMENTS: dict[str, str] = {
     "TaskTrove:smartie-calibforge-shared-v2": "TaskTrove:smartie-calibforge-rebuilt-v1",
 }
 
-DELIBERATE_EXCLUSIONS: dict[str, str] = {
-    "TaskTrove:GAIR__OpenSWE__openswe_oss": (
-        "the 20261127a pin carries the golden-patch no-op grader defect; the repaired "
-        "taskspec-20261127b admission is in flight (fidelity gate running) and binds the next release"
-    ),
-}
+DELIBERATE_EXCLUSIONS: dict[str, str] = {}
 """Sources whose frozen-layer re-pin a release deliberately does not adopt.
 
 A deliberate exclusion is neither a target nor a removal: the release carries the

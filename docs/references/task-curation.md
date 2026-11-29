@@ -3793,6 +3793,15 @@ unpublished. Select an early hold through `qualification_catalog --deferrals-ref
 before running the partial pass. It adds a deferral entry without inventing a
 completed qualification pass.
 
+Deferral publication stages the exact request bytes beside the catalog, so a
+regional worker does not depend on the submitting computer's files. To repair an
+older catalog containing local deferral requests, run `qualification_catalog
+--previous-ref old-catalog.ref.json --regionalize-deferrals --artifact-root
+"$REGIONAL_ROOT/qualification-catalog" --output staged-catalog.ref.json --write`.
+This creates new catalog envelopes and an append-only relocation receipt,
+preserving request hashes, qualification proofs and source decisions. Review and
+land the new reference before submitting a worker that consumes it.
+
 The plan and index retain the deferral. The build continues to require
 re-verification even if publication changes the source's dataset pin. A later
 qualification pass can satisfy the hold only with a seal at the source's current

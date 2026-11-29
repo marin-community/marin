@@ -4,7 +4,8 @@
 """Compose immutable qualification passes without replacing their source plans."""
 
 import argparse
-from dataclasses import dataclass, field
+import hashlib
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -14,7 +15,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
-from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal, seal_bytes
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification_deferral import (
     ReverificationDeferral,
@@ -198,8 +199,68 @@ def deferral_catalog(previous: ArtifactRef, request: ArtifactRef) -> Qualificati
 
 
 def publish_deferrals(previous: ArtifactRef, request: ArtifactRef, output_root: str) -> ArtifactRef:
+    request = stage_deferral_request(request, output_root)
     candidate = deferral_catalog(previous, request).model_dump(mode="json")
     return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
+
+
+def stage_deferral_request(reference: ArtifactRef, output_root: str) -> ArtifactRef:
+    """Archive the exact request bytes beside the catalog before publishing a worker dependency."""
+    read_deferrals(reference)
+    raw = StoragePath(reference.uri).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != reference.sha256:
+        raise ValueError("Deferral request changed while staging its sealed bytes")
+    return seal_bytes(str(StoragePath(output_root) / "requests" / (reference.sha256 + ".json")), raw)
+
+
+class DeferralRequestRelocation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    original: ArtifactRef
+    staged: ArtifactRef
+
+
+class QualificationCatalogRelocation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-qualification-request-relocation-v1"] = "atlas-qualification-request-relocation-v1"
+    original: ArtifactRef
+    staged: ArtifactRef
+    requests: tuple[DeferralRequestRelocation, ...]
+
+
+def regionalize_deferral_requests(reference: ArtifactRef, output_root: str) -> ArtifactRef:
+    """Rebuild catalog envelopes with staged request locations and identical qualification decisions."""
+    original = read_qualifications(reference)
+    relocations = []
+
+    def stage(current: ArtifactRef) -> ArtifactRef:
+        document = read_ref(current)
+        if document.get("kind") in {
+            "atlas-definition-qualification-index-v1",
+            "atlas-definition-conclusive-selection-v1",
+        }:
+            return current
+        event = (
+            QualificationDeferralCatalog.model_validate(document)
+            if document.get("kind") == "atlas-definition-qualification-deferral-v1"
+            else QualificationCatalog.model_validate(document)
+        )
+        changes = {"previous": stage(event.previous)}
+        if isinstance(event, QualificationDeferralCatalog):
+            staged = stage_deferral_request(event.request, output_root)
+            relocations.append(DeferralRequestRelocation(original=event.request, staged=staged))
+            changes["request"] = staged
+        candidate = event.model_copy(update=changes).model_dump(mode="json")
+        return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
+
+    staged = stage(reference)
+    if replace(original, authority=staged) != read_qualifications(staged):
+        raise ValueError("Staged qualification catalog changed decisions or proof provenance")
+    receipt = QualificationCatalogRelocation(original=reference, staged=staged, requests=tuple(relocations))
+    document = receipt.model_dump(mode="json")
+    seal(str(StoragePath(output_root) / "relocations" / (canonical_sha256(document) + ".json")), document)
+    return staged
 
 
 def main() -> None:
@@ -208,6 +269,7 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--addition-ref", type=Path)
     action.add_argument("--deferrals-ref", type=Path)
+    action.add_argument("--regionalize-deferrals", action="store_true")
     parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--write", action="store_true")
@@ -224,12 +286,18 @@ def main() -> None:
 
         require_clean_landed_checkout()
         reference = (
-            publish_catalog(previous, addition, args.artifact_root)
-            if addition is not None
-            else publish_deferrals(previous, deferrals, args.artifact_root)
+            regionalize_deferral_requests(previous, args.artifact_root)
+            if args.regionalize_deferrals
+            else (
+                publish_catalog(previous, addition, args.artifact_root)
+                if addition is not None
+                else publish_deferrals(previous, deferrals, args.artifact_root)
+            )
         )
         args.output.write_text(reference.model_dump_json() + "\n")
         return
+    if args.regionalize_deferrals:
+        parser.error("--regionalize-deferrals requires --write")
     if deferrals is not None:
         candidate = deferral_catalog(previous, deferrals)
         args.output.write_text(candidate.model_dump_json(indent=2) + "\n")
