@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 # Ordered list of workspace member short names.
 SCOPES: tuple[str, ...] = (
     "rigging",
+    "taskforge",
     "haliax",
     "iris",
     "fray",
@@ -97,8 +98,6 @@ _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_tr
 # imports reach only verifyit.spec and that module's own imports, not the grading modes.
 DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
     "marin": {
-        "tests/rl/test_rl_launch_documents.py": ("vendor/skyrl/", "lib/skyrlrecipe/"),
-        "experiments/post_training/curriculum_rl/test_launch.py": _NATIVE_CONFIG,
         "tests/rl/test_skyrl.py": (
             *_NATIVE_CONFIG,
             "vendor/skyrl/marinskyrl/checkpoint_paths.py",
@@ -114,6 +113,7 @@ DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
 # uv package names and pytest paths for each workspace scope.
 UV_PACKAGE: dict[str, str] = {
     "rigging": "marin-rigging",
+    "taskforge": "marin-taskforge",
     "haliax": "marin-haliax",
     "iris": "marin-iris",
     "fray": "marin-fray",
@@ -138,10 +138,12 @@ UV_EXTRAS: dict[str, list[str]] = {
 }
 
 PYTHON_VERSION = "3.12"
+# `-n auto` counts physical cores, so it starts 2 workers on a 4-vCPU hosted runner.
+# `logical` starts one per vCPU.
 PYTEST_ARGS: tuple[str, ...] = (
     "--durations=5",
     "-n",
-    "auto",
+    "logical",
     "--dist=worksteal",
     "--tb=short",
 )
@@ -167,8 +169,6 @@ EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
             ".github/actions/launch-loom-run/action.yaml",
             ".github/workflows/ops-codehealth-refinement.yaml",
             ".github/workflows/ops-fork-ferry.yaml",
-            ".github/workflows/ops-loom-holistic-review.yaml",
-            ".github/workflows/ops-loom-review.yaml",
         }
     ),
 }
@@ -176,7 +176,7 @@ EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
 # The Levanter and Marin suites run long enough to be worth spreading over extra runners;
 # every other scope finishes in a few minutes on one. A sharded scope splits its selected
 # files across this many parallel matrix legs.
-SHARD_COUNT: dict[str, int] = {"levanter": 4, "marin": 4}
+SHARD_COUNT: dict[str, int] = {"levanter": 5, "marin": 6}
 
 # A shard carries fixed environment-setup overhead, so stop adding runners once each would
 # hold fewer than this many files: a small selection runs faster in one leg than spread thin.
@@ -222,7 +222,6 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "skyrl-wheel": (
         "lib/skyrlrecipe/",
         "vendor/skyrl/",
-        "vendor/harbor/",
         "lib/finelog/",
         "lib/finestore/",
         "lib/iris/",
@@ -246,11 +245,9 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "experiments/post_training/task_curation/calibforge_fixtures.py",
         "experiments/post_training/task_curation/daytona_identity.py",
         "experiments/post_training/task_curation/task_tars.py",
-        "experiments/post_training/task_curation/harbor_hub.py",
         "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
         "experiments/post_training/task_curation/tests/test_daytona_identity.py",
         "experiments/post_training/task_curation/tests/task_tar_fixtures.py",
-        "experiments/post_training/task_curation/tests/test_harbor_hub.py",
         "infra/ci/select_tests.py",
         "infra/ci/run_harbor_tests.py",
         "infra/ci/run_tests.py",
@@ -274,6 +271,7 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     ),
     "rolloutengine-unit": (
         "lib/rolloutengine/",
+        "lib/finelog/",
         "lib/taskcompendium/",
         "lib/verifyit/",
         "lib/rigging/",
@@ -284,8 +282,7 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     ),
     "taskforge-unit": (
         "lib/taskforge/",
-        "experiments/post_training/capability_driven_envs/",
-        "experiments/post_training/glm.py",
+        "experiments/taskforge/",
         "lib/rolloutengine/",
         "lib/zephyr/",
         "lib/fray/",
@@ -294,6 +291,8 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "lib/shellbox/",
         "lib/verifyit/",
         "lib/rigging/",
+        "lib/finelog/",
+        "lib/finestore/",
         "infra/ci/select_tests.py",
         ".github/workflows/unified-unit.yaml",
         *DEPENDENCY_MANIFESTS,
@@ -1120,11 +1119,11 @@ def compute_matrix(
             matrix.extend(scope_legs(scope, None, repo_root, source_build=source_build))
             continue
 
-        selected = list(direct_tests.get(scope, []))
+        selected = set(direct_tests.get(scope, []))
         if affected:
             for test_file, dependencies in dependencies_by_test_file(scope, repo_root, known).items():
-                if test_file not in selected and dependencies & affected:
-                    selected.append(test_file)
+                if dependencies & affected:
+                    selected.add(test_file)
 
         if selected:
             matrix.extend(scope_legs(scope, sorted(selected), repo_root, source_build=source_build))
