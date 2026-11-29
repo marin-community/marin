@@ -955,6 +955,35 @@ def _checkpoint_exists(uri: str) -> bool:
         return False
 
 
+def verify_checkpoints_present(checkpoint_ids: list[str]) -> None:
+    """Re-verify that every named checkpoint still exists right before measuring.
+
+    Transient checkpoints can be pruned by the trainer's retention between the
+    wait and the read; a silent loss must fail the run instead of producing
+    per-request error rows with exit 0.
+    """
+
+    missing = [cid for cid in checkpoint_ids if not _checkpoint_exists(CHECKPOINTS[cid].uri)]
+    if missing:
+        raise RuntimeError(
+            f"checkpoints vanished before measurement (pruned by retention?): {', '.join(missing)}"
+        )
+
+
+MISSING_DATA_MARKERS = (
+    "does not exist",
+    "no such file",
+    "filenotfounderror",
+    "key not found",
+    "not found",
+)
+
+
+def _is_missing_data_error(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in MISSING_DATA_MARKERS)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1019,6 +1048,8 @@ def main() -> None:
     all_rows: list[dict] = []
     all_summary: list[dict] = []
     for pair in pairs:
+        if args.wait_for:
+            verify_checkpoints_present(args.wait_for)
         mapping_a = (
             load_mapping(args.mapping_dir, CHECKPOINTS[pair.side_a])
             if CHECKPOINTS[pair.side_a].kind == MEGATRON
@@ -1031,6 +1062,12 @@ def main() -> None:
         )
         started = time.monotonic()
         rows, summary = measure_pair(pair, SAMPLE, mapping_a, mapping_b, args.limit_tensors)
+        fatal = [r for r in rows if "error" in r and _is_missing_data_error(str(r["error"]))]
+        if fatal:
+            raise RuntimeError(
+                f"pair {pair.id}: {len(fatal)} request(s) failed on missing checkpoint data "
+                f"(pruned or unreadable side?); first error: {fatal[0]['error']}"
+            )
         all_rows.extend(rows)
         all_summary.extend(summary)
         gc.collect()
