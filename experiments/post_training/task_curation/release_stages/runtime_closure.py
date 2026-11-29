@@ -122,7 +122,7 @@ def installed_packages(
     repo: Path, revision: str, lock_path: str, project: str, extras: tuple[str, ...]
 ) -> dict[str, dict]:
     lock, _ = git_toml(repo, revision, lock_path)
-    if lock.get("version") != 1 or lock.get("revision", 3) != 3:
+    if lock.get("version") != 1 or lock.get("revision") != 5:
         raise ValueError(f"Unsupported runtime lock format: {lock_path}")
     records = {}
     for record in lock["package"]:
@@ -174,6 +174,10 @@ def module_distributions() -> dict[str, tuple[str, ...]]:
 
 @cache
 def distribution_names(module: str) -> tuple[tuple[str, ...], bool]:
+    """Return owning distributions and whether the name is a known module or namespace.
+
+    A namespace can be known without having an owning distribution of its own.
+    """
     candidates = module_distributions().get(module.split(".")[0], ())
     if len(candidates) <= 1:
         return candidates, bool(candidates)
@@ -187,11 +191,30 @@ def distribution_names(module: str) -> tuple[tuple[str, ...], bool]:
     return tuple(sorted(exact)), bool(exact) or namespace
 
 
+def initialization_imports(tree: ast.Module) -> ast.Module:
+    """Collect imports executed by module and class initialization, including guarded imports."""
+    pending, imports = list(tree.body), []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            continue
+        if isinstance(node, ast.If) and (
+            (isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING")
+            or (isinstance(node.test, ast.Attribute) and node.test.attr == "TYPE_CHECKING")
+        ):
+            pending.extend(node.orelse)
+            continue
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            imports.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return ast.Module(body=imports, type_ignores=[])
+
+
 @cache
 def imports_for_worker(
     repo: Path, revision: str, seeds: tuple[tuple[str, str], ...], entry_revision: str
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Follow entered symbols and module initialization; external code uses locked dependency edges."""
+    """Return imported distribution names and imports without a resolvable owner."""
     lock, _ = git_toml(repo, revision, "uv.lock")
     workspace = [
         (record["source"]["editable"], normalized_name(record["name"]))
@@ -204,7 +227,10 @@ def imports_for_worker(
         "experiments.post_training.task_curation.release_stages.definition_process",
         "experiments.post_training.task_curation.release_stages.reverification_packet",
     }
-    pending = [(module, symbol, entry_revision if module in worker_modules else revision) for module, symbol in seeds]
+    pending = [
+        (module, symbol.split(".")[0], entry_revision if module in worker_modules else revision)
+        for module, symbol in seeds
+    ]
     paths = revision_paths(repo, revision)
     while pending:
         module, symbol, module_revision = pending.pop()
@@ -238,7 +264,8 @@ def imports_for_worker(
         # These imports execute when the selected worker first loads the module.
         if (module, "@imports", module_revision) not in visited:
             visited.add((module, "@imports", module_revision))
-            pending.extend((target, "", revision) for target, _ in bindings.values())
+            initializers = module_imports(module, path, initialization_imports(tree))
+            pending.extend((target, "", revision) for target, _ in initializers.values())
         if not symbol:
             continue
         if symbol not in symbols:
@@ -303,7 +330,7 @@ def runtime_closure(
         while pending:
             value = pending.pop()
             if isinstance(value, dict):
-                if value.get("kind") == "function":
+                if value.get("kind") in {"function", "model", "dataclass", "enum"}:
                     seeds.append((value["module"], value["name"]))
                 pending.extend(value.values())
             elif isinstance(value, list):

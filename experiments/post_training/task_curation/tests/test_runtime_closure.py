@@ -29,10 +29,12 @@ def locked_package(name, version="1.0", *, dependencies=(), optional="", source=
 
 
 def write_locks(repo, *, unused="1.0", active="1.0", provider="1.0", gpu="1.0"):
-    root = "version = 1\n" + locked_package("marin-root", dependencies=("runtime-dep", "unused-dep"), source="editable")
+    root = "version = 1\nrevision = 5\n" + locked_package(
+        "marin-root", dependencies=("runtime-dep", "unused-dep"), source="editable"
+    )
     root += locked_package("runtime-dep", active) + locked_package("unused-dep", unused)
     (repo / "uv.lock").write_text(root)
-    harbor = "version = 1\n" + locked_package(
+    harbor = "version = 1\nrevision = 5\n" + locked_package(
         "harbor",
         source="editable",
         optional=(
@@ -112,3 +114,23 @@ def test_same_version_artifact_change_and_unresolved_runtime_import_block_reuse(
     delta = closure_delta(previous, runtime_closure(repo, changed, "static", recipe))
     assert not delta.unchanged
     assert delta.current[0].unresolved_imports == ("unbound_runtime",)
+
+
+def test_guarded_module_initialization_is_runtime_but_type_only_import_is_not(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repo(repo)
+    worker = repo / "experiments/post_training/task_curation/release_stages/definition_process.py"
+    worker.write_text(
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import unused_dep\n"
+        "try:\n    import runtime_dep\nexcept ImportError:\n    raise\ndef run_probe(request):\n    return None\n"
+    )
+    old = commit(repo)
+    recipe = json.dumps({"adapter": "task-spec-import"})
+    previous = runtime_closure(repo, old, "static", recipe)
+    write_locks(repo, unused="2.0")
+    current = runtime_closure(repo, commit(repo), "static", recipe)
+    assert closure_delta(previous, current).unchanged
+    assert {p.name for p in current[0].packages} == {"runtime-dep"}
+    write_locks(repo, active="2.0")
+    current = runtime_closure(repo, commit(repo), "static", recipe)
+    assert closure_delta(previous, current).changed == ("uv.lock:runtime-dep",)
