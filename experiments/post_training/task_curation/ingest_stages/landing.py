@@ -77,7 +77,7 @@ def stage_qualification(
     *,
     expected: RegistryPointers | None = None,
     overrides: dict[str, ArtifactRef] | None = None,
-) -> tuple[Path, list[Path]]:
+) -> tuple[Path, Path, list[Path]]:
     """Publish small immutable registry documents and prepare the Git selection.
 
     The landing race path passes the refreshed pointers (``expected``) and the
@@ -165,11 +165,12 @@ def stage_qualification(
             proposal_path,
         ]
     )
-    return proposal_path, changed
+    return proposal_path, registry_proposal, changed
 
 
 RACE_ATTEMPTS = 3
 REBASE_CONFLICT_EXIT = 3
+REGISTRY_RACE_EXIT = 10
 
 
 class LandingRaceExceeded(RuntimeError):
@@ -227,7 +228,9 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
     expected = None
     overrides = None
     for _attempt in range(RACE_ATTEMPTS):
-        proposal, changed = stage_qualification(execution, report, checkout, expected=expected, overrides=overrides)
+        proposal, registry_proposal, changed = stage_qualification(
+            execution, report, checkout, expected=expected, overrides=overrides
+        )
         subprocess.run(["./infra/pre-commit.py", "--fix", *map(str, changed)], cwd=checkout, check=True)
         subprocess.run(["git", "add", "--", *map(str, changed)], cwd=checkout, check=True)
         subprocess.run(
@@ -248,6 +251,8 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
                 f"{check} && {tests}",
                 "--waivers",
                 "experiments/post_training/task_curation/declaration-projection-waivers.json",
+                "--registry-update",
+                registry_proposal.as_posix(),
                 "--who",
                 "atlas-ingest",
                 "--what",
@@ -259,7 +264,7 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
         )
         if result.returncode == 0:
             return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
-        if result.returncode != REBASE_CONFLICT_EXIT:
+        if result.returncode not in (REBASE_CONFLICT_EXIT, REGISTRY_RACE_EXIT):
             raise SystemExit(result.returncode)
         # The race path: the pointers moved while the gates ran. Discard the commit,
         # re-run the overlap survey against the refreshed head, rebuild the proposal.

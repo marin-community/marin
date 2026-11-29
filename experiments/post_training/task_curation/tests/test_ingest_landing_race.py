@@ -170,7 +170,9 @@ def committing_stage(tmp_path, captured: list):
         captured.append({"expected": expected, "overrides": overrides})
         proposal = checkout / f"proposal-{len(captured)}.json"
         proposal.write_text("{}\n")
-        return proposal, [proposal]
+        registry_proposal = checkout / f"registry-{len(captured)}.json"
+        registry_proposal.write_text("{}\n")
+        return proposal, registry_proposal, [proposal, registry_proposal]
 
     return fake
 
