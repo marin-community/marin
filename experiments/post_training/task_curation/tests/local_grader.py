@@ -71,6 +71,8 @@ class LocalGraderMachines:
     """Docker machines that run one local grader image whatever environment a task names."""
 
     image: str = LOCAL_GRADER_IMAGE
+    cpus: int | None = None
+    """CPUs each Docker machine may use; ``None`` leaves it every CPU of the host."""
 
     def identity(self) -> dict:
         return {"backend": Backend.DOCKER.value, "image": self.image}
@@ -80,7 +82,7 @@ class LocalGraderMachines:
             return LocalGraderFactory(Backend.LOCAL, self.image), MachineSpec(HostImage(), memory_mb=memory_mb)
         assert environment.docker_image is not None
         return LocalGraderFactory(Backend.DOCKER, self.image), MachineSpec(
-            DockerImage(environment.docker_image), memory_mb=memory_mb
+            DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
         )
 
 

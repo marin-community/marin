@@ -23,8 +23,10 @@ Each grade runs in a fresh sandbox, in four steps:
    uses no axioms beyond ``propext``, ``Classical.choice`` and ``Quot.sound``.
 
 Before step 1, ``/tests``, which can hold a reference proof the reply must not see, is made root-only, and
-the machine's world-writable directories are closed to the candidate's uid. The sandbox itself stops every
-process and frees the disk when the grade ends.
+the machine's world-writable directories are closed to the candidate's uid. Before root copies the proof
+data, every process of the candidate's uid is killed, and once the data is copied, the candidate's directory
+is removed, so nothing the reply started or wrote can starve step 4 of CPU or disk. The sandbox itself stops
+every process and frees the disk when the grade ends.
 
 The reward on stdout is 0 for anything the proof causes: a failed or crashed compile or export, running
 out of time or space, missing proof data, or a rejection by ``lean-verify``. Any other failure (a broken
@@ -55,6 +57,8 @@ LEAN_ROOT = Path("/opt/lean")
 VERIFY_BIN = LEAN_ROOT / "verify/.lake/build/bin/lean-verify"
 EXPORT_BIN = LEAN_ROOT / "verify/.lake/build/bin/lean-export"
 SETPRIV = Path("/usr/bin/setpriv")
+RM = Path("/usr/bin/rm")
+"""Removes the candidate's directory: unlike ``shutil.rmtree`` before Python 3.13, it has no depth limit."""
 WORK = Path("/tmp/lean-grade")
 MODULE_FILE = "Task.lean"
 OBJECT_FILE = "Task.olean"
@@ -355,6 +359,25 @@ class GraderSteps:
         return StepResult(None if stopped else process.returncode, stopped, log, stdout)
 
 
+def stop_candidate(uid: int) -> None:
+    """Kill every process of ``uid`` with one ``kill(-1)`` sent as that uid, which reaches all of them at once."""
+    child = os.fork()
+    if child == 0:
+        status = 1
+        try:
+            os.setgid(uid)
+            os.setuid(uid)
+            os.kill(-1, signal.SIGKILL)
+            status = 0
+        except ProcessLookupError:
+            status = 0  # no process of the uid was left
+        finally:
+            os._exit(status)
+    _, status = os.waitpid(child, 0)
+    if status != 0:
+        raise GraderFailure(f"cannot stop the processes of uid {uid}")
+
+
 def copy_untrusted(source: Path, destination: Path, limit: int) -> bool:
     """Copy a regular file the candidate wrote, without following links; ``False`` if it is absent, not regular,
     too big, or cannot be read or written, which only the candidate's steps can cause."""
@@ -471,8 +494,11 @@ def build_candidate(contract: Contract, block: str, steps: GraderSteps) -> Path:
         rejected = exported.exit_code == 1 and any(message in output for message in EXPORT_REJECTIONS)
         status = "export_rejected" if rejected else "export_crashed"
         raise Rejected(status=status, exit_code=exported.exit_code, output=output)
+    stop_candidate(steps.uid)
     verify = make_step_dir("verify")
-    if not copy_untrusted(candidate / PROOF_DATA, verify / PROOF_DATA, MAX_PROOF_DATA):
+    copied = copy_untrusted(candidate / PROOF_DATA, verify / PROOF_DATA, MAX_PROOF_DATA)
+    subprocess.run([str(RM), "-rf", "--", str(candidate)], check=True)
+    if not copied:
         raise Rejected(status="proof_data_missing_or_unreadable")
     return verify / PROOF_DATA
 
@@ -520,7 +546,7 @@ def main() -> None:
         lean_path = (LEAN_ROOT / "lean-path").read_text().strip()
     except OSError as error:
         raise GraderFailure(f"the Lean toolchain is not installed: {error}") from error
-    for tool in (Path(lean), VERIFY_BIN, EXPORT_BIN, SETPRIV):
+    for tool in (Path(lean), VERIFY_BIN, EXPORT_BIN, SETPRIV, RM):
         if not os.access(tool, os.X_OK):
             raise GraderFailure(f"missing grader tool {tool}")
     WORK.mkdir(mode=0o755)

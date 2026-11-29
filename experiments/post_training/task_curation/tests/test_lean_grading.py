@@ -7,6 +7,7 @@ See ``local_grader`` for building the ``LEAN_KERNEL_GRADER_IMAGE`` these tests r
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 from taskcompendium.grading_result import Outcome
@@ -40,6 +41,16 @@ SKIPPED_KERNEL_CHECK = """by
     Lean.withOptions (fun o => o.setBool `debug.skipKernelTC true) (Lean.addDecl decl)
   exact t.cheat.elim"""
 """Elaboration accepts a declaration the kernel never checked; only kernel replay rejects it."""
+BUSY_LOOPS_AFTER_EXPORT = (
+    "while [ ! -s proof.json ]; do sleep 0.05; done; "
+    "i=0; while [ $i -lt 400 ]; do setsid sh -c 'while :; do :; done' & i=$((i+1)); done"
+)
+"""Busy loops that start once the export has written its proof data, so that they run beside ``lean-verify``."""
+LEAVES_A_DEEP_DIRECTORY = (
+    'by\n  run_tac do\n    let _ ← IO.Process.run { cmd := "sh", args := #["-c", '
+    '"i=0; while [ $i -lt 1500 ]; do mkdir d && cd d; i=$((i+1)); done"] }\n  simp'
+)
+"""A proof that first leaves a directory deeper than ``shutil.rmtree`` can remove before Python 3.13."""
 
 
 def task(statement: str) -> TaskSpec:
@@ -55,6 +66,12 @@ def reply(block: str) -> Reply:
     return Reply(TextMessage(role="assistant", content=f"Here is the proof.\n```lean4\n{block}\n```"))
 
 
+def leaving_running(script: str, proof: str) -> str:
+    """A proof that first starts ``script`` in the background, where it outlives the compile."""
+    spawn = f'IO.Process.spawn {{ cmd := "sh", args := #["-c", "({script}) > /dev/null 2>&1 &"] }}'
+    return f"by\n  run_tac do\n    let _ ← {spawn}\n  {proof}"
+
+
 @pytest.mark.parametrize(
     ("statement", "block", "reward"),
     [
@@ -63,6 +80,7 @@ def reply(block: str) -> Reply:
         (ADD_ZERO, "theorem t (n : Nat) : n + 0 = n := by\n  simp", 1.0),
         (ADD_ZERO, 'by\n  let _msg := "theorem t"\n  simp', 1.0),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.Process.spawn { cmd := "sleep", args := #["600"] }\n  simp', 1.0),
+        (ADD_ZERO, LEAVES_A_DEEP_DIRECTORY, 1.0),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.FS.readFile "/tests/config.json"\n  simp', 0.0),
         (ADD_ZERO, "by\n  run_tac do\n    (IO.Process.exit 3 : IO Unit)\n  simp", 0.0),
         (ADD_ZERO, "by\n  definitely_not_a_lean_tactic", 0.0),
@@ -78,6 +96,7 @@ def reply(block: str) -> Reply:
         "restated_theorem",
         "string_names_the_target",
         "background_process",
+        "deep_directory",
         "reads_grader_files",
         "exits_while_compiling",
         "invalid",
@@ -92,6 +111,16 @@ def test_the_grader_accepts_only_kernel_checked_proofs_with_standard_axioms(
     statement, block, reward, lean_kernel_machines
 ):
     result = grade(task(statement), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+
+
+@pytest.mark.parametrize(
+    ("statement", "proof", "reward"), [(ONE_IS_TWO, "sorry", 0.0), (ADD_ZERO, "simp", 1.0)], ids=["sorry", "simp"]
+)
+def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement, proof, reward, lean_kernel_machines):
+    one_cpu = replace(lean_kernel_machines, cpus=1)
+    block = leaving_running(BUSY_LOOPS_AFTER_EXPORT, proof)
+    result = grade(task(statement), reply(block), one_cpu, LEAN_GRADER_MEMORY_MB)
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result
 
 
