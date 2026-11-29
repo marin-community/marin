@@ -102,6 +102,8 @@ def rollout_spec_settings(yaml_path: Path | None = None) -> dict:
 
 IMAGE_BACKEND_JOB_TTL = 1800
 """The maintained campaign image backend's child-job TTL (ingest_stages.backend's value)."""
+IRIS_DISK_MB = 10240
+"""The Iris image factory's child-job disk; the placement's storage envelope."""
 IRIS_CONTROL_MACHINE = {
     "backend": "iris",
     "cpus": 2,
@@ -142,7 +144,18 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
     settings["task_machine_by_dataset"] = {dataset: dict(IRIS_CONTROL_MACHINE)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
-    return TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
+    spec = TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
+    # The Iris placement's storage is the child job's factory disk (10240 MB),
+    # which covers every row's declared runtime storage; the controller does not
+    # advertise per-sandbox storage limits, so the declared value must not reach
+    # the machine spec (the smoke16 finding: the Lego row's 5120 MB declared
+    # storage refused the placement).
+    declared = (json.loads(row["runtime"]).get("task_machine") or {}).get("storage_mb") if row.get("runtime") else None
+    task_machine = spec.task_machine
+    if task_machine is not None and task_machine.storage_mb is not None:
+        assert (declared or 0) <= IRIS_DISK_MB, (spec.task.id, declared)
+        spec = spec.model_copy(update={"task_machine": task_machine.model_copy(update={"storage_mb": None})})
+    return spec
 
 
 def oracle_commands(task: dict) -> list[str]:
@@ -222,11 +235,20 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     # binding is campaign_machines' exact construction: the enclosing job's
     # controller with the maintained job TTL and no secret env.
     from iris.cluster.client.job_info import get_job_info  # noqa: PLC0415
+    from iris.cluster.constraints import availability_constraint  # noqa: PLC0415
     from shellbox.backends.iris.machine import IrisMachineFactory  # noqa: PLC0415
 
     job = get_job_info()
     image_factory = (
-        IrisMachineFactory(controller_url=job.controller_address, job_ttl=IMAGE_BACKEND_JOB_TTL, secret_env=None)
+        # The rows' pinned images are arm64; the child sandboxes must schedule on
+        # the arm64 hosts — the GB200 nodes (the smoke16 finding: an unconstrained
+        # child landed on an x86 node and the container died at exec format).
+        IrisMachineFactory(
+            controller_url=job.controller_address,
+            job_ttl=IMAGE_BACKEND_JOB_TTL,
+            secret_env=None,
+            constraints=[availability_constraint("GB200")],
+        )
         if job is not None and job.controller_address is not None
         else None
     )

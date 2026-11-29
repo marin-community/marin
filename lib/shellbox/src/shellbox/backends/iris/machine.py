@@ -397,6 +397,7 @@ class IrisMachineFactory:
         pool: str | None = None,
         priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
         secret_env: Mapping[str, SecretSpec] | None = None,
+        constraints: Sequence[Constraint] | None = None,
     ):
         if (cluster is None) == (controller_url is None):
             raise ValueError("Specify exactly one Iris cluster or controller URL")
@@ -408,6 +409,7 @@ class IrisMachineFactory:
         self.pool = pool
         self.priority_band = priority_band
         self.secret_env = dict(secret_env or {})
+        self.constraints = list(constraints or [])
 
     def _check_spec(self, spec: MachineSpec) -> RegistryImage:
         if spec.gpus:
@@ -519,7 +521,10 @@ class IrisMachineFactory:
                 timeout=Duration.from_seconds(self.job_ttl),
                 replicas=1,
                 priority_band=self.priority_band,
-                constraints=[Constraint.create(key="pool", op=ConstraintOp.EQ, value=self.pool)] if self.pool else [],
+                constraints=[
+                    *self.constraints,
+                    *([Constraint.create(key="pool", op=ConstraintOp.EQ, value=self.pool)] if self.pool else []),
+                ],
                 max_retries_failure=0,
                 max_retries_preemption=0,
             )
