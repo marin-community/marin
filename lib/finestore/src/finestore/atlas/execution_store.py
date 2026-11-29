@@ -92,12 +92,19 @@ def check_run_fence(connection: Connection, run_id: UUID, lease: Lease, policy_i
     ).scalar_one()
     if policy != policy_id:
         raise ExecutionConflict("request policy differs from the pinned execution policy")
+    check_run_definitions(connection, run_id)
+
+
+def check_run_definitions(connection: Connection, run_id: UUID) -> None:
+    """Validate every immutable executable definition while authority is locked."""
     retired = connection.execute(
         text(
             "SELECT 1 FROM atlas_ledger.definition_retirement d WHERE d.definition_id IN "
             "(SELECT output_contract_id FROM atlas_ledger.run WHERE id=:run "
             "UNION SELECT definition_id FROM atlas_ledger.run_binding WHERE run_id=:run "
             "UNION SELECT entrypoint_definition_id FROM atlas_ledger.dispatch_intent WHERE run_id=:run "
+            "UNION SELECT e.policy_id FROM atlas_ledger.execution e JOIN atlas_ledger.run r "
+            "ON r.execution_id=e.id WHERE r.id=:run "
             "UNION SELECT environment_definition_id FROM atlas_ledger.dispatch_descriptor x "
             "JOIN atlas_ledger.dispatch_intent i ON i.id=x.intent_id WHERE i.run_id=:run)"
         ),

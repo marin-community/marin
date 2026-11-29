@@ -44,6 +44,9 @@ def finish_stage(transaction: CommandTransaction, command: FinishStage) -> Stage
             run["code_clean"],
         ) != (command.reuse_key, command.code.revision, command.code.tree_sha256, command.code.clean):
             raise ExecutionConflict("stage code, reuse key or running revision differs from the request")
+        cited = {value.id for value in command.evidence if value.kind == "evidence"}
+        if any(candidate.id not in cited for candidate in command.evidence_candidates):
+            raise ExecutionConflict("every new evidence candidate must be cited by this completion")
         for candidate in command.evidence_candidates:
             # The service independently verifies these typed receipts before taking database locks.
             if not isinstance(candidate.payload, ReceiptEvidence) or not candidate.payload.verified:

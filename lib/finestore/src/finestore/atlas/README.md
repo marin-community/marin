@@ -80,6 +80,10 @@ authority is supplied here. There is no production catalog-authority binding.
 An execution owns one workflow request and its budget. Its work items hold leases
 and fences; a run records one attempt of a named stage. A stage completion records
 the winning run and generation, with an explicit predecessor when replaced.
+Generation is the completion sequence for one `(execution_id, stage_key)`:
+the first winner is generation 1; replacing it names that completion in
+`supersedes_completion_id` and increments the generation. A failed attempt or
+lease takeover does not itself start a new generation.
 Aggregate revisions sequence events; code revision identifies repository code.
 The reuse key pins inputs, definitions, code and output contract rather than an
 attempt number. Work ownership does not itself select or publish a stage result.
@@ -249,6 +253,12 @@ Retry capacity includes retries reserved by other open dispatches. The reuse key
 is recomputed from the stage key, input/definition digests, code identity and output
 contract digest; run IDs and attempt numbers do not affect it. Reuse selection and
 descendant recomputation are not implemented by this service.
+Measurement and evidence bindings are qualifying inputs: measurements must have
+a measured outcome and the exact current verification event; receipts must be
+verified, and invalidated inputs are refused. These checks run at claim and again
+before submission. Diagnostic facts remain queryable but cannot be bound through
+these qualifying roles. QC issue rates and conclusiveness remain informational;
+qualifying here means evidence integrity, not a positive QC judgment.
 
 `register_output` independently verifies the object before taking transaction
 locks, then rechecks the work lease and original run's dispatch fence. It records
@@ -258,6 +268,8 @@ version and retained upstream pin. `finish_stage` checks the run revision, code,
 reuse key and original dispatch fence before committing outputs and typed receipts.
 PostgreSQL enforces role cardinalities and current evidence verification.
 The worker cannot publish an old run by presenting a newer lease token.
+Every new receipt candidate must be cited by that completion; unlinked verified
+evidence cannot be inserted as a side effect.
 
 The experiment bindings are in `experiments/post_training/task_curation`:
 
@@ -270,17 +282,39 @@ The experiment bindings are in `experiments/post_training/task_curation`:
 - `atlas_workspace` restores a bounded, verified code zip using the maintained
   Iris extractor. It checks both compressed and expanded size, digest and object
   version. It cannot be used to stage datasets or model weights.
-- `atlas_dispatch` translates the persisted descriptor through `IrisClient`.
+- `atlas_dispatch` prepares a frozen native `LaunchJobRequest` using maintained
+  Iris environment, runtime-entrypoint, resource, duration and workspace builders.
+  Its prepared operation calls `ControllerServiceClientSync.launch_job` directly.
+  A parity test compares its bytes with the request built by `IrisClient.submit`.
   This first binding supports non-elevated CPU roots and a digest-pinned runtime
   image with no implicit setup. `network_mode='cluster'` maps to cluster-only
-  egress, `disabled` to no egress, and `enabled` to public Internet egress. Secret values resolve only at the scheduler
-  boundary, with isolated file delivery; the ledger contains references only.
+  egress, `disabled` to no egress, and `enabled` to public Internet egress.
+  Ambient parent environment or placement inheritance is refused. Secret values
+  resolve during preparation, with isolated file delivery. Prepared request bytes
+  stay in memory and are hidden from representation; the ledger stores references only.
 - `atlas_iris` looks up the original canonical job name. Missing, unavailable or
   timed-out readbacks remain unresolved. A mismatched identity is refused.
   Terminal cost stays unknown because Iris status is not a final metering receipt.
+  Application failures remain failed/integration; worker and scheduling failures
+  remain failed/infra. Retry counts alone never imply exhaustion. Exhaustion needs
+  an explicit ledger budget result or a typed provider signal.
 
-`submission.submit_once` first reconciles, then commits a fenced `dispatch_attempt`
-marker before the external call. Concurrent callers cannot submit twice. A crash
+The workflow binding calls `ExecutionService.start_work(command)` first. Its
+`WorkStarted` result supplies the committed run and lease for worker commands;
+the dispatch intent ID remains `command.dispatch.intent_id`. After that call
+returns, the binding explicitly calls `submission.submit_once(engine, scheduler,
+submitter, command.dispatch.intent_id, actor=authenticated_actor)`. The scheduler
+provides lookup for reconciliation; the separate submitter prepares and sends
+the request. `ExecutionService` does not submit automatically. A resumed binding
+can load the recorded intent ID from the execution ledger.
+
+`submission.submit_once` first reconciles and prepares local inputs outside locks.
+Workspace, secret and request-building failures leave the intent retryable without
+an attempt marker. Before committing a fenced `dispatch_attempt`, a short transaction
+rechecks ownership, all executable definitions, verified workspace/inputs and current
+cost/retry exposure. Late usage cannot be erased to make room: `CapacityExceeded`
+carries the cap kind, exposure and limit, and every reservation remains recorded.
+Only the prepared RPC follows the marker. Concurrent callers cannot submit twice. A crash
 after acceptance recovers by lookup; a crash before the marker permits the first
 submission. A crash after the marker but before the RPC stays unresolved: a
 missing job does not prove non-acceptance. This remaining liveness gap needs a
@@ -351,7 +385,8 @@ terminal root failure must be reconciled by the next `AtlasCommands` write comma
 (including evidence and decision writes, a new request, build and seal) or root
 startup. Every such entry point must
 first reconcile all open dispatch intents against deterministic Iris job names,
-records terminal exhaustion and releases its work lease. Scheduler exit zero is
+record typed terminal outcomes and release the work lease. Exhaustion requires
+an explicit ledger budget result or typed provider signal. Scheduler exit zero is
 insufficient for completion without the matching committed stage receipt. No Iris
 controller change, observer process or local poller is required. The phase-1
 root-death gate must prove this recovery before any writer cuts over.
@@ -367,7 +402,7 @@ root-death gate must prove this recovery before any writer cuts over.
 | Scheduler accept interrupted | Kill dispatcher after remote accept but before job-ID recording | Correlation lookup reattaches the accepted job; no duplicate submission |
 | Ambiguous scheduler lookup | Lookup cannot determine whether submit succeeded | Persist typed unresolved state; bounded retry/backoff; never blindly submit another job |
 | CLI and root termination | Terminate CLI, then kill the root mid-stage | Maintained backend restart recovers from stored inputs; CLI presence is unnecessary |
-| Final root retry dies | Kill the final root attempt, then invoke any `AtlasCommands` write command | Correlation lookup records exhaustion and releases its work item before the command proceeds |
+| Final root retry dies | Kill the final root attempt, then invoke any `AtlasCommands` write command | Correlation lookup records terminal failure and releases its work item; exhaustion requires an explicit ledger budget result or typed provider signal |
 | Retry/cost budget exhausted | Exhaust configured budget across all attempts, including infra failures | Terminal typed event; no further submissions; work lease released |
 | Sealed artifact invalidated | Delete or corrupt one dependency after completion | Exact verification fails; only affected descendants rerun; unaffected siblings remain reusable |
 | Wrong workflow input | Ingest known/Pending source or repair unknown/unpinned/non-Excluded/reasonless source | Refused before dispatch or cost reservation |

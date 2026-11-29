@@ -145,6 +145,11 @@ def test_payload_and_receipt_are_verified_from_bytes_and_sealed_database_inputs(
         service.finish_stage(finish)
     correct = evidence.model_copy(update={"payload": evidence.payload.model_copy(update={"input_sha256": input_digest})})
     finish = finish.model_copy(update={"evidence_candidates": (correct,)})
+    unlinked = correct.model_copy(update={"id": uuid4()})
+    with pytest.raises(ExecutionConflict, match="cited"):
+        service.finish_stage(finish.model_copy(update={"evidence_candidates": (correct, unlinked)}))
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.evidence").scalar_one() == 0
     finished = service.finish_stage(finish)
     assert finished.artifact_ids == (artifact,)
     with engine.connect() as connection:

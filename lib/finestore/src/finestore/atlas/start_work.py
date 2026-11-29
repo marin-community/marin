@@ -3,14 +3,17 @@
 
 """Claim a stage and persist its recoverable dispatch before any scheduler call."""
 
+from dataclasses import dataclass
 from datetime import timedelta
+from uuid import UUID
 
 from sqlalchemy import Connection, text
 
 from finestore.atlas.commands import StartWork, WorkStarted
 from finestore.atlas.dispatch import dispatch_plan_sha256
 from finestore.atlas.dispatch_store import register_dispatch_contract
-from finestore.atlas.execution_store import ExecutionConflict, check_revision, create_head, event, head, insert_row
+from finestore.atlas.execution_budget import check_retry_capacity
+from finestore.atlas.execution_store import ExecutionConflict, Head, check_revision, create_head, event, head, insert_row
 from finestore.atlas.run_inputs import bind_inputs, stage_reuse_key
 from finestore.atlas.transactions import CommandTransaction
 from finestore.atlas.types import Lease, Workflow
@@ -75,7 +78,11 @@ def _source(connection: Connection, command: StartWork, continuing: bool) -> Non
         ):
             raise ExecutionConflict("ingest requires a catalog-unknown source candidate")
         known = connection.execute(
-            text("SELECT 1 FROM atlas_ledger.source_alias WHERE alias=:name"), {"name": candidate.canonical_id}
+            text(
+                "SELECT 1 FROM atlas_ledger.source_alias WHERE alias=:name "
+                "UNION ALL SELECT 1 FROM atlas_ledger.source WHERE canonical_id=:name"
+            ),
+            {"name": candidate.canonical_id},
         ).first()
         if known is not None or command.expected_registration is not None or command.expected_lifecycle is not None:
             raise ExecutionConflict("ingest source is already known or has a starting lifecycle")
@@ -118,7 +125,22 @@ def _source(connection: Connection, command: StartWork, continuing: bool) -> Non
             raise ExecutionConflict("repair requires a pinned Excluded source with open typed Reasons")
 
 
+@dataclass(frozen=True)
+class WorkClaim:
+    event_id: UUID
+    fencing_token: int
+
+
 def _start(connection: Connection, command: StartWork, request_sha256: str) -> None:
+    _execution(connection, command, request_sha256)
+    held = _work(connection, command)
+    prior = _stage(connection, command)
+    claim = _claim(connection, command, held)
+    _record_run(connection, command, prior)
+    _record_dispatch(connection, command, claim)
+
+
+def _execution(connection: Connection, command: StartWork, request_sha256: str) -> None:
     stage, actor = command.stage, command.context.actor
     execution = (
         connection.execute(
@@ -159,6 +181,9 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
         command.cost_budget_microunits,
     ):
         raise ExecutionConflict("execution inputs and budgets are immutable")
+
+
+def _work(connection: Connection, command: StartWork) -> Head:
     active = connection.execute(
         text(
             "SELECT w.id FROM atlas_ledger.work_item w JOIN atlas_ledger.aggregate_head h "
@@ -199,6 +224,11 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
         ):
             raise ExecutionConflict("work identity belongs to different immutable inputs")
         held = head(connection, "work_item", command.work_item_id)
+    return held
+
+
+def _stage(connection: Connection, command: StartWork) -> UUID | None:
+    stage = command.stage
     prior = connection.execute(
         text(
             "SELECT id,attempt FROM atlas_ledger.run WHERE execution_id=:execution AND stage_key=:stage "
@@ -208,23 +238,14 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
     ).first()
     if stage.attempt != (prior.attempt + 1 if prior else 1) or stage.attempt > command.retry_budget + 1:
         raise ExecutionConflict("stage attempt is stale or exceeds the execution retry budget")
-    committed_retries = connection.execute(
-        text(
-            "SELECT COALESCE(sum(COALESCE(t.failure_attempts+t.preemption_attempts,"
-            "d.failure_retries+d.preemption_retries)),0) FROM atlas_ledger.dispatch_intent i "
-            "JOIN atlas_ledger.dispatch_descriptor d ON d.intent_id=i.id "
-            "LEFT JOIN atlas_ledger.dispatch_observation o ON o.intent_id=i.id AND o.outcome IN ('terminal','rejected') "
-            "LEFT JOIN atlas_ledger.dispatch_terminal_result t ON t.observation_id=o.id WHERE i.execution_id=:execution"
-        ),
-        {"execution": str(command.execution_id)},
-    ).scalar_one()
-    run_retries = connection.execute(
-        text("SELECT count(*) FROM atlas_ledger.run WHERE execution_id=:execution AND attempt>1"),
-        {"execution": str(command.execution_id)},
-    ).scalar_one()
-    requested_retries = command.dispatch.retries.failure_retries + command.dispatch.retries.preemption_retries
-    if committed_retries + run_retries + (stage.attempt > 1) + requested_retries > command.retry_budget:
-        raise ExecutionConflict("execution retry capacity is exhausted or reserved by another dispatch")
+    check_retry_capacity(
+        connection,
+        command.execution_id,
+        limit=command.retry_budget,
+        additional=int(stage.attempt > 1)
+        + command.dispatch.retries.failure_retries
+        + command.dispatch.retries.preemption_retries,
+    )
     definitions = (
         stage.output_contract_id,
         command.dispatch.entrypoint_definition_id,
@@ -245,6 +266,11 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
     ).scalar_one()
     if stage_reuse_key(stage, contract_digest) != stage.reuse_key:
         raise ExecutionConflict("reuse key does not describe the stage inputs, definitions, code and output contract")
+    return UUID(str(prior.id)) if prior is not None else None
+
+
+def _claim(connection: Connection, command: StartWork, held: Head) -> WorkClaim:
+    actor = command.context.actor
     now = connection.exec_driver_sql("SELECT clock_timestamp()").scalar_one()
     fence = max(
         held.fencing_token + 1, connection.exec_driver_sql("SELECT nextval('atlas_ledger.fencing_token')").scalar_one()
@@ -262,6 +288,11 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
         expires_at=now + timedelta(seconds=command.lease_duration),
         fencing_token=fence,
     )
+    return WorkClaim(lease_event, fence)
+
+
+def _record_run(connection: Connection, command: StartWork, prior: UUID | None) -> None:
+    stage, actor = command.stage, command.context.actor
     insert_row(
         connection,
         "run",
@@ -276,7 +307,7 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
             "code_clean": stage.code.clean,
             "reuse_key": stage.reuse_key,
             "output_contract_id": stage.output_contract_id,
-            "retry_of_run_id": prior.id if prior else None,
+            "retry_of_run_id": prior,
         },
     )
     bind_inputs(connection, stage.run_id, stage.bindings)
@@ -291,6 +322,10 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
         request=command.context.request_id,
         reason="stage attempt started",
     )
+
+
+def _record_dispatch(connection: Connection, command: StartWork, claim: WorkClaim) -> None:
+    stage, actor = command.stage, command.context.actor
     insert_row(
         connection,
         "dispatch_intent",
@@ -303,7 +338,7 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
             "entrypoint_definition_id": command.dispatch.entrypoint_definition_id,
             "request_sha256": dispatch_plan_sha256(command.dispatch),
             "work_item_id": command.work_item_id,
-            "fencing_token": fence,
+            "fencing_token": claim.fencing_token,
             "owner": actor,
         },
     )
@@ -316,6 +351,6 @@ def _start(connection: Connection, command: StartWork, request_sha256: str) -> N
             "execution_id": command.execution_id,
             "run_id": stage.run_id,
             "work_item_id": command.work_item_id,
-            "lease_event_id": lease_event,
+            "lease_event_id": claim.event_id,
         },
     )

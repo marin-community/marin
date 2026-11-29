@@ -5,6 +5,8 @@
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +24,11 @@ class FileScheduler:
 
     root: Path
     exit_after_acceptance: bool = False
+
+    @contextmanager
+    def prepare(self, plan: DispatchPlan) -> Iterator["PreparedFileDispatch"]:
+        self.root.mkdir(parents=True, exist_ok=True)
+        yield PreparedFileDispatch(self, plan)
 
     def lookup(self, dispatch: OpenDispatch) -> RunningDispatch | TerminalDispatch | UnresolvedDispatch:
         path = self.root / f"{dispatch.id}.json"
@@ -49,3 +56,12 @@ class FileScheduler:
         value = json.loads(path.read_text())
         value["observation"] = observation.model_dump(mode="json")
         path.write_text(json.dumps(value))
+
+
+@dataclass(frozen=True)
+class PreparedFileDispatch:
+    scheduler: FileScheduler
+    plan: DispatchPlan
+
+    def submit(self) -> None:
+        self.scheduler.submit(self.plan)

@@ -49,11 +49,6 @@ class IrisDispatchScheduler:
             outcome, error_class = RootOutcome.SUCCEEDED, None
         elif status.state == JobState.KILLED:
             outcome, error_class = RootOutcome.CANCELLED, None
-        elif (
-            status.failure_count > plan.retries.failure_retries
-            or status.preemption_count > plan.retries.preemption_retries
-        ):
-            outcome, error_class = RootOutcome.EXHAUSTED, ErrorClass.INFRA
         else:
             outcome = RootOutcome.FAILED
             error_class = (

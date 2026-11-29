@@ -105,12 +105,18 @@ def seed_dispatch_intent(
 
 
 def seed_dispatched_run(
-    engine: Engine, case: AtlasFixture, *, maximum_cost_microunits: int, scheduler_job_name: str | None = None
+    engine: Engine,
+    case: AtlasFixture,
+    *,
+    maximum_cost_microunits: int,
+    scheduler_job_name: str | None = None,
+    failure_retries: int = 1,
 ) -> dict[str, str]:
     take_over(engine, case)
     with engine.begin() as connection:
         intent_id = str(uuid4())
         plan = seed_dispatch_plan(connection, case, intent_id, maximum_cost_microunits=maximum_cost_microunits)
+        plan = plan.model_copy(update={"retries": plan.retries.model_copy(update={"failure_retries": failure_retries})})
         if scheduler_job_name is not None:
             plan = plan.model_copy(update={"scheduler_job_name": scheduler_job_name})
         values = seed_dispatch_intent(connection, case, intent_id=intent_id, request_sha256=dispatch_plan_sha256(plan))

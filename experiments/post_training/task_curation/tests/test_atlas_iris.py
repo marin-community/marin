@@ -23,25 +23,40 @@ pytestmark = pytest.mark.docker
 class StatusTransport:
     """External ControllerService boundary; real IrisClient decodes these responses."""
 
-    def __init__(self, job_name, state, error=None):
+    def __init__(self, job_name, state, error=None, failure_count=2):
         self.job_name, self.state, self.error = job_name, state, error
+        self.failure_count = failure_count
         self.queries = []
 
     def get_job_status(self, job_id):
         self.queries.append(str(job_id))
         if self.error is not None:
             raise self.error
-        return job_pb2.JobStatus(job_id=self.job_name, state=self.state, failure_count=2, preemption_count=0)
+        return job_pb2.JobStatus(
+            job_id=self.job_name, state=self.state, failure_count=self.failure_count, preemption_count=0
+        )
 
     @contextmanager
     def client(self, cluster):
         yield IrisClient(cast(ClusterClient, self))
 
 
-def test_iris_terminal_readback_exhausts_work_without_inventing_final_cost(adapter_case):
+@pytest.mark.parametrize(
+    "state,error_class",
+    [
+        (job_pb2.JOB_STATE_FAILED, "integration"),
+        (job_pb2.JOB_STATE_WORKER_FAILED, "infra"),
+        (job_pb2.JOB_STATE_UNSCHEDULABLE, "infra"),
+    ],
+)
+@pytest.mark.parametrize("failures", [1, 2])
+@pytest.mark.parametrize("retry_limit", [0, 1])
+def test_iris_failure_preserves_cause_without_inventing_exhaustion_or_final_cost(
+    adapter_case, state, error_class, failures, retry_limit
+):
     engine, case = adapter_case
-    values = seed_dispatched_run(engine, case, maximum_cost_microunits=20)
-    transport = StatusTransport(values["scheduler_job"], job_pb2.JOB_STATE_FAILED)
+    values = seed_dispatched_run(engine, case, maximum_cost_microunits=20, failure_retries=retry_limit)
+    transport = StatusTransport(values["scheduler_job"], state, failure_count=failures)
     scheduler = IrisDispatchScheduler(engine, transport.client)
     result = reconcile_open_dispatches(engine, scheduler, actor="service:reconciler")
     assert result.terminal_intent_ids == (UUID(values["intent"]),)
@@ -54,7 +69,11 @@ def test_iris_terminal_readback_exhausts_work_without_inventing_final_cost(adapt
             ),
             {"work": case.work},
         ).one()
-        assert tuple(row) == ("budget_exhausted", None)
+        assert tuple(row) == ("failed", None)
+        result = connection.exec_driver_sql(
+            "SELECT outcome,error_class FROM atlas_ledger.dispatch_terminal_result"
+        ).one()
+        assert tuple(result) == ("failed", error_class)
         assert (
             connection.exec_driver_sql("SELECT cost_microunits FROM atlas_ledger.dispatch_terminal_result").scalar_one()
             is None

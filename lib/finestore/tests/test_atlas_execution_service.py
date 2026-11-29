@@ -6,8 +6,11 @@ from uuid import UUID, uuid4
 import pytest
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.execution_store import ExecutionConflict
+from finestore.atlas.inputs import RunBinding
 from finestore.atlas.reconciliation import UnresolvedDispatch
+from finestore.atlas.run_inputs import input_digest, stage_reuse_key
 from finestore.atlas.types import ExpectedHead, Lease, Workflow
+from finestore.testing.atlas import census
 from finestore.testing.atlas_execution import (
     LocalPayloadVerifier,
     ScratchIntake,
@@ -245,3 +248,52 @@ def test_output_cannot_switch_to_another_valid_policy_mid_execution(
         execution_service.register_output(output)
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.output_registration").scalar_one() == 0
+
+
+@pytest.mark.parametrize("invalid", ["infra_measurement", "stale_verification", "unverified_receipt"])
+def test_ineligible_bound_evidence_refuses_work_before_reserving_compute(
+    execution_service, start_request, atlas_engine, atlas_case, invalid
+):
+    if invalid != "unverified_receipt":
+        identity = census(atlas_engine, atlas_case, "infra" if invalid == "infra_measurement" else "measured")
+        kind = "measurement"
+    else:
+        identity, kind = str(uuid4()), "evidence"
+        with atlas_engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO atlas_ledger.evidence (id,kind,run_id) VALUES (:id,'receipt',:run)"),
+                {"id": identity, "run": atlas_case.run},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.receipt_evidence "
+                    "(evidence_id,contract_id,stage_key,input_sha256,output_sha256,producer_revision,verified) "
+                    "VALUES (:id,:contract,'convert',repeat('a',64),repeat('b',64),repeat('a',40),FALSE)"
+                ),
+                {"id": identity, "contract": atlas_case.contract},
+            )
+    with atlas_engine.begin() as connection:
+        if invalid != "stale_verification":
+            connection.execute(
+                text("INSERT INTO atlas_ledger.aggregate_head (aggregate_type,aggregate_id) VALUES (:kind,:id)"),
+                {"kind": kind, "id": identity},
+            )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.transition "
+                "(id,aggregate_type,aggregate_id,revision,expected_revision,previous_event_id,event,from_state,to_state,"
+                "fencing_token,actor,reason) SELECT :event,aggregate_type,aggregate_id,revision+1,revision,event_id,"
+                "'verified',state,'verified',fencing_token,'service:verifier','controlled inconsistent head' "
+                "FROM atlas_ledger.aggregate_head WHERE aggregate_type=:kind AND aggregate_id=:id"
+            ),
+            {"event": str(uuid4()), "kind": kind, "id": identity},
+        )
+        digest = input_digest(connection, kind, UUID(identity))
+    binding = RunBinding(role="input", kind=kind, id=UUID(identity), digest=digest)
+    stage = start_request.stage.model_copy(update={"bindings": (binding,)})
+    stage = stage.model_copy(update={"reuse_key": stage_reuse_key(stage, "a" * 64)})
+    request = start_request.model_copy(update={"stage": stage})
+    with pytest.raises(ExecutionConflict, match=r"qualifying|verified"):
+        execution_service.start_work(request)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 0

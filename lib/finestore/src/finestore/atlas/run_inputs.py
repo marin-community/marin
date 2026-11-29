@@ -61,21 +61,7 @@ def input_digest(connection: Connection, kind: str, identity: UUID) -> str:
 
 def bind_inputs(connection: Connection, run_id: UUID, bindings: tuple[RunBinding, ...]) -> None:
     for binding in bindings:
-        if input_digest(connection, binding.kind, binding.id) != binding.digest:
-            raise ExecutionConflict("run input digest differs from its sealed ledger identity")
-        if binding.kind == "definition":
-            retired = connection.execute(
-                text("SELECT 1 FROM atlas_ledger.definition_retirement WHERE definition_id=:id"), {"id": str(binding.id)}
-            ).first()
-            if retired:
-                raise ExecutionConflict("run input definition is retired")
-        if binding.kind in ("artifact", "measurement", "evidence"):
-            current = connection.execute(
-                text("SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type=:kind AND aggregate_id=:id"),
-                {"kind": binding.kind, "id": str(binding.id)},
-            ).scalar_one_or_none()
-            if current != "verified":
-                raise ExecutionConflict("run input is unverified or invalidated")
+        check_binding(connection, binding)
         insert_row(
             connection,
             "run_binding",
@@ -87,3 +73,57 @@ def bind_inputs(connection: Connection, run_id: UUID, bindings: tuple[RunBinding
                 "digest": binding.digest,
             },
         )
+
+
+def check_binding(connection: Connection, binding: RunBinding) -> None:
+    """Reject ineligible qualifying inputs; diagnostic binding is not supported."""
+    if input_digest(connection, binding.kind, binding.id) != binding.digest:
+        raise ExecutionConflict("run input digest differs from its sealed ledger identity")
+    if binding.kind == "definition":
+        if connection.execute(
+            text("SELECT 1 FROM atlas_ledger.definition_retirement WHERE definition_id=:id"), {"id": str(binding.id)}
+        ).first():
+            raise ExecutionConflict("run input definition is retired")
+    if binding.kind in ("artifact", "measurement", "evidence"):
+        check_verified_input(connection, binding.kind, binding.id)
+
+
+def check_verified_input(connection: Connection, kind: str, identity: UUID) -> None:
+    current = connection.execute(
+        text(
+            "SELECT state,event_id FROM atlas_ledger.aggregate_head "
+            "WHERE aggregate_type=:kind AND aggregate_id=:id FOR UPDATE"
+        ),
+        {"kind": kind, "id": str(identity)},
+    ).first()
+    if current is None or current.state != "verified":
+        raise ExecutionConflict("qualifying input is unverified or invalidated")
+    if kind == "measurement":
+        measured = connection.execute(
+            text("SELECT verified,outcome,verification_event_id FROM atlas_ledger.measurement WHERE id=:id"),
+            {"id": str(identity)},
+        ).one()
+        if not measured.verified or measured.outcome != "measured" or measured.verification_event_id != current.event_id:
+            raise ExecutionConflict("qualifying measurement lacks matching verified measured evidence")
+    if kind == "evidence":
+        receipt = connection.execute(
+            text("SELECT verified FROM atlas_ledger.receipt_evidence WHERE evidence_id=:id"), {"id": str(identity)}
+        ).first()
+        if receipt is not None and not receipt.verified:
+            raise ExecutionConflict("qualifying receipt is not verified")
+
+
+def revalidate_run_inputs(connection: Connection, run_id: UUID) -> None:
+    """Recheck sealed inputs under the dispatch authority transaction."""
+    bindings = []
+    for row in connection.execute(
+        text("SELECT * FROM atlas_ledger.run_binding WHERE run_id=:run"), {"run": str(run_id)}
+    ).mappings():
+        kind = next(kind for kind in (*DIGEST_COLUMNS, "measurement", "evidence") if row[f"{kind}_id"] is not None)
+        bindings.append(
+            RunBinding.model_validate(
+                {"role": row["role"], "kind": kind, "id": row[f"{kind}_id"], "digest": row["digest"]}
+            )
+        )
+    for binding in sorted(bindings, key=lambda value: (value.kind, str(value.id))):
+        check_binding(connection, binding)
