@@ -8,6 +8,7 @@ committed reference index pins the revision and every shard's bytes, and appendi
 receipt creates a new dataset revision plus an index bump for the next landing.
 """
 
+import hashlib
 import json
 import re
 from dataclasses import replace
@@ -66,6 +67,36 @@ def read_license_receipts(path: Path) -> dict[str, LicenseReceipt]:
 
 class AppendWouldRewriteSharedShard(ValueError):
     """An append that would rewrite a shared shard; the receipts owners own re-pinning."""
+
+
+VARIANT_FAMILY = "rebind"
+"""The variant shard family: single-source documents that re-pin a source whose
+earlier receipt lives in a shared shard, without rewriting that shard."""
+
+
+def variant_document_path(receipt: LicenseReceipt) -> str:
+    """The content-addressed variant document path for one re-pinned receipt."""
+    payload = json.dumps(receipt.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+    return f"{VARIANT_FAMILY}/{hashlib.sha256(payload.encode()).hexdigest()}.json"
+
+
+def append_variant_license_receipt(index_path: Path, receipt: LicenseReceipt, *, message: str) -> str:
+    """Re-pin one source's receipt through a variant shard, append-only.
+
+    The receipt lands in a NEW content-addressed variant document and the committed
+    index gains its reference LAST: the newest-reference reader then resolves the
+    source to the re-pinned receipt while every shared shard keeps its exact bytes
+    (the superseded receipt stays as lineage). An identical re-append is refused.
+    """
+    key = canonical_source_id(receipt.source_id)
+    if key != receipt.source_id:
+        raise ValueError("License registry key differs from the receipt source identity")
+    index = json.loads(index_path.read_text())
+    path = variant_document_path(receipt)
+    if any(ref["path"] == path for ref in index["references"]):
+        raise ValueError(f"The variant document {path} is already referenced; a duplicate re-append is refused")
+    row = json.dumps({key: receipt.model_dump(mode="json")}, indent=2, sort_keys=True) + "\n"
+    return commit_reference_documents(index_path, {path: row.encode()}, message=message)
 
 
 def append_license_receipt(index_path: Path, receipt: LicenseReceipt, *, message: str) -> str:

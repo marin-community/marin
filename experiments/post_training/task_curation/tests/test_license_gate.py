@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -30,7 +32,9 @@ from experiments.post_training.task_curation.license_binding import (
     BANNED_SOURCES_ISSUE,
     LICENSE_RECEIPT_INDEX,
     append_license_receipt,
+    append_variant_license_receipt,
     bind_license_receipt,
+    read_license_receipts,
 )
 from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.pipeline import process_rows
@@ -569,3 +573,93 @@ def test_index_publish_refuses_duplicate_source_identities_across_shard_revision
     }
     with pytest.raises(ValueError, match="Duplicate or mismatched license receipt source identity"):
         receipts_from_documents(documents, LicenseReceipt, "license receipt")
+
+
+def _receipt_index(tmp_path, receipts: dict) -> Path:
+    index = {"repo": "open-athena/marin-license-receipts", "revision": "1" * 40, "references": []}
+    documents = {}
+    for name, document in receipts.items():
+        payload = json.dumps(document, indent=2, sort_keys=True) + "\n"
+        documents[name] = payload
+        index["references"].append(
+            {
+                "repo": "open-athena/marin-license-receipts",
+                "revision": "1" * 40,
+                "path": name,
+                "sha256": hashlib.sha256(payload.encode()).hexdigest(),
+            }
+        )
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    for name, payload in documents.items():
+        target = dataset / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(payload)
+    index_path = tmp_path / "index.json"
+    index_path.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n")
+    return index_path
+
+
+def _ifbench_receipt(resolved_at: str) -> LicenseReceipt:
+    return LicenseReceipt(
+        source_id="Evalchemy:ifbench",
+        dataset_id="Evalchemy/ifbench",
+        revision="a" * 40,
+        resolved_at=resolved_at,
+        resolver_version="atlas-license-v2",
+        evidence=[],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+
+
+def test_variant_repin_resolves_the_newest_receipt_and_keeps_the_shared_shard(tmp_path, monkeypatch):
+    union = {"Evalchemy:ifbench": _ifbench_receipt("2026-11-15T20:37:33+00:00").model_dump(mode="json")}
+    index_path = _receipt_index(tmp_path, {"pending_cleanup_union_20261127_v1/part-000.json": union})
+    before = (index_path.parent / "dataset" / "pending_cleanup_union_20261127_v1" / "part-000.json").read_bytes()
+
+    def fake_commit(index, documents, *, message):
+        index = json.loads(Path(index).read_text())
+        for name, payload in documents.items():
+            target = index_path.parent / "dataset" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload.decode())
+            index["references"].append(
+                {
+                    "repo": "open-athena/marin-license-receipts",
+                    "revision": "1" * 40,
+                    "path": name,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        index_path.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n")
+        return "2" * 40
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.license_binding.commit_reference_documents", fake_commit
+    )
+
+    def local_documents(index_path_arg):
+        index = json.loads(Path(index_path_arg).read_text())
+        loaded = {}
+        for ref in index["references"]:
+            target = index_path.parent / "dataset" / ref["path"]
+            loaded[ref["path"]] = json.loads(target.read_text())
+        print("LOCAL DOCS:", {k: type(v).__name__ for k, v in loaded.items()})
+        return loaded
+
+    monkeypatch.setattr("experiments.post_training.task_curation.license_binding.load_referenced_json", local_documents)
+    commit = append_variant_license_receipt(index_path, _ifbench_receipt("2026-11-29T00:00:00+00:00"), message="re-pin")
+    assert commit == "2" * 40
+    # the newest-reference reader resolves the re-pinned receipt
+    receipts = read_license_receipts(index_path)
+    assert receipts["Evalchemy:ifbench"].resolved_at == "2026-11-29T00:00:00+00:00"
+    # the shared union shard keeps its exact bytes
+    after = (index_path.parent / "dataset" / "pending_cleanup_union_20261127_v1" / "part-000.json").read_bytes()
+    assert after == before
+    # the variant reference sits last in the index order
+    index = json.loads(index_path.read_text())
+    assert index["references"][-1]["path"].startswith("rebind/")
+    # an identical re-append is refused
+    with pytest.raises(ValueError, match="already referenced"):
+        append_variant_license_receipt(index_path, _ifbench_receipt("2026-11-29T00:00:00+00:00"), message="re-pin")
