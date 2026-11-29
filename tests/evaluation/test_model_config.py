@@ -453,6 +453,89 @@ def test_k2_horizon_template_renders_history_without_thinking_as_empty_thinking(
     assert "<|ifm|im_start|>assistant\n<ifm|think>\n</ifm|think>Prior answer<|ifm|im_end|>" in rendered
 
 
+_MISTRAL_LARGE_4_EMPTY_CONTENT_CHECK = (
+    "(message['content'] is none or (message['content'] is not string and message['content']|length == 0))",
+    "(message['content'] is none or message['content'] == '' or message['content']|length == 0)",
+)
+_MISTRAL_WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Current weather for a city.",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+    },
+}
+_MISTRAL_WEATHER_CALL = {
+    "id": "call00001",
+    "type": "function",
+    "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+}
+
+
+def _render_mistral_large_4(template: str, conversation: list[dict], **kwargs) -> str:
+    rendered = render_jinja_template(
+        [conversation], chat_template=template, add_generation_prompt=True, bos_token="<s>", eos_token="</s>", **kwargs
+    )
+    return rendered[0][0]
+
+
+def test_mistral_large_4_template_renders_empty_assistant_content():
+    template = models()["mistral-large-4-1t-a52b"].serve.chat_template
+    conversation = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "Next"},
+    ]
+
+    rendered = _render_mistral_large_4(template, conversation)
+
+    assert (
+        rendered
+        == '<s>[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]Hi[/INST]</s>[INST]Next[/INST]'
+    )
+
+
+@pytest.mark.parametrize(
+    ("conversation", "kwargs"),
+    [
+        ([{"role": "user", "content": "Hi"}], {}),
+        ([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}], {}),
+        ([{"role": "user", "content": "Hi"}], {"reasoning_effort": "low"}),
+        ([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}], {"reasoning_effort": "high"}),
+        (
+            [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"role": "user", "content": "Name a color."},
+                {"role": "assistant", "content": "Blue.", "reasoning_content": "Any color works."},
+                {"role": "user", "content": "Another."},
+            ],
+            {"reasoning_effort": "low"},
+        ),
+        (
+            [
+                {"role": "user", "content": "Weather in Paris?"},
+                {"role": "assistant", "content": "", "tool_calls": [_MISTRAL_WEATHER_CALL]},
+                {"role": "tool", "tool_call_id": "call00001", "content": "Sunny, 21 C"},
+                {"role": "assistant", "content": "It is sunny."},
+                {"role": "user", "content": "Thanks."},
+            ],
+            {"tools": [_MISTRAL_WEATHER_TOOL]},
+        ),
+    ],
+)
+def test_mistral_large_4_template_matches_pinned_template_on_accepted_prompts(conversation, kwargs):
+    template = models()["mistral-large-4-1t-a52b"].serve.chat_template
+    relaxed_check, pinned_check = _MISTRAL_LARGE_4_EMPTY_CONTENT_CHECK
+    assert template.count(relaxed_check) == 1
+    pinned_template = template.replace(relaxed_check, pinned_check)
+
+    assert _render_mistral_large_4(template, conversation, **kwargs) == _render_mistral_large_4(
+        pinned_template, conversation, **kwargs
+    )
+
+
 def test_gpu_required_model_rejects_tpu_override():
     model = ModelConfig(name="gpu-model", location="org/model", resource_hint=ResourceHint(gpu={"H100": 2}))
 
