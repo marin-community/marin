@@ -5152,13 +5152,21 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+postgres = [
+    { name = "pg8000" },
+    { name = "sqlalchemy" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "marin-marina" },
     { name = "pytest" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
 ]
 test = [
+    { name = "marin-marina" },
     { name = "pytest" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
@@ -5167,17 +5175,22 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "marin-rigging", editable = "lib/rigging" },
+    { name = "pg8000", marker = "extra == 'postgres'", specifier = ">=1.31" },
     { name = "pyarrow", specifier = ">=23.0.0" },
     { name = "pydantic", specifier = ">=2.0" },
+    { name = "sqlalchemy", marker = "extra == 'postgres'", specifier = ">=2" },
 ]
+provides-extras = ["postgres"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "marin-marina", editable = "infra/marina" },
     { name = "pytest", specifier = ">=8.3.2" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
 ]
 test = [
+    { name = "marin-marina", editable = "infra/marina" },
     { name = "pytest", specifier = ">=8.3.2" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },

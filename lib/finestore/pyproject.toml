@@ -13,8 +13,12 @@ dependencies = [
     "pydantic>=2.0",
 ]
 
+[project.optional-dependencies]
+postgres = ["sqlalchemy>=2", "pg8000>=1.31"]
+
 [dependency-groups]
 test = [
+    "marin-marina",
     "pytest>=8.3.2",
     "pytest-timeout",
     # unified-unit runs pytest with `-n auto --dist=worksteal`, so the test env needs xdist.
@@ -26,7 +30,8 @@ dev = [{ include-group = "test" }]
 packages = ["src/finestore"]
 
 [tool.pytest.ini_options]
+markers = ["docker: requires a disposable local PostgreSQL container"]
 timeout = 60
 timeout_method = "thread"
-addopts = "--durations=10 -v"
+addopts = "--durations=10 -v -m 'not slow and not integration and not data_integration and not cluster and not requires_cluster and not docker and not manual'"
 log_level = "INFO"

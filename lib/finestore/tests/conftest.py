@@ -4,7 +4,12 @@
 from collections.abc import Iterator
 
 import pytest
+from finestore.atlas.schema import install_schema
+from finestore.testing.atlas import seed_atlas
 from finestore.testing.simulated_s3 import simulated_s3
+from marina.testing import isolated_database
+from marina.testing import test_database as postgres_database
+from sqlalchemy import Engine, create_engine
 
 
 @pytest.fixture
@@ -22,3 +27,26 @@ def archive_root(request, tmp_path) -> Iterator[str]:
         return
     with simulated_s3(latency=0.0):
         yield "s3://finestore-tests/run"
+
+
+@pytest.fixture(scope="module")
+def postgres_url() -> Iterator[str]:
+    with postgres_database() as url:
+        yield url
+
+
+@pytest.fixture
+def atlas_engine(postgres_url: str) -> Iterator[Engine]:
+    with isolated_database(postgres_url) as url:
+        engine = create_engine(url)
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+
+
+@pytest.fixture
+def atlas_case(atlas_engine: Engine):
+    with atlas_engine.begin() as connection:
+        install_schema(connection)
+        return seed_atlas(connection)
