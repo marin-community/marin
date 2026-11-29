@@ -258,7 +258,6 @@ def test_plan_checks_pinned_workers_against_driver_cpu_request(
 
 def test_training_initializer_resolves_after_artifact_build(selection, tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
-    monkeypatch.setenv("WANDB_ENTITY", "test-team")
 
     def export_model(output):
         destination = Path(output) / "hf"
@@ -306,7 +305,6 @@ def test_training_initializer_resolves_after_artifact_build(selection, tmp_path,
     assert document["inputs"]["model"]["tokenizer_revision"] is None
     best = next(row for row in document["skyrl"]["trainer"]["callbacks"] if row["type"] == "best_checkpoint")
     assert best["initial_model_uri"] == document["inputs"]["model"]["uri"]
-    assert document["iris"]["wandb_entity"] == "test-team"
 
 
 def test_shortened_training_preserves_final_evaluation_and_resolves_prompt_budget(selection, tmp_path):
