@@ -43,10 +43,12 @@ from taskforge.sandbox.images import BUILD_LIMITS, docker_build_from_directory
 
 BUILD_TIMEOUT_SECONDS = 3600
 BUILD_SCHEDULING_TIMEOUT_SECONDS = 7200
-"""TaskTrove environments install multi-gigabyte ML stacks (torch, CUDA, tensorflow);
-the builder's default 4 GiB build job is under-sized for them (the OOMKilled prepare
-build at dd31a3aa5d80), so the ingest route raises the build job's memory. The
-memory sizing now lives in taskforge's BUILD_LIMITS."""
+"""TaskTrove environments install multi-gigabyte ML stacks (torch, CUDA, tensorflow):
+the builder's default 4 GiB memory OOM-kills kaniko's final snapshot of the installed
+stack (the silent death at afa7ec3ecb57) and the default 20 GiB disk cannot hold the
+uncompressed image.tar the push job uploads, so the ingest route raises both."""
+BUILD_MEMORY_BYTES = 32 * 1024**3
+BUILD_DISK_BYTES = 80 * 1024**3
 ROLLOUT_REPOSITORY = "marin-community/rollout-images"
 """The repository under ghcr.io/marin-community/ that task images push to."""
 
@@ -133,7 +135,9 @@ def _publish_with_builder(context: Path, repository: str, *, controller_url: str
         policy=policy,
     )
     build = docker_build_from_directory(context, BUILD_LIMITS)
-    return builder.publish_with_timings(build, repository).image
+    return builder.publish_with_timings(
+        build, repository, memory_bytes=BUILD_MEMORY_BYTES, disk_bytes=BUILD_DISK_BYTES
+    ).image
 
 
 def environment_image(

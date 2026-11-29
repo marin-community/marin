@@ -452,12 +452,16 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
         patcher.setattr("taskforge.sandbox.image_builder.is_job_finished", lambda *a, **k: True)
         patcher.setattr("taskforge.sandbox.image_builder.output_archive", lambda *a, **k: archive)
         patcher.setattr("taskforge.sandbox.image_builder.manifest_readback", lambda *a, **k: "sha256:" + "b" * 64)
-        published = builder.publish_with_timings(build, "example/repo", memory_bytes=32 * 1024**3)
+        published = builder.publish_with_timings(
+            build, "example/repo", memory_bytes=32 * 1024**3, disk_bytes=80 * 1024**3
+        )
 
     build_name, push_name = sorted(cluster.env_vars)
     assert "build" in build_name and "push" in push_name
     assert cluster.resources[build_name].memory_bytes == 32 * 1024**3
+    assert cluster.resources[build_name].disk_bytes == 80 * 1024**3
     assert cluster.resources[push_name].memory_bytes == 4 * 1024**3
+    assert cluster.resources[push_name].disk_bytes == 20 * 1024**3
     assert published.image.endswith("@sha256:" + "b" * 64)
 
 

@@ -305,6 +305,7 @@ def submit_job(
     target_cluster: str | None,
     policy: ImageJobPolicy,
     memory_bytes: int | None = None,
+    disk_bytes: int | None = None,
 ) -> Job:
     """Submit an image job with explicit values and the storage credentials it needs.
 
@@ -326,7 +327,7 @@ def submit_job(
             secrets={**storage, **secrets},
             secret_behavior=SecretBehavior.ISOLATE,
         ),
-        resources=ResourceSpec(cpu=2, memory=memory_bytes or 4 * 1024**3, disk=20 * 1024**3),
+        resources=ResourceSpec(cpu=2, memory=memory_bytes or 4 * 1024**3, disk=disk_bytes or 20 * 1024**3),
         task_image=image,
         container_profile=job_pb2.CONTAINER_PROFILE_DEFAULT,
         constraints=(
@@ -379,7 +380,7 @@ class IrisImageBuilder:
         return (await asyncio.to_thread(self.publish_with_timings, build, repository)).image
 
     def submit_build_with_timings(
-        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None
+        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None, disk_bytes: int | None = None
     ) -> BuildSubmitted:
         """Submit the build job without waiting, for submitters that track completion elsewhere.
 
@@ -420,6 +421,7 @@ class IrisImageBuilder:
                     target_cluster=self.target_cluster,
                     policy=self.policy,
                     memory_bytes=memory_bytes,
+                    disk_bytes=disk_bytes,
                 )
             finally:
                 client.shutdown()
@@ -432,7 +434,9 @@ class IrisImageBuilder:
         """The async form of :meth:`submit_build_with_timings`; the event loop stays free."""
         return await asyncio.to_thread(self.submit_build_with_timings, build, repository, memory_bytes=memory_bytes)
 
-    def publish_with_timings(self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None) -> Published:
+    def publish_with_timings(
+        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None, disk_bytes: int | None = None
+    ) -> Published:
         """Publish ``build`` under ``repository``, blocking until the image is pushed and read back.
 
         ``memory_bytes`` raises the build job's memory above the default 4 GiB for heavy
@@ -473,6 +477,7 @@ class IrisImageBuilder:
                     target_cluster=self.target_cluster,
                     policy=self.policy,
                     memory_bytes=memory_bytes,
+                    disk_bytes=disk_bytes,
                 )
                 jobs.append(build_job)
                 logger.info("submitted build job %s for %s", build_job.job_id, destination)
