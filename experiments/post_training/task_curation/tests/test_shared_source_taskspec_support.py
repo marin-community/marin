@@ -11,6 +11,7 @@ inside the sandbox before any control runs.
 """
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from shellbox.machine import ExitReason, Result
@@ -123,14 +124,19 @@ def test_protection_probe_fails_typed_on_a_refused_write():
 
 
 def test_the_task_machine_fails_closed_without_the_daytona_credential(monkeypatch):
-    """A missing DAYTONA_API_KEY is a typed refusal, not a KeyError (the forwarded
-    worker secret is a mounted file, so os.environ alone is not the delivery path)."""
+    """Neither the mounted credential nor its secret-store fallback is available."""
 
     monkeypatch.setattr("experiments.post_training.task_curation.acceptance_controls.get_secret", lambda name: None)
+    monkeypatch.setattr("rigging.secrets.resolve_secret_spec", lambda spec: SimpleNamespace(value=None))
+
+    def refuse_provider(*args, **kwargs):
+        raise AssertionError("The missing-credential test must not construct a provider connection")
+
+    monkeypatch.setattr("experiments.post_training.task_curation.acceptance_controls.DaytonaConnection", refuse_provider)
 
     async def enter():
         async with daytona_task_machine(shared_source_task()):
             pass
 
-    with pytest.raises(TaskMachineUnavailable, match="DAYTONA_API_KEY"):
+    with pytest.raises(TaskMachineUnavailable, match="DAYTONA_EVAL_API_KEY"):
         asyncio.run(enter())
