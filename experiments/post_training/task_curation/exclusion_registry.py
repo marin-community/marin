@@ -20,6 +20,25 @@ def _note(message: str) -> ExclusionEvidence:
     return ExclusionEvidence(kind=ExclusionEvidenceKind.NOTE, message=message)
 
 
+def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionEvidence:
+    return ExclusionEvidence(
+        kind=ExclusionEvidenceKind.RECEIPT,
+        message=(
+            "Coordinator user ruling 319 (2026-11-28): Admitted sources fail closed when CURRENT cannot re-verify them. "
+            "CURRENT revision 18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree "
+            "0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9 has no declared original oracle delivery callback "
+            "for this campaign. "
+            "All 32 frozen sampled reply-graded tasks lack a declared oracle execution/delivery contract. "
+            "Frozen plan s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/"
+            "2026.11.28-v3/plan.json sha256=7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. "
+            "Clears through repair-env-grader-lexical with this source's own declared oracle delivery contract "
+            "and qualified same-task oracle/noop re-verification at the current definition."
+        ),
+        uri=probe_uri,
+        sha256=probe_sha256,
+    )
+
+
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
     # The 2026-11-26 15:20 EST user rule (nothing stays Pending indefinitely): intake
     # rows whose owner shows no live work driving them to admission by the atlas-
@@ -738,6 +757,42 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
                     "static-counts/046b3d594f7a41a734d3.json"
                 ),
                 sha256="b78ab8602bb0418833154dfaef6449c12a91b18e7a8c9cf2b950ded798406c05",
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-math_openreasoning-qa": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            evidence=_math_delivery_contract_gap(
+                "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/45247a4ae50647945db9c901eb081e0f5f8c3ee55e36cab82edc017bb9e5161c/current.json",
+                "c2f437c021f32e3116753ca7856fa98ce907577560f6818c0ade62f458e56dea",
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-math_oracle-qa": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            evidence=_math_delivery_contract_gap(
+                "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/7f7f7b292c811b9e2d3d33fff36cc0a23ffeb758cdbc43140799f20c1a1647c3/current.json",
+                "e1e85b4daa3c5d0c4ff31f30dfc699d6c6bc69382dc274a4969b98feb89ab09c",
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-math_prism-qa": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            evidence=_math_delivery_contract_gap(
+                "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/9433b411a517ac95adbd21dc84b9ffe0dc0e3c050793b100a05e31d4f2f7b0e8/current.json",
+                "b1ecf2db154ff8db9608012a9c848e7193db48595b24e096065f6441f6d21225",
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-math_stack-qa": (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            evidence=_math_delivery_contract_gap(
+                "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/dd13c545c945cf0e6664ed1520a0d5e06f3e4c1d0dd86f3d3fe7c43091980e2f/current.json",
+                "80b8aafaf6ef764cbef089d247ecb25145c996201a661929e6a6e6e523064147",
             ),
         ),
     ),

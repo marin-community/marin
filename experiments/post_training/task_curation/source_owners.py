@@ -815,6 +815,22 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
         note="intake; wave 1 — license gate then conversion chain",
     ),
+    "TaskTrove:tasktrove-math_openreasoning-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_oracle-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_prism-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_stack-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
 }
 
 
