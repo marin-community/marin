@@ -1,8 +1,8 @@
 {
   "source_id": "TaskTrove:laion__exp_rpt_stack-php-large-v9",
   "upstream": {
-    "repository": "open-athena/task-trove-laion-exp-rpt-stack-php-large-v9-f36f9e0b-retained-20261116-v1",
-    "revision": "f20817302315c3dfa63e1b24454d7e092d277276",
+    "repository": "open-athena/task-trove-laion-exp-rpt-stack-php-large-v9-1989cf5b-taskcompendium-20261112",
+    "revision": "e5a78f38a3513b90a8a47a53d98fb2e90b99ea08",
     "path": "tasks.parquet"
   },
   "intended_use": [

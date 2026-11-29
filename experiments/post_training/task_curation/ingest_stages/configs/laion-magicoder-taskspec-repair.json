@@ -1,8 +1,8 @@
 {
   "source_id": "TaskTrove:laion__magicoder-v4",
   "upstream": {
-    "repository": "open-athena/task-trove-laion-magicoder-v4-acde1110-retained-20261113-v1",
-    "revision": "65b47c078b747074f01cf9d3c84ac8accb685aa7",
+    "repository": "open-athena/task-trove-laion-magicoder-v4-0b581308-taskcompendium-20261112",
+    "revision": "5a0bb0ebcb7e9d343287966369326d247fc15ec2",
     "path": "tasks.parquet"
   },
   "intended_use": [
