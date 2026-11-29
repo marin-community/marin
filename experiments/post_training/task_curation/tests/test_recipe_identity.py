@@ -1,0 +1,191 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Grader identity follows executable dependencies, not source registration prose."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
+
+MODULE = "experiments.post_training.task_curation.datasets.fixture"
+FOLDER = Path("experiments/post_training/task_curation/datasets")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+
+@pytest.fixture
+def recipe_repo(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "fixture")
+    git(tmp_path, "config", "user.email", "fixture@example.org")
+    (tmp_path / FOLDER).mkdir(parents=True)
+    (tmp_path / FOLDER / "fixture.py").write_text(
+        'from .fixture_helper import score\nOWNER = "old catalog owner"\nconfig = "unused global"\n'
+        "def grade(answer):\n    config = 1\n    return score(answer) * config\n"
+    )
+    (tmp_path / FOLDER / "fixture_helper.py").write_text('def score(answer):\n    return int(answer == "yes")\n')
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "Seal the fixture recipe")
+    return tmp_path, git(tmp_path, "rev-parse", "HEAD")
+
+
+def test_catalog_owner_and_shadowed_global_changes_do_not_demote_a_grader(recipe_repo):
+    repo, sealed = recipe_repo
+    path = repo / FOLDER / "fixture.py"
+    path.write_text(
+        path.read_text().replace("old catalog owner", "new catalog owner").replace("unused global", "new prose")
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Update catalog metadata")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 == identity.main_sha256
+
+
+def test_grader_helper_change_is_detected_even_when_the_converter_file_is_unchanged(recipe_repo):
+    repo, sealed = recipe_repo
+    (repo / FOLDER / "fixture_helper.py").write_text('def score(answer):\n    return int(answer.strip() == "yes")\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Fix grader normalization")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+    assert identity.sealed_definitions[MODULE + ":grade"] == identity.main_definitions[MODULE + ":grade"]
+
+
+def test_bare_regional_recipe_comparison_covers_workspace_library_dependencies(recipe_repo, tmp_path):
+    repo, _ = recipe_repo
+    library = repo / "lib/verifyit/src/verifyit"
+    library.mkdir(parents=True)
+    (library / "__init__.py").write_text("")
+    helper = library / "grader.py"
+    helper.write_text('def score(answer):\n    return int(answer == "yes")\n')
+    (repo / FOLDER / "fixture.py").write_text(
+        "from verifyit.grader import score\ndef grade(answer):\n    return score(answer)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal library grader")
+    sealed = git(repo, "rev-parse", "HEAD")
+    helper.write_text('def score(answer):\n    return int(answer.strip() == "yes")\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Repair library grader")
+    main = git(repo, "rev-parse", "HEAD")
+    bare = tmp_path / "regional.git"
+    git(repo, "clone", "-q", "--bare", str(repo), str(bare))
+    identity = recipe_identity(bare, MODULE, "grade", sealed, main)
+    assert "verifyit.grader:score" in identity.drift_definitions
+    assert identity == recipe_identity(repo, MODULE, "grade", sealed, main)
+
+
+def test_embedded_grader_resource_change_is_in_the_recipe_identity(recipe_repo):
+    repo, _ = recipe_repo
+    (repo / FOLDER / "fixture.py").write_text(
+        'from pathlib import Path\ndef grade():\n    return Path(__file__).with_name("grade.sh").read_text()\n'
+    )
+    (repo / FOLDER / "grade.sh").write_text("echo 0\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal script grader")
+    sealed = git(repo, "rev-parse", "HEAD")
+    (repo / FOLDER / "grade.sh").write_text("echo 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Fix script grader")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+
+
+def test_runtime_package_copy_binds_package_bytes_instead_of_missing_dunder_file(recipe_repo):
+    repo, _ = recipe_repo
+    library = repo / "lib/verifyit/src/verifyit"
+    library.mkdir(parents=True)
+    (library / "__init__.py").write_text("")
+    helper = library / "grader.py"
+    helper.write_text("VALUE = 1\n")
+    (repo / FOLDER / "fixture.py").write_text(
+        "from pathlib import Path\nimport verifyit\ndef grade():\n    return Path(verifyit.__file__).parent\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal copied runtime package")
+    sealed = git(repo, "rev-parse", "HEAD")
+    helper.write_text("VALUE = 2\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Repair copied runtime package")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+    assert "package:verifyit" in identity.sealed_definitions
+
+
+def test_module_qualified_grader_dependency_is_not_skipped(recipe_repo):
+    repo, _ = recipe_repo
+    (repo / FOLDER / "fixture.py").write_text(
+        "import experiments.post_training.task_curation.datasets.fixture_helper as helper\n"
+        "def grade(answer):\n    return helper.score(answer)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal module-qualified grader")
+    sealed = git(repo, "rev-parse", "HEAD")
+    (repo / FOLDER / "fixture_helper.py").write_text('def score(answer):\n    return int(answer.lower() == "yes")\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Fix imported module grader")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+
+
+def test_python_type_alias_dependency_is_bound_without_importing_the_recipe(recipe_repo):
+    repo, _ = recipe_repo
+    (repo / FOLDER / "fixture.py").write_text(
+        "type RecipeInput = str | bytes\ndef grade(answer: RecipeInput):\n    return len(answer)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal typed converter input")
+    sealed = git(repo, "rev-parse", "HEAD")
+    (repo / FOLDER / "fixture.py").write_text(
+        "type RecipeInput = str\ndef grade(answer: RecipeInput):\n    return len(answer)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Change converter input contract")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+
+
+def test_integration_only_recipe_still_detects_a_shared_main_grader_fix(recipe_repo):
+    repo, base = recipe_repo
+    new_module = MODULE.replace("fixture", "new_fixture")
+    (repo / FOLDER / "new_fixture.py").write_text(
+        "from .fixture_helper import score\ndef grade(answer):\n    return score(answer)\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Add a newly qualified recipe")
+    sealed = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "main-fix", base)
+    unchanged = recipe_identity(repo, new_module, "grade", sealed, base)
+    assert unchanged.sealed_sha256 == unchanged.main_sha256
+    assert unchanged.unmerged_definitions[new_module + ":grade"] == sealed
+    (repo / FOLDER / "fixture_helper.py").write_text('def score(answer):\n    return int(answer.strip() == "yes")\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Fix shared grader on main")
+    changed = recipe_identity(repo, new_module, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert changed.sealed_sha256 != changed.main_sha256
+
+
+def test_deleted_main_grader_definition_is_drift(recipe_repo):
+    repo, sealed = recipe_repo
+    (repo / FOLDER / "fixture.py").write_text('OWNER = "catalog only"\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Remove the supported grader")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, git(repo, "rev-parse", "HEAD"))
+    assert identity.sealed_sha256 != identity.main_sha256
+    assert not identity.unmerged_definitions
+
+
+def test_recipe_change_already_sealed_on_integration_does_not_demote_against_older_main(recipe_repo):
+    repo, old_main = recipe_repo
+    (repo / FOLDER / "fixture_helper.py").write_text('def score(answer):\n    return int(answer.strip() == "yes")\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal an integration grader fix")
+    sealed = git(repo, "rev-parse", "HEAD")
+    identity = recipe_identity(repo, MODULE, "grade", sealed, old_main)
+    assert identity.main_sha256 != identity.sealed_sha256
+    assert not identity.drift_definitions

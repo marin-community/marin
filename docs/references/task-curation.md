@@ -3543,6 +3543,61 @@ this exclusion does not establish an oracle score of zero. Unrecognized
 infrastructure failures remain unscored after the retry budget, while other
 population tasks continue. The summary counts exclusions by typed reason.
 
+#### Atlas definition preparation
+
+For Atlas definition drift, freeze a metadata-only plan before reading task
+payloads. A main-branch difference triggers re-verification; the executable
+definition is the exact landed integration commit and Git tree recorded in the
+plan. Compare with the recipe revision in the source's sealed census binding.
+A definition change alone does not establish a failed source.
+
+Supply digest-bound `ArtifactRef` JSON files (`uri` and `sha256`) for the selected
+drift report and its derived exact-input census bindings. Obtain the job names
+and regional resource approval through the normal job registration process;
+this command does not register jobs. `REVERIFICATION_ROOT` is a new artifact
+namespace in the approved cluster's region.
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  plan --triggers-ref triggers-ref.json --bindings-ref bindings-ref.json \
+  --artifact-root "$REVERIFICATION_ROOT" --cluster "$REVERIFICATION_CLUSTER" \
+  --prepare-job "$REGISTERED_PREPARE_JOB" --controls-job "$REGISTERED_CONTROLS_JOB" \
+  --output reverification-plan.json
+```
+
+The default is read-only: it reads source declarations, sealed census metadata,
+and Git objects, without downloading task populations or writing artifacts. After
+reviewing its residual evidence gaps, run the same command with `--write` from a
+clean landed checkout, then submit the registered regional CPU preparation job:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  submit-prepare --plan-ref reverification-plan.ref.json
+```
+
+Preparation verifies the worker and storage region before any task I/O. It
+checks the complete frozen TaskSpec population, chooses up to 32 deterministic
+task IDs stratified by grader, backend and blocker contract, and runs static
+audits in isolated interpreters for the selected executable trees. Retained and
+prebuilt sources use the same immutable TaskSpec importer as the build; sources
+that still convert raw rows replay their registered decoder and converter at the
+frozen pin. The old baseline must come from exact-input sealed evidence or an
+actual old-definition replay. Missing evidence and unsupported runtimes become
+`UNAVAILABLE`.
+
+Each attempt seals its panel, old and current probes, comparisons and progress
+under a unique artifact namespace. For static samples, the measured outcome is
+whether the unchanged static-retention policy retains the task. `MATCHED`
+requires the complete sampled panel to match its sealed or replayed old
+outcomes; `RECIPE_DRIFT` records failed or changed current outcomes. The preparation worker
+stages oracle-bearing samples as `CONTROLS_READY`, which is not a passing control
+receipt. Physical oracle/noop execution belongs to the separately registered
+controls worker. This entrypoint implements preparation only; it does not
+dispatch that controls worker or install a mandatory build hook. Keep the next
+build unsubmitted until the complete paired static and physical-control receipt
+set is available and the build gate consumes it. Preparation neither changes
+source lifecycle nor advances a catalog pointer.
+
 #### Targeted requalification after an approved harness change
 
 An explicit source-specific decision may replace a fresh full-population pass with

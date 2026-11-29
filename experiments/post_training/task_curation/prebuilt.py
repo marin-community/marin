@@ -175,6 +175,11 @@ def require_runnable_grader(task: TaskSpec) -> None:
     raise ValueError(f"Admitted task has no runnable grader: {task.id}: {task.grader.reason}")
 
 
+def read_stored_task(serialized: str) -> TaskSpec:
+    """Decode the exact immutable payload used by prebuilt and retained imports."""
+    return TaskSpec.model_validate_json(serialized)
+
+
 def import_taskcompendium_cohort(config: PrebuiltCohort) -> str:
     """Validate canonical tasks without requiring a machine for conversation-only graders."""
     local = Path(
@@ -439,7 +444,7 @@ def prebuilt_artifact(
         for row in table.to_pylist():
             if invocation.encoding is PrebuiltEncoding.CANONICAL:
                 serialized = row["task_spec"]
-                task = TaskSpec.model_validate_json(serialized)
+                task = read_stored_task(serialized)
                 original_path = task.source.row
             else:
                 task = TaskSpec.model_validate_json(json.dumps(json.loads(row["lowered_task_spec"])["task"]))
