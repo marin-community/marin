@@ -34,10 +34,18 @@ preserved. Only the scratch PostgreSQL job receives its bootstrap password and T
 private key. The independent verifier uses a read-only role. The launcher generates the one-run
 PostgreSQL passwords and TLS key/certificate in memory, passes them in isolated
 native secret mounts and never writes their values to the manifest. Existing
-`CW_KEY_ID` and `CW_KEY_SECRET` entries are required for both phases; the build also
-requires `TASKFORGE_REGISTRY_CREDENTIAL` containing the maintained registry-credential
-JSON. [`rigging.secrets`](../../../../lib/rigging/src/rigging/secrets.py) resolves
-these entries from named secret files, then environment variables if absent.
+`CW_KEY_ID` and `CW_KEY_SECRET` entries are required for both phases.
+The desktop launcher resolves the maintained publisher's version-pinned
+`REGISTRY_CREDENTIAL_SOURCE` through [`rigging.secrets`](../../../../lib/rigging/src/rigging/secrets.py)
+and passes the value in memory to the native `TASKFORGE_REGISTRY_CREDENTIAL` mount.
+Use the existing Google credentials; no local registry-credential export is needed.
+Storage entries resolve from named secret files, then environment variables if absent.
+Prepare the standard CPU workspace environment, including `marin-rigging[secrets]`,
+before using the `--no-sync` commands below:
+
+```bash
+uv sync --frozen --all-packages --no-default-groups --extra cpu --extra dedup --group test
+```
 
 The separately approved runtime-build root is
 `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build`. It uses 1 CPU, 2 GiB RAM,

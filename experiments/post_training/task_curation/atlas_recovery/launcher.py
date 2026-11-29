@@ -20,10 +20,10 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from iris.time_proto import duration_to_proto
 from iris.version import client_revision_date
-from rigging.secrets import SecretBehavior, require_secret
+from rigging.secrets import SecretBehavior, require_secret, resolve_secret_spec
 from rigging.telemetry.serialization import json_bytes
 from rigging.timing import Duration
-from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV
+from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, REGISTRY_CREDENTIAL_SOURCE
 
 from experiments.post_training.task_curation.atlas_recovery.bootstrap import bootstrap_request
 from experiments.post_training.task_curation.atlas_recovery.credentials import generate_credentials
@@ -147,12 +147,19 @@ def _launch_once(
     receipt.with_suffix(".accepted.json").write_bytes(json_bytes({"job_name": result.job_id}))
 
 
+def image_build_secrets() -> dict[str, str]:
+    """Resolve the publisher's pinned secret reference only at the native boundary."""
+    values = {name: require_secret(name) for name in ("CW_KEY_ID", "CW_KEY_SECRET")}
+    values[REGISTRY_CREDENTIAL_ENV] = resolve_secret_spec(REGISTRY_CREDENTIAL_SOURCE).value
+    return values
+
+
 def submit_build(plan: BuildPlan, repository: Path, receipt: Path) -> None:
     _same_code(repository, plan.code)
     spec = ImageBuildSpec.model_validate_json(read_small(plan.spec).data)
     if spec.code != plan.code or spec.deadline != plan.deadline or spec.receipt_uri != plan.receipt_uri:
         raise ValueError("build plan differs from its sealed executable spec")
-    secrets = {name: require_secret(name) for name in ("CW_KEY_ID", "CW_KEY_SECRET", REGISTRY_CREDENTIAL_ENV)}
+    secrets = image_build_secrets()
     request = build_request(plan, spec, _workspace(plan), secrets)
     with (
         controller() as endpoint,
