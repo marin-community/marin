@@ -15,6 +15,7 @@ from finestore.rl.curation import ActorCensusInput, NoOracleStaticRetentionEvide
 from iris.cluster.types import ResourceSpec
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 from taskcompendium.models import DockerBuildExecution
 from taskcompendium.pipeline.static_retention import NoOracleSourceContext
@@ -128,7 +129,8 @@ def run_correction(request: StaticRouteRequest, request_ref: ArtifactRef, driver
     if source.oracle_filter not in baseline.baseline_evidence:
         raise ValueError("The old baseline does not bind the route proof qualification")
     attempt = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex
-    output = f"{plan.artifact_root}/static-route-corrections/{attempt}"
+    output = str(StoragePath(plan.artifact_root) / "static-route-corrections" / attempt)
+    receipt_uri = str(StoragePath(output) / "correction.json")
     preparation = RegionalPreparation(plan, scratch, output)
     try:
         inputs, decode = preparation.raw_records(source, records)
@@ -138,7 +140,7 @@ def run_correction(request: StaticRouteRequest, request_ref: ArtifactRef, driver
     except Exception as error:
         # Execution failure is a sealed blocking result, never a matching outcome.
         reference = seal(
-            f"{output}/correction.json",
+            receipt_uri,
             {
                 "kind": "atlas-static-route-correction-v1",
                 "state": "UNAVAILABLE",
@@ -152,7 +154,7 @@ def run_correction(request: StaticRouteRequest, request_ref: ArtifactRef, driver
         )
         return {"receipt": reference.model_dump(mode="json"), "state": "UNAVAILABLE"}
     comparison = compare_definitions(sample, sample_ref, baseline, probe)
-    probe_ref = seal(f"{output}/current-static.json", probe.model_dump(mode="json"))
+    probe_ref = seal(str(StoragePath(output) / "current-static.json"), probe.model_dump(mode="json"))
     report = {
         "kind": "atlas-static-route-correction-v1",
         "request": request_ref.model_dump(mode="json"),
@@ -165,8 +167,47 @@ def run_correction(request: StaticRouteRequest, request_ref: ArtifactRef, driver
         "baseline_probe": previous["baseline_probe"],
         "current_probe": probe_ref.model_dump(mode="json"),
     }
-    reference = seal(f"{output}/correction.json", report)
+    reference = seal(receipt_uri, report)
     return {"receipt": reference.model_dump(mode="json"), "state": comparison.state.value}
+
+
+def submit_correction(bound: CorrectionInputs, request_ref: ArtifactRef, job_name: str | None) -> str:
+    """Submit only the independently registered source-scoped CPU correction."""
+    plan = bound.plan
+    if not job_name or job_name in {plan.prepare_job, plan.controls_job}:
+        raise ValueError("Static route correction requires its separately registered job name")
+    revision = require_clean_landed_checkout()
+    if not guard.sha_is_ancestor(plan.current_revision, revision, REPO_ROOT):
+        raise ValueError("Correction driver does not descend from the frozen definition")
+    driver = {
+        "revision": revision,
+        "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
+        "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
+    }
+    driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{revision}.json"), driver)
+    return submit_worker(
+        plan,
+        WorkerSubmission(
+            name=job_name,
+            resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
+            timeout=Duration.from_hours(1),
+            secrets=(),
+            references={"static-route-request-ref.json": request_ref, "static-route-driver-ref.json": driver_ref},
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "python",
+                "-m",
+                __spec__.name,
+                "run",
+                "--request-ref",
+                "static-route-request-ref.json",
+                "--driver-ref",
+                "static-route-driver-ref.json",
+            ),
+        ),
+    )
 
 
 def main():
@@ -198,46 +239,7 @@ def main():
         )
         return
     if args.mode == "submit":
-        if not args.job_name or args.job_name in {plan.prepare_job, plan.controls_job}:
-            raise ValueError("Static route correction requires its separately registered job name")
-        revision = require_clean_landed_checkout()
-        if not guard.sha_is_ancestor(plan.current_revision, revision, REPO_ROOT):
-            raise ValueError("Correction driver does not descend from the frozen definition")
-        driver = {
-            "revision": revision,
-            "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
-            "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
-        }
-        driver_ref = seal(f"{plan.artifact_root}/drivers/{revision}.json", driver)
-        print(
-            "SUBMITTED "
-            + submit_worker(
-                plan,
-                WorkerSubmission(
-                    name=args.job_name,
-                    resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
-                    timeout=Duration.from_hours(12),
-                    secrets=(),
-                    references={
-                        "static-route-request-ref.json": request_ref,
-                        "static-route-driver-ref.json": driver_ref,
-                    },
-                    command=(
-                        "uv",
-                        "run",
-                        "--frozen",
-                        "python",
-                        "-m",
-                        __spec__.name,
-                        "run",
-                        "--request-ref",
-                        "static-route-request-ref.json",
-                        "--driver-ref",
-                        "static-route-driver-ref.json",
-                    ),
-                ),
-            )
-        )
+        print("SUBMITTED " + submit_correction(bound, request_ref, args.job_name))
         return
     guard.assert_submission_allowed(REPO_ROOT)
     if args.driver_ref is None:

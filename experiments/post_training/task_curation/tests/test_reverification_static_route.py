@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from finestore.rl.curation import NoOracleExecutabilityPolicy
+from rigging.timing import Duration
 from taskcompendium.identity import task_spec_json
 from taskcompendium.models import DockerBuildContext, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
@@ -191,3 +192,43 @@ def test_correction_refuses_a_changed_sample_before_executing_any_definition(tmp
     monkeypatch.setattr(route, "RegionalPreparation", unexpected_execution)
     with pytest.raises(ValueError, match="changed the frozen source panel"):
         route.run_correction(None, None, {}, tmp_path)
+
+
+@pytest.mark.parametrize("job_name", [None, "original-prepare", "original-controls"])
+def test_correction_cannot_reuse_an_original_job_name(job_name):
+    plan = SimpleNamespace(prepare_job="original-prepare", controls_job="original-controls")
+    bound = route.CorrectionInputs(plan, None, "declarative", None)
+    with pytest.raises(ValueError, match="separately registered job name"):
+        route.submit_correction(bound, None, job_name)
+
+
+def test_registered_correction_submits_only_its_bound_request_and_landed_driver(tmp_path, monkeypatch):
+    plan = SimpleNamespace(
+        prepare_job="original-prepare",
+        controls_job="original-controls",
+        current_revision="f" * 40,
+        artifact_root=str(tmp_path),
+    )
+    request = ArtifactRef(uri="memory://request", sha256="a" * 64)
+    archive = ArtifactRef(uri="memory://driver", sha256="b" * 64)
+    bound = route.CorrectionInputs(plan, None, "declarative", None)
+    monkeypatch.setattr(route, "require_clean_landed_checkout", lambda: "c" * 40)
+    monkeypatch.setattr(route.guard, "sha_is_ancestor", lambda *args: True)
+    monkeypatch.setattr(route, "git_value", lambda *args: "d" * 40)
+    monkeypatch.setattr(route, "code_archive", lambda *args, **kwargs: archive)
+    submitted = []
+
+    def submit(selected_plan, specification):
+        submitted.append((selected_plan, specification))
+        return "/benfeuer/registered-correction"
+
+    monkeypatch.setattr(route, "submit_worker", submit)
+    assert route.submit_correction(bound, request, "registered-correction") == "/benfeuer/registered-correction"
+    selected, specification = submitted[0]
+    assert selected is plan
+    assert specification.name == "registered-correction"
+    assert specification.references["static-route-request-ref.json"] == request
+    assert specification.timeout == Duration.from_hours(1)
+    assert specification.secrets == ()
+    driver = json.loads((tmp_path / "drivers" / ("c" * 40 + ".json")).read_text())
+    assert driver["revision"] == "c" * 40 and driver["code"] == archive.model_dump(mode="json")
