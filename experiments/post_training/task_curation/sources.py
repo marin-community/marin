@@ -720,6 +720,17 @@ def all_sources() -> dict[str, RlDataSource]:
         for source_id, source in sources.items()
     }
     license_receipts = read_license_receipts(LICENSE_RECEIPT_INDEX)
+    # The @sealed cohort's own license receipt: the tracked parent's sealed
+    # upstream receipt re-keyed to the sealed identity (the same upstream pin and
+    # evidence — the repaired sub-population of the same licensed upstream).
+    license_receipts = {
+        **license_receipts,
+        "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": (
+            license_receipts["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"].model_copy(
+                update={"source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"}
+            )
+        ),
+    }
     selected = {
         source_id: bind_license_receipt(source, license_receipts.get(source_id))
         for source_id, source in selected.items()
