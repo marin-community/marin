@@ -687,7 +687,12 @@ Use the maintained `atlas-ingest` command for one unknown source, with a reviewe
 config naming its exact HF pin, intended use, converter and regional cluster.
 It refuses sources already present in the catalog or maintained pending intake.
 Use `atlas-repair` for one existing pinned Excluded source with Reasons; it refuses
-all other starting states. Both expose `preflight`, `dry-run` and `run` modes and
+all other starting states. Use `atlas-requalify` for one existing pinned Admitted
+(Available) or Pending source with a typed requalification block — a defect naming
+what must be re-proven, the pinned ruling or defect record, and the defect's
+digest-keyed build-context root; the requalification controls the defect's scope in
+full through the same graph (amd64 twins for x86 scheduling included) and refuses
+any other starting state. All three expose `preflight`, `dry-run` and `run` modes and
 share the sealed stages. See the [command README](https://github.com/marin-community/marin/blob/atlas-env-audit/experiments/post_training/task_curation/ingest_stages/README.md)
 for configs, credentials, exact commands, resume behavior and evidence scope.
 

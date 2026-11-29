@@ -625,9 +625,13 @@ def test_land_qualification_refuses_an_existing_landing_branch(tmp_path, monkeyp
         tmp_path / "registration",
     )
     # The branch the landing would create already exists: refuse loudly instead of
-    # letting `git worktree add -b` fail with an opaque exit code.
-    subprocess.run(["git", "-C", str(checkout), "branch", "benfeuer/atlas-ingest-landing-70c462c15e2ae02e"], check=True)
+    # letting `git worktree add -b` fail with an opaque exit code. The branch name
+    # derives from the config digest, so compute it from the fixture's own policy.
     execution = _report_execution(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(checkout), "branch", f"benfeuer/atlas-ingest-landing-{execution.policy.digest()[:16]}"],
+        check=True,
+    )
     with pytest.raises(ValueError, match="interrupted landing needs inspection"):
         land_qualification(
             execution,

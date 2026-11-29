@@ -85,7 +85,10 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
     else:
         declaration = state["starting"][policy.source_id]
         url = declaration["dataset_url"]
-        row = f"| {policy.source_id} | {url} | Excluded repair |"
+        label = (
+            "Excluded repair" if policy.mode is IngestMode.REPAIR else f"Requalify {policy.requalification.defect.value}"
+        )
+        row = f"| {policy.source_id} | {url} | {label} |"
         selection = QueueSelection(
             source_id=policy.source_id,
             policy_sha256=policy.digest(),

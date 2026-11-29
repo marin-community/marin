@@ -6,11 +6,15 @@
 import asyncio
 import hashlib
 import json
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
+from typing import Any
 from uuid import uuid4
 
+from huggingface_hub import hf_hub_download
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import get_secret, require_secret
@@ -55,9 +59,11 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
     REGISTRY_CREDENTIAL_ENV,
     bake_environment,
+    publish_with_builder,
     rewrite_baked,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
@@ -70,22 +76,143 @@ CONTROL_SAMPLE = 12
 CONTROL_SEED = 0
 IMAGE_BACKEND_JOB_TTL = 1800
 """The driver's sandbox-job TTL for Iris image controls."""
+REQUALIFY_SCHEDULING_TIMEOUT = 3600.0
+"""The requalify children's start wait: the twins pull cold on the x86 CPU nodes (the smoke19 finding)."""
+TWIN_BUILD_WORKERS = 4
+"""Concurrent twin-build children; each is an Iris image-builder job."""
+REPAIR_INVENTORY_FILE = "identity-inventory.jsonl"
+"""The pinned release's per-row repair inventory (the heredoc_repaired rows' contexts and images)."""
 
 
-def campaign_machines() -> CampaignMachines:
+def campaign_machines(*, scheduling_timeout: float | None = None) -> CampaignMachines:
     """Sampled-control machines, including the sanctioned in-region image backend.
 
     Image-declared graders run their controls in gVisor sandbox jobs created through the
     enclosing Iris job's controller, the maintained driver's in-region image route. Outside an
     Iris job there is no controller, and image controls keep their maintained refusal.
+    ``scheduling_timeout`` raises the children's start wait above the factory default for
+    modes whose images pull cold (the requalify twins on the x86 CPU nodes).
     """
     job = get_job_info()
     factory = (
-        IrisMachineFactory(controller_url=job.controller_address, job_ttl=IMAGE_BACKEND_JOB_TTL, secret_env=None)
+        IrisMachineFactory(
+            controller_url=job.controller_address,
+            job_ttl=IMAGE_BACKEND_JOB_TTL,
+            secret_env=None,
+            scheduling_timeout=scheduling_timeout,
+        )
         if job is not None and job.controller_address is not None
         else None
     )
     return CampaignMachines(image_factory=factory)
+
+
+def repair_inventory(policy: IngestConfig) -> dict[str, dict]:
+    """The pinned release's per-row repair inventory, keyed by task id.
+
+    The inventory is part of the declared upstream pin (not a bespoke path); its
+    ``heredoc_repaired`` rows carry each row's defect context digest and pinned images.
+    """
+    local = hf_hub_download(
+        policy.upstream.repository, REPAIR_INVENTORY_FILE, repo_type="dataset", revision=policy.upstream.revision
+    )
+    rows: dict[str, dict] = {}
+    for line in Path(local).read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if row.get("heredoc_repaired"):
+            rows[row["id"]] = row
+    if not rows:
+        raise ValueError(f"the pinned release carries no heredoc_repaired rows: {policy.source_id}")
+    return rows
+
+
+def requalify_image_twins(job: StageJob, tasks: list[TaskSpec]) -> dict[str, str]:
+    """Build the amd64 twin of every selected task's pinned image, fail-closed.
+
+    The requalification's children schedule on the x86 CPU nodes (the 2026-12-02
+    scheduling ruling: production training holds the GB200 quota), so each pinned
+    arm64 image needs an amd64 twin built from the defect's exact staged context. The
+    context archive verifies against the row's recorded ``context_sha256`` before any
+    build, and the resulting arm64-to-amd64 mapping becomes a stage artifact.
+    """
+    policy = job.execution.policy
+    requalification = policy.requalification
+    if requalification is None:
+        raise ValueError("image twins require the requalification block")
+    inventory = repair_inventory(policy)
+    credential = RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV))
+    job_info = get_job_info()
+    if job_info is None or job_info.controller_address is None:
+        raise ValueError("the twin builds submit through the enclosing Iris job's controller")
+    missing_inventory = [task.id for task in tasks if task.id not in inventory]
+    if missing_inventory:
+        raise ValueError(f"selected rows absent from the repair inventory: {missing_inventory[:4]}")
+
+    def build(task: TaskSpec) -> tuple[str, str]:
+        environment = task.environment_requirements
+        if environment is None or environment.docker_image is None:
+            raise ValueError(f"task {task.id} declares no pinned environment image")
+        arm64_ref = environment.docker_image
+        actor = inventory[task.id]["images"]["actor"]
+        if actor["image"] != arm64_ref:
+            raise ValueError(f"task {task.id}'s pinned image differs from its inventory record")
+        context_digest = actor["context_sha256"]
+        archive_uri = f"{requalification.build_context_root.rstrip('/')}/{context_digest}.tar.gz"
+        with TemporaryDirectory(prefix="atlas-twin-") as temporary:
+            archive = Path(temporary) / "context.tar.gz"
+            with StoragePath(archive_uri).open("rb") as incoming, archive.open("wb") as outgoing:
+                copyfileobj(incoming, outgoing)
+            with archive.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != context_digest:
+                    raise ValueError(f"the staged context archive differs from its recorded digest: {task.id}")
+            context = Path(temporary) / "context"
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(context, filter="tar")
+            package = arm64_ref.partition("@")[0]
+            if not package.startswith(f"{credential.registry}/"):
+                raise ValueError(f"the pinned package does not live under the build credential's registry: {package}")
+            twin = publish_with_builder(
+                context,
+                package.removeprefix(f"{credential.registry}/"),
+                controller_url=job_info.controller_address,
+                credential=credential,
+            )
+        return arm64_ref, twin
+
+    with ThreadPoolExecutor(max_workers=TWIN_BUILD_WORKERS) as pool:
+        mapping = dict(pool.map(build, tasks))
+    if len(mapping) != len(tasks):
+        raise ValueError("the twin mapping lost a pinned image")
+    return mapping
+
+
+def substitute_image_twins(sampled: list[TaskSpec], twins: dict[str, str]) -> list[TaskSpec]:
+    """Rewrite each selected task's actor and grader images to their amd64 twin, fail-closed."""
+    substituted: list[TaskSpec] = []
+    for task in sampled:
+        grader_environment = task.grader.environment
+        arm64_ref = task.environment_requirements.docker_image if task.environment_requirements else None
+        if arm64_ref is None:
+            raise ValueError(f"task {task.id} declares no pinned environment image")
+        twin = twins.get(arm64_ref)
+        if twin is None:
+            raise ValueError(f"task {task.id}'s pinned image has no amd64 twin; the child cannot schedule on x86")
+        if grader_environment is not None and grader_environment.docker_image not in (None, arm64_ref):
+            raise ValueError(f"task {task.id}'s grader image differs from its actor image")
+        task = task.model_copy(
+            update={
+                "environment_requirements": task.environment_requirements.model_copy(update={"docker_image": twin}),
+                "grader": (
+                    task.grader.model_copy(
+                        update={"environment": grader_environment.model_copy(update={"docker_image": twin})}
+                    )
+                    if grader_environment is not None
+                    else task.grader
+                ),
+            }
+        )
+        substituted.append(task)
+    return substituted
 
 
 def runtime_profiles() -> dict[str, dict]:
@@ -169,7 +296,9 @@ def baked_sample(
     return [tasks[task.id] for task in sampled], receipt
 
 
-def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict]) -> tuple[list[dict], list[dict]]:
+def apply_ruled_exclusions(
+    source_id: str, rows: list[dict], selected: list[dict], *, replace: bool = True
+) -> tuple[list[dict], list[dict]]:
     """Swap ruled-excluded sampled tasks for the next same-stratum tasks in seeded order.
 
     The checked-in ruled-exclusion document names coordinator-ruled task
@@ -215,6 +344,10 @@ def apply_ruled_exclusions(source_id: str, rows: list[dict], selected: list[dict
         rows, key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]})
     )
     replacements: list[dict] = []
+    if not replace:
+        # A defect-scoped pass drops the ruled rows without swapping: the scope's size
+        # is the defect's own selection, not a fixed sample to preserve.
+        return kept, applied
     strata = {task_id: _grader_stratum(json.loads(row["task_spec"])) for task_id, row in by_task_rows(rows).items()}
     for record in applied:
         want = strata.get(record["task_id"])
@@ -416,28 +549,42 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         survey = build_survey(local_manifest, production_checkers(), job.execution.source_revision)
     population = SourceTextPopulation.model_validate(read_ref(job.inputs.artifacts["dedup/population"]))
     rows = population_rows(population)
-    count, selected = seeded_sample(
-        rows,
-        size=CONTROL_SAMPLE,
-        key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]}),
-    )
-    if count != population.task_count:
-        raise ValueError("oracle sample input count differs from the declared population")
-    selected, ruled = apply_ruled_exclusions(job.execution.policy.source_id, rows, selected)
+    mode = job.execution.policy.mode
+    if mode is IngestMode.REQUALIFY:
+        # The requalification's defect is scoped to the selected population: every row
+        # the converter selected runs its controls (no seeded sample), minus the
+        # source's ruled exclusions, which drop without replacement.
+        count = len(rows)
+        selected, ruled = apply_ruled_exclusions(job.execution.policy.source_id, rows, list(rows), replace=False)
+    else:
+        count, selected = seeded_sample(
+            rows,
+            size=CONTROL_SAMPLE,
+            key=lambda row: canonical_sha256({"seed": CONTROL_SEED, "task": json.loads(row["task_spec"])["id"]}),
+        )
+        if count != population.task_count:
+            raise ValueError("oracle sample input count differs from the declared population")
+        selected, ruled = apply_ruled_exclusions(job.execution.policy.source_id, rows, selected)
     controls = load_converter(job.execution.policy.converter_module).controls
     if controls.golden is None and any(
         has_oracle_solution(TaskSpec.model_validate_json(row["task_spec"])) for row in rows
     ):
         raise ValueError("reference-solution controls are required before backend/oracle qualification")
-    machines = campaign_machines()
+    machines = campaign_machines(
+        scheduling_timeout=REQUALIFY_SCHEDULING_TIMEOUT if mode is IngestMode.REQUALIFY else None
+    )
     sampled = [TaskSpec.model_validate_json(row["task_spec"]) for row in selected]
     sampled, environment_builds = baked_sample(
         sampled,
         controller_url=get_job_info().controller_address,
         credential=RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV)),
     )
+    twins: dict[str, str] = {}
+    if mode is IngestMode.REQUALIFY:
+        twins = requalify_image_twins(job, sampled)
+        sampled = substitute_image_twins(sampled, twins)
     judge = served_judge(sampled)
-    outcomes = []
+    outcomes: list[dict[str, Any]] = []
     refused = []
     for task in sampled:
         oracle_bearing, checks = sampled_task_controls(task, controls, machines, judge)
@@ -458,6 +605,11 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         "survey": seal_manifest(survey.model_dump(mode="json"), prefix_join(root, "survey.json")),
         "environment-builds": seal_manifest(
             {"builds": environment_builds}, prefix_join(root, "environment-builds.json")
+        ),
+        **(
+            {"image-twins": seal_manifest({"twins": twins}, prefix_join(root, "image-twins.json"))}
+            if mode is IngestMode.REQUALIFY
+            else {}
         ),
         "oracle": seal_manifest(
             {

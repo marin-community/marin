@@ -1,0 +1,19 @@
+{
+  "source_id": "Lego-X:Terminal-Lego-15k",
+  "upstream": {
+    "repository": "open-athena/terminal-lego-root-delivery-qualified-20261122-b-repaired-20261127-v4",
+    "revision": "a627d7a161f4510429476311388457b6c752969f",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.terminal_lego.requalify",
+  "cluster": "cw-us-east-02a",
+  "mode": "requalify",
+  "requalification": {
+    "defect": "changed-bytes-controls",
+    "evidence": "https://huggingface.co/datasets/open-athena/terminal-lego-root-delivery-qualified-20261122-b-repaired-20261127-v4/resolve/a627d7a161f4510429476311388457b6c752969f/identity-inventory.jsonl",
+    "build_context_root": "s3://marin-us-east-08a/marin/users/benfeuer/atlas-rst-lego-repair-20261127/contexts/"
+  }
+}
