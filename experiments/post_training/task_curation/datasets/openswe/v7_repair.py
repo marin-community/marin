@@ -135,9 +135,12 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | Import
             f"({type(original.grader).__name__}) is a contract the repair did not measure",
         )
     try:
-        repaired = wire_grader(original)
+        wired = wire_grader(original)
     except ValueError as error:
         return _rejection("v7_grader_unwirable", str(error)[:1200])
+    # The graph's binding replaces the row's internal provenance: the retained
+    # release supplies the identity the served declaration carries.
+    repaired = wired.model_copy(update={"id": row.id, "source": row.source})
     changes = (
         NormalizationChange(
             field="grader",
@@ -154,6 +157,12 @@ def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | Import
             reason="The root-delivery contract delivers the agent's mutable workspace and the private verifier files.",
             original="None",
             replacement="RootDeliveryContract(agent_mutable)",
+        ),
+        NormalizationChange(
+            field="source",
+            reason="Requalification at the pinned Atlas input through the maintained repair workflow.",
+            original=original.source.model_dump_json(),
+            replacement=repaired.source.model_dump_json(),
         ),
     )
     return NormalizedTask(repaired, changes)

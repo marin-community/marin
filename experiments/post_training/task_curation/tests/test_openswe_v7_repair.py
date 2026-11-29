@@ -84,9 +84,16 @@ def task_spec() -> TaskSpec:
 
 
 def raw_row(task: TaskSpec) -> RawRow:
+    # the graph's binding: the staged release supplies the row's identity and
+    # provenance, distinct from the TaskSpec's internal source
     return RawRow(
         id=task.id,
-        source=task.source,
+        source=Source(
+            dataset="open-athena/task-trove-laion-openswe-tasks-patched-v7-oracle-success-e8190b4c-taskcompendium-20261112",
+            revision=REVISION,
+            row=task.source.row,
+            importer_revision="a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+        ),
         data={"path": task.source.row, "task_spec": task.model_dump_json()},
     )
 
@@ -117,7 +124,12 @@ def test_convert_wires_the_source_own_verifier_as_the_grader():
         "setup_files/setup.sh",
     } <= delivered
     changes = {change.field for change in result.changes}
-    assert changes == {"grader", "integrity_contract"}
+    assert changes == {"grader", "integrity_contract", "source"}
+    # the graph's binding is retained: the served identity and provenance
+    assert (
+        repaired.source.dataset
+        == "open-athena/task-trove-laion-openswe-tasks-patched-v7-oracle-success-e8190b4c-taskcompendium-20261112"
+    )
 
 
 def test_convert_keeps_the_environment_declarative():
