@@ -210,6 +210,18 @@ LR3_STEP50 = _rl_ckpt(
     50,
     "LR-study 3e-5 arm; only retained checkpoint (rolling keep-2 pruned the rest)",
 )
+LR1E4_STEP25 = _rl_ckpt(
+    "lr-1e-4-step25",
+    f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_25/policy",
+    25,
+    "LR-study 1e-4 arm; exists only while the run is live (finalization prunes non-best)",
+)
+LR1E4_STEP50 = _rl_ckpt(
+    "lr-1e-4-final",
+    f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
+    50,
+    "LR-study 1e-4 arm; final + best-checkpoint pin",
+)
 
 RL_403_1 = _rl_ckpt(
     "rl-403-step1",
@@ -253,6 +265,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LRS_STEP50,
         LRS_STEP75,
         LR3_STEP50,
+        LR1E4_STEP25,
+        LR1E4_STEP50,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -268,6 +282,8 @@ CONFIG_131_NOCLIP = "131-noclip: MuonH 1e-5 / Adam 2.31e-6 / constant / clip 0.0
 CONFIG_LRS_1E5 = "lr-s-150: MuonH 1e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-3e-5"
 # LR-study 3e-5 arm.
 CONFIG_LRS_3E5 = "lr-3e-5: MuonH 3e-5 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-s-150"
+# LR-study 1e-4 arm.
+CONFIG_LRS_1E4 = "lr-1e-4: MuonH 1e-4 / Adam 2.307692307692308e-6 / constant / clip 0.5 / same init + pool as lr-s-150"
 
 PAIRS: list[Pair] = [
     # --- RL, .131 config -----------------------------------------------------
@@ -317,6 +333,25 @@ PAIRS: list[Pair] = [
         CONFIG_LRS_3E5,
         "LR-study 3e-5 arm's whole stage (its only retained pair); run in job "
         "mochi-update-magnitude-lr-3e-5; measured against lrs-0to50 for the matched-window ratio",
+    ),
+    Pair(
+        "lr-1e-4-0to25",
+        SFT_EXP3_EXPORT.id,
+        LR1E4_STEP25.id,
+        25,
+        "rl",
+        CONFIG_LRS_1E4,
+        "LR-study 1e-4 arm's first 25 updates; step-25 checkpoint exists only while the "
+        "run is live (L3's finalization pruned its step-25 save), so measure promptly",
+    ),
+    Pair(
+        "lr-1e-4-0to50",
+        SFT_EXP3_EXPORT.id,
+        LR1E4_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_1E4,
+        "LR-study 1e-4 arm's whole stage; matched-window control pair vs lrs-0to50 once the run finishes",
     ),
     # --- RL anchored at the hero SFT final -----------------------------------
     Pair(
