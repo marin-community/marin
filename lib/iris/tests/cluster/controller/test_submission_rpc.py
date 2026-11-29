@@ -9,11 +9,16 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cluster.client.remote_client import RemoteClusterClient
+from iris.cluster.controller import writes
 from iris.cluster.federation.peer import _PeerRpcConnection
+from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceWSGIApplication
 from iris.testing.controller import make_direct_job_request
 from iris.version import client_revision_date
+from rigging.server_auth import VerifiedIdentity, identity_scope
+
+SUBMIT_ENDPOINT = "/iris.cluster.ControllerService/SubmitJob"
 
 
 @pytest.mark.parametrize("binding", ["client", "federation"])
@@ -66,7 +71,7 @@ def test_lost_admission_reply_retries_the_durable_rpc(controller_service, bindin
                 peer.shutdown()
         tasks = controller_service.list_tasks(controller_pb2.Controller.ListTasksRequest(job_id=job_id), None)
         assert len(tasks.tasks) == 1
-        assert paths == ["/iris.cluster.ControllerService/SubmitJob"] * 2
+        assert paths == [SUBMIT_ENDPOINT] * 2
     finally:
         server.shutdown()
         server.server_close()
@@ -97,7 +102,32 @@ def test_old_controller_refusal_never_falls_back_to_launch(binding):
             else:
                 client.launch_job(submitted)
         assert refused.value.code == Code.UNIMPLEMENTED
-        assert paths == ["/iris.cluster.ControllerService/SubmitJob"]
+        assert paths == [SUBMIT_ENDPOINT]
+    finally:
+        client.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_receipt_bound_status_refuses_same_uuid_and_name_from_another_caller(controller_service, state):
+    submitted = make_direct_job_request("incarnation", replicas=1)
+    submitted.submission_id = uuid.uuid4().hex
+    submitted.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
+    original = controller_service.submit_job(submitted, None)
+    with state._db.transaction() as tx:
+        writes.delete_job(tx, JobName.from_wire(original.job_id))
+    with identity_scope(VerifiedIdentity(user_id="other-caller", role="admin")):
+        replacement = controller_service.submit_job(submitted, None)
+    server = make_server("127.0.0.1", 0, ControllerServiceWSGIApplication(controller_service))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = RemoteClusterClient(f"http://127.0.0.1:{server.server_port}")
+    try:
+        with pytest.raises(ConnectError) as absent:
+            client.get_admitted_job(original)
+        assert absent.value.code == Code.NOT_FOUND
+        assert client.get_admitted_job(replacement).job_id == replacement.job_id
     finally:
         client.shutdown()
         server.shutdown()

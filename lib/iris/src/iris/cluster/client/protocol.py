@@ -20,6 +20,8 @@ class ClusterClient(Protocol):
     on the interface rather than concrete types.
     """
 
+    def get_admitted_job(self, receipt: controller_pb2.Controller.SubmissionReceipt) -> job_pb2.JobStatus: ...
+
     def submit_durable(
         self, request: controller_pb2.Controller.LaunchJobRequest
     ) -> controller_pb2.Controller.SubmissionReceipt: ...

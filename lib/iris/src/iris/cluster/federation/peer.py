@@ -15,6 +15,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Protocol
 
 from connectrpc.errors import ConnectError
@@ -124,6 +125,20 @@ def _peer_credentials(peer: PeerConfig, federation_token_provider: TokenProvider
     )
 
 
+def deliver_handoff(
+    request: controller_pb2.Controller.LaunchJobRequest,
+    *,
+    launch_job: Callable[[controller_pb2.Controller.LaunchJobRequest], controller_pb2.Controller.LaunchJobResponse],
+    submit_job: Callable[[controller_pb2.Controller.LaunchJobRequest], controller_pb2.Controller.SubmissionReceipt],
+) -> controller_pb2.Controller.LaunchJobResponse:
+    """Deliver through the required admission contract and verify its receipt."""
+    if not request.submission_id:
+        return launch_job(request)
+    receipt = submit_job(request)
+    validate_receipt(request, receipt)
+    return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
+
+
 class _PeerRpcConnection:
     """A :class:`PeerConnection` over the generated controller stub.
 
@@ -148,11 +163,11 @@ class _PeerRpcConnection:
     def launch_job(
         self, request: controller_pb2.Controller.LaunchJobRequest
     ) -> controller_pb2.Controller.LaunchJobResponse:
-        if request.submission_id:
-            receipt = self._client.submit_job(request, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS)
-            validate_receipt(request, receipt)
-            return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
-        return self._client.launch_job(request, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS)
+        return deliver_handoff(
+            request,
+            launch_job=partial(self._client.launch_job, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS),
+            submit_job=partial(self._client.submit_job, timeout_ms=_LAUNCH_JOB_TIMEOUT_FLOOR_MS),
+        )
 
     def kick_tasks(
         self, request: controller_pb2.Controller.KickTasksRequest

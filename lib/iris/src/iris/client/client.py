@@ -914,10 +914,14 @@ class IrisClient:
         """Address one numbered Attempt."""
         return Attempt(self, ref.task_id, ref.require_attempt())
 
+    def get_admitted_job(self, receipt: controller_pb2.Controller.SubmissionReceipt) -> JobStatus:
+        """Read the receipt's job incarnation, refusing any replacement."""
+        return job_status_from_proto(self._cluster_client.get_admitted_job(receipt))
+
     def submit_durable(
         self, request: controller_pb2.Controller.LaunchJobRequest
     ) -> controller_pb2.Controller.SubmissionReceipt:
-        """Submit a prepared spec with its persisted UUID and retain its receipt.
+        """Submit a prepared spec with its persisted UUID and return its receipt.
 
         This path does not rebuild workspaces or inherit environment values.
         Retry the same frozen request after an ambiguous response.

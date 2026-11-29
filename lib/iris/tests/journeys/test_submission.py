@@ -20,7 +20,7 @@ def frozen_request(name="durable"):
     return request
 
 
-def test_lost_receipt_is_recovered_after_controller_restart_without_duplicate_launch(journey):
+def test_receipt_replay_after_controller_restart_does_not_duplicate_launch(journey):
     submitted = frozen_request()
     first = journey.submit_durable(submitted)
     job = JobRef(first.job_id, 1)

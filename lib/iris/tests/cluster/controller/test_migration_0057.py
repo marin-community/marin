@@ -15,9 +15,9 @@ def test_submission_columns_preserve_legacy_jobs_on_repeated_migration():
         conn.execute("CREATE TABLE job_config (job_id TEXT PRIMARY KEY)")
         conn.execute("INSERT INTO job_config VALUES ('/user/legacy')")
         migration.migrate(conn)
-        conn.execute("INSERT INTO job_config VALUES ('/user/new', 'stable-id', 'original-scope')")
+        conn.execute("INSERT INTO job_config VALUES ('/user/new', 'stable-id', 'original-scope', 'admission-id')")
         migration.migrate(conn)
         assert conn.execute("SELECT * FROM job_config ORDER BY job_id").fetchall() == [
-            ("/user/legacy", "", ""),
-            ("/user/new", "stable-id", "original-scope"),
+            ("/user/legacy", "", "", ""),
+            ("/user/new", "stable-id", "original-scope", "admission-id"),
         ]

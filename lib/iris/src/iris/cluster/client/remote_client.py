@@ -148,6 +148,14 @@ class RemoteClusterClient:
         # get_status) don't spawn a finelog flush thread.
         self._task_status_table = None
 
+    def get_admitted_job(self, receipt: controller_pb2.Controller.SubmissionReceipt) -> job_pb2.JobStatus:
+        """Read only the admitted incarnation; reject a pruned or replaced job."""
+        request = controller_pb2.Controller.GetJobStatusRequest(job_id=receipt.job_id)
+        response = call_with_retry(f"get_admitted_job({receipt.job_id})", lambda: self._client.get_job_status(request))
+        if not receipt.admission_id or response.admission_id != receipt.admission_id:
+            raise ConnectError(Code.NOT_FOUND, "The admitted job incarnation is no longer present")
+        return response.job
+
     def submit_durable(
         self, request: controller_pb2.Controller.LaunchJobRequest
     ) -> controller_pb2.Controller.SubmissionReceipt:

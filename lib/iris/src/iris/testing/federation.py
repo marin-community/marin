@@ -4,6 +4,7 @@
 """In-process federation boundary used by controller behavior tests."""
 
 from contextlib import ExitStack
+from functools import partial
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -18,7 +19,7 @@ from iris.cluster.controller.federation_store import ControllerFederationStore
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.availability import AVAILABILITY_METRIC_VERSION
 from iris.cluster.federation.manager import DEFAULT_MAX_HANDOFFS_PER_CYCLE, FederationManager
-from iris.cluster.federation.peer import FederationPeer
+from iris.cluster.federation.peer import FederationPeer, deliver_handoff
 from iris.cluster.types import JobName, WellKnownAttribute
 from iris.managed_thread import get_thread_container
 from iris.rpc import controller_pb2, job_pb2
@@ -47,10 +48,11 @@ class InProcessPeerConnection:
     ) -> controller_pb2.Controller.LaunchJobResponse:
         self.launch_calls += 1
         with identity_scope(PEER_IDENTITY):
-            if request.submission_id:
-                receipt = self._service.submit_job(request, WIRE_CONTEXT)
-                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
-            return self._service.launch_job(request, WIRE_CONTEXT)
+            return deliver_handoff(
+                request,
+                launch_job=partial(self._service.launch_job, ctx=WIRE_CONTEXT),
+                submit_job=partial(self._service.submit_job, ctx=WIRE_CONTEXT),
+            )
 
     def federation_sync(
         self, request: controller_pb2.Controller.FederationSyncRequest

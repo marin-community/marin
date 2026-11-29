@@ -28,8 +28,9 @@ The receipt and job admission commit in one SQLite transaction. Identical retrie
 return the original request digest, admission UUID, canonical job ID and submission
 timestamp. Receipts have no expiry and remain in controller checkpoints after
 normal job-history pruning. They establish admission, not current liveness: a job
-name may later identify another incarnation. Match the stored request's
-`submission_id` before attaching to a job found under the same name.
+name may later identify another incarnation. Use `client.get_admitted_job(receipt)` to read only that incarnation. It compares
+the global admission ID in status with the receipt and returns `NOT_FOUND` if the
+job was pruned or replaced, even when another caller reuses both the name and UUID.
 
 Caller scope comes from the authenticated principal and, for native tasks, its
 owning job. A federation parent persists that scope and forwards it with the
