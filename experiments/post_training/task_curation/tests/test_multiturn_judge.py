@@ -23,6 +23,7 @@ from verifyit.spec import RUBRIC_CHECKLIST
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove import multiturn_repair
 from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import (
+    CHECKLIST_QUESTION,
     CONVERSATION_CONTEXT,
     multiturn_checklist_task,
 )
@@ -132,6 +133,8 @@ def test_repair_builds_the_checklist_task():
         for criterion in parameters["criteria"]
     )
     assert parameters["context"] == CONVERSATION_CONTEXT
+    assert parameters["question"] == CHECKLIST_QUESTION
+    assert "Your job is to write" not in parameters["question"]
     assert parameters["empty_output"] == "grade"
     assert parameters["max_completion_tokens"] == 16384
     assert parameters["incomplete_retry_tokens"] == 32768

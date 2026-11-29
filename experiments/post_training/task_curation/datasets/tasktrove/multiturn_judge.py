@@ -39,6 +39,12 @@ from experiments.post_training.task_curation.datasets.tasktrove.judged import (
 CONVERSATION_CONTEXT = "conversation.txt"
 """The transcript resource the packaged checklist judge reads as its context file."""
 
+CHECKLIST_QUESTION = (
+    "The conversation above ends with a user request. The candidate response is the "
+    "assistant's final reply to that request; grade the requirement against that reply."
+)
+"""The judge's framing: what the candidate is, never the solver's writing instructions."""
+
 JUDGE_FILES = ("tests/judge.toml", "tests/semantic_criteria.json")
 """The archived verifier files a multiturn judge repair re-declares on."""
 
@@ -98,14 +104,13 @@ def multiturn_checklist_task(
     rewritten = response_instruction(event.content)
     if "response.txt" in rewritten:
         return unsupported("unrewritten_delivery", "The prompt still delivers to the response file after the rewrite")
-    preamble, marker, reply_request = rewritten.partition(conversation)
-    if not marker:
+    if conversation not in rewritten:
         return unsupported("unembedded_conversation", "The prompt does not embed the transcript verbatim")
     spec = replace(
         substituted_judge_spec(),
         rubric=RUBRIC_CHECKLIST,
         criteria=criteria,
-        question=f"{preamble}{reply_request}",
+        question=CHECKLIST_QUESTION,
         context=CONVERSATION_CONTEXT,
         # The grading controls require a judge-graded task's empty control to reach the
         # judge for a remote verdict: a local zero gate refuses the control.
