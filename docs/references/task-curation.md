@@ -3644,7 +3644,7 @@ printed after `PREPARE_RECEIPT` as `prepare-ref.json`, then submit that worker:
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
   submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json \
-  --daytona-target us \
+  --daytona-target us --daytona-account eval --daytona-cpu-budget 256 \
   --job-name REGISTERED_CONTROL_ROOT
 ```
 
@@ -3652,9 +3652,34 @@ A retry uses a new registered root and `--prior-controls-ref` naming its previou
 sealed receipt. The preparation and frozen executable definitions stay bound to
 the original plan. A prior blocked admission must be resolved before retrying.
 
+Each qualification pass may substitute one task under a coordinator-ruled
+`environment-build-failed` exclusion. Its provider build must have conclusively
+failed. The request binds that exact task's
+failed control archive, owned-resource discovery, purge and absence receipts.
+Seal the validated request from a clean landed checkout:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_replacement \
+  --plan-ref reverification-plan.ref.json --request replacement-request.json \
+  --output replacement-request.ref.json
+```
+
+Pass `--task-replacement-ref replacement-request.ref.json` and
+`--ownership-reconciliation-ref absence.ref.json` with the retry submission.
+The regional worker verifies the original population and selects the next
+unselected task in the failed task's grader/backend/blocker stratum using the
+original seeded order. It seals that decision before executing the replacement's
+current oracle/noop pair. Every other task in the original panel must already have
+a conclusive passed CURRENT oracle/noop pair, and every other included source
+panel must be `MATCHED` or `CURRENT_QUALIFIED`. Those proofs remain linked to their
+original artifacts. The qualification index retains the typed row exclusion.
+If the replacement's build fails, the pass stops for coordinator review; it cannot
+trigger another substitution.
+
 The physical worker uses production Harbor oracle and nop Trials under each
 selected definition's own locked runtime. It reserves two role machines per
-active control, caps admission at 64 controls and one third of the RL org budget,
+active control and caps admission at 64 controls within the explicitly declared
+account and vCPU budget,
 and rereads the org inventory before admitting work. A source exceeding the
 provider's per-sandbox allocation stays `UNAVAILABLE`; its limits are preserved.
 Exact-ID ownership reconciliation runs after each Trial. An unresolved sandbox

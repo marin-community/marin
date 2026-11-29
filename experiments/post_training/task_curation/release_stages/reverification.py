@@ -54,6 +54,8 @@ class DeterministicSample(BaseModel):
     population: StrictInt = Field(ge=0)
     strata: dict[str, StrictInt]
     selected: tuple[SampleCandidate, ...]
+    replacement_candidates: tuple[SampleCandidate, ...] = Field(default=(), exclude_if=lambda value: not value)
+    excluded_task_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 def sample_order(source_id: str, identifier: str) -> tuple[str, str]:

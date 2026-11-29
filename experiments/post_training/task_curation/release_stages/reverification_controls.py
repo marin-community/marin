@@ -45,6 +45,7 @@ from experiments.post_training.task_curation.release_stages.reverification impor
 )
 from experiments.post_training.task_curation.release_stages.reverification_collect import collect_controls
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
+    baseline_from_filter,
     selected_filter_evidence,
     stage_verified,
 )
@@ -56,6 +57,14 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
 from experiments.post_training.task_curation.release_stages.reverification_prepare import (
     RegionalPreparation,
     definition_environment,
+    population_sample,
+)
+from experiments.post_training.task_curation.release_stages.reverification_replacement import (
+    SampleReplacement,
+    TaskPanelReplacement,
+    TaskReplacementRequest,
+    validate_failed_build,
+    validate_panel_replacement,
 )
 from experiments.post_training.task_curation.release_stages.reverification_scope import validate_scope_exclusions
 
@@ -389,7 +398,7 @@ class PhysicalPass:
             finally:
                 self.admission.release(resolved)
 
-    def source(self, reference: ArtifactRef):
+    def source(self, reference: ArtifactRef, replacement_ref: ArtifactRef | None = None):
         prepared = read_ref(reference)
         source = SourceReverification.model_validate(prepared["source"])
         sample_ref = ArtifactRef.model_validate(prepared["sample"])
@@ -401,7 +410,19 @@ class PhysicalPass:
         )
         old_ref = None
         previous = ArtifactRef.model_validate(self.driver["retry_of"]) if self.driver.get("retry_of") else None
-        retry = checked_retry_probes(self.plan, source, sample_ref, previous) if previous else None
+        ownership = self.driver.get("ownership_reconciliation")
+        retry = (
+            checked_retry_probes(
+                self.plan,
+                source,
+                sample_ref,
+                previous,
+                ownership_ref=ArtifactRef.model_validate(ownership) if ownership else None,
+                replacement_ref=replacement_ref,
+            )
+            if previous
+            else None
+        )
         if old is None and retry is not None:
             old, old_ref = retry.old, retry.old_ref
         if old is None:
@@ -510,6 +531,8 @@ class PhysicalPass:
             "current_input": source.current_input,
             "driver": self.driver,
         }
+        if replacement_ref is not None:
+            result["sample_replacement"] = replacement_ref.model_dump(mode="json")
         if reused_tasks:
             result["reused_current"] = {
                 "controls": previous.model_dump(mode="json"),
@@ -517,6 +540,72 @@ class PhysicalPass:
                 "task_ids": sorted(reused_tasks),
             }
         return seal(str(output / "comparison.json"), result), comparison.state.value
+
+
+@dataclass(frozen=True)
+class PreparedReplacement:
+    source_id: str
+    original: ArtifactRef
+    prepared: ArtifactRef
+    decision: ArtifactRef
+
+
+def prepare_task_replacement(
+    request_ref: ArtifactRef, expected_source: SourceReverification, output: StoragePath, scratch: Path, driver: dict
+) -> PreparedReplacement:
+    """Scan the original population regionally and seal one same-stratum successor before controls."""
+    request = TaskReplacementRequest.model_validate(read_ref(request_ref))
+    if (
+        driver["retry_of"] != request.prior_controls.model_dump(mode="json")
+        or driver["execution_job"] != request.job_name
+    ):
+        raise ValueError("Task replacement belongs to another registered retry")
+    validate_failed_build(request)
+    prepared = read_ref(request.prepared)
+    source = SourceReverification.model_validate(prepared["source"])
+    if source != expected_source:
+        raise ValueError("Replacement source differs from the exact frozen plan")
+    original_ref = ArtifactRef.model_validate(prepared["sample"])
+    original = DeterministicSample.model_validate(read_ref(original_ref))
+    if source.source_id != request.source_id or source.oracle_filter is None:
+        raise ValueError("Replacement requires the exact source and a full sealed historical oracle baseline")
+    sample, records = population_sample(source, SampleReplacement(original, request.exclusion.task_id))
+    sample_ref = seal(str(output / "replacement" / "sample.json"), sample.model_dump(mode="json"))
+    path = stage_verified(source.oracle_filter, scratch / "replacement-baseline" / source.oracle_filter.sha256)
+    baseline = baseline_from_filter(
+        sample, sample_ref, source.old_definition, source.oracle_filter, path, source.declaration, source.current_input
+    )
+    baseline_ref = seal(str(output / "replacement" / "baseline.json"), baseline.model_dump(mode="json"))
+    inputs = {
+        **prepared,
+        "sample": sample_ref.model_dump(mode="json"),
+        "baseline": baseline_ref.model_dump(mode="json"),
+        "records": records,
+    }
+    inputs_ref = seal(str(output / "replacement" / "controls-inputs.json"), inputs)
+    excluded = next(row for row in original.selected if row.task_id == request.exclusion.task_id)
+    replacement = next(row for row in sample.selected if row.task_id not in {item.task_id for item in original.selected})
+    record = TaskPanelReplacement(
+        request=request_ref,
+        original_sample=original_ref,
+        replacement_sample=sample_ref,
+        prepared=inputs_ref,
+        excluded=excluded,
+        replacement=replacement,
+    )
+    validate_panel_replacement(record)
+    decision = seal(str(output / "replacement" / "decision.json"), record.model_dump(mode="json"))
+    print(
+        json.dumps(
+            {
+                "row_exclusion": request.exclusion.model_dump(mode="json"),
+                "replacement_task_id": replacement.task_id,
+                "replacement_decision": decision.model_dump(mode="json"),
+            }
+        ),
+        flush=True,
+    )
+    return PreparedReplacement(source.source_id, request.prepared, inputs_ref, decision)
 
 
 def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch: Path, driver: dict) -> dict:
@@ -530,10 +619,29 @@ def run_controls(plan: ReverificationPlan, preparation_ref: ArtifactRef, scratch
     output = StoragePath(plan.artifact_root) / "control-attempts" / attempt
     excluded = validate_scope_exclusions(plan, driver.get("scope_exclusions", {}))
     worker = PhysicalPass(plan, scratch, output, driver)
+    replacement = None
+    if driver.get("task_replacement"):
+        request_ref = ArtifactRef.model_validate(driver["task_replacement"])
+        request = TaskReplacementRequest.model_validate(read_ref(request_ref))
+        originals = [
+            row
+            for row in preparation["results"]
+            if row["source_id"] == request.source_id and row["state"] == "CONTROLS_READY"
+        ]
+        if len(originals) != 1 or originals[0]["inputs"] != request.prepared.model_dump(mode="json"):
+            raise ValueError("Replacement must preserve the original frozen preparation")
+        expected_source = next(source for source in plan.sources if source.source_id == request.source_id)
+        replacement = prepare_task_replacement(request_ref, expected_source, output, scratch, driver)
+    if replacement is not None and replacement.source_id in excluded:
+        raise ValueError("A source-level scope exclusion cannot be replaced by a row-level retry")
     results = []
     with ThreadPoolExecutor(max_workers=4) as sources:
         assigned = {
-            sources.submit(worker.source, ArtifactRef.model_validate(row["inputs"])): row["source_id"]
+            (
+                sources.submit(worker.source, replacement.prepared, replacement.decision)
+                if replacement is not None and row["source_id"] == replacement.source_id
+                else sources.submit(worker.source, ArtifactRef.model_validate(row["inputs"]))
+            ): row["source_id"]
             for row in preparation["results"]
             if row["state"] == "CONTROLS_READY" and row["source_id"] not in excluded
         }

@@ -48,6 +48,10 @@ from experiments.post_training.task_curation.release_stages.reverification_prepa
     UV_DRIVER_ENVIRONMENT_KEYS,
     run_prepare,
 )
+from experiments.post_training.task_curation.release_stages.reverification_replacement import (
+    TaskReplacementRequest,
+    validate_failed_build,
+)
 from experiments.post_training.task_curation.release_stages.reverification_scope import current_scope_exclusions
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -209,6 +213,7 @@ def submit_controls(
     endpoint: DaytonaControlEndpoint,
     ownership_reconciliation: ArtifactRef | None = None,
     account_isolation: AccountIsolationRuling | None = None,
+    task_replacement: ArtifactRef | None = None,
 ) -> str:
     """Submit the registered physical worker against an immutable prepared panel."""
     revision = require_clean_landed_checkout()
@@ -220,6 +225,19 @@ def submit_controls(
     validate_control_retry(
         plan, preparation_ref, job_name, prior_controls, ownership_reconciliation, endpoint, account_isolation
     )
+    if task_replacement is not None:
+        request = TaskReplacementRequest.model_validate(read_ref(task_replacement))
+        if (
+            request.job_name != job_name
+            or request.prior_controls != prior_controls
+            or request.owned_absence != ownership_reconciliation
+            or not any(
+                row.get("inputs") == request.prepared.model_dump(mode="json") and row["source_id"] == request.source_id
+                for row in prepared["results"]
+            )
+        ):
+            raise ValueError("Task replacement does not bind this registered retry and its resolved prior preparation")
+        validate_failed_build(request)
     current = {
         source.info.id: {
             **source.declaration.model_dump(mode="json"),
@@ -242,6 +260,8 @@ def submit_controls(
         ),
         "account_isolation": account_isolation.model_dump(mode="json") if account_isolation else None,
     }
+    if task_replacement is not None:
+        driver["task_replacement"] = task_replacement.model_dump(mode="json")
     driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{canonical_sha256(driver)}.json"), driver)
     return submit_worker(
         plan,
@@ -305,6 +325,7 @@ def main() -> None:
             command.add_argument("--daytona-cpu-budget", type=int)
             command.add_argument("--ownership-reconciliation-ref", type=Path)
             command.add_argument("--account-isolation-ruling", type=Path)
+            command.add_argument("--task-replacement-ref", type=Path)
         if name == "controls":
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
@@ -369,7 +390,21 @@ def main() -> None:
         )
         print(
             "SUBMITTED "
-            + submit_controls(frozen, reference, preparation, args.job_name, prior, endpoint, reconciliation, isolation)
+            + submit_controls(
+                frozen,
+                reference,
+                preparation,
+                args.job_name,
+                prior,
+                endpoint,
+                reconciliation,
+                isolation,
+                (
+                    ArtifactRef.model_validate_json(args.task_replacement_ref.read_text())
+                    if args.task_replacement_ref
+                    else None
+                ),
+            )
         )
         return
     guard.assert_submission_allowed(REPO_ROOT)

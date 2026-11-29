@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from finestore.rl.curation import ActorCensusInput
+from finestore.rl.curation import ActorCensusInput, RuledTaskExclusion
 from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -34,6 +34,12 @@ from experiments.post_training.task_curation.release_stages.reverification impor
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     SourceReverification,
+)
+from experiments.post_training.task_curation.release_stages.reverification_replacement import (
+    TaskPanelReplacement,
+    TaskReplacementRequest,
+    validate_failed_build,
+    validate_panel_replacement,
 )
 from experiments.post_training.task_curation.release_stages.reverification_scope import (
     ControlScopeExclusion,
@@ -57,6 +63,7 @@ class DefinitionQualification(BaseModel):
     comparison: ArtifactRef
     state: Literal[ComparisonState.MATCHED, ComparisonState.CURRENT_QUALIFIED]
     baseline_unreplayable: BaselineReplayUnavailable | None = None
+    row_exclusions: tuple[RuledTaskExclusion, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class ReverificationIndex(BaseModel):
@@ -84,6 +91,7 @@ class CheckedSource:
     source_id: str
     reference: ArtifactRef
     comparison: DefinitionComparison
+    row_exclusions: tuple[RuledTaskExclusion, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,9 @@ def checked_retry_probes(
     sample_ref: ArtifactRef,
     prior_ref: ArtifactRef,
     reader: Reader = read_ref,
+    *,
+    ownership_ref: ArtifactRef | None = None,
+    replacement_ref: ArtifactRef | None = None,
 ) -> RetryProbes | None:
     """Reuse graded outcomes only at the identical input, definition and full panel."""
     prior = reader(prior_ref)
@@ -115,7 +126,9 @@ def checked_retry_probes(
     ):
         raise ValueError("Cached controls belong to another frozen execution tree")
     if prior["admission_blocked"] is not None:
-        return None
+        if ownership_ref is None:
+            return None
+        require_retry_ownership(prior_ref, ownership_ref)
     rows = [row for row in prior["results"] if row["source_id"] == source.source_id]
     if len(rows) > 1:
         raise ValueError("Cached controls repeat a source")
@@ -123,7 +136,19 @@ def checked_retry_probes(
         return None
     reference = ArtifactRef.model_validate(rows[0]["comparison"])
     comparison = checked_comparison(source, reference, reader)
-    if comparison.sample != sample_ref or rows[0]["state"] != comparison.state.value:
+    if comparison.sample != sample_ref:
+        if replacement_ref is None:
+            raise ValueError("Cached controls differ from the exact sampled panel")
+        record = TaskPanelReplacement.model_validate(reader(replacement_ref))
+        request = validate_panel_replacement(record, reader)
+        validate_failed_build(request, reader)
+        if (
+            request.prior_controls != prior_ref
+            or record.original_sample != comparison.sample
+            or record.replacement_sample != sample_ref
+        ):
+            raise ValueError("Cached controls differ from the ruled original and replacement panels")
+    if rows[0]["state"] != comparison.state.value:
         raise ValueError("Cached controls differ from the exact sampled panel or paired result")
     document = reader(reference)
     old_ref = ArtifactRef.model_validate(document["old"])
@@ -133,6 +158,15 @@ def checked_retry_probes(
     if current.execution != "executed":
         raise ValueError("Cached CURRENT controls must be executed outcomes")
     return RetryProbes(old, old_ref, current, current_ref)
+
+
+def require_retry_ownership(controls: ArtifactRef, reconciliation: ArtifactRef) -> None:
+    # Keep the provider SDK optional for metadata-only index inspection.
+    from experiments.post_training.task_curation.release_stages.reverification_ownership import (  # noqa: PLC0415
+        validate_ownership_reconciliation,
+    )
+
+    validate_ownership_reconciliation(controls, reconciliation)
 
 
 def checked_comparison(source: SourceReverification, reference: ArtifactRef, reader: Reader) -> DefinitionComparison:
@@ -152,7 +186,29 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
     old_key, current_key = ("baseline_probe", "current_probe") if source.mode == "static" else ("old", "current")
     old = DefinitionProbe.model_validate(reader(ArtifactRef.model_validate(document[old_key])))
     current = DefinitionProbe.model_validate(reader(ArtifactRef.model_validate(document[current_key])))
+    replacement_ref = document.get("sample_replacement")
+    replacement = (
+        TaskPanelReplacement.model_validate(reader(ArtifactRef.model_validate(replacement_ref)))
+        if replacement_ref
+        else None
+    )
+    if (sample.excluded_task_ids or sample.replacement_candidates) and replacement is None:
+        raise ValueError("A changed panel requires its append-only task exclusion and replacement record")
+    if replacement is not None:
+        request = validate_panel_replacement(replacement, reader)
+        validate_failed_build(request, reader)
+        if (
+            request.source_id != source.source_id
+            or replacement.replacement_sample != comparison.sample
+            or document["prepared"] != replacement.prepared.model_dump(mode="json")
+            or SourceReverification.model_validate(reader(request.prepared)["source"]) != source
+            or document["driver"]["execution_job"] != request.job_name
+            or document["driver"].get("task_replacement") != replacement.request.model_dump(mode="json")
+        ):
+            raise ValueError("Replacement comparison does not bind its frozen source and registered execution")
     reused = document.get("reused_current")
+    if replacement is not None and reused is None:
+        raise ValueError("Replacement must preserve the original conclusive control provenance")
     if reused is not None:
         if source.mode != "controls":
             raise ValueError("Static comparisons cannot borrow physical control probes")
@@ -160,9 +216,13 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
         # source panel; a retry cannot turn an unavailable or failed task into a pass.
         prior_ref = ArtifactRef.model_validate(reused["controls"])
         prior = reader(prior_ref)
+        if prior["admission_blocked"] is not None:
+            reconciliation = document["driver"].get("ownership_reconciliation")
+            if reconciliation is None:
+                raise ValueError("Reused controls lack resolved ownership")
+            require_retry_ownership(prior_ref, ArtifactRef.model_validate(reconciliation))
         if (
-            prior["admission_blocked"] is not None
-            or prior["kind"] != "atlas-definition-physical-controls-v1"
+            prior["kind"] != "atlas-definition-physical-controls-v1"
             or (prior["revision"], prior["tree_sha"])
             != (source.current_definition.revision, source.current_definition.tree_sha)
             or document["driver"]["retry_of"] != prior_ref.model_dump(mode="json")
@@ -177,7 +237,10 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
         original_ref = ArtifactRef.model_validate(original["current"])
         original_probe = DefinitionProbe.model_validate(reader(original_ref))
         if (
-            checked.sample != comparison.sample
+            (
+                checked.sample != comparison.sample
+                and (replacement is None or replacement.original_sample != checked.sample)
+            )
             or original_ref != ArtifactRef.model_validate(reused["probe"])
             or original_probe.execution != "executed"
         ):
@@ -187,6 +250,8 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
         actual = {task.task_id: task for task in current.tasks}
         if not task_ids or len(set(task_ids)) != len(task_ids):
             raise ValueError("Reused controls must name distinct original task IDs")
+        if replacement is not None and set(task_ids) != set(originals) - {replacement.excluded.task_id}:
+            raise ValueError("Replacement must preserve every original conclusive task proof")
         for task_id in task_ids:
             task = originals.get(task_id)
             if task is None or task.state is ProbeState.UNAVAILABLE or actual.get(task_id) != task:
@@ -283,6 +348,14 @@ def collect_index(
     sources = {source.source_id: source for source in plan.sources}
     unavailable = dict(plan.unavailable)
     qualified, demotions = {}, dict(plan.known_demotions)
+    replacement_ref = controls["driver"].get("task_replacement")
+    replacement_request = (
+        TaskReplacementRequest.model_validate(reader(ArtifactRef.model_validate(replacement_ref)))
+        if replacement_ref
+        else None
+    )
+    if replacement_request is not None and replacement_request.source_id not in sources:
+        raise ValueError("Task replacement names a source outside the frozen pass")
 
     def check(source_id):
         row = rows.get(source_id)
@@ -292,7 +365,18 @@ def collect_index(
         comparison = checked_comparison(sources[source_id], reference, reader)
         if "state" in row and row["state"] != comparison.state.value:
             raise ValueError("Summary state differs from its paired comparison")
-        return CheckedSource(source_id, reference, comparison)
+        row_exclusions = ()
+        if replacement_request is not None and source_id == replacement_request.source_id:
+            document = reader(reference)
+            if "sample_replacement" not in document:
+                raise ValueError("Replacement qualification omits its row exclusion decision")
+            panel = TaskPanelReplacement.model_validate(
+                reader(ArtifactRef.model_validate(document["sample_replacement"]))
+            )
+            if panel.request.model_dump(mode="json") != replacement_ref:
+                raise ValueError("Row exclusion differs from the registered control driver")
+            row_exclusions = (replacement_request.exclusion,)
+        return CheckedSource(source_id, reference, comparison, row_exclusions)
 
     with ThreadPoolExecutor(max_workers=8) as workers:
         results = list(workers.map(check, sorted(set(sources) - excluded.keys())))
@@ -327,6 +411,7 @@ def collect_index(
                 comparison=reference,
                 state=comparison.state,
                 baseline_unreplayable=comparison.baseline_unreplayable,
+                row_exclusions=result.row_exclusions,
             )
     return ReverificationIndex(
         plan=plan_ref,

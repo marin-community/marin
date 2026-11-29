@@ -52,6 +52,10 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
     ReverificationPlan,
     SourceReverification,
 )
+from experiments.post_training.task_curation.release_stages.reverification_replacement import (
+    SampleReplacement,
+    replacement_sample,
+)
 
 UV_DRIVER_ENVIRONMENT_KEYS = frozenset(
     {"UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_WORKING_DIRECTORY", "UV_PYTHON", "VIRTUAL_ENV"}
@@ -99,7 +103,7 @@ def descriptors(document: dict) -> SampleContracts:
     )
 
 
-def population_sample(source: SourceReverification):
+def population_sample(source: SourceReverification, replacement: SampleReplacement | None = None):
     digest = hashlib.sha256()
 
     def candidates():
@@ -126,7 +130,11 @@ def population_sample(source: SourceReverification):
                         )
                         index += 1
 
-    sample = stratified_sample(source.source_id, candidates())
+    sample = (
+        stratified_sample(source.source_id, candidates())
+        if replacement is None
+        else replacement_sample(replacement, candidates())
+    )
     if sample.population != source.current_input["measured_tasks"]:
         raise ValueError("The sampled population count differs from the exact actor input")
     expected = {source.current_input["task_specs_sha256"]}
