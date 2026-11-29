@@ -113,6 +113,9 @@ def submit_job(job_name: str, entries: list[dict], credential_source: str) -> No
         "job",
         "run",
         "--no-wait",
+        # The kaniko builder image has no uv/python: skip Iris's environment
+        # setup entirely and run the command as-is (the cohort route's shape).
+        "--no-sync",
         "--task-image",
         BUILDER,
         "--cpu",
