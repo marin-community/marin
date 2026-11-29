@@ -78,6 +78,7 @@ def definition_digest(
     importer: dict | None = None,
     configuration: dict | None = None,
     runtime_code_only: bool = False,
+    physical_controls: bool = False,
 ) -> str:
     """Hash the executable recipe and the actual qualification code, excluding narrative edits."""
     return definition_digest_with_reader(
@@ -91,6 +92,7 @@ def definition_digest(
         importer=importer,
         configuration=configuration,
         runtime_code_only=runtime_code_only,
+        physical_controls=physical_controls,
     )
 
 
@@ -106,11 +108,14 @@ def definition_digest_with_reader(
     importer: dict | None = None,
     configuration: dict | None = None,
     runtime_code_only: bool = False,
+    physical_controls: bool = False,
 ) -> str:
     """Extend reader-owned definitions; original-order replay supplies its own isolated mutable cache."""
     definitions = reader(repo, revision, module, symbol)
-    roots = [("experiments.post_training.task_curation.calibration_inventory", "task_blockers")]
-    if mode == "controls":
+    roots = (
+        [] if physical_controls else [("experiments.post_training.task_curation.calibration_inventory", "task_blockers")]
+    )
+    if mode == "controls" and not physical_controls:
         roots.append(("taskcompendium.pipeline.controls", "run_controls"))
         roots.append(("experiments.post_training.task_curation.ingest_stages.backend", "sampled_task_controls"))
     if qualification:

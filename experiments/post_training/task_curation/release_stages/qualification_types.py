@@ -6,7 +6,7 @@
 from typing import Literal
 
 from finestore.rl.curation import ActorCensusInput
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 
@@ -21,6 +21,25 @@ class FrozenDigestReplay(BaseModel):
     current_definition_sha256: str
 
 
+class ExecutedPhysicalProof(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    comparison: ArtifactRef
+    probe: ArtifactRef
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    tree_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    code: ArtifactRef
+    execution_job: str = Field(min_length=1)
+    task_ids: tuple[str, ...] = Field(min_length=1)
+    scripts_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    current_scripts_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @property
+    def unchanged(self) -> bool:
+        return self.scripts_sha256 == self.current_scripts_sha256
+
+
 class QualificationFreshness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -33,7 +52,10 @@ class QualificationFreshness(BaseModel):
     qualified_executable_sha256: str
     current_executable_sha256: str
     frozen_digest_replay: FrozenDigestReplay | None = None
+    physical_proofs: tuple[ExecutedPhysicalProof, ...] = ()
 
     @property
     def unchanged(self) -> bool:
-        return self.qualified_executable_sha256 == self.current_executable_sha256
+        return self.qualified_executable_sha256 == self.current_executable_sha256 and all(
+            proof.unchanged for proof in self.physical_proofs
+        )

@@ -8,6 +8,7 @@ from pathlib import Path
 from taskcompendium.pipeline.fingerprints import callable_identity
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.qualification_physical import physical_proofs
 from experiments.post_training.task_curation.release_stages.qualification_types import (
     FrozenDigestReplay,
     QualificationFreshness,
@@ -115,6 +116,8 @@ def measure_qualification_freshness(
         or frozen_replay.current_definition_sha256 != baseline.definition_sha256
     ):
         raise ValueError("Cannot reconstruct the sealed executable definition from its frozen recipe and importer")
+    executed = physical_proofs(repo, planned, comparison, current_revision) if planned.mode == "controls" else ()
+    keywords["physical_controls"] = bool(executed)
     sealed = definition_digest(
         repo,
         baseline.revision,
@@ -143,4 +146,5 @@ def measure_qualification_freshness(
         qualified_executable_sha256=sealed,
         current_executable_sha256=current,
         frozen_digest_replay=frozen_replay if original_digest != baseline.definition_sha256 else None,
+        physical_proofs=executed,
     )
