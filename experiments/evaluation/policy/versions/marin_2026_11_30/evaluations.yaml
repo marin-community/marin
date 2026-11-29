@@ -235,6 +235,8 @@ evaluations:
     protocol: package-timeouts
     run:
       concurrency: 32
+      task_machine:
+        image_build: declarative
       judge: *together_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: *together_key
