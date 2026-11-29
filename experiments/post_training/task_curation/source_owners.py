@@ -635,8 +635,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -671,12 +671,12 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4": SourceOwner(
         owner="R41 self-executing · ses_deccb722",

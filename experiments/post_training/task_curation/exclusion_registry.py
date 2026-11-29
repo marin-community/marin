@@ -13,6 +13,7 @@ Evidence here quotes the source's recorded notes. The notes remain the fuller
 record on the declaration; the claim keeps the deciding sentence.
 """
 
+from finestore.rl.curation import ContentEvidenceReference
 from finestore.rl.status_taxonomy import (
     ExclusionBinding,
     ExclusionClaim,
@@ -63,7 +64,19 @@ def _unreviewed_license(document_url: str, document_sha256: str, description: st
     )
 
 
-def _reseal_environment_gap() -> tuple[ExclusionClaim, ...]:
+RESEAL_ENVIRONMENT_INSPECTION = ContentEvidenceReference(
+    uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/"
+    "inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json",
+    sha256="75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+)
+RESEAL_LATE_ENVIRONMENT_INSPECTION = ContentEvidenceReference(
+    uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/"
+    "inspections/db40cd6ce749e2f15394c1ef7431282135925f268bc194facb6dc95b971ac2d7.json",
+    sha256="db3ebf305e37a5c7e03f6592cbfa18fb634c64ead26bc6c26fb36aaf0998008e",
+)
+
+
+def _reseal_environment_gap(inspection: ContentEvidenceReference, ruling: str) -> tuple[ExclusionClaim, ...]:
     return (
         ExclusionClaim(
             reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
@@ -71,7 +84,7 @@ def _reseal_environment_gap() -> tuple[ExclusionClaim, ...]:
             evidence=ExclusionEvidence(
                 kind=ExclusionEvidenceKind.RECEIPT,
                 message=(
-                    "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE "
+                    f"Coordinator ruling{ruling} (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE "
                     "grading without a registry image or Docker build context. Every oracle failed with "
                     "UnsupportedMachineSpec before producing a grade. CURRENT revision "
                     "b648b0363fd2e083c2fa32c47457ab2bbbf702b2, "
@@ -82,22 +95,24 @@ def _reseal_environment_gap() -> tuple[ExclusionClaim, ...]:
                     "Clears through repair-env-grader-lexical with the source's own runnable environment "
                     "and passing CURRENT oracle/noop qualification."
                 ),
-                uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/"
-                "inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json",
-                sha256="75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+                uri=inspection.uri,
+                sha256=inspection.sha256,
             ),
         ),
     )
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
-    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": _reseal_environment_gap(),
-    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": _reseal_environment_gap(),
-    "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": _reseal_environment_gap(),
-    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": _reseal_environment_gap(),
-    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": _reseal_environment_gap(),
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": _reseal_environment_gap(
+        RESEAL_LATE_ENVIRONMENT_INSPECTION, "503"
+    ),
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
     "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": (
-        *_reseal_environment_gap(),
+        *_reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
         ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
@@ -116,7 +131,7 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
         ),
     ),
     "TaskTrove:laion__nemo-prism-math-v3": (
-        *_reseal_environment_gap(),
+        *_reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
         ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
@@ -134,7 +149,7 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    "TaskTrove:laion__nemotron-gym-agent-calendar-v2": _reseal_environment_gap(),
+    "TaskTrove:laion__nemotron-gym-agent-calendar-v2": _reseal_environment_gap(RESEAL_ENVIRONMENT_INSPECTION, "499"),
     "Marin:forge-main-20261117": (
         ExclusionClaim(
             reason=ExclusionReason.DELIVERY_CONTRACT_MISSING,
@@ -1262,6 +1277,7 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
     # is the keeper and the parent closes as duplicate-of-source, so the parent population
     # does not ship twice. Clears when a replacement ruling restores the parent.
     "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2": (
+        *_reseal_environment_gap(RESEAL_LATE_ENVIRONMENT_INSPECTION, "503"),
         ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
@@ -1281,6 +1297,7 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
         ),
     ),
     "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3": (
+        *_reseal_environment_gap(RESEAL_LATE_ENVIRONMENT_INSPECTION, "503"),
         ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
