@@ -19,6 +19,7 @@ from experiments.post_training.task_curation.release_stages.exposure_probe impor
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.reverification_ownership import (
     ControlOwnershipReconciliation,
+    OwnershipRuling,
     ReconciliationProducer,
     UnboundControlAttempt,
     archived_requests,
@@ -27,6 +28,11 @@ from experiments.post_training.task_curation.release_stages.reverification_owner
 )
 
 PRODUCER = ReconciliationProducer(revision="c" * 40, tree_sha="d" * 40)
+RULING = OwnershipRuling(
+    message_id="1" * 32,
+    execution_job="atlas-drift-reverify-20261128-controls-v4",
+    policy="not-created-after-one-hour-exact-name-and-label-search",
+)
 
 
 class Provider:
@@ -71,7 +77,7 @@ def test_exact_absence_after_grace_resolves_only_the_owned_requests():
     foreign = SimpleNamespace(id="foreign", name="other", organization_id="rl", labels={"campaign": "other"})
     client = Provider((foreign,))
     report = asyncio.run(
-        reconcile_unbound_requests(client, attempt, PRODUCER, now=attempt.finished_at + timedelta(hours=2))
+        reconcile_unbound_requests(client, attempt, PRODUCER, RULING, now=attempt.finished_at + timedelta(hours=2))
     )
     assert report.resolved and report.requests[0].resolution == "NOT-CREATED"
     assert report.requests[0].matching_ids == () and client.reads == ["shellbox-owned"]
@@ -92,10 +98,10 @@ def test_matching_identity_lookup_failure_or_insufficient_age_never_releases(mat
     now = attempt.finished_at + timedelta(minutes=59 if match == "early" else 61)
     if match == "early":
         with pytest.raises(ValueError, match="more than one hour"):
-            asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, now=now))
+            asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, RULING, now=now))
         assert client.reads == []
     else:
-        report = asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, now=now))
+        report = asyncio.run(reconcile_unbound_requests(client, attempt, PRODUCER, RULING, now=now))
         assert not report.resolved and report.requests[0].resolution == "UNRESOLVED"
         if match in {"name", "label"}:
             assert report.requests[0].matching_ids == ("owned",)
@@ -155,7 +161,7 @@ def test_archive_binding_preserves_unbound_requests_and_rejects_changed_bytes(tm
         }
     )
     report = asyncio.run(
-        reconcile_unbound_requests(Provider(), attempt, PRODUCER, now=attempt.finished_at + timedelta(hours=2))
+        reconcile_unbound_requests(Provider(), attempt, PRODUCER, RULING, now=attempt.finished_at + timedelta(hours=2))
     )
     settlement = seal(str(tmp_path / "settlement.json"), report.model_dump(mode="json"))
     validate_v4_reconciliation(controls, settlement)

@@ -656,7 +656,7 @@ sole writer.
 
 ### Reconcile controls-v4 unbound creates
 
-The ledger-owner ruling recorded in `reverification_ownership.py` applies to
+Pass the coordinator's ownership ruling as a typed input for
 `/benfeuer/atlas-drift-reverify-20261128-controls-v4`. Its unbound creates are
 requests with no confirmed sandbox ID. The ruling permits read-only
 reconciliation of those exact requests more than one hour after
@@ -668,10 +668,14 @@ unresolved; the command deletes no sandboxes and creates no grading evidence.
 
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_ownership \
-  --controls-ref controls-v4-ref.json --output reconciliation-ref.json
+  --controls-ref controls-v4-ref.json --ruling ownership-ruling.json \
+  --output reconciliation-ref.json
 ```
 
-The reference file contains the sealed controls receipt's `uri` and `sha256`.
+The controls reference contains the sealed receipt's `uri` and `sha256`.
+The ruling file contains `message_id`, `execution_job` and `policy`; its policy is
+`not-created-after-one-hour-exact-name-and-label-search`. The receipt preserves
+that typed coordinator input alongside the landed reconciler revision and tree.
 Receipts append under that attempt's `ownership-reconciliations/` prefix. A lookup
 failure, matching identity, incomplete inventory, or insufficient age cannot
 release capacity. Sealing the receipt does not start a job or change the old

@@ -39,9 +39,16 @@ from experiments.post_training.task_curation.release_stages.reverification_jobs 
 )
 from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
 
-RULING = "eba4e3411631fe511144ba024d18d873"
 EXECUTION_JOB = "atlas-drift-reverify-20261128-controls-v4"
 GRACE = timedelta(hours=1)
+
+
+class OwnershipRuling(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    execution_job: Literal["atlas-drift-reverify-20261128-controls-v4"]
+    policy: Literal["not-created-after-one-hour-exact-name-and-label-search"]
 
 
 class ReconciliationProducer(BaseModel):
@@ -100,7 +107,7 @@ class ControlOwnershipReconciliation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["atlas-controls-v4-unbound-reconciliation-v1"] = "atlas-controls-v4-unbound-reconciliation-v1"
-    ruling_message_id: Literal["eba4e3411631fe511144ba024d18d873"] = RULING
+    ruling: OwnershipRuling
     attempt: UnboundControlAttempt
     producer: ReconciliationProducer
     declared_request_labels: Literal["none-declared"] = "none-declared"
@@ -141,6 +148,7 @@ async def reconcile_unbound_requests(
     client: AsyncDaytona,
     attempt: UnboundControlAttempt,
     producer: ReconciliationProducer,
+    ruling: OwnershipRuling,
     *,
     now: datetime | None = None,
 ) -> ControlOwnershipReconciliation:
@@ -177,7 +185,7 @@ async def reconcile_unbound_requests(
             )
         )
     return ControlOwnershipReconciliation(
-        attempt=attempt, producer=producer, checked_at=checked_at, inventory=inventory, requests=decisions
+        attempt=attempt, producer=producer, ruling=ruling, checked_at=checked_at, inventory=inventory, requests=decisions
     )
 
 
@@ -284,6 +292,7 @@ def validate_v4_reconciliation(controls: ArtifactRef, reference: ArtifactRef) ->
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--controls-ref", type=Path, required=True)
+    parser.add_argument("--ruling", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     producer = ReconciliationProducer(
@@ -291,6 +300,7 @@ def main() -> int:
     )
     configure_coreweave_s3()
     controls = ArtifactRef.model_validate_json(args.controls_ref.read_text())
+    ruling = OwnershipRuling.model_validate_json(args.ruling.read_text())
     root = str(StoragePath(controls.uri).parent / "ownership-reconciliations" / uuid4().hex)
     attempt = terminal_attempt(controls, root, producer)
     connection = DaytonaConnection(
@@ -299,7 +309,7 @@ def main() -> int:
 
     async def observe():
         async with connection.client_factory()() as client:
-            return await reconcile_unbound_requests(client, attempt, producer)
+            return await reconcile_unbound_requests(client, attempt, producer, ruling)
 
     report = asyncio.run(observe())
     reference = seal(root + "/reconciliation.json", report.model_dump(mode="json"))
