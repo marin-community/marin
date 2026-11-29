@@ -20,7 +20,6 @@ from experiments.post_training.task_curation.evaluation import EvalDataset
 from experiments.post_training.task_curation.pipeline import CurationRecipe, environment_requirements, planned_lock_url
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.release_stages.definition_process import freeze_value
-from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.recipe_identity import definition_fingerprints
 from experiments.post_training.task_curation.release_stages.reverification import FrozenDefinition
@@ -134,6 +133,43 @@ def code_archive(repo: Path, revision: str, root: str, *, write: bool) -> Artifa
         return reference
 
 
+def frozen_source_recipe(source, original_config) -> dict:
+    """Freeze the actual build adapter and its registered callbacks without reading task rows."""
+    configured = source.config
+    recipe = configured.recipe if isinstance(configured, EvalDataset) else configured
+    original_recipe = original_config.recipe if isinstance(original_config, EvalDataset) else original_config
+    imported = isinstance(configured, (PrebuiltCohort, RetainedCohort))
+    if not imported and not isinstance(recipe, CurationRecipe):
+        raise ValueError("The registered source has no maintained row-conversion or immutable TaskSpec import")
+    grader = None
+    if isinstance(recipe, CurationRecipe) and recipe.grader is not None:
+        if recipe.grader.image is not None:
+            grader = environment_requirements(recipe.grader)
+        else:
+            grader = EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock=planned_lock_url(recipe.grader)
+            )
+    if imported:
+        frozen = {
+            "adapter": "task-spec-import",
+            "convert": None,
+            "source": None,
+            "inputs": {},
+            "grader_environment": freeze_value(None),
+            "controls": freeze_value(original_recipe.controls if isinstance(original_recipe, CurationRecipe) else None),
+        }
+    else:
+        frozen = {
+            "adapter": "raw-row",
+            "convert": freeze_value(recipe.convert),
+            "source": freeze_value(recipe.source),
+            "inputs": {name: freeze_value(value) for name, value in recipe.inputs.items()},
+            "grader_environment": freeze_value(grader),
+            "controls": freeze_value(recipe.controls),
+        }
+    return frozen
+
+
 def prepare_plan(
     repo: Path,
     *,
@@ -227,41 +263,7 @@ def prepare_plan(
                 current_input, static_audit = static["current_input"], None
             else:
                 raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
-            configured = source.config
-            recipe = configured.recipe if isinstance(configured, EvalDataset) else configured
-            original_config = original.get(source_id, source).config
-            original_recipe = original_config.recipe if isinstance(original_config, EvalDataset) else original_config
-            imported = isinstance(configured, (PrebuiltCohort, RetainedCohort))
-            if not imported and not isinstance(recipe, CurationRecipe):
-                raise ValueError("The registered source has no maintained row-conversion or immutable TaskSpec import")
-            grader = None
-            if isinstance(recipe, CurationRecipe) and recipe.grader is not None:
-                if recipe.grader.image is not None:
-                    grader = environment_requirements(recipe.grader)
-                else:
-                    grader = EnvironmentRequirements(
-                        command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock=planned_lock_url(recipe.grader)
-                    )
-            if imported:
-                frozen = {
-                    "adapter": "task-spec-import",
-                    "convert": None,
-                    "source": None,
-                    "inputs": {},
-                    "grader_environment": freeze_value(None),
-                    "controls": freeze_value(
-                        original_recipe.controls if isinstance(original_recipe, CurationRecipe) else None
-                    ),
-                }
-            else:
-                frozen = {
-                    "adapter": "raw-row",
-                    "convert": freeze_value(recipe.convert),
-                    "source": freeze_value(recipe.source),
-                    "inputs": {name: freeze_value(value) for name, value in recipe.inputs.items()},
-                    "grader_environment": freeze_value(grader),
-                    "controls": freeze_value(recipe.controls),
-                }
+            frozen = frozen_source_recipe(source, original.get(source_id, source).config)
             recipe_name = facts["recipe_definition"]
             importer = callable_identity(source.pipeline)
             while "function" in importer:
@@ -304,6 +306,4 @@ def prepare_plan(
         out_of_scope=tuple(sorted(out_of_scope)),
         known_demotions={key: tuple(value) for key, value in demotions.items()},
     )
-    if write:
-        seal(f"{artifact_root}/plan.json", plan.model_dump(mode="json"))
     return plan

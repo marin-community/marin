@@ -118,7 +118,22 @@ def baseline_from_filter(
             entry = OracleTaskReceipt.model_validate(raw)
             if not entry.passed or not entry.has_oracle or entry.negative_control is None:
                 raise ValueError("The sampled oracle requires its passed original oracle and physical noop baseline")
-            outcome = {"oracle": True, "noop": False}
+            passing = [
+                trial
+                for trial in entry.trials
+                if (
+                    entry.native_success_policy.passes(trial, entry.harbor_task_checksum)
+                    if entry.native_success_policy
+                    else trial.passed(entry.harbor_task_checksum)
+                )
+            ]
+            negative = entry.negative_control
+            if not passing or not negative.conclusive or not negative.trial.graded:
+                raise ValueError("The baseline requires actual graded oracle and noop outcomes")
+            outcome = {
+                "oracle": passing[-1].result["verifier_result"]["rewards"],
+                "noop": negative.trial.result["verifier_result"]["rewards"],
+            }
         observations.append(
             TaskProbe(
                 task_id=task.task_id,

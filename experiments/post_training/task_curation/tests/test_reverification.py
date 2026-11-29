@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -16,6 +17,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import TaskSpec
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.release_stages.definition_process import (
     freeze_value,
@@ -34,11 +37,13 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     stratified_sample,
 )
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
+    baseline_from_filter,
     selected_filter_evidence,
     stage_verified,
 )
 from experiments.post_training.task_curation.release_stages.reverification_prepare import population_sample
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
+from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
 
 
 def task_document(task_id):
@@ -187,6 +192,55 @@ def test_missing_baseline_or_provider_failure_blocks_instead_of_demoting_or_pass
     assert compare_definitions(panel, ref, old, current).state is ComparisonState.UNAVAILABLE
     with pytest.raises(ValueError, match="complete identical frozen sample"):
         compare_definitions(panel, ref, old, current.model_copy(update={"tasks": current.tasks[1:]}))
+
+
+def test_sealed_oracle_baseline_preserves_reward_changes_between_two_passing_controls(tmp_path):
+    document = task_document("oracle.sample")
+    document["answer_type"] = "workspace_state"
+    document["grader"]["answer_path"] = None
+    task = TaskSpec.model_validate(document)
+    task = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(update={"oracle": (inline_resource("solution/solve.sh", b"true\n"),)})
+        }
+    )
+    receipt = oracle_receipt([task]).model_dump(mode="json")
+    entry = receipt["tasks"][task.id]
+    for trial in (*entry["trials"], *entry["calibration"]["attempts"]):
+        trial["result"]["verifier_result"]["rewards"]["quality"] = 0.25
+        trial["result_sha256"] = canonical_sha256(trial["result"])
+    path = tmp_path / "filter.json"
+    path.write_text(json.dumps(receipt))
+    reference = ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    panel = stratified_sample(
+        "Marin:source",
+        [
+            SampleCandidate(
+                task_id=task.id,
+                task_sha256=canonical_sha256(task.model_dump(mode="json")),
+                shard_uri="s3://regional/tasks.parquet",
+                row_index=0,
+                grader="script",
+                backend="daytona",
+                blocker_contract="shared",
+            )
+        ],
+    )
+    _, sample_ref, probe, _ = probes()
+    declaration = {
+        "oracle_filtration": {
+            "oracle_filter": reference.model_dump(),
+            "original_cohort": {"sha256": receipt["input_cohort_sha256"]},
+            "original_count": 1,
+            "oracle_filter_version": receipt["version"],
+        }
+    }
+    old = baseline_from_filter(panel, sample_ref, probe.definition, reference, path, declaration, {})
+    assert old.tasks[0].outcome == {"oracle": {"reward": 1, "quality": 0.25}, "noop": {"reward": 0}}
+    changed = deepcopy(old.tasks[0].outcome)
+    changed["oracle"]["quality"] = 0.75
+    current = old.model_copy(update={"tasks": (old.tasks[0].model_copy(update={"outcome": changed}),)})
+    assert compare_definitions(panel, sample_ref, old, current).state is ComparisonState.RECIPE_DRIFT
 
 
 def test_provider_headroom_and_one_third_org_limit_both_bound_control_admission():
