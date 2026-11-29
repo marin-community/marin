@@ -44,6 +44,7 @@ from experiments.post_training.task_sessions import validation
 from tests.rl.micro210_fixture import policy_fixture_reference
 
 VERSION = "2026.10.24"
+MICRO210_CASE = "micro210/canonical"
 
 
 class _MemoryObjectStore(MemoryFileSystem):
@@ -172,7 +173,7 @@ def launch_builders(
 ) -> dict[str, Callable[[], ArtifactStep[SkyRLRun]]]:
     """Enumerate current public presets and representative document-changing CLI options."""
     builders = {}
-    builders["micro210/canonical"] = partial(_micro210_step, artifact_root)
+    builders[MICRO210_CASE] = partial(_micro210_step, artifact_root)
     for scale, policy, arm in product(curriculum.SCALES, curriculum.POLICIES.values(), curriculum.ARMS.values()):
         name = f"curriculum/{scale}/{policy.label}/{arm.name}"
         if (policy is curriculum.SNOWBALL_POLICY) != scale.startswith("snowball-"):

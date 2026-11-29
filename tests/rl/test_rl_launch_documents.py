@@ -13,7 +13,7 @@ from marin.rl.skyrl import SkyRLSpec, skyrl_cpu_command
 from marin.rl.skyrl import _run_launcher as run_launcher_for_test
 
 from experiments.post_training import rl_compose
-from tests.rl.launch_document_census import generation_geometry_step, render_launch_census, runtime_launch
+from tests.rl.launch_document_census import MICRO210_CASE, generation_geometry_step, render_launch_census, runtime_launch
 
 
 def _render_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
@@ -56,8 +56,8 @@ def test_rl_launch_documents_render_from_authored_specs(tmp_path: Path, monkeypa
 @pytest.mark.timeout(540)
 def test_rl_launch_documents_load_with_the_vendored_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     documents = _render_documents(tmp_path, monkeypatch)
-    # The sealed policy still uses Harbor settings. Restore native loading in #12249.
-    del documents["micro210/canonical"]
+    # The sealed policy still uses Harbor settings that the native loader no longer accepts.
+    del documents[MICRO210_CASE]
     source = tmp_path / "source.json"
     source.write_text(json.dumps(documents))
     output = tmp_path / "loaded.json"
