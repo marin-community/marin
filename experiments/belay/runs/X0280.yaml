@@ -1,0 +1,19 @@
+experiment: X0280
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: X0268 + control-matched AIR matrix LR path
+    flags:
+    - --opt-set
+    - muonh_radial_softcap=2
+    - --opt-set
+    - muonh_air=true
+    - --opt-set
+    - embed_lr_mult=4
+    - --opt-set
+    - muonh_air_control_matched=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
