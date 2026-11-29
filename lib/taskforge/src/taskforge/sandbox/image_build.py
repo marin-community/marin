@@ -58,10 +58,14 @@ def fetch(url: str, target: Path) -> str:
 
 
 def extract_prefix(archive: Path, prefix: str, target: Path) -> None:
-    """Extract every ``archive`` member under ``prefix`` into ``target``."""
+    """Extract every ``archive`` member under ``prefix`` into ``target``.
+
+    crane-exported rootfs members may carry a ``./`` prefix; normalize before matching.
+    """
     with tarfile.open(archive, "r|") as tar:
         for entry in tar:
-            if entry.name == prefix or entry.name.startswith(prefix + "/"):
+            name = entry.name[2:] if entry.name.startswith("./") else entry.name
+            if name == prefix or name.startswith(prefix + "/"):
                 tar.extract(entry, target, filter="data")
 
 
