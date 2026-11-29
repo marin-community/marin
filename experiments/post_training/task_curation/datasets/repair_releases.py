@@ -13,18 +13,7 @@ selects the published private pin as the runnable consumer.
 import hashlib
 from dataclasses import replace as dataclass_replace
 
-from finestore.rl.curation import (
-    ActorCensusInput,
-    DeconReceiptStatus,
-    DecontaminatedRelease,
-    GradingEnvironmentEvidence,
-    LexicalContaminationEvidence,
-    LexicalReceipt,
-    LexicalUse,
-    OversightEvidence,
-    OversightLevel,
-    WithinSourceDedupEvidence,
-)
+from finestore.rl.curation import OversightEvidence, OversightLevel, WithinSourceDedupEvidence
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -135,167 +124,71 @@ def verify_cohort_receipts(receipts: dict[str, dict[str, str]]) -> None:
             )
 
 
-# The @sealed cohort's structured receipt fields, pinned from the verified
-# receipt bytes (the values the uri+sha256 constants bind). The load-time
-# derivation reads no network; verify_cohort_receipts re-proves the pinned
-# bytes at admission/landing time and in the gated manual test.
+SWE_REBENCH_SEALED_OVERSIGHT = {
+    "campaign": "swe-repair wave-v11 (the wave campaign: 20,961 attempted across cycles r1-r11)",
+    "recipe_revision": "2026.11.20.2",
+    "verification": (
+        "The wave campaign validated all 7,484 sealed-cohort rows (nop 0.0 + oracle 1.0); the "
+        "canonical filtration admitted 7,207 with conclusive nonpassing physical nop controls at "
+        "the declared Marin org profile. Receipts: the wave seal "
+        "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json), "
+        "the typed exclusions "
+        "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json) "
+        "and the grading census "
+        "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json)"
+    ),
+    "level": "quick",
+    "reviewed": 7484,
+    "admitted": 7207,
+    "receipt_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
+}
+
+
+# The @sealed cohort's declaration binding: the ORIGINAL population's dedup
+# receipt (the 20261124 release's census), which the oracle-admitted release
+# receipt's bind requires the source to carry. The admission's remaining
+# receipt fields (the census, the lexical, the grading, the oversight, the
+# admitted population) come from the receipt's own bind — the
+# oracle-admitted release receipt registered for this cohort carries them.
 SWE_REBENCH_SEALED_BINDINGS = {
-    "actor_census_input": ActorCensusInput(
-        dataset_id="open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-        dataset_revision="adaba5629b54ca31f8e6055ae2ae680d5555fd49",
-        converter_version="2026.11.20.2",
-        converter_revision="9c01efa7e76beb99f0b5755799c1c86250aef55a",
-        measured_tasks=7207,
-        task_specs_sha256="1342a1445bfe5d67f5ad396ad7c8e2d57029e585169644d89d70cf6897c85267",
-        evidence_url=SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"],
-    ),
-    "lexical_contamination": LexicalContaminationEvidence(
-        version=1,
-        input_dataset_id="open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-        input_dataset_revision="adaba5629b54ca31f8e6055ae2ae680d5555fd49",
-        converter_revision="9c01efa7e76beb99f0b5755799c1c86250aef55a",
-        text_renderer_version="taskcompendium-format-conversation-v1",
-        measured_tasks=7207,
-        contaminated_tasks=0,
-        contaminated_fraction=0.0,
-        max_overlap=0.0,
-        mean_max_overlap=0.0,
-        p95_max_overlap=0.0,
-        matched_evals={},
-        eval_corpus_version="aa-index-v4.1.1-v3",
-        eval_bloom_uri="s3://marin-us-east-02a/marin/datakit/bloom/_combined_fixed_eca06d42",
-        eval_hash_index_uri="s3://marin-us-east-02a/marin/datakit/bloom/_combined_fixed_eca06d42/_bloom/eval_hash_index.parquet",
-        feature_filter_version=4,
-        ngram_length=13,
-        overlap_threshold=0.5,
-        min_matched_features=2,
-        drop_set_uris=[
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical/rl-data/atlas/lexical/scan/8736dc5edfa2d276b6ed/df/2026.11.26.1/7d571d03084540e91ee1",
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical/rl-data/atlas/lexical/scan/8736dc5edfa2d276b6ed/df/2026.11.26.1/_global",
-        ],
-        task_flags_uri="s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical/rl-data/atlas/lexical/scan/8736dc5edfa2d276b6ed/report/2026.11.26.1/7d571d03084540e91ee1/task_flags",
-        evidence_url="s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical/rl-data/atlas/lexical/scan/8736dc5edfa2d276b6ed/report/2026.11.26.1/7d571d03084540e91ee1/measurement.json",
-    ),
-    "daytona_snapshot_count": 8,
-    "daytona_machine_slots": 7207,
-    "daytona_execution_failures": 0,
-    "daytona_count_basis": (
-        "Complete 7207-TaskSpec census from open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
-        "@adaba5629b54ca31f8e6055ae2ae680d5555fd49. Receipt: "
-        f"{SWE_REBENCH_SEALED_RECEIPTS['census']['uri']} sha256 "
-        f"{SWE_REBENCH_SEALED_RECEIPTS['census']['sha256']}"
-    ),
     "within_source_dedup": {
-        "raw_count": 7207,
-        "unique_count": 7207,
+        "raw_count": 7484,
+        "unique_count": 7484,
         "within_source_duplicates": 0,
-        "source_dataset_id": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-        "source_revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+        "source_dataset_id": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
+        "source_revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
         "converter_revision": "9c01efa7e76beb99f0b5755799c1c86250aef55a",
         "converter_version": "2026.11.20.2",
         "drop_manifest_uri": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/population/within-source-dedup/drops.parquet"
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.24.1/release-v2-census/population/within-source-dedup/drops.parquet"
         ),
         "evidence_url": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/dedup/summary.json"
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.24.1/release-v2-census/dedup/summary.json"
         ),
         "carry_forward": None,
     },
-    "grading_environment": {
-        "assessed_tasks": 7207,
-        "required_counts": {"shared": 7207},
-        "declared_counts": {"shared": 7207},
-        "status_counts": {"matched": 7207},
-        "reason_counts": {"Repository or workspace-state grading reads state the agent can mutate": 7207},
-        "missing_artifact_counts": {},
-        "declared_artifact_counts": {},
-        "evidence_url": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json"
-        ),
-    },
-    "oversight": {
-        "campaign": "swe-repair wave-v11 (the wave campaign: 20,961 attempted across cycles r1-r11)",
-        "recipe_revision": "2026.11.20.2",
-        "verification": (
-            "The wave campaign validated all 7,484 sealed-cohort rows (nop 0.0 + oracle 1.0); the "
-            "canonical filtration admitted 7,207 with conclusive nonpassing physical nop controls at "
-            "the declared Marin org profile. Receipts: the wave seal "
-            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json), "
-            "the typed exclusions "
-            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json) "
-            "and the grading census "
-            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json)"
-        ),
-        "level": "quick",
-        "reviewed": 7484,
-        "admitted": 7207,
-        "receipt_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
-    },
 }
-
-# The clean private-release receipt the lexical evidence binds (the training-use
-# lexical admission requires it; the cohort's release is the private
-# open-athena taskcompendium release the decontamination contract accepts).
-SWE_REBENCH_SEALED_LEXICAL_RECEIPT = {
-    "release": {
-        "private": True,
-        "format": "taskcompendium",
-        "dataset_id": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-        "dataset_revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
-        "drop_manifest_uri": None,
-        "original_private_dataset_id": None,
-        "original_private_dataset_revision": None,
-    },
-}
-
-
-def _sealed_dedup_evidence():
-    return WithinSourceDedupEvidence.model_validate(SWE_REBENCH_SEALED_BINDINGS["within_source_dedup"])
-
-
-def _sealed_grading_environment():
-    return GradingEnvironmentEvidence.model_validate(SWE_REBENCH_SEALED_BINDINGS["grading_environment"])
-
-
-def _sealed_oversight():
-    evidence = dict(SWE_REBENCH_SEALED_BINDINGS["oversight"])
-    evidence["level"] = OversightLevel.QUICK
-    return OversightEvidence.model_validate(evidence)
-
-
-def _sealed_lexical_evidence():
-    """The pinned lexical evidence with the clean private-release receipt attached."""
-    pinned = SWE_REBENCH_SEALED_BINDINGS["lexical_contamination"]
-    evidence = dict(pinned.__dict__) if hasattr(pinned, "__dict__") else dict(pinned)
-    release = SWE_REBENCH_SEALED_LEXICAL_RECEIPT["release"]
-    evidence["receipt"] = LexicalReceipt(
-        use=LexicalUse("train"),
-        status=DeconReceiptStatus("clean"),
-        retained_tasks=7207,
-        dropped_tasks=0,
-        duplicate_dropped_tasks=0,
-        ruled_dropped_tasks=0,
-        release=DecontaminatedRelease(
-            private=True,
-            format="taskcompendium",
-            dataset_id=release["dataset_id"],
-            dataset_revision=release["dataset_revision"],
-            drop_manifest_uri=None,
-            original_private_dataset_id=None,
-            original_private_dataset_revision=None,
-        ),
-    )
-    return LexicalContaminationEvidence.model_validate(evidence)
 
 
 def swe_rebench_sealed_bindings() -> dict:
-    """The @sealed cohort's pinned structured receipt fields (no network)."""
-    bindings = dict(SWE_REBENCH_SEALED_BINDINGS)
-    bindings["within_source_dedup"] = _sealed_dedup_evidence()
-    bindings["grading_environment"] = _sealed_grading_environment()
-    bindings["oversight"] = _sealed_oversight()
-    bindings["lexical_contamination"] = _sealed_lexical_evidence()
-    return bindings
+    """The @sealed cohort's declaration binding: the original population's dedup
+    and the oversight evidence.
+
+    The dedup matches the oracle-admitted release receipt's original population
+    (its bind requires it). The oversight evidence — the wave campaign's
+    verification — is the one receipt field the receipt's own bind does not
+    carry, so the binding supplies it from the pinned values. The admission's
+    remaining receipt fields (the census, the lexical, the grading, the
+    admitted population) come from the receipt's bind.
+    """
+    oversight = dict(SWE_REBENCH_SEALED_OVERSIGHT)
+    oversight["level"] = OversightLevel.QUICK
+    return {
+        "within_source_dedup": WithinSourceDedupEvidence.model_validate(
+            SWE_REBENCH_SEALED_BINDINGS["within_source_dedup"]
+        ),
+        "oversight": OversightEvidence.model_validate(oversight),
+    }
 
 
 def _repair_cohort(
@@ -425,12 +318,12 @@ def sources() -> list[RlDataSource]:
                 "repair-release",
                 "converted",
             ),
-            upstream_url="https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tree/adaba5629b54ca31f8e6055ae2ae680d5555fd49",
-            # the cohort's canonical release: the census, the lexical and the
-            # grading receipts all measured THIS pin (the 20261124 release is
-            # the repair's upstream, recorded in the manifest's original_release)
-            upstream_repo="open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-            upstream_revision="adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+            upstream_url="https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c",
+            # the cohort's ORIGINAL release: the oracle-admitted release receipt
+            # binds the admitted population (the 20261126 filtration output) to
+            # this original pin — the receipt's original_pipeline requires it
+            upstream_repo="open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
+            upstream_revision="937f71c7e245d8f80223c23f40b16a47423a656c",
             origin=SourceOrigin.SWE_REBENCH,
             # the census measured the release as TaskSpec rows (the 7207-TaskSpec
             # census); the tracked recipe's conversion produced TaskSpecs

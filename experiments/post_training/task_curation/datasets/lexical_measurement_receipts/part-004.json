@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "db00f12cc390e197e0ea1d9101491efac13627d7",
+  "revision": "c5b50f568cbc70e759e2f99a16636baef1018350",
   "path": "experiments/post_training/task_curation/datasets/lexical_measurement_receipts/part-004.json",
   "sha256": "3d0d611ccc6201700627f1053562af0802a9a653e4edafc6bc04c24f5894e6ea"
 }

@@ -229,8 +229,9 @@ R41_PENDING_SOURCE_IDS = (
         # Dolci precise-if, InverseIFEval, the IF Free-Form + Citation pair,
         # QA-Abstention, Edge-Agent-WebSearch, S1-DeepResearch) also released by the
         # 2026-11-30 unfreeze ruling — see UNFROZEN_ADMITTED_IDS.
-        # Preserve deferred cohort provenance and receipts in pending intake.
-        "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+        # SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124 released 2026-11-29
+        # through the receipt-binding admission (the six sealed receipts bound at the
+        # census-measured cohort release; the ledger entry landed 21949ac50d).
     }
 )
 

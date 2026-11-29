@@ -12,6 +12,8 @@ pending intake's first call reads its pinned artifacts)."""
 import pytest
 
 from experiments.post_training.task_curation.datasets import repair_releases
+from experiments.post_training.task_curation.oracle_admitted_release import bind_oracle_admitted_release
+from experiments.post_training.task_curation.sources import oracle_admitted_release_receipts
 
 
 def test_binding_constants_cite_six_receipts_with_hashes():
@@ -71,43 +73,50 @@ def test_verify_cohort_receipts_passes_on_the_bound_hashes():
 
 
 def test_pinned_bindings_carry_the_verified_values():
-    """The pinned structured fields (no network at load) carry the verified receipt values."""
+    """The pinned structured fields (no network at load): the original population's
+    dedup (the receipt's bind requires it) and the oversight evidence (the one
+    receipt field the receipt's own bind does not carry)."""
     bindings = repair_releases.swe_rebench_sealed_bindings()
-    census_input = bindings["actor_census_input"]
-    assert census_input.dataset_id == "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
-    assert census_input.dataset_revision == "adaba5629b54ca31f8e6055ae2ae680d5555fd49"
-    assert census_input.measured_tasks == 7207
-    assert census_input.task_specs_sha256 == "1342a1445bfe5d67f5ad396ad7c8e2d57029e585169644d89d70cf6897c85267"
-    assert census_input.evidence_url == repair_releases.SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"]
-    lexical = bindings["lexical_contamination"]
-    assert lexical.contaminated_tasks == 0
-    assert lexical.contaminated_fraction == 0.0
-    assert lexical.max_overlap == 0.0
-    assert lexical.measured_tasks == 7207
-    # the clean private-release receipt: the training-use lexical admission requires it
-    assert lexical.receipt is not None
-    assert lexical.receipt.use.value == "train"
-    assert lexical.receipt.status.value == "clean"
-    assert lexical.receipt.release.private is True
-    assert lexical.receipt.release.format == "taskcompendium"
-    assert bindings["grading_environment"].status_counts == {"matched": 7207}
-    assert bindings["oversight"].level.value == "quick"
-    assert bindings["daytona_snapshot_count"] == 8
-    assert bindings["daytona_machine_slots"] == 7207
-    assert bindings["daytona_execution_failures"] == 0
-    # the count basis cites the census receipt's uri and hash
-    assert repair_releases.SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"] in bindings["daytona_count_basis"]
+    dedup = bindings["within_source_dedup"]
+    assert dedup.raw_count == 7484
+    assert dedup.unique_count == 7484
+    assert dedup.source_dataset_id == "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
+    assert dedup.source_revision == "937f71c7e245d8f80223c23f40b16a47423a656c"
+    assert dedup.converter_version == "2026.11.20.2"
+    assert (
+        dedup.evidence_url
+        == "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.24.1/release-v2-census/dedup/summary.json"
+    )
+    oversight = bindings["oversight"]
+    assert oversight.level.value == "quick"
+    assert oversight.reviewed == 7484
+    assert oversight.admitted == 7207
+    assert (
+        oversight.receipt_uri == "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json"
+    )
+    # the six sealed receipts' constants stay bound for the landing-time verification
+    assert set(repair_releases.SWE_REBENCH_SEALED_RECEIPTS) == {
+        "census",
+        "lexical",
+        "grading",
+        "sample_seal",
+        "typed_exclusions",
+        "wave_seal",
+    }
 
 
-def test_sealed_source_serves_available_at_the_retained_pin():
-    """The receipt-binding admission's end state: the cohort source serves
-    Available with zero claims at the census-measured retained pin."""
+def test_receipt_bind_serves_available_at_the_admitted_pin():
+    """The receipt-binding admission's end state: the oracle-admitted release
+    receipt's own bind drives the source's population to the admitted release,
+    where it serves Available with zero claims."""
     source = next(
         s
         for s in repair_releases.bind_sealed_receipts(repair_releases.sources())
         if s.info.id == repair_releases.SWE_REBENCH_SEALED_MANIFEST["source_id"]
     )
-    declaration = source.declaration.model_dump(mode="json")
+    receipt = oracle_admitted_release_receipts()[source.info.id]
+    bound = bind_oracle_admitted_release(source, receipt)
+    declaration = bound.declaration.model_dump(mode="json")
     assert declaration["status"] == "Available"
     assert declaration["exclusion_claims"] == []
     assert declaration["dataset_id"] == "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
@@ -116,6 +125,8 @@ def test_sealed_source_serves_available_at_the_retained_pin():
     assert declaration["oversight"] == "quick"
     # the census measured the release as TaskSpec rows
     assert declaration["task_format"] == "taskspec"
+    # the lexical receipt: the clean private-release receipt the admission requires
+    assert (declaration.get("lexical_contamination") or {}).get("receipt")
 
 
 def test_bind_sealed_receipts_leaves_other_cohorts_untouched():
@@ -124,7 +135,8 @@ def test_bind_sealed_receipts_leaves_other_cohorts_untouched():
     assert len(bound) == len(cohorts)
     for original, updated in zip(cohorts, bound, strict=True):
         if original.info.id == repair_releases.SWE_REBENCH_SEALED_MANIFEST["source_id"]:
-            assert updated.info.actor_census_input is not None
-            assert updated.info.lexical_contamination is not None
+            assert updated.info.within_source_dedup is not None
+            assert updated.info.oversight is not None
+            assert updated.info.oversight.level.value == "quick"
         else:
             assert updated.info == original.info
