@@ -38,8 +38,10 @@ from taskcompendium.source_fingerprints import (
     SourceIdentitySurvey,
 )
 
+from experiments.post_training.task_curation import registry as registry_module
 from experiments.post_training.task_curation.backend_capabilities import verify_backend_blocker_reasons
 from experiments.post_training.task_curation.registry import RegistryReference
+from experiments.post_training.task_curation.release_stages import fingerprint_index, plan_derivation
 from experiments.post_training.task_curation.release_stages import identity_backend_compose as compose_stage
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from infra.marina.apps.rl_data_catalog.server.duplicate_folding import SourceStanding, fold_groups
@@ -651,6 +653,7 @@ def test_registry_index_reads_the_bundled_file_by_digest(monkeypatch):
     bundled repo-relative file and verifies the plan pin's sha256 — a deriving
     machine's absolute path must never become a stage's read path (the v45 child
     remote_job-885fdbf2 refused on exactly that)."""
+    monkeypatch.setattr(fingerprint_index, "read_registry_document", lambda reference: {"Test:Current": {}})
     payload = (compose_stage._REPO_ROOT / compose_stage.REGISTRY_INDEX_RELPATH).read_bytes()
     digest = hashlib.sha256(payload).hexdigest()
     index = compose_stage.read_bundled_registry_index(
@@ -665,6 +668,63 @@ def test_registry_index_reads_the_bundled_file_by_digest(monkeypatch):
         compose_stage.read_bundled_registry_index(ArtifactRef(uri="s3://bucket/fixture-index.json", sha256="0" * 64))
         is sentinel
     )
+
+
+def test_recut_uses_canonical_fingerprints_while_old_sealed_pin_keeps_its_export(tmp_path, monkeypatch):
+    source_id = "Lego-X:Terminal-Lego-15k"
+    current_doc = _write_json(
+        tmp_path,
+        "current-identity.json",
+        {"fingerprints": {source_id: _fingerprint(source_id, task_count=1215).model_dump(mode="json")}},
+    )
+    old_doc = _write_json(
+        tmp_path,
+        "old-identity.json",
+        {"fingerprints": {source_id: _fingerprint(source_id, task_count=1216).model_dump(mode="json")}},
+    )
+    downloaded = tmp_path / "downloaded-index.json"
+    downloaded.write_text(json.dumps({source_id: current_doc.model_dump(mode="json")}))
+    pointer = RegistryReference(
+        repo="fixture/registry",
+        revision="b" * 40,
+        path="fingerprints.json",
+        sha256=hashlib.sha256(downloaded.read_bytes()).hexdigest(),
+    )
+    canonical = tmp_path / fingerprint_index.REGISTRY_INDEX_RELPATH
+    canonical.parent.mkdir(parents=True)
+    canonical.write_text(pointer.model_dump_json())
+    legacy = tmp_path / fingerprint_index.LEGACY_REGISTRY_INDEX_RELPATH
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"revision": "old-cut", "sources": {source_id: old_doc.model_dump(mode="json")}}))
+
+    def download(**arguments):
+        assert arguments == {
+            "repo_id": pointer.repo,
+            "repo_type": "dataset",
+            "revision": pointer.revision,
+            "filename": pointer.path,
+        }
+        return str(downloaded)
+
+    monkeypatch.setattr(registry_module, "hf_hub_download", download)
+    monkeypatch.setattr(plan_derivation, "REGISTRY_INDEX_PATH", canonical)
+    monkeypatch.setattr(compose_stage, "_REPO_ROOT", tmp_path)
+    pin = plan_derivation._read_registry_index((source_id,))
+    assert pin.uri == fingerprint_index.REGISTRY_INDEX_RELPATH.as_posix()
+    current = compose_stage.fetch_target_identities(
+        compose_stage.read_bundled_registry_index(pin), (source_id,), registry_module.read_registry_document
+    )
+    assert current.fingerprints[source_id].task_count == 1215
+
+    old_pin = ArtifactRef(uri="unavailable/old/export.json", sha256=hashlib.sha256(legacy.read_bytes()).hexdigest())
+    retained = compose_stage.fetch_target_identities(
+        compose_stage.read_bundled_registry_index(old_pin), (source_id,), registry_module.read_registry_document
+    )
+    assert retained.fingerprints[source_id].task_count == 1216
+
+    downloaded.write_text(downloaded.read_text() + " ")
+    with pytest.raises(ValueError, match="Registry bytes changed"):
+        compose_stage.read_bundled_registry_index(pin)
 
 
 def test_a_fresh_review_without_a_measured_overlap_composes(tmp_path):

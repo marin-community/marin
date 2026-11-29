@@ -857,6 +857,10 @@ That Git path holds a registry reference. Use the
 [registry update command](task-curation.md#updating-pinned-registry-receipts)
 to archive the complete updated index, verify readback and replace its reference;
 do not insert fingerprint entries into the reference object.
+Release derivation, declaration audits and identity composition use this same
+committed reference. The release pins its bytes and verifies the archived index
+before reading each target's identity survey. Previously sealed releases retain
+their digest-pinned legacy export for reproducible resumes.
 The task-input digest binds the consumed dataset revision, pipeline, converter
 revision and the actor census's `task_specs_sha256` for that population.
 Catalog titles, counts and assessment

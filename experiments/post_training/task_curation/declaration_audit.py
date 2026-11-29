@@ -667,7 +667,7 @@ def registry_index_gaps(declared_ids: frozenset[str], index: dict) -> list[str]:
     """Declared sources the compose's registry index does not cover.
 
     The admission flow registers each newly declared source's identity document in
-    `plans/registry-index.json` (the compose reads its targets' fingerprints there);
+    the canonical `source_fingerprint_index.json` registry used by composition;
     a declaration without an entry fails the landing gate before the cut. The
     fingerprint requirement applies to sources being admitted (entering or
     remaining Available): an Excluded source carrying typed claims is exempt —
@@ -775,11 +775,16 @@ def main() -> None:
     # that skips the registry-index update fails the landing gate here, before any
     # cut composes against an incomplete index. The gate covers the configured
     # declarations — the intake queue composes only when it graduates.
+    from experiments.post_training.task_curation.release_stages.fingerprint_index import (  # noqa: PLC0415
+        registry_index_document,
+    )
     from experiments.post_training.task_curation.release_stages.plan_derivation import (  # noqa: PLC0415
         REGISTRY_INDEX_PATH,
     )
 
-    registry_gaps = registry_index_gaps(configured_ids, json.loads(REGISTRY_INDEX_PATH.read_bytes()))
+    registry_gaps = registry_index_gaps(
+        configured_ids, registry_index_document(json.loads(REGISTRY_INDEX_PATH.read_bytes()))
+    )
     findings.extend(f"registry index holds no entry for declared source {source_id}" for source_id in registry_gaps)
 
     # A superseded Deprecated source's replacement link must resolve inside the

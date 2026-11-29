@@ -64,6 +64,10 @@ from experiments.post_training.task_curation.release_stages import census as cen
 from experiments.post_training.task_curation.release_stages import declarations as declarations_stage
 from experiments.post_training.task_curation.release_stages.admission_check import prior_available_sources
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
+from experiments.post_training.task_curation.release_stages.fingerprint_index import (
+    REGISTRY_INDEX_RELPATH,
+    registry_index_document,
+)
 from experiments.post_training.task_curation.release_stages.graph import (
     DIFFICULTY_SNAPSHOTS,
     PLAN_KIND,
@@ -93,8 +97,7 @@ DERIVATION_RECEIPT_NAME = "derivation-receipt.json"
 
 # The in-repo fingerprint index the identity compose reads targets from; a module
 # constant so tests can point the derivation at a fixture index.
-REGISTRY_INDEX_PATH = Path(__file__).parent / "plans" / "registry-index.json"
-REGISTRY_INDEX_RELPATH = Path("experiments/post_training/task_curation/release_stages/plans/registry-index.json")
+REGISTRY_INDEX_PATH = Path(__file__).resolve().parents[4] / REGISTRY_INDEX_RELPATH
 
 # The measured dependency pins the requirement vocabulary the release's surveys
 # were measured under; the module file's digest and the schema digest are both
@@ -340,7 +343,7 @@ def _verify_prior_pins(config: ReleaseConfig) -> dict[str, ArtifactRef]:
 def _read_registry_index(targets: tuple[str, ...]) -> ArtifactRef:
     """The in-repo registry index at the freeze revision, digest-computed, target-covering."""
     payload = REGISTRY_INDEX_PATH.read_bytes()
-    index = json.loads(payload)
+    index = registry_index_document(json.loads(payload))
     sources = index.get("sources")
     if not isinstance(sources, dict):
         raise ValueError("the registry index carries no sources mapping")

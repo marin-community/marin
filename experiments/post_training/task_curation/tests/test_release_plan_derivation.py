@@ -1636,9 +1636,13 @@ def test_derivation_binds_the_registered_difficulty_seal(tmp_path, frozen_layer,
     assert plan.difficulty_snapshot.sha256 == "d" * 64
 
 
-def test_registry_index_pin_is_repo_relative():
+def test_registry_index_pin_is_repo_relative(monkeypatch):
     """The derivation's registry-index pin carries the repo-relative path (the stage
     reads the bundled file by digest) — never the deriving machine's absolute path."""
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.release_stages.fingerprint_index.read_registry_document",
+        lambda reference: {"TaskTrove:GAIR__OpenSWE__openswe_oss": {}},
+    )
     ref = plan_derivation._read_registry_index(("TaskTrove:GAIR__OpenSWE__openswe_oss",))
-    assert ref.uri == "experiments/post_training/task_curation/release_stages/plans/registry-index.json"
+    assert ref.uri == "experiments/post_training/task_curation/source_fingerprint_index.json"
     assert not ref.uri.startswith("/")

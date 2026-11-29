@@ -48,6 +48,11 @@ from experiments.post_training.task_curation.catalog_identity import (
     canonical_identity_survey,
 )
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
+from experiments.post_training.task_curation.release_stages.fingerprint_index import (
+    LEGACY_REGISTRY_INDEX_RELPATH,
+    REGISTRY_INDEX_RELPATH,
+    registry_index_document,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from infra.marina.apps.rl_data_catalog.server.duplicate_folding import SourceStanding, fold_groups
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
@@ -84,7 +89,6 @@ class IdentityBackendComposeInputs:
             raise ValueError(f"targets carry {len(self.targets)} ids, expected {self.expected_target_count}")
 
 
-REGISTRY_INDEX_RELPATH = Path("experiments/post_training/task_curation/release_stages/plans/registry-index.json")
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -94,9 +98,13 @@ def read_bundled_registry_index(pin: ArtifactRef) -> dict:
     absolute path never becomes a stage's read path (the in-region bundle has no such
     filesystem). A pin that does not match the bundled bytes reads through the storage
     layer (the tests' injected indexes; a genuinely divergent pin fails there)."""
-    payload = (_REPO_ROOT / REGISTRY_INDEX_RELPATH).read_bytes()
-    if hashlib.sha256(payload).hexdigest() == pin.sha256:
-        return json.loads(payload)
+    for relative in (REGISTRY_INDEX_RELPATH, LEGACY_REGISTRY_INDEX_RELPATH):
+        path = _REPO_ROOT / relative
+        if not path.is_file():
+            continue
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() == pin.sha256:
+            return registry_index_document(json.loads(payload))
     return read_ref(pin)
 
 
