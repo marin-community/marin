@@ -143,6 +143,10 @@ def hypothetical_score_probe(
     unit_logit_l1 = (residual - p * total[:, None]).abs().sum(-1)
     unit_logit_l1 += (1 - p.sum(-1)).clamp_min(0) * total.abs()
     logit_l1 = advantages[valid].abs() * unit_logit_l1
+    # Full-vocabulary coefficients lie in [0, p] and the modeled tail coefficient
+    # in [0, 1], so the top-k logit correction is within 2 |A| p_tail of the
+    # full-vocabulary correction in L1.
+    logit_error_bound = 2 * advantages[valid].abs() * (1 - p.sum(-1)).clamp_min(TAIL_MASS_FLOOR)
     ordinary_logit_l1 = 2 * ordinary.abs() * (1 - sampled[valid].exp())
     metrics.update(
         {
@@ -153,6 +157,7 @@ def hypothetical_score_probe(
             "ordinary_loss_abs_mean": float(ordinary.abs().mean()),
             "unit_advantage_logit_correction_l1_mean": float(unit_logit_l1.mean()),
             "logit_correction_l1_mean": float(logit_l1.mean()),
+            "logit_correction_l1_error_bound_mean": float(logit_error_bound.mean()),
             "ordinary_logit_gradient_l1_mean": float(ordinary_logit_l1.mean()),
             "current_omitted_mass_mean": float((1 - current_mass).clamp_min(0).mean()),
             "behavior_omitted_mass_mean": float((1 - behavior_mass).clamp_min(0).mean()),

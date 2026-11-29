@@ -13,6 +13,8 @@ from skyrl_train.config.objective_spec import validate_objective
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy
 from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.objective.score_centering import ppo_tis_score_centering_correction
+from skyrl_train.objective.score_centering_probe import hypothetical_score_probe
 from skyrl_train.rollouts.buffer import (
     BatchPolicy,
     RolloutBuffer,
@@ -304,6 +306,10 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
             omitted = (130 - candidate_count) / 128
             assert metrics[prefix + "current_omitted_mass_mean"] == pytest.approx(0.25 * omitted, abs=1e-7)
             assert metrics[prefix + "behavior_omitted_mass_mean"] == pytest.approx(0.75 * omitted, abs=1e-7)
+            # 2 * mean(|A|) * p_tail, with |A| = 2, 1 and 0.
+            assert metrics[prefix + "logit_correction_l1_error_bound_mean"] == pytest.approx(
+                0 if flat_rewards else 0.5 * omitted, abs=1e-7
+            )
             assert not any(key.startswith("score_") for key in batch)
         results.append(
             (
@@ -316,3 +322,80 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
     for name, tensor in baseline[0].items():
         torch.testing.assert_close(observed[0][name], tensor, atol=0, rtol=0, equal_nan=True)
     assert observed[1] == baseline[1]
+
+
+def _probe_and_topk_error(
+    logits: torch.Tensor, behavior_logprobs: torch.Tensor, advantages: torch.Tensor, top_k: int
+) -> tuple[dict[str, float], float]:
+    """Probe one response; return its metrics and the mean top-k logit-correction L1 error."""
+    head_ids = behavior_logprobs.topk(top_k, dim=-1).indices
+    logits = logits.detach().requires_grad_()
+    logp = logits.log_softmax(-1)
+    head = logp.gather(-1, head_ids).unsqueeze(0)
+    behavior_head = behavior_logprobs.gather(-1, head_ids).unsqueeze(0)
+    positions = torch.arange(len(advantages)).unsqueeze(0)
+    clip = {"tis_cap": 2.0, "eps_clip_low": 0.2, "eps_clip_high": 0.2}
+    metrics = hypothetical_score_probe(
+        head.detach(),
+        behavior_head,
+        head.detach()[..., 0],
+        behavior_head[..., 0],
+        advantages.unsqueeze(0),
+        torch.ones_like(positions, dtype=torch.bool),
+        torch.zeros_like(positions),
+        response_positions=positions,
+        response_lengths=torch.tensor([len(advantages)]),
+        training_step=0,
+        loss_tokens=len(advantages),
+        **clip,
+    )
+    topk = ppo_tis_score_centering_correction(
+        head, head.detach(), behavior_head, advantages.unsqueeze(0), torch.ones_like(positions), **clip
+    )
+    # Independent dense reference: at current=old PPO clipping is inactive and
+    # the TIS-weighted coefficient is min(p, cap * q) over the full vocabulary.
+    coefficient = torch.minimum(logp.exp(), clip["tis_cap"] * behavior_logprobs.exp()).detach()
+    dense = (advantages[:, None] * coefficient * logp).sum()
+    (error,) = torch.autograd.grad(topk.loss.sum() - dense, logits)
+    return metrics, float(error.abs().sum(-1).mean())
+
+
+def test_probe_error_bound_covers_truncation_inside_the_omitted_tail():
+    # The head {0, 1} has p <= 2q, and the modeled tail coefficient is
+    # (q/p) * min(o/q, 2) = (.1/.2) * 2 = 1, so every head residual p - 1 * p and
+    # the top-k correction vanish. Token 2 is truncated to min(.15, 2 * .01) = .02:
+    # kappa = [.5, .3, .02, .05] sums to .87, and the dense unit-advantage logit
+    # gradient kappa - .87 p = [.065, .039, -.1105, .0065] has L1 .221.
+    p = torch.tensor([0.5, 0.3, 0.15, 0.05], dtype=torch.float64)
+    q = torch.tensor([0.6, 0.3, 0.01, 0.09], dtype=torch.float64)
+    advantages = torch.tensor([1.0, -0.5], dtype=torch.float64)
+    metrics, error = _probe_and_topk_error(p.log().expand(2, -1), q.log().expand(2, -1), advantages, top_k=2)
+    assert metrics["score_centering_probe/logit_correction_l1_mean"] == pytest.approx(0, abs=1e-12)
+    assert error == pytest.approx(0.221 * 0.75)
+    # 2 * mean(|A|) * p_tail = 2 * .75 * .2.
+    assert metrics["score_centering_probe/logit_correction_l1_error_bound_mean"] == pytest.approx(0.3)
+
+
+def test_probe_error_bound_is_nearly_attained_when_the_sampler_skips_the_learner_tail():
+    # The learner's omitted mass .1 sits on token 2, which the sampler almost never proposes, while the tail
+    # coefficient is min(.1, 2 * .2) / .1 = 1. Truncating token 2 to ~0 leaves error 2 p_tail (1 - p_tail) = .18
+    # against the bound 2 p_tail = .2.
+    p = torch.tensor([0.45, 0.45, 0.1, 1e-9], dtype=torch.float64)
+    q = torch.tensor([0.4, 0.4, 1e-9, 0.2], dtype=torch.float64)
+    advantages = torch.tensor([1.0], dtype=torch.float64)
+    metrics, error = _probe_and_topk_error(p.log()[None], q.log()[None], advantages, top_k=2)
+    assert error == pytest.approx(0.18, abs=1e-8)
+    assert metrics["score_centering_probe/logit_correction_l1_error_bound_mean"] == pytest.approx(0.2, abs=1e-8)
+
+
+@pytest.mark.parametrize("top_k", [8, 64])
+@pytest.mark.parametrize("sampler", ["sharper", "noisy"])
+def test_probe_error_bound_covers_topk_error_on_random_distributions(sampler, top_k):
+    generator = torch.Generator().manual_seed(1129)
+    logits = 3 * torch.randn(64, 512, generator=generator, dtype=torch.float64)
+    # Both samplers truncate omitted tokens, where the proportional tail model is inexact.
+    noise = torch.randn(logits.shape, generator=generator, dtype=torch.float64)
+    behavior_logits = logits / 0.8 if sampler == "sharper" else logits + noise
+    advantages = torch.randn(64, generator=generator, dtype=torch.float64)
+    metrics, error = _probe_and_topk_error(logits, behavior_logits.log_softmax(-1), advantages, top_k)
+    assert 0 < error <= metrics["score_centering_probe/logit_correction_l1_error_bound_mean"]
