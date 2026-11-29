@@ -11,7 +11,7 @@ CHECKPOINT_EXPORT_ENTRYPOINT = "skyrl_train.entrypoints.checkpoint_export"
 # Ray requires the exact Python patch version on every node. Use one multi-arch
 # task image digest so a gang cannot mix cached versions of the mutable tag.
 IRIS_TASK_IMAGE = (
-    "ghcr.io/marin-community/iris-task@sha256:13519c59442bd70ed5ec2902869f15094992d6849d7e34e353f1338dec7ff5f8"
+    "ghcr.io/marin-community/iris-task@sha256:867a7158fbfa8d95ffe137bfb3b768f8557c51e7224d6f50db7c0df271b58b14"
 )
 
 
@@ -42,3 +42,15 @@ def runtime_profile_for_strategy(
 def task_setup_command(profile: RuntimeProfile) -> str:
     """Return the Iris setup invocation for the selected frozen profile."""
     return shlex.join(("bash", f"{MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh", profile.value))
+
+
+def local_sandbox_preflight_script() -> str:
+    """Require the pinned image's LOCAL toolchain before starting Ray workers."""
+    return """set -eu
+for tool in bwrap skopeo umoci; do
+  command -v "$tool" >/dev/null || {
+    echo "LOCAL sandbox toolchain is incomplete: missing $tool in the task image" >&2
+    exit 1
+  }
+done
+"""
