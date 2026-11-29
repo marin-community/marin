@@ -631,16 +631,24 @@ def test_configured_judge_incomplete_score_cannot_pass(tmp_path, fake_judge, rea
     assert result.reward == 0.0
 
 
-def test_configured_judge_only_retries_incomplete_completion_budget(tmp_path, fake_judge):
-    fake_judge.replies = ["[[A=B]]", "[[A!=B]]"]
-    fake_judge.finish_reasons = ["length", "stop"]
+@pytest.mark.parametrize(
+    ("completed_reply", "expected_budgets"),
+    [
+        ("[[A!=B]]", [8192, 16384]),
+        ("The answers look different.", [8192, 16384, 16384]),
+    ],
+)
+def test_label_judge_reuses_completed_reply_budget_on_format_retry(
+    tmp_path, fake_judge, completed_reply, expected_budgets
+):
+    fake_judge.replies = ["[[A=B]]", completed_reply, "[[A!=B]]"]
+    fake_judge.finish_reasons = ["length", "stop", "stop"]
     _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(_label_spec(incomplete_retry_tokens=16384)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.SCORED
-    assert result.reward == 0.0
-    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [8192, 16384]
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == expected_budgets
 
 
 @pytest.mark.parametrize(

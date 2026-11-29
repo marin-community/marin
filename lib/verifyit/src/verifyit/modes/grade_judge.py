@@ -319,7 +319,7 @@ def _judge_labels(
     label_metrics = _case_normalized(spec, spec.label_metrics)
     parse_history: list[dict[str, int | str]] = []
     for parse_attempt in range(1, spec.parse_attempts + 1):
-        answer, detail = _judged_answer(
+        answer, detail, completion_budget = _judged_answer(
             spec,
             client,
             model,
@@ -332,7 +332,9 @@ def _judge_labels(
             break
         parse_history.append({"attempt": parse_attempt, "completion": detail["completion"]})
     else:
-        answer, detail = _strict_label_answer(spec, client, model, messages, parse_history)
+        answer, detail, _ = _strict_label_answer(
+            spec, client, model, messages, parse_history, completion_budget=completion_budget
+        )
         final = _reply_label(spec, answer, labels)
         if final is None:
             raise GradingInfraError("judge returned malformed or contradictory verdict labels", **detail)
@@ -348,7 +350,9 @@ def _strict_label_answer(
     model: str,
     messages: list[ChatCompletionMessageParam],
     parse_history: list[dict[str, int | str]],
-) -> tuple[str, dict[str, Any]]:
+    *,
+    completion_budget: int,
+) -> tuple[str, dict[str, Any], int]:
     # Responses without a system prompt sends the content of the sole user message.
     correction = _label_format_correction(spec)
     user_message: ChatCompletionMessageParam = {
@@ -362,7 +366,7 @@ def _strict_label_answer(
     }
     try:
         return _judged_answer(
-            replace(spec, incomplete_retry_tokens=0),
+            replace(spec, max_completion_tokens=completion_budget, incomplete_retry_tokens=0),
             client,
             model,
             [*messages[:-1], user_message],
@@ -408,8 +412,8 @@ def _judged_answer(
     *,
     attempt_detail: dict[str, Any],
     temperature: float | None,
-) -> tuple[str, dict[str, Any]]:
-    """The judge's final answer after retrying incomplete replies with larger budgets.
+) -> tuple[str, dict[str, Any], int]:
+    """Return the final answer, its detail, and the budget that completed it.
 
     ``temperature=None`` leaves sampling to the judge's defaults.
     """
@@ -435,7 +439,7 @@ def _judged_answer(
         answer = answer_text(
             completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
         )
-        return answer, detail
+        return answer, detail, budget
     raise RuntimeError("judge exhausted completion budgets")
 
 
@@ -484,7 +488,7 @@ def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: open
     weight = 0.0
     for candidate_position, answer_a, answer_b in (("B", baseline, candidate), ("A", candidate, baseline)):
         messages = _judge_messages(spec, {"question": spec.question, "answer_a": answer_a, "answer_b": answer_b})
-        answer, detail = _judged_answer(
+        answer, detail, _ = _judged_answer(
             spec, client, model, messages, attempt_detail={}, temperature=spec.sampling.temperature
         )
         verdict = _last_verdict(_label_cased(spec, answer), spec.verdict_patterns)
@@ -519,7 +523,7 @@ def _judge_answers(
 ) -> Reward:
     listed = "\n".join(f"{index}. {reference}" for index, reference in enumerate(references))
     messages = _judge_messages(spec, {"question": spec.question, "references": listed, "candidate": candidate})
-    reply, detail = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None)
+    reply, detail, _ = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None)
     verdicts = _answer_verdicts(reply, len(references))
     if verdicts is None:
         raise GradingInfraError("judge returned malformed per-answer verdicts", **detail)
