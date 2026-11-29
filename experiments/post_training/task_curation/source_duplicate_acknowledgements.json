@@ -1,12 +1,12 @@
 {
+  "repo": "open-athena/marin-source-duplicate-acknowledgements",
+  "revision": "16fe20150ae8d921457e120937c5d60c0acac2eb",
   "references": [
     {
-      "path": "acknowledgements.json",
       "repo": "open-athena/marin-source-duplicate-acknowledgements",
-      "revision": "6a6cecc0012e3b114ce6e8539a06727f5fdf5d2a",
-      "sha256": "6c26e5e16fcfdc7d28785a87213f607319fc9e96b58a6bef8145d8285dd1ac05"
+      "revision": "16fe20150ae8d921457e120937c5d60c0acac2eb",
+      "path": "acknowledgements.json",
+      "sha256": "53e0f1e8edf1565ffdc64e3fc1fa88f098f6deb5daaed95e68b4398b15b0ee7b"
     }
-  ],
-  "repo": "open-athena/marin-source-duplicate-acknowledgements",
-  "revision": "6a6cecc0012e3b114ce6e8539a06727f5fdf5d2a"
+  ]
 }
