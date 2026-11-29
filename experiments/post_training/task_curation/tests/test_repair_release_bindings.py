@@ -84,11 +84,38 @@ def test_pinned_bindings_carry_the_verified_values():
     assert lexical.contaminated_fraction == 0.0
     assert lexical.max_overlap == 0.0
     assert lexical.measured_tasks == 7207
+    # the clean private-release receipt: the training-use lexical admission requires it
+    assert lexical.receipt is not None
+    assert lexical.receipt.use.value == "train"
+    assert lexical.receipt.status.value == "clean"
+    assert lexical.receipt.release.private is True
+    assert lexical.receipt.release.format == "taskcompendium"
+    assert bindings["grading_environment"].status_counts == {"matched": 7207}
+    assert bindings["oversight"].level.value == "quick"
     assert bindings["daytona_snapshot_count"] == 8
     assert bindings["daytona_machine_slots"] == 7207
     assert bindings["daytona_execution_failures"] == 0
     # the count basis cites the census receipt's uri and hash
     assert repair_releases.SWE_REBENCH_SEALED_RECEIPTS["census"]["uri"] in bindings["daytona_count_basis"]
+
+
+def test_sealed_source_serves_available_at_the_retained_pin():
+    """The receipt-binding admission's end state: the cohort source serves
+    Available with zero claims at the census-measured retained pin."""
+    source = next(
+        s
+        for s in repair_releases.bind_sealed_receipts(repair_releases.sources())
+        if s.info.id == repair_releases.SWE_REBENCH_SEALED_MANIFEST["source_id"]
+    )
+    declaration = source.declaration.model_dump(mode="json")
+    assert declaration["status"] == "Available"
+    assert declaration["exclusion_claims"] == []
+    assert declaration["dataset_id"] == "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
+    assert declaration["dataset_revision"] == "adaba5629b54ca31f8e6055ae2ae680d5555fd49"
+    assert declaration["task_count"] == 7207
+    assert declaration["oversight"] == "quick"
+    # the census measured the release as TaskSpec rows
+    assert declaration["task_format"] == "taskspec"
 
 
 def test_bind_sealed_receipts_leaves_other_cohorts_untouched():

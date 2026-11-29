@@ -13,7 +13,18 @@ selects the published private pin as the runnable consumer.
 import hashlib
 from dataclasses import replace as dataclass_replace
 
-from finestore.rl.curation import ActorCensusInput, LexicalContaminationEvidence
+from finestore.rl.curation import (
+    ActorCensusInput,
+    DeconReceiptStatus,
+    DecontaminatedRelease,
+    GradingEnvironmentEvidence,
+    LexicalContaminationEvidence,
+    LexicalReceipt,
+    LexicalUse,
+    OversightEvidence,
+    OversightLevel,
+    WithinSourceDedupEvidence,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -174,12 +185,117 @@ SWE_REBENCH_SEALED_BINDINGS = {
         f"{SWE_REBENCH_SEALED_RECEIPTS['census']['uri']} sha256 "
         f"{SWE_REBENCH_SEALED_RECEIPTS['census']['sha256']}"
     ),
+    "within_source_dedup": {
+        "raw_count": 7207,
+        "unique_count": 7207,
+        "within_source_duplicates": 0,
+        "source_dataset_id": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
+        "source_revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+        "converter_revision": "9c01efa7e76beb99f0b5755799c1c86250aef55a",
+        "converter_version": "2026.11.20.2",
+        "drop_manifest_uri": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/population/within-source-dedup/drops.parquet"
+        ),
+        "evidence_url": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/dedup/summary.json"
+        ),
+        "carry_forward": None,
+    },
+    "grading_environment": {
+        "assessed_tasks": 7207,
+        "required_counts": {"shared": 7207},
+        "declared_counts": {"shared": 7207},
+        "status_counts": {"matched": 7207},
+        "reason_counts": {"Repository or workspace-state grading reads state the agent can mutate": 7207},
+        "missing_artifact_counts": {},
+        "declared_artifact_counts": {},
+        "evidence_url": (
+            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json"
+        ),
+    },
+    "oversight": {
+        "campaign": "swe-repair wave-v11 (the wave campaign: 20,961 attempted across cycles r1-r11)",
+        "recipe_revision": "2026.11.20.2",
+        "verification": (
+            "The wave campaign validated all 7,484 sealed-cohort rows (nop 0.0 + oracle 1.0); the "
+            "canonical filtration admitted 7,207 with conclusive nonpassing physical nop controls at "
+            "the declared Marin org profile. Receipts: the wave seal "
+            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json), "
+            "the typed exclusions "
+            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json) "
+            "and the grading census "
+            "(s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json)"
+        ),
+        "level": "quick",
+        "reviewed": 7484,
+        "admitted": 7207,
+        "receipt_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
+    },
 }
+
+# The clean private-release receipt the lexical evidence binds (the training-use
+# lexical admission requires it; the cohort's release is the private
+# open-athena taskcompendium release the decontamination contract accepts).
+SWE_REBENCH_SEALED_LEXICAL_RECEIPT = {
+    "release": {
+        "private": True,
+        "format": "taskcompendium",
+        "dataset_id": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
+        "dataset_revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+        "drop_manifest_uri": None,
+        "original_private_dataset_id": None,
+        "original_private_dataset_revision": None,
+    },
+}
+
+
+def _sealed_dedup_evidence():
+    return WithinSourceDedupEvidence.model_validate(SWE_REBENCH_SEALED_BINDINGS["within_source_dedup"])
+
+
+def _sealed_grading_environment():
+    return GradingEnvironmentEvidence.model_validate(SWE_REBENCH_SEALED_BINDINGS["grading_environment"])
+
+
+def _sealed_oversight():
+    evidence = dict(SWE_REBENCH_SEALED_BINDINGS["oversight"])
+    evidence["level"] = OversightLevel.QUICK
+    return OversightEvidence.model_validate(evidence)
+
+
+def _sealed_lexical_evidence():
+    """The pinned lexical evidence with the clean private-release receipt attached."""
+    pinned = SWE_REBENCH_SEALED_BINDINGS["lexical_contamination"]
+    evidence = dict(pinned.__dict__) if hasattr(pinned, "__dict__") else dict(pinned)
+    release = SWE_REBENCH_SEALED_LEXICAL_RECEIPT["release"]
+    evidence["receipt"] = LexicalReceipt(
+        use=LexicalUse("train"),
+        status=DeconReceiptStatus("clean"),
+        retained_tasks=7207,
+        dropped_tasks=0,
+        duplicate_dropped_tasks=0,
+        ruled_dropped_tasks=0,
+        release=DecontaminatedRelease(
+            private=True,
+            format="taskcompendium",
+            dataset_id=release["dataset_id"],
+            dataset_revision=release["dataset_revision"],
+            drop_manifest_uri=None,
+            original_private_dataset_id=None,
+            original_private_dataset_revision=None,
+        ),
+    )
+    return LexicalContaminationEvidence.model_validate(evidence)
 
 
 def swe_rebench_sealed_bindings() -> dict:
     """The @sealed cohort's pinned structured receipt fields (no network)."""
-    return dict(SWE_REBENCH_SEALED_BINDINGS)
+    bindings = dict(SWE_REBENCH_SEALED_BINDINGS)
+    bindings["within_source_dedup"] = _sealed_dedup_evidence()
+    bindings["grading_environment"] = _sealed_grading_environment()
+    bindings["oversight"] = _sealed_oversight()
+    bindings["lexical_contamination"] = _sealed_lexical_evidence()
+    return bindings
 
 
 def _repair_cohort(
@@ -309,11 +425,16 @@ def sources() -> list[RlDataSource]:
                 "repair-release",
                 "converted",
             ),
-            upstream_url="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1/tree/26c0145ded93168b0d5d095420155901ad2d5a2f",
-            upstream_repo="open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
-            upstream_revision="937f71c7e245d8f80223c23f40b16a47423a656c",
+            upstream_url="https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tree/adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+            # the cohort's canonical release: the census, the lexical and the
+            # grading receipts all measured THIS pin (the 20261124 release is
+            # the repair's upstream, recorded in the manifest's original_release)
+            upstream_repo="open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
+            upstream_revision="adaba5629b54ca31f8e6055ae2ae680d5555fd49",
             origin=SourceOrigin.SWE_REBENCH,
-            task_format=TaskFormat.HARBOR,
+            # the census measured the release as TaskSpec rows (the 7207-TaskSpec
+            # census); the tracked recipe's conversion produced TaskSpecs
+            task_format=TaskFormat.TASKSPEC,
             count_basis=(
                 "Production machine_spec census over all 7,207 published Harbor tasks at the release cut "
                 "8 snapshot identities (the ten consolidated group bases, 8 used), 7,207 machine slots, "
