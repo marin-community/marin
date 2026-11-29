@@ -234,6 +234,24 @@ class LicenseReceipt(BaseModel):
         return LicenseClass.UNKNOWN
 
 
+class LicenseBanException(BaseModel):
+    """Provenance for a source-scoped ban reversal at one upstream pin and use.
+
+    This record does not change the shared license classifier. Callers must still
+    obtain a passing license check after resolving the applicable registry ban.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    upstream_revision: str = Field(min_length=1)
+    use: str = Field(min_length=1)
+    receipt_sha256: str = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    evidence_urls: list[str] = Field(min_length=1)
+    decided_at: str = Field(min_length=1)
+    decision_by: str = Field(min_length=1)
+
+
 class LicenseBan(BaseModel):
     """A source-wide user decision; lifting it requires a new recorded permissive grant."""
 
@@ -249,6 +267,7 @@ class LicenseBan(BaseModel):
     decided_at: str = Field(min_length=1)
     decision_by: str = Field(min_length=1)
     issue_url: str
+    exception: LicenseBanException | None = None
 
     @field_validator("issue_url")
     @classmethod
@@ -259,31 +278,32 @@ class LicenseBan(BaseModel):
 def require_license(
     receipt: LicenseReceipt | None,
     source_id: str,
-    dataset_id: str | None,
-    revision: str | None,
     use: str,
     *,
     ban: LicenseBan | None,
 ) -> None:
-    """Fail closed before ingest or admission, including on stale evidence, bans and registry bans.
+    """Fail closed on a source's licence record: missing evidence, bans, scope, verdict.
 
-    ``ban`` is the source's registry ban, or None after the caller checked the
-    registry; every caller states that it looked.
+    A licence is ingest-time provenance (user ruling 2026-11-27): the record binds the
+    source_id once at ingest and every revision of that source inherits it, so this
+    check evaluates the record itself and never compares pins. A new upstream dataset
+    is a new source and is licensed at its own ingest. ``ban`` is the source's registry
+    ban, or None after the caller checked the registry; every caller states that it
+    looked.
     """
     if ban is not None and ban.source_id != source_id:
         raise ValueError(f"The registry ban names another source: {ban.source_id}")
     if receipt is None or not receipt.evidence:
         raise ValueError(f"License evidence is missing: {source_id}")
-    if (receipt.source_id, receipt.dataset_id, receipt.revision) != (source_id, dataset_id, revision):
-        raise ValueError(f"License evidence belongs to another source revision: {source_id}")
+    if receipt.source_id != source_id:
+        raise ValueError(f"License evidence belongs to another source: {source_id}")
     if receipt.resolver_version != LICENSE_RESOLVER_VERSION:
         raise ValueError(f"License receipt needs resolution with the current resolver: {source_id}")
     scoped = [item for item in receipt.decisions if use in item.scope]
-    decisions = {item.kind: item for item in scoped}
     if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
         raise ValueError(f"License decision bans this source: {source_id}")
     check = check_license(receipt, ban)
-    if check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
+    if check.verdict is not LicenseCheckVerdict.PASS:
         raise ValueError(
             f"License {receipt.classification.value} blocks ingest and admission: {source_id}; "
             f"{check.verdict.value} {check.rule_id.value}: {check.quote} ({check.evidence_url})"
@@ -341,18 +361,25 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
         None,
     )
     terms = next((item for item in evidence if item.unidentified_third_party_terms), None)
+    card = next((item for item in evidence if item.kind == "dataset_card"), None)
     signals = [item for item in evidence if set(item.license_ids) - {MISSING_LICENSE_ID}]
     permissive = [item for item in signals if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED]
     unknown = [item for item in signals if license_verdict(tuple(item.license_ids)) is not LicenseVerdict.ALLOWED]
     dataset_permissive = [item for item in permissive if item.kind != TASK_LICENSE_FILE_KIND]
+    # The dataset card is authoritative: when it declares no licence, other evidence
+    # (readme references, task-file licences) does not rescue the source.
+    card_missing = card is not None and not (set(card.license_ids) - {MISSING_LICENSE_ID})
     if restricted is not None:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.RESTRICTED, restricted
     elif terms is not None:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.THIRD_PARTY, terms
+    elif card_missing:
+        verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, card
     elif not signals:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, evidence[0]
-    elif dataset_permissive and unknown:
-        verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.CONFLICT, unknown[0]
+    elif unknown:
+        # An unknown licence id fails closed: the licence table does not recognize it.
+        verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, unknown[0]
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]
     else:

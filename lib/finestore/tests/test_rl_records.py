@@ -18,6 +18,7 @@ from finestore.rl.curation import (
 from finestore.rl.licenses import (
     LICENSE_RESOLVER_VERSION,
     LicenseBan,
+    LicenseBanException,
     LicenseCheckVerdict,
     LicenseDecision,
     LicenseDecisionKind,
@@ -99,7 +100,7 @@ def test_check_license_applies_the_dataset_rules():
     )
     assert (third_party.verdict, third_party.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "THIRD_PARTY")
     conflicting = check_license(receipt([evidence(("mit",)), evidence(("made-up-license",))]))
-    assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CONFLICT")
+    assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
 
 
 def test_check_license_reports_a_recorded_ban():
@@ -251,27 +252,77 @@ def test_require_license_applies_a_registry_ban():
         issue_url=ISSUE_URL,
     )
     with pytest.raises(ValueError, match="blocks ingest and admission"):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-1", "ingest", ban=ban)
+        require_license(receipt([evidence(("mit",))]), source_id, "ingest", ban=ban)
 
 
 def test_require_license_fails_closed_on_each_missing_prerequisite():
     source_id = "nemotron_sft_v3/math_v2/medium"
     with pytest.raises(ValueError):
-        require_license(None, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(None, source_id, "ingest", ban=None)
     stale = receipt([evidence(("mit",))])
     stale = stale.model_copy(update={"resolver_version": "atlas-license-v1"})
     with pytest.raises(ValueError):
-        require_license(stale, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(stale, source_id, "ingest", ban=None)
     with pytest.raises(ValueError):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-2", "ingest", ban=None)
+        require_license(receipt([evidence(("mit",))]), "another-source", "ingest", ban=None)
     banned = receipt([evidence(("mit",))], [decision(LicenseDecisionKind.BAN, True)])
     with pytest.raises(ValueError):
-        require_license(banned, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(banned, source_id, "ingest", ban=None)
     failing = receipt([evidence(("mit",), restrictive_terms=True)])
     with pytest.raises(ValueError):
-        require_license(failing, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(failing, source_id, "ingest", ban=None)
     excepted = receipt(
         [evidence(("mit",), restrictive_terms=True)],
         [decision(LicenseDecisionKind.EXCEPTION, True)],
     )
-    require_license(excepted, source_id, "math", "rev-1", "ingest", ban=None)
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(excepted, source_id, "ingest", ban=None)
+
+
+@pytest.mark.parametrize("license_id", ["other", "cc0-with-bytedance-notice", "unknown"])
+def test_approved_exception_does_not_admit_unreviewed_license(license_id):
+    record = receipt([evidence((license_id,))], [decision(LicenseDecisionKind.EXCEPTION, True)])
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(record, record.source_id, "ingest", ban=None)
+
+
+def test_missing_card_is_not_rescued_by_permissive_readme():
+    record = receipt([evidence(("missing",)), evidence(("apache-2.0",), kind="readme_license")])
+    check = check_license(record)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(record, record.source_id, "ingest", ban=None)
+
+
+def test_license_ban_preserves_scoped_exception_provenance():
+    ban = LicenseBan(
+        source_id="fixture",
+        upstream_id="upstream",
+        upstream_revision="old",
+        classification="missing",
+        license_ids=["missing"],
+        reason="missing original grant",
+        evidence_urls=["https://example.com/license"],
+        decided_at="2026-11-16T12:00:00+00:00",
+        decision_by="coordinator",
+        issue_url=ISSUE_URL,
+        exception=LicenseBanException(
+            upstream_revision="new",
+            use="train",
+            receipt_sha256="b" * 64,
+            rationale="verified permissive upstream",
+            evidence_urls=["https://example.com/new-license"],
+            decided_at="2026-11-27T12:00:00+00:00",
+            decision_by="coordinator",
+        ),
+    )
+    restored = LicenseBan.model_validate_json(ban.model_dump_json())
+    assert restored.exception is not None
+    assert (restored.exception.upstream_revision, restored.exception.use, restored.exception.receipt_sha256) == (
+        "new",
+        "train",
+        "b" * 64,
+    )
+    # Recording an exception preserves lineage without lifting an active ban.
+    check = check_license(receipt([evidence(("mit",))]), restored)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "BANNED")

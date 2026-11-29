@@ -230,13 +230,10 @@ class RlDataSource[ConfigT: CatalogConfig]:
     pipeline: "CurationPipeline[ConfigT] | None" = None
 
     def require_license(self) -> None:
-        """Require stage-0 permission at the current pin before constructing any work."""
-        dataset = self.dataset
+        """Require the source's ingest license before constructing any work."""
         require_license(
             self.info.license_receipt,
             self.info.id,
-            dataset.name if dataset else None,
-            dataset.revision if dataset else None,
             self.intended_use.value,
             ban=None,
         )

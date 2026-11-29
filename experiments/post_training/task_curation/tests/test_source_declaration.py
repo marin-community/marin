@@ -4,6 +4,7 @@
 """Daytona safety and catalog status."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from finestore.rl.curation import (
@@ -12,10 +13,19 @@ from finestore.rl.curation import (
     CurationMode,
     CurationSummary,
     DaytonaSafety,
+    SourceUse,
 )
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.source import (
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+    SourceReference,
+)
+from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
 
@@ -139,3 +149,42 @@ def test_quick_curation_cannot_admit_tasks():
     # Rejections alone do not trigger the guard; only admissions do.
     rejected = CurationSummary(mode=CurationMode.QUICK, admission_counts=AdmissionCounts(rejected=3), **summary)
     assert rejected.admission_counts.rejected == 3
+
+
+def test_ingest_license_survives_republication_but_not_another_source(tmp_path):
+    source = number_source(tmp_path / "input")
+    record = LicenseReceipt(
+        source_id=source.info.id,
+        dataset_id=source.dataset.name,
+        revision=source.dataset.revision,
+        resolved_at="2026-11-27T12:00:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url="https://example.com/LICENSE",
+                kind="license_file",
+                sha256="a" * 64,
+                license_ids=["mit"],
+                quoted_lines=["MIT License"],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    republished = replace(
+        source,
+        info=replace(source.info, license_receipt=record),
+        config=SimpleNamespace(
+            **{
+                **vars(source.config),
+                "dataset": SourceReference("private/retained", "new", "https://example.com/retained"),
+            },
+            intended_use=SourceUse.TRAIN,
+        ),
+    )
+    # A publication inherits ingest provenance; it does not mint evidence at its new pin.
+    republished.require_license()
+    assert republished.info.license_receipt.revision != republished.dataset.revision
+    foreign = replace(republished, info=replace(republished.info, upstream_dataset="different"))
+    with pytest.raises(ValueError, match="belongs to another source"):
+        foreign.require_license()
