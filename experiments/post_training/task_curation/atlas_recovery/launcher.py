@@ -20,6 +20,7 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from iris.time_proto import duration_to_proto
 from iris.version import client_revision_date
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import SecretBehavior, require_secret, resolve_secret_spec
 from rigging.telemetry.serialization import json_bytes
 from rigging.timing import Duration
@@ -219,6 +220,7 @@ def main() -> None:
     parser.add_argument("--build-plan", type=Path)
     parser.add_argument("--evidence-ref", type=Path)
     args = parser.parse_args()
+    configure_coreweave_s3()
     if args.verb == "prepare-build":
         prepare_build(args.repository.resolve(), args.output)
         return
