@@ -31,6 +31,9 @@ STREAMING_PAYLOAD = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
 SIGNED_HEADERS = "host;x-amz-content-sha256;x-amz-date"
 ENDPOINT = "https://cwobject.com"
 REGION = "auto"
+SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
+"""``rigging.secrets.SECRETS_DIR_ENV``: the jobs read their CoreWeave keys as Iris
+secret files under this directory; the submitter carries them in its environment."""
 NAMESPACE = "marin/rl-data/atlas/taskforge/image-archives"
 """The object key prefix under the region's bucket; the key's tail is the tar's sha256."""
 
@@ -69,11 +72,22 @@ def _signature(
 
 
 def key_id() -> str:
-    return os.environ["CW_KEY_ID"]
+    return _credential("CW_KEY_ID")
 
 
 def key_secret() -> str:
-    return os.environ["CW_KEY_SECRET"]
+    return _credential("CW_KEY_SECRET")
+
+
+def _credential(name: str) -> str:
+    """The CoreWeave storage credential: the submitter's environment, or the job's Iris
+    secret file (``$RIGGING_SECRETS_DIR``), which the jobs get instead of an env var."""
+    if value := os.environ.get(name):
+        return value
+    directory = os.environ.get(SECRETS_DIR_ENV)
+    if directory:
+        return (Path(directory) / name).read_text().strip()
+    raise KeyError(name)
 
 
 def _signed(

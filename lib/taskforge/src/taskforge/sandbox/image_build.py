@@ -31,7 +31,7 @@ from pathlib import Path
 try:
     from taskforge.sandbox import image_archive
 except ModuleNotFoundError:  # the build job's workdir: the sibling ships beside this file
-    import image_archive
+    import image_archive  # pyrefly: ignore[missing-import]
 
 CHUNK_BYTES = 1 << 20
 # The variables ``image_builder`` sets for this job.
