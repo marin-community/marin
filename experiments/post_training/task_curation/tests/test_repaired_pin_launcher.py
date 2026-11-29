@@ -8,35 +8,49 @@ import pytest
 import experiments.post_training.task_curation.launch_repaired_pin_controls as launcher
 from experiments.post_training.task_curation.launch_repaired_pin_controls import (
     SECRET_REFERENCE_NAMES,
-    submit_argv,
+    build_environment,
 )
 
 
-def test_submit_argv_carries_the_secret_references_by_name():
-    """The job spec must reference every secret BY NAME, never a plaintext value.
+def test_build_environment_carries_the_secret_names_and_isolates_the_bundle():
+    """The job request's secrets dict must carry every name, never a plaintext value.
 
-    The Daytona verifier factory reads its org key from the task environment at
-    construction, so a missing reference fails every row at setup (the smoke5
-    failure); and a resolved plaintext key in the argv lands in the stored Iris
-    job spec (the smoke6 follow-up). The values resolve from the secret stores
-    into the submission environment at submit time; building the argv resolves
-    nothing, and the stored spec carries only the env:<name> references.
+    iris delivers the request's secrets as the task's read-only bundle; the
+    shellbox factory reads its org key through the stage's bridge, so the
+    request needs every name with its per-submission resolved value and the
+    isolated bundle. The stored job spec redacts the values; this contract
+    asserts the names and never contains or compares one.
     """
-    monkeypatch = pytest.MonkeyPatch()
 
     def refuse(name: str, *args, **kwargs):
-        raise AssertionError(f"submit_argv resolved a secret: {name}")
+        raise AssertionError(f"build_environment resolved a secret: {name}")
 
+    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(launcher, "require_secret", refuse)
     monkeypatch.setattr(launcher, "resolve_secret_spec", refuse)
     try:
-        argv = submit_argv("atlas-rst-pin-controls-test-s0", "bash -c run-the-shard")
+        environment = build_environment({name: f"per-submission-value-for-{name}" for name in SECRET_REFERENCE_NAMES})
     finally:
         monkeypatch.undo()
 
-    joined = " ".join(argv)
-    for secret in SECRET_REFERENCE_NAMES:
-        assert f"--secret {secret} env:{secret}" in joined, secret
-    assert "dtn_" not in joined and "resolved" not in joined
-    assert argv[argv.index("--job-name") + 1] == "atlas-rst-pin-controls-test-s0"
-    assert argv[-1] == "bash -c run-the-shard"
+    assert set(environment.secrets) == set(SECRET_REFERENCE_NAMES)
+    for name in SECRET_REFERENCE_NAMES:
+        assert environment.secrets[name] == f"per-submission-value-for-{name}"
+    assert environment.secret_behavior is launcher.SecretBehavior.ISOLATE
+    assert not environment.env_vars
+
+
+def test_build_environment_resolves_nothing_itself():
+    """The environment builder must not resolve secrets: the values resolve per
+    submission in main(), keeping the resolution out of the request-building path."""
+
+    def refuse(name: str, *args, **kwargs):
+        raise AssertionError(f"build_environment resolved a secret: {name}")
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(launcher, "require_secret", refuse)
+    monkeypatch.setattr(launcher, "resolve_secret_spec", refuse)
+    try:
+        build_environment({})
+    finally:
+        monkeypatch.undo()

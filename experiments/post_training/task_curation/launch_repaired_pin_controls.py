@@ -15,19 +15,28 @@ reports its summary in the job log.
 
 import argparse
 import json
-import os
-import subprocess
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
+from iris.cli.connect import _resolve_controller_url, client_credentials
+from iris.client.client import IrisClient
+from iris.cluster.config import load_config
+from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
+from iris.rpc import job_pb2
+from iris.rpc.proto_display import priority_band_value
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import require_secret, resolve_secret_spec
+from rigging.secrets import SecretBehavior, require_secret, resolve_secret_spec
+from rigging.timing import Duration
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_repaired_pin_controls.sh"
 CLUSTER = "cw-us-east-08a"
+CLUSTER_CONFIG = "/Users/benfeuer/.config/marin/clusters/cw-us-east-08a.yaml"
 SHARDS = 3
+SECRET_REFERENCE_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+"""The secret names the control shards' job request carries; the stage mirrors this tuple."""
 GHCR_AUTH_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
 """The GHCR pull config the pinned images' registry auth needs, resolved per submission."""
 
@@ -84,18 +93,68 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     )
 
 
-def submit(argv: list[str], log_path: Path, *, secret_sources: Mapping[str, str]) -> None:
-    """Run one submission with the resolved secret values in its environment.
+def probe_script() -> str:
+    """The delivery probe: which secret NAMES reached the task, never their values."""
+    names = json.dumps(SECRET_REFERENCE_NAMES)
+    return (
+        "import json, os\n"
+        f"names = {names}\n"
+        "from rigging.secrets import get_secret\n"
+        "bundle = {name: get_secret(name) is not None for name in names}\n"
+        "env = {name: (name in os.environ) for name in names}\n"
+        "print('PROBE ' + json.dumps({'bundle': bundle, 'env': env}))\n"
+    )
 
-    The iris CLI resolves each job spec's ``env:<name>`` reference from this
-    environment; the stored spec keeps the reference only.
+
+def build_environment(secret_values: Mapping[str, str]) -> EnvironmentSpec:
+    """The job request's environment: the named secrets, isolated bundle, no env vars.
+
+    The values resolve per submission in main(); this builder only carries them
+    under their names so the stored job spec redacts rather than records them.
     """
-    env = {**os.environ, **secret_sources}
-    env.pop("VIRTUAL_ENV", None)
-    with log_path.open("w") as stream:
-        result = subprocess.run(argv, env=env, stdout=stream, stderr=subprocess.STDOUT)
-    if result.returncode != 0:
-        raise SystemExit(f"submission failed: {log_path.read_text()[-2000:]}")
+    return EnvironmentSpec(
+        env_vars={},
+        secrets=dict(secret_values),
+        secret_behavior=SecretBehavior.ISOLATE,
+    )
+
+
+def submit(name: str, command: str, *, secret_values: Mapping[str, str], probe: bool = False) -> str:
+    """Submit one control shard (or the delivery probe) through the Iris Python API.
+
+    The job request carries the secrets dict BY NAME — the campaign launcher's
+    mechanism — and iris delivers the values as the task's read-only secret
+    bundle; the stored job spec redacts them. The shellbox factory reads its
+    org key from the task environment, so the stage bridges the delivered
+    bundle names into os.environ at control time.
+    """
+    config = load_config(CLUSTER_CONFIG)
+    resources = ExitStack()
+    controller_url, _ = _resolve_controller_url(config, None, CLUSTER_CONFIG, resources)
+    credentials = client_credentials(config, CLUSTER)
+    client = IrisClient.remote(controller_url, credentials=credentials)
+    job = client.submit(
+        entrypoint=(
+            Entrypoint.from_command("python", "-c", probe_script())
+            if probe
+            else Entrypoint.from_command("bash", "-c", command)
+        ),
+        name=name,
+        resources=(
+            ResourceSpec(cpu=1, memory="1GB")
+            if probe
+            else ResourceSpec(cpu=8, memory="32GB", disk="200GB", device=gpu_device("GB200", 1))
+        ),
+        environment=build_environment(secret_values),
+        max_task_failures=0,
+        max_retries_failure=0,
+        timeout=Duration.from_seconds(600) if probe else Duration.from_seconds(21600),
+        container_profile=job_pb2.ContainerProfile.CONTAINER_PROFILE_PRIVILEGED,
+        priority_band=priority_band_value("batch"),
+    )
+    resources.close()
+    print("submitted", str(job.job_id))
+    return str(job.job_id)
 
 
 def main() -> None:
@@ -116,6 +175,11 @@ def main() -> None:
         default=None,
         help="Limit each release's manifest to its first N rows (the one-row smoke verification).",
     )
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="Submit only the secret-delivery probe job (which NAMES reached the task), then exit.",
+    )
     args = parser.parse_args()
 
     configure_coreweave_s3()
@@ -129,6 +193,9 @@ def main() -> None:
     script_uri = RAW_SCRIPT.format(revision=args.revision)
     log_root = Path("build") / "repaired-pin-controls"
     log_root.mkdir(parents=True, exist_ok=True)
+    if args.probe:
+        submit(f"atlas-pin-controls-{args.job_stamp}-probe", "", secret_values=secret_sources, probe=True)
+        return
     for slug, repo, revision, admission_root in (
         ("rst", args.rst_repo, args.rst_revision, args.rst_root),
         ("lego", args.lego_repo, args.lego_revision, args.lego_root),
@@ -149,13 +216,7 @@ def main() -> None:
                 "bash /workspace/run_repaired_pin_controls.sh "
                 f"{args.revision} {manifest} {output_root} {shard} {args.shards}"
             )
-            argv = submit_argv(name, command)
-            submit(argv, log_root / f"{name}-submission.log", secret_sources=secret_sources)
-            print("submitted", name)
-
-
-SECRET_REFERENCE_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
-"""The secret references the control shards' job spec carries, resolved per submission."""
+            submit(name, command, secret_values=secret_sources)
 
 
 def submit_argv(name: str, command: str) -> list[str]:

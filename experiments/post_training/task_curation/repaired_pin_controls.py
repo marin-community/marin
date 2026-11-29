@@ -177,6 +177,26 @@ def declares_storage(entry: dict) -> bool:
     return (runtime.get("task_machine") or {}).get("storage_mb") is not None
 
 
+DELIVERED_SECRET_NAMES = ("DAYTONA_RL_API_KEY", "GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+"""The secret names the job request carries; the launcher's SECRET_REFERENCE_NAMES mirrors it."""
+
+
+def bridge_delivered_secrets() -> None:
+    """Move the delivered secret bundle's names into the task environment.
+
+    iris delivers the job request's secrets as the task's read-only bundle
+    (``rigging.secrets`` resolves them); the shellbox factory config reads its
+    org key from the environment, so the control stage bridges the delivered
+    names in before building the factories.
+    """
+    from rigging.secrets import get_secret  # noqa: PLC0415
+
+    for name in DELIVERED_SECRET_NAMES:
+        value = get_secret(name)
+        if value and name not in os.environ:
+            os.environ[name] = value
+
+
 async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     """The control factories, with the verified LOCAL disk pool when any row declares storage.
 
@@ -186,6 +206,7 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     2026-12-01 smoke6 finding). The pool verifies the privileged worker's disk
     root — the node-side placement the job's profile provides.
     """
+    bridge_delivered_secrets()
     factories = task_machine_factories(
         OmegaConf.create(
             {
