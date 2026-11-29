@@ -1,16 +1,18 @@
 # Atlas PostgreSQL foundation
 
-The `postgres` extra provides the isolated `atlas_ledger` schema and eight typed
-workflow command contracts. This foundation does not change the live catalog,
-submit jobs, provide transaction handlers, or retire legacy files. The contracts
-implement revision 6 and are Python models plus an `AtlasCommands` protocol, not a callable service yet.
+The `postgres` extra provides the isolated `atlas_ledger` schema, eight typed
+workflow command contracts, command transaction primitives and pull reconciliation.
+The contracts define the workflow write boundary. A complete `AtlasCommands` service and live
+workflow bindings remain under construction. The current catalog writer remains
+authoritative; these modules do not submit jobs or retire legacy files.
 
 ## Authority boundary
 
 The existing catalog loader remains the sole writer of `atlas_source_lifecycle`
 and advances `atlas_current` only after immutable readback. Its shared
-`finestore.rl.lifecycle.LifecycleRow` contract has landed separately. The load/count
-adapter waits for the loader integration to land. No draft source is imported from
+`finestore.rl.lifecycle.LifecycleRow` contract has landed separately. Importing the
+loader's immutable catalog loads and per-source counts is pending its integration.
+No draft source is imported from
 `infra/**` into this library.
 
 `catalog_snapshot.legacy_load_id` records catalog import provenance. It does not
@@ -28,14 +30,16 @@ Known Pending intake is catalog-known and cannot enter unknown-only ingest.
 An explicit, serialized cutover is required before any new lifecycle writer or
 frontend query uses the new ledger. During migration legacy files are generated
 exports, with hand edits rejected. Production placement, roles and credentials
-require a separate coordinator ruling before provisioning.
+require explicit operational approval before provisioning.
 
 ## Schema installation
 
 `schema.install_schema(connection)` requires an explicit PostgreSQL transaction.
 It takes a transaction-scoped migration lock, installs the ordered SQL resources,
-and records their digest. Reinstall verifies that digest. A changed installed
-migration is refused; later changes require a new migration. It creates no roles,
+and records each migration's digest. Reinstall verifies those digests. A changed
+installed migration or an unknown newer migration is refused. Migration 2 adds
+dispatch contracts, budget accounting and output roles while preserving the
+foundation migration. The installer creates no roles,
 credentials, serving-table updates or current-catalog pointer changes.
 
 The SQL contains immutable identity and evidence facts, typed kind children and
@@ -77,13 +81,19 @@ inline text. Raw datasets, weights, images and trial transcripts remain
 digest-registered payload artifacts. An evidence-only stage can complete with
 `stage_evidence` links and no object output. No free JSON evidence is accepted.
 
-Every seal, publication and phase cutover prepares a backup intent. Seal/publish
+The schema models the following required backup protocol. Its private HF upload,
+scratch restore and finalize runtime remain unimplemented.
+Every seal, publication and phase cutover must prepare a backup intent. Seal/publish must
 freeze exact membership, take a consistent read-only snapshot for pg_dump and
 counts, upload to a private open-athena HF dataset, restore in scratch Postgres,
 then finalize in a short transaction. Finalize checks current authority, matching
 prepared/sealed membership and code identity, the verified dump, non-empty restored
 counts/invariants, compatible evidence destination and all live eligibility again.
-Source and measurement selections both advance authority. Network calls never hold its lock.
+`authority_head` is one global revision for decisions, claim applications, source
+and measurement selections, definition retirement, invalidations and blocking
+privacy evidence. Each prepare records that revision. Finalize locks the head;
+any intervening advancement invalidates the prepare, including changes to other
+sources. Network calls must never hold that lock.
 Drift or revocation invalidates the prepare and requires a new prepare and backup.
 A failed backup or incompatible restriction blocks publication with a typed
 reason; decision evidence is never omitted to make a backup succeed.
@@ -113,6 +123,37 @@ entire versioned request and its typed result in the same transaction as its
 effects. An identical retry returns the previous result;
 the same request ID with different content fails. Caller-supplied lease and
 verification values are assertions to check against stored facts.
+
+`transactions.command_transaction` commits a receipt and its typed result with
+the handler's effects. Concurrent identical requests serialize on their request
+ID. A committed retry reads its original result; an interrupted transaction leaves
+no receipt or effects. The caller binding authenticates the actor and reconciles
+dispatches before entering. Eligibility and work-fence checks remain the handler's
+responsibility. This primitive alone does not authorize a workflow.
+
+`dispatch_store` persists and reconstructs an exact, versioned dispatch plan:
+ordered arguments, workspace artifact, resources, retry limits, timeouts and
+secret references. Its digest is checked against the immutable intent on write
+and read. Secret resolution and scheduler calls happen outside transactions.
+An intent cannot commit without its descriptor, contiguous arguments, verified
+workspace and matching cost reservation. Its inputs are sealed at commit.
+
+Budget reservations serialize within each execution. Unknown in-flight cost stays
+reserved until a terminal readback and recorded usage support settlement. Future
+capacity counts actual usage and outstanding reservations. Late metering preserves
+the settlement, appends a typed adjustment and updates remaining capacity.
+Output contracts declare permitted artifact, evidence and measurement roles with
+minimum and maximum counts. Completion rejects missing, extra or unknown roles
+and invalidated artifact candidates; verification locks serialize invalidation
+against completion.
+
+`reconciliation.reconcile_open_dispatches` reads the scheduler by deterministic
+correlation identity before taking database locks. It records exhaustion and
+releases work, preserves newer lease holders, and retains ambiguous readbacks for
+later reconciliation. Exit zero requires a matching committed stage receipt;
+otherwise it records an integration failure. Real PostgreSQL tests exercise this
+with a stateful external scheduler substitute. The Iris adapter and unattended
+root-death acceptance gate remain pending.
 
 A work claim is an ownership lease on a work item. An exclusion claim is a
 version-scoped assertion that a source has a defect. Exclusion-claim clearance
@@ -159,8 +200,8 @@ Use disposable real PostgreSQL through `marina.testing.test_database`; do not
 use SQLite or mock database calls. External execution boundaries may use a
 stateful fake scheduler/object store with deterministic fault points. Repeat
 the controller recovery cases through the maintained Iris root-job entrypoint
-before claiming an unattended execution gate. Register any Iris jobs with the
-coordinator before submission. Do not install local pollers or background agents.
+before claiming an unattended execution gate. Obtain explicit operational approval
+for each Iris test job before submission. Do not install local pollers or background agents.
 
 The execution candidate is the [maintained in-region release root](../../../../../experiments/post_training/task_curation/release_stages/__main__.py),
 specifically `_submit_root` and `_root_command`, with bounded failure/preemption retries. Its database dispatch
@@ -199,10 +240,24 @@ mismatch blocks the release; a drift between backup and finalize leaves it
 unexposed and requires a new backup. A phase passes only after its implementation and
 automated assertions exist; this plan is not evidence that recovery works.
 
-Run the foundation's real-Postgres behavior tests explicitly:
+The cutovers follow these boundaries after the full schema is installed:
+
+1. Execution, artifact registration and stage progress writers move after the
+   phase-1 recovery gates pass.
+2. Source identity, versions, lifecycle decisions and selections move after the
+   legacy catalog import proves semantic parity. Switch the lifecycle writer
+   atomically; serving readers continue using their existing authority until then.
+3. Definition, population, task-index and measurement writers move after typed
+   evidence import and the no-S3 evidence-restore gate pass.
+4. Work-item and release orchestration plus frontend readers move after private
+   HF backup/restore and serving parity gates pass.
+
+Each cutover requires its own validated backup. Keep legacy files until every
+reader has moved, and generate compatibility exports during the transition.
+
+Run the ledger's real-Postgres behavior tests explicitly:
 
 ```bash
-uv run --package marin-finestore --extra postgres --group test \
-  pytest lib/finestore/tests/test_atlas_schema.py lib/finestore/tests/test_atlas_integrity.py \
-    lib/finestore/tests/test_atlas_backup.py lib/finestore/tests/test_atlas_reconciliation.py -m docker
+uv run --frozen --package marin-finestore --extra postgres --group test \
+  pytest lib/finestore/tests/test_atlas_*.py -m docker
 ```

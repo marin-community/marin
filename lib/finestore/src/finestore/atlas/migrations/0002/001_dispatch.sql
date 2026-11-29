@@ -1,0 +1,51 @@
+CREATE TABLE atlas_ledger.dispatch_descriptor (
+    intent_id UUID PRIMARY KEY REFERENCES atlas_ledger.dispatch_intent,
+    contract_version INTEGER NOT NULL CHECK (contract_version=1),
+    workspace_artifact_id UUID NOT NULL REFERENCES atlas_ledger.artifact,
+    environment_definition_id UUID REFERENCES atlas_ledger.environment_image_definition,
+    cpu_millicores BIGINT NOT NULL CHECK (cpu_millicores>0),
+    memory_bytes BIGINT NOT NULL CHECK (memory_bytes>0),
+    disk_bytes BIGINT NOT NULL CHECK (disk_bytes>=0),
+    gpu_count INTEGER NOT NULL CHECK (gpu_count>=0),
+    gpu_kind TEXT,
+    region TEXT NOT NULL CHECK (btrim(region)<>''),
+    container_profile TEXT NOT NULL CHECK (btrim(container_profile)<>''),
+    network_mode TEXT NOT NULL CHECK (network_mode IN ('enabled','disabled')),
+    failure_retries INTEGER NOT NULL CHECK (failure_retries>=0),
+    preemption_retries INTEGER NOT NULL CHECK (preemption_retries>=0),
+    max_task_failures INTEGER NOT NULL CHECK (max_task_failures>=0),
+    timeout_seconds BIGINT NOT NULL CHECK (timeout_seconds>0),
+    scheduling_timeout_seconds BIGINT NOT NULL CHECK (scheduling_timeout_seconds>0),
+    CHECK ((gpu_count=0 AND gpu_kind IS NULL) OR (gpu_count>0 AND gpu_kind IS NOT NULL AND btrim(gpu_kind)<>''))
+);
+CREATE TABLE atlas_ledger.dispatch_argument (
+    intent_id UUID NOT NULL REFERENCES atlas_ledger.dispatch_descriptor,
+    ordinal INTEGER NOT NULL CHECK (ordinal>=0),
+    argument TEXT NOT NULL,
+    PRIMARY KEY (intent_id,ordinal)
+);
+CREATE TABLE atlas_ledger.dispatch_secret_reference (
+    intent_id UUID NOT NULL REFERENCES atlas_ledger.dispatch_descriptor,
+    ordinal INTEGER NOT NULL CHECK (ordinal>=0),
+    environment_name TEXT NOT NULL CHECK (environment_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'),
+    provider TEXT NOT NULL CHECK (provider IN ('environment','gcp_secret_manager','iris')),
+    reference TEXT NOT NULL CHECK (btrim(reference)<>''),
+    PRIMARY KEY (intent_id,environment_name),
+    UNIQUE (intent_id,ordinal),
+    CHECK (provider<>'environment' OR reference ~ '^[A-Za-z_][A-Za-z0-9_]*$'),
+    CHECK (provider<>'gcp_secret_manager' OR reference ~ '^projects/[^/]+/secrets/[^/]+/versions/[^/]+$')
+);
+
+CREATE CONSTRAINT TRIGGER seal_children AFTER INSERT ON atlas_ledger.dispatch_intent
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION atlas_ledger.seal_fact('id');
+DO $$
+DECLARE child TEXT;
+BEGIN
+    FOREACH child IN ARRAY ARRAY['dispatch_descriptor','dispatch_argument','dispatch_secret_reference'] LOOP
+        EXECUTE format('CREATE TRIGGER frozen_parent BEFORE INSERT ON atlas_ledger.%I '
+            'FOR EACH ROW EXECUTE FUNCTION atlas_ledger.check_fact_child(''dispatch_intent'',''intent_id'',''id'')',child);
+        EXECUTE format('CREATE TRIGGER immutable_fact BEFORE UPDATE OR DELETE ON atlas_ledger.%I '
+            'FOR EACH ROW EXECUTE FUNCTION atlas_ledger.reject_mutation()',child);
+    END LOOP;
+END;
+$$;

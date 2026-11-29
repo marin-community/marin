@@ -4,52 +4,22 @@
 from uuid import uuid4
 
 import pytest
-from finestore.testing.atlas import AtlasFixture, take_over
+from finestore.atlas.reconciliation import (
+    DispatchScheduler,
+    OpenDispatch,
+    RootOutcome,
+    RunningDispatch,
+    TerminalDispatch,
+    UnresolvedDispatch,
+    reconcile_open_dispatches,
+)
+from finestore.atlas.types import ErrorClass
+from finestore.testing.atlas import AtlasFixture
+from finestore.testing.atlas_dispatch import seed_dispatched_run
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.docker
-
-
-def dispatched_run(engine: Engine, case: AtlasFixture) -> dict[str, str]:
-    take_over(engine, case)
-    values = {name: str(uuid4()) for name in ("request", "intent", "observation", "event")}
-    values |= {"work": case.work, "run": case.run, "execution": case.execution, "policy": case.policy}
-    with engine.begin() as connection:
-        values["lease"] = str(
-            connection.execute(
-                text(
-                    "SELECT event_id FROM atlas_ledger.aggregate_head WHERE "
-                    "aggregate_type='work_item' AND aggregate_id=:work"
-                ),
-                values,
-            ).scalar_one()
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.command_receipt (request_id,command,request_sha256,actor,policy_id) "
-                "VALUES (:request,'start_work',repeat('a',64),'service:new',:policy)"
-            ),
-            values,
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.start_work_result "
-                "(request_id,execution_id,run_id,work_item_id,lease_event_id) VALUES "
-                "(:request,:execution,:run,:work,:lease)"
-            ),
-            values,
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.dispatch_intent "
-                "(id,execution_id,run_id,command_request_id,target_cluster,entrypoint_definition_id,"
-                "request_sha256,work_item_id,fencing_token,owner) VALUES "
-                "(:intent,:execution,:run,:request,'fixture',:policy,repeat('a',64),:work,2,'service:new')"
-            ),
-            values,
-        )
-    return values
 
 
 def reconcile(engine: Engine, values: dict[str, str], outcome: str, event: str) -> None:
@@ -82,7 +52,7 @@ def reconcile(engine: Engine, values: dict[str, str], outcome: str, event: str) 
 
 
 def test_final_root_exhaustion_releases_work_and_cannot_be_reclaimed(atlas_engine: Engine, atlas_case: AtlasFixture):
-    values = dispatched_run(atlas_engine, atlas_case)
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
     reconcile(atlas_engine, values, "exhausted", "budget_exhausted")
     with atlas_engine.connect() as connection:
         assert connection.execute(
@@ -109,11 +79,16 @@ def test_final_root_exhaustion_releases_work_and_cannot_be_reclaimed(atlas_engin
 
 
 def test_scheduler_success_without_finish_stage_cannot_complete_work(atlas_engine: Engine, atlas_case: AtlasFixture):
-    values = dispatched_run(atlas_engine, atlas_case)
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
     with pytest.raises(DBAPIError, match="matching terminal dispatch"):
         reconcile(atlas_engine, values, "succeeded", "completed")
     with atlas_engine.connect() as connection:
-        assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.aggregate_head").scalar_one() == "claimed"
+        assert (
+            connection.exec_driver_sql(
+                "SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+            ).scalar_one()
+            == "claimed"
+        )
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_terminal_result").scalar_one() == 0
 
 
@@ -148,4 +123,199 @@ def test_unleased_work_cannot_skip_to_completed(atlas_engine: Engine, atlas_case
                 text("SELECT revision FROM atlas_ledger.aggregate_head WHERE aggregate_id=:work"), {"work": work}
             ).scalar_one()
             == 0
+        )
+
+
+class SchedulerReadback:
+    """Stateful external scheduler boundary; the ledger and its locks remain real."""
+
+    def __init__(self, state: UnresolvedDispatch | RunningDispatch | TerminalDispatch):
+        self.state = state
+
+    def lookup(self, dispatch: OpenDispatch) -> UnresolvedDispatch | RunningDispatch | TerminalDispatch:
+        return self.state
+
+
+def terminal_root(outcome: RootOutcome) -> TerminalDispatch:
+    return TerminalDispatch(
+        scheduler_job="/fixture/root",
+        outcome=outcome,
+        error_class=None if outcome == RootOutcome.SUCCEEDED else ErrorClass.INFRA,
+        reason_code="scheduler_terminal",
+        failure_attempts=2,
+        preemption_attempts=1,
+        cost_microunits=30,
+    )
+
+
+def completed_stage(engine: Engine, values: dict[str, str]) -> None:
+    values = values | {"finish_request": str(uuid4()), "completion": str(uuid4())}
+    with engine.begin() as connection:
+        for statement in (
+            "INSERT INTO atlas_ledger.command_receipt (request_id,command,request_sha256,actor,policy_id) "
+            "VALUES (:finish_request,'finish_stage',repeat('a',64),'service:new',:policy)",
+            "INSERT INTO atlas_ledger.stage_completion "
+            "(id,execution_id,stage_key,run_id,generation,command_request_id,reuse_key,"
+            "work_item_id,fencing_token,owner) "
+            "VALUES (:completion,:execution,'convert',:run,1,:finish_request,repeat('b',64),:work,2,'service:new')",
+            "INSERT INTO atlas_ledger.finish_stage_result (request_id,completion_id) VALUES "
+            "(:finish_request,:completion)",
+        ):
+            connection.execute(text(statement), values)
+
+
+def test_pull_reconciliation_records_exhaustion_once_and_releases_work(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    scheduler = SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED))
+    first = reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    again = reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    assert tuple(map(str, first.terminal_intent_ids)) == (values["intent"],)
+    assert again.terminal_intent_ids == ()
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT state,owner,lease_expires_at FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+        ).one() == (
+            "budget_exhausted",
+            None,
+            None,
+        )
+        assert connection.exec_driver_sql(
+            "SELECT outcome,failure_attempts,preemption_attempts,cost_microunits FROM "
+            "atlas_ledger.dispatch_terminal_result"
+        ).one() == ("exhausted", 2, 1, 30)
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_observation").scalar_one() == 1
+
+
+def test_ambiguous_dispatch_stays_unresolved_until_scheduler_readback(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    scheduler = SchedulerReadback(UnresolvedDispatch(reason="lookup_temporarily_unavailable"))
+    result = reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    assert tuple(map(str, result.unresolved_intent_ids)) == (values["intent"],)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT state,owner FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+        ).one() == (
+            "claimed",
+            "service:new",
+        )
+        assert (
+            connection.exec_driver_sql("SELECT outcome FROM atlas_ledger.dispatch_observation").scalar_one()
+            == "ambiguous"
+        )
+    scheduler.state = terminal_root(RootOutcome.EXHAUSTED)
+    reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql(
+                "SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+            ).scalar_one()
+            == "budget_exhausted"
+        )
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_observation").scalar_one() == 2
+
+
+@pytest.mark.parametrize("has_receipt", [False, True])
+def test_scheduler_exit_zero_requires_committed_stage_receipt(
+    atlas_engine: Engine, atlas_case: AtlasFixture, has_receipt: bool
+):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    if has_receipt:
+        completed_stage(atlas_engine, values)
+    reconcile_open_dispatches(
+        atlas_engine, SchedulerReadback(terminal_root(RootOutcome.SUCCEEDED)), actor="service:reconciler"
+    )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT state,owner FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+        ).one() == (
+            "completed" if has_receipt else "failed",
+            None,
+        )
+        assert connection.exec_driver_sql(
+            "SELECT outcome,error_class,reason_code FROM atlas_ledger.dispatch_terminal_result"
+        ).one() == (
+            ("succeeded", None, "scheduler_terminal")
+            if has_receipt
+            else ("failed", "integration", "root_exit_without_completion")
+        )
+
+
+def test_late_old_root_does_not_release_a_new_lease_holder(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    released, claimed = str(uuid4()), str(uuid4())
+    with atlas_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.transition "
+                "(id,aggregate_type,aggregate_id,revision,expected_revision,previous_event_id,event,from_state,to_state,"
+                "fencing_token,actor,reason) VALUES (:id,'work_item',:work,3,2,:lease,'released','claimed','released',"
+                "2,'service:new','handoff')"
+            ),
+            values | {"id": released},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.transition "
+                "(id,aggregate_type,aggregate_id,revision,expected_revision,previous_event_id,event,from_state,to_state,"
+                "fencing_token,actor,reason,owner,lease_expires_at) VALUES "
+                "(:id,'work_item',:work,4,3,:prior,'claimed','released','claimed',3,'service:next','takeover',"
+                "'service:next',clock_timestamp()+interval '1 hour')"
+            ),
+            values | {"id": claimed, "prior": released},
+        )
+    reconcile_open_dispatches(
+        atlas_engine, SchedulerReadback(terminal_root(RootOutcome.EXHAUSTED)), actor="service:reconciler"
+    )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT state,owner,fencing_token,revision FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+        ).one() == (
+            "claimed",
+            "service:next",
+            3,
+            4,
+        )
+        assert (
+            connection.exec_driver_sql("SELECT outcome FROM atlas_ledger.dispatch_terminal_result").scalar_one()
+            == "exhausted"
+        )
+
+
+class LockCheckingScheduler:
+    def __init__(self, engine: Engine):
+        self.engine = engine
+
+    def lookup(self, dispatch: OpenDispatch) -> RunningDispatch:
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("SELECT id FROM atlas_ledger.dispatch_intent WHERE id=:id FOR UPDATE NOWAIT"),
+                {"id": str(dispatch.id)},
+            ).one()
+            connection.execute(
+                text(
+                    "SELECT aggregate_id FROM atlas_ledger.aggregate_head "
+                    "WHERE aggregate_type='work_item' AND aggregate_id=:work FOR UPDATE NOWAIT"
+                ),
+                {"work": str(dispatch.work_item_id)},
+            ).one()
+        return RunningDispatch(scheduler_job="/fixture/root")
+
+
+def test_scheduler_lookup_does_not_hold_database_locks(atlas_engine: Engine, atlas_case: AtlasFixture):
+    seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    scheduler: DispatchScheduler = LockCheckingScheduler(atlas_engine)
+    reconcile_open_dispatches(atlas_engine, scheduler, actor="service:reconciler")
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT outcome,scheduler_job FROM atlas_ledger.dispatch_observation"
+        ).one() == (
+            "reconciled",
+            "/fixture/root",
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT state FROM atlas_ledger.aggregate_head WHERE aggregate_type='work_item'"
+            ).scalar_one()
+            == "claimed"
         )

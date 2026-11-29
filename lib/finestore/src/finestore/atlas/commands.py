@@ -3,12 +3,13 @@
 
 """Typed write contracts. Transaction handlers are implemented after foundation review."""
 
-from typing import Literal, Protocol
+from typing import ClassVar, Literal, Protocol
 from uuid import UUID
 
 from pydantic import Field
 
 from finestore.atlas.decisions import DecisionFact, ReasonText
+from finestore.atlas.dispatch import DispatchPlan
 from finestore.atlas.evidence import EvidenceCandidate
 from finestore.atlas.inputs import PopulationInput, SourceCandidate, SourceVersionInput, StageInput
 from finestore.atlas.measurements import MeasurementCandidate
@@ -29,6 +30,7 @@ from finestore.rl.status_taxonomy import ExclusionReason
 
 
 class StartWork(Record):
+    command_name: ClassVar[str] = "start_work"
     context: CommandContext
     execution_id: UUID
     work_item_id: UUID
@@ -38,6 +40,7 @@ class StartWork(Record):
     intended_use: SourceUse | None
     candidate: SourceCandidate | None
     stage: StageInput
+    dispatch: DispatchPlan
     expected_registration: ExpectedHead | None
     expected_lifecycle: ExpectedHead | None
     lease_duration: float = Field(gt=0)
@@ -54,6 +57,7 @@ class WorkStarted(Record):
 
 
 class RegisterOutput(Record):
+    command_name: ClassVar[str] = "register_output"
     context: CommandContext
     lease: Lease
     run_id: UUID
@@ -83,6 +87,7 @@ class StageEvidence(Record):
 
 
 class FinishStage(Record):
+    command_name: ClassVar[str] = "finish_stage"
     context: CommandContext
     lease: Lease
     run: ExpectedHead
@@ -103,6 +108,7 @@ class StageFinished(Record):
 
 
 class RecordMeasurement(Record):
+    command_name: ClassVar[str] = "record_measurement"
     context: CommandContext
     lease: Lease
     run_id: UUID
@@ -137,6 +143,7 @@ class ClaimClearance(Record):
 
 
 class TransitionSource(Record):
+    command_name: ClassVar[str] = "transition_source"
     context: CommandContext
     lease: Lease
     run_id: UUID
@@ -163,6 +170,7 @@ class SourceTransitioned(Record):
 
 
 class RecordDecision(Record):
+    command_name: ClassVar[str] = "record_decision"
     context: CommandContext
     lease: Lease
     run_id: UUID
@@ -178,6 +186,7 @@ class DecisionRecorded(Record):
 
 
 class SealRelease(Record):
+    command_name: ClassVar[str] = "seal_release"
     context: CommandContext
     lease: Lease
     release: ExpectedHead
@@ -197,6 +206,7 @@ class ReleaseSealed(Record):
 
 
 class PublishRelease(Record):
+    command_name: ClassVar[str] = "publish_release"
     context: CommandContext
     lease: Lease
     release: ExpectedHead
@@ -211,6 +221,18 @@ class ReleasePublished(Record):
     receipt: CommandReceipt
     release_id: UUID
     revision: int
+
+
+type Command = (
+    StartWork
+    | RegisterOutput
+    | FinishStage
+    | RecordMeasurement
+    | TransitionSource
+    | RecordDecision
+    | SealRelease
+    | PublishRelease
+)
 
 
 class AtlasCommands(Protocol):
