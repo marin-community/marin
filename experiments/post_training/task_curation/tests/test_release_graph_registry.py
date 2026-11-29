@@ -539,7 +539,11 @@ def test_catalog_load_staging_flows_from_the_catalog_stage_proof(tmp_path):
         refs=staged_refs,
         contract_tasks=23,
     )
+    census = {"uri": "s3://bucket/census.json", "sha256": "d" * 64}
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census)
     inputs = _materialized_inputs(built.stages["catalog_load"], prefix)
+    assert inputs["census"] == census
+    assert inputs["prior_source_counts"] == plan.pins.source_counts.model_dump(mode="json")
     assert inputs["publication"] == staged_refs["publication"]
     assert sorted(inputs["staging"]) == ["contracts", "fresh_qc_index", "history_receipt", "prior_qc_completion"]
     assert inputs["target_load_id"] == plan.catalog_target_load_id

@@ -83,7 +83,11 @@ from infra.marina.apps.rl_data_catalog.load_reviews import (
 )
 from infra.marina.apps.rl_data_catalog.load_reviews import ensure_tables as load_review_ensure_tables
 from infra.marina.apps.rl_data_catalog.parallel_history import retain_prior_assessments_parallel
+from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
+from infra.marina.apps.rl_data_catalog.server.consumer import consumer_lifecycle
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
+from infra.marina.apps.rl_data_catalog.server.filtration import filtration
+from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle
 from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
@@ -193,11 +197,22 @@ def run_dry_run(inputs: CatalogLoadInputs) -> dict:
         if migration + ";" not in SCHEMA_SQL:
             raise ValueError(f"migration {position} is not part of the in-repo schema: {migration!r}")
     snapshot_sources = read_catalog_state(inputs.catalog_root, inputs, publication)
+    counts = derive_package_inputs(
+        read_ref(inputs.census), inputs.expected_source_count, ruling_citations(read_ref(inputs.prior_source_counts))
+    )
+    by_id = {row.source_id: row for row in SourceCounts.model_validate_json(counts.source_counts).sources}
+    lifecycle_ids = {row.id for row in inputs.lifecycle}
+    if len(lifecycle_ids) != len(inputs.lifecycle) or {row.id for row in snapshot_sources} - lifecycle_ids:
+        raise ValueError("Catalog dry run requires a complete, distinct typed lifecycle inventory")
+    declarations = {}
+    for row in snapshot_sources:
+        declared = license_lifecycle(consumer_lifecycle(row.declaration.model_dump(mode="json")))
+        declarations[row.id] = guard_available(declared, filtration(declared, by_id.get(row.id)))
     backend_document = read_ref(ArtifactRef(**publication["backend"]))
     survey = canonical_backend_survey(backend_document)
     verify_backend_blocker_reasons(survey)
     review_admissions(
-        {row.id: row.declaration.model_dump(mode="json") for row in snapshot_sources},
+        declarations,
         survey,
         set(inputs.previously_available),
     )
@@ -871,7 +886,9 @@ def main() -> None:
     parser.add_argument("--mode", choices=("dry-run", "write"), default="dry-run")
     args = parser.parse_args()
     document = json.loads(args.inputs.read_text(encoding="utf-8"))
-    document["publication"] = ArtifactRef(**document["publication"])
+    for name in ("publication", "census", "prior_source_counts"):
+        document[name] = ArtifactRef(**document[name])
+    document["lifecycle"] = tuple(LifecycleRow.model_validate(row) for row in document.get("lifecycle", ()))
     document["staging"] = {name: ArtifactRef(**ref) for name, ref in document["staging"].items()}
     if document.get("difficulty_snapshot") is not None:
         document["difficulty_snapshot"] = ArtifactRef(**document["difficulty_snapshot"])

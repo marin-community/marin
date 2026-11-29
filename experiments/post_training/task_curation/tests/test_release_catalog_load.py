@@ -9,9 +9,12 @@ import hashlib
 import json
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 from finestore.rl.difficulty import Solver
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import PendingStage
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.backend_requirements import BackendFit, BackendSourceMap, BackendSurvey, FitSupport
 
@@ -22,6 +25,7 @@ from experiments.post_training.task_curation.release_stages import catalog_load 
 from experiments.post_training.task_curation.release_stages import sizing
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from infra.marina.apps.rl_data_catalog import load_reviews as load_reviews_module
+from infra.marina.apps.rl_data_catalog.server.source_counts import ACTORLESS_POLICY_SHA256, NO_ORACLE_POLICY_SHA256
 
 PRIOR = "b" * 32
 TARGET = "c" * 32
@@ -48,6 +52,38 @@ def _inputs(tmp_path, **overrides) -> cl.CatalogLoadInputs:
         catalog_root="/tmp/catalog",
         receipt_root=str(tmp_path / "releases/rtest"),
         publication=_write_json(tmp_path, "publication.json", {"backend": {}, "identity": {}}),
+        census=_write_json(
+            tmp_path,
+            "census.json",
+            {
+                "sources": 2,
+                "results": [
+                    {"source_id": source_id, "declaration": {"status": "Pending"}} for source_id in ("s1", "s2")
+                ],
+            },
+        ),
+        prior_source_counts=_write_json(
+            tmp_path,
+            "prior-counts.json",
+            {
+                "sources": [
+                    {
+                        "policy": {"uri": "https://example.org/no-oracle", "sha256": NO_ORACLE_POLICY_SHA256},
+                        "actorless_policy": {"uri": "https://example.org/actorless", "sha256": ACTORLESS_POLICY_SHA256},
+                    }
+                ]
+            },
+        ),
+        lifecycle=tuple(
+            LifecycleRow(
+                id=source_id,
+                display_name=source_id,
+                status="Pending",
+                stage=PendingStage.MEASUREMENTS_PENDING,
+                owner="fixture-owner-record",
+            )
+            for source_id in ("s1", "s2")
+        ),
         staging={
             "prior_qc_completion": _write_json(tmp_path, "browse.json", {}),
             "fresh_qc_index": _write_json(tmp_path, "qc.json", {}),
@@ -134,7 +170,9 @@ def _aligned_state(tmp_path, monkeypatch):
             (),
             {
                 "id": row["id"],
-                "declaration": type("D", (), {"model_dump": lambda self, mode=None: {}})(),
+                "declaration": type(
+                    "D", (), {"model_dump": lambda self, mode=None: {"id": row["id"], "status": "Pending"}}
+                )(),
             },
         )(),
     )
@@ -209,7 +247,9 @@ def test_cli_verifies_json_difficulty_snapshot_before_loading(tmp_path, monkeypa
     if corrupt:
         (StoragePath(reference.uri).parent / "cells.jsonl").write_bytes(b"changed")
     document = dataclasses.asdict(inputs)
-    document["publication"] = inputs.publication.model_dump(mode="json")
+    for name in ("publication", "census", "prior_source_counts"):
+        document[name] = getattr(inputs, name).model_dump(mode="json")
+    document["lifecycle"] = [row.model_dump(mode="json") for row in inputs.lifecycle]
     document["staging"] = {name: ref.model_dump(mode="json") for name, ref in inputs.staging.items()}
     document["difficulty_snapshot"] = reference.model_dump(mode="json")
     path = tmp_path / "inputs.json"
@@ -235,6 +275,42 @@ def test_dry_run_refuses_a_blocked_admission(tmp_path, monkeypatch):
     monkeypatch.setattr(cl, "review_admissions", blocked_review)
     with pytest.raises(ValueError, match="Admission blocked"):
         cl.run_dry_run(inputs)
+
+
+@pytest.mark.parametrize("corrupt", ["census", "missing-lifecycle", "duplicate-lifecycle"])
+def test_dry_run_refuses_incomplete_count_or_lifecycle_bindings_before_sql(tmp_path, monkeypatch, corrupt):
+    inputs, _ = _aligned_state(tmp_path, monkeypatch)
+    if corrupt == "census":
+        inputs = dataclasses.replace(
+            inputs, census=_write_json(tmp_path, "bad-census.json", {"sources": 1, "results": []})
+        )
+    elif corrupt == "missing-lifecycle":
+        inputs = dataclasses.replace(inputs, lifecycle=inputs.lifecycle[:1])
+    else:
+        inputs = dataclasses.replace(inputs, lifecycle=(inputs.lifecycle[0], inputs.lifecycle[0]))
+    with pytest.raises(ValueError, match=r"census covers|complete, distinct typed lifecycle"):
+        cl.run_dry_run(inputs)
+    assert not StoragePath(inputs.receipt_root).exists()
+
+
+def test_dry_run_projects_unmeasured_available_source_to_typed_pending(tmp_path, monkeypatch):
+    inputs, _ = _aligned_state(tmp_path, monkeypatch)
+    reviewed = {}
+
+    def source_row(row):
+        declaration = {"id": row["id"], "status": "Available" if row["id"] == "s1" else "Pending"}
+        return SimpleNamespace(id=row["id"], declaration=SimpleNamespace(model_dump=lambda mode=None: declaration))
+
+    monkeypatch.setattr(cl, "canonical_snapshot_source", source_row)
+    monkeypatch.setattr(cl, "review_admissions", lambda declarations, *args: reviewed.update(declarations))
+    proof = cl.run_dry_run(inputs)
+    assert proof["sql_writes"] == 0
+    assert reviewed["s1"]["status"] == "Pending"
+    assert {claim["reason"] for claim in reviewed["s1"]["pending_claims"]} == {
+        "examples-unmeasured",
+        "filtration-incomplete",
+    }
+    assert not StoragePath(inputs.receipt_root).exists()
 
 
 def test_dry_run_refuses_a_backend_blocker_without_a_mapped_reason(tmp_path, monkeypatch):

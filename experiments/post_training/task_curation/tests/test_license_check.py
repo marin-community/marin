@@ -278,7 +278,12 @@ def test_wrapper_cannot_hide_a_known_parent_ban(pinned_dataset_metadata, monkeyp
     projected = licensing.license_projection(
         {"id": target.source_id, "dataset_id": wrapper, "license_receipt": row["receipt"]}
     )
-    assert projected["status"] == "Excluded"
+    assert "status" not in projected
+    lifecycle = licensing.license_lifecycle(
+        {"id": target.source_id, "dataset_id": wrapper, "license_receipt": row["receipt"]}
+    )
+    assert lifecycle["status"] == "Excluded"
+    assert lifecycle["exclusion_claims"][0]["reason"] == "license-ban"
     assert projected["license_ban"]["source_id"] == ban.source_id
 
 

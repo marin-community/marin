@@ -538,7 +538,10 @@ def test_user_ban_blocks_ingestion_and_counts_but_preserves_archived_evidence(tm
         excluded = source.declaration
         require_catalog_declaration(excluded)
         projected = licensing.license_projection(archived)
-        assert projected["status"] == excluded.status == "Excluded"
+        assert projected["status"] == archived["status"]
+        lifecycle = licensing.license_lifecycle(archived)
+        assert lifecycle["status"] == excluded.status == "Excluded"
+        assert any(claim["reason"] == "license-ban" for claim in lifecycle["exclusion_claims"])
         assert projected["license_ban"]["issue_url"] == BANNED_SOURCES_ISSUE
         assert filtration(archived, counts)["admitted_count"] == 0
         assert json.dumps(archived, sort_keys=True) == before_bytes

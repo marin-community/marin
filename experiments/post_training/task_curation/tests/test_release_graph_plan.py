@@ -90,7 +90,17 @@ def test_plan_document_bytes_are_stable_across_new_optins():
     valid and every fingerprint that binds it is unchanged.
     """
     legacy = json.loads(fixture_plan().model_dump_json())
-    legacy.pop("main_source_sync")
+    for field in (
+        "main_source_sync",
+        "grader_drift_reference",
+        "drift_demotions",
+        "drift_evidence",
+        "lifecycle_inventory",
+        "refresh_rules",
+    ):
+        legacy.pop(field)
+    if legacy["pins"].get("oracle_inventory") is None:
+        legacy["pins"].pop("oracle_inventory", None)
     document = (json.dumps(legacy, indent=2, sort_keys=True) + "\n").encode()
     resealed = (
         json.dumps(_plan_document_data(ReleasePlan.model_validate_json(document)), indent=2, sort_keys=True) + "\n"
