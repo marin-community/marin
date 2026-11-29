@@ -1,0 +1,7 @@
+{
+  "registry_proposal": "experiments/post_training/task_curation/ingest_stages/landing_proposals/70b25ae166a3abfc0a0300dfd7b2b9a426c48ff6fe45025d83ffd1bbb16a29b7-registry.json",
+  "expected_files": {
+    "experiments/post_training/task_curation/datasets/ingest_admissions/b9c22f8fe23423d0289ca475fe2e77dd08bad988a8e1dbd4665e3cd7b630fa31.json": null,
+    "experiments/post_training/task_curation/datasets/license_receipts/index.json": "37cb66204b5105ab38af79f391bc0a4807674163bb0e860594fcd20d69bcb92d"
+  }
+}
