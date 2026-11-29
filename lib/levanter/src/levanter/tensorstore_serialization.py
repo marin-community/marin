@@ -64,6 +64,9 @@ _COMMIT_ORDER_LOCK_NAME = ".commit-order.lock"
 # refresh or a new holder, so only a holder that died or hung times out.
 _COMMIT_ORDER_TIMEOUT_S = 600
 _COMMIT_ORDER_REFRESH = 30
+# How often a waiter asks the file server for the lock's current state. NFS clients with
+# acregmin=60 otherwise answer stat from a cache that hides refreshes for a minute.
+_COMMIT_ORDER_CHECK = 1
 # A live save refreshes this file. The next save removes lock files only after it is gone or stale.
 _WRITER_LEASE_NAME = ".writer-lease"
 # Bounds the total wait to acquire a writer lease.
@@ -516,6 +519,34 @@ def _revalidate_directory(directory: str) -> None:
     raise OSError(error, os.strerror(error), directory)
 
 
+def _server_file_identity(path: str) -> tuple[int, int] | None:
+    """``path``'s inode and mtime as the file server has them now, or None if it does not exist.
+
+    ``statx(AT_STATX_FORCE_SYNC)`` bypasses the NFS attribute cache. Without ``statx``, falls back to ``stat``.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "statx"):
+        try:
+            stat = os.stat(path)
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_mtime_ns
+    buffer = ctypes.create_string_buffer(256)
+    libc.statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    libc.statx.restype = ctypes.c_int
+    if libc.statx(_AT_FDCWD, os.fsencode(path), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) != 0:
+        error = ctypes.get_errno()
+        if error == errno.ENOENT:
+            return None
+        raise OSError(error, os.strerror(error), path)
+    # struct statx: stx_ino is a u64 at byte 32; stx_mtime is an i64 second and u32 nanosecond at byte 112.
+    raw = buffer.raw
+    inode = int.from_bytes(raw[32:40], "little")
+    seconds = int.from_bytes(raw[112:120], "little", signed=True)
+    nanoseconds = int.from_bytes(raw[120:124], "little")
+    return inode, seconds * 10**9 + nanoseconds
+
+
 class _HeldCommit:
     """A hold of the commit-order lock, whose file a thread refreshes until it is released."""
 
@@ -555,27 +586,24 @@ class _CommitOrder:
         self.directory = directory
         self._path = os.path.join(directory, _COMMIT_ORDER_LOCK_NAME)
 
-    def _holder(self) -> tuple[int, int] | None:
-        """Changes when a new holder creates the file or the current one refreshes it."""
-        try:
-            stat = os.stat(self._path)
-        except FileNotFoundError:
-            return None
-        return stat.st_ino, stat.st_mtime_ns
-
     def acquire(self) -> _HeldCommit:
-        holder = self._holder()
-        deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
+        # Changes when a new holder creates the file or the current one refreshes it.
+        holder = _server_file_identity(self._path)
+        checked = time.monotonic()
+        deadline = checked + _COMMIT_ORDER_TIMEOUT_S
         while True:
             try:
                 fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
                 break
             except FileExistsError:
-                current = self._holder()
-                if current != holder:
-                    holder = current
-                    deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
-                elif time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now - checked >= _COMMIT_ORDER_CHECK:
+                    checked = now
+                    current = _server_file_identity(self._path)
+                    if current != holder:
+                        holder = current
+                        deadline = now + _COMMIT_ORDER_TIMEOUT_S
+                if now >= deadline:
                     raise TimeoutError(
                         f"Timed out waiting to commit {self.directory}; {self._path} has had no new holder "
                         f"or refresh for {_COMMIT_ORDER_TIMEOUT_S} s"

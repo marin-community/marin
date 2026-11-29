@@ -724,6 +724,7 @@ class _HandoffClock:
 def test_a_commit_queued_behind_many_short_holds_waits_past_the_timeout(tmp_path, monkeypatch):
     timeout = 1.0
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
     lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
     lock.write_text("holder 0\n")
     clock = _HandoffClock(lock, handoffs=10, step=0.2)
@@ -737,6 +738,7 @@ def test_a_commit_queued_behind_many_short_holds_waits_past_the_timeout(tmp_path
 def test_a_commit_waits_past_the_timeout_behind_a_holder_that_keeps_refreshing(tmp_path, monkeypatch):
     timeout = 1.0
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
     lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
     lock.write_text("holder 0\n")
     clock = _HandoffClock(lock, handoffs=10, step=0.2, refresh=True)
@@ -779,6 +781,7 @@ def test_a_held_commit_refreshes_its_lock_file(tmp_path, monkeypatch):
 def test_a_commit_times_out_behind_a_holder_that_stopped_refreshing(tmp_path, monkeypatch):
     timeout = 1.0
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
     lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
     lock.write_text("holder 0\n")
     clock = _HandoffClock(lock, handoffs=None, step=0.25)
