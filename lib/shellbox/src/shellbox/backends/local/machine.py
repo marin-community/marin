@@ -32,10 +32,11 @@ from typing import cast
 from shellbox.backends.local import launch, nix
 from shellbox.backends.local.cgroup import (
     LOCAL_CGROUP_POOL_SIZE,
+    CgroupLimits,
+    LocalCgroupPool,
     MachineCgroup,
     check_cgroup_parent,
     delegated_cgroup_parent,
-    process_cgroup_pool,
 )
 from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -506,7 +507,7 @@ class LocalMachine:
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_parent: Path | None = None,
-        cgroup_pool_size: int | None = None,
+        cgroup: MachineCgroup | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -515,8 +516,7 @@ class LocalMachine:
         self.image = image
         self._bundle = bundle
         self._cgroup_parent = cgroup_parent
-        self._cgroup_pool_size = cgroup_pool_size
-        self._cgroup: MachineCgroup | None = None
+        self._cgroup = cgroup
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
         self._run_commands: dict[MachineCgroup, asyncio.Task[asyncio.subprocess.Process]] = {}
@@ -542,15 +542,10 @@ class LocalMachine:
         if self._closed:
             raise MachineTerminated("Machine is closed")
 
-    async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
-        if self._cgroup_parent is not None:
-            if self._cgroup_pool_size is None:
-                self._cgroup = MachineCgroup.create(
-                    self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb
-                )
-            else:
-                pool = process_cgroup_pool(self._cgroup_parent, self._cgroup_pool_size)
-                self._cgroup = await pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+    def _prepare_cgroup(self) -> None:
+        if self._cgroup is None and self._cgroup_parent is not None:
+            self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup is not None:
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -558,6 +553,9 @@ class LocalMachine:
                 self.spec.cpus,
                 self.spec.memory_mb,
             )
+
+    async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
+        self._prepare_cgroup()
         if self.image is None:
             arguments = _sandbox_argv(
                 self._bwrap,
@@ -1231,10 +1229,14 @@ class LocalMachineFactory:
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
         self.ttl = ttl
-        self.cgroup_pool_size = cgroup_pool_size
         self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
+        self.cgroup_pool = (
+            LocalCgroupPool(self.cgroup_parent, cgroup_pool_size)
+            if self.cgroup_parent is not None and cgroup_pool_size is not None
+            else None
+        )
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
@@ -1273,6 +1275,12 @@ class LocalMachineFactory:
         primary = spec.primary_container
         if primary.entrypoint is not None or primary.arguments is not None:
             raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+        cgroups: dict[str, MachineCgroup] = {}
+        if self.cgroup_pool is not None:
+            groups = await self.cgroup_pool.acquire_many(
+                tuple(CgroupLimits(container.machine.cpus, container.machine.memory_mb) for container in spec.containers)
+            )
+            cgroups = dict(zip((container.name for container in spec.containers), groups, strict=True))
         members: list[LocalMachine] = []
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
@@ -1282,6 +1290,7 @@ class LocalMachineFactory:
             if expiry is not None:
                 expiry.cancel()
             await asyncio.gather(*(member._close_local() for member in members))
+            await asyncio.gather(*(group.close() for group in cgroups.values()))
             for monitor in monitors:
                 if not monitor.done():
                     monitor.cancel()
@@ -1289,13 +1298,15 @@ class LocalMachineFactory:
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create(primary.machine, aliases=aliases)
+            primary_machine = await self._create(primary.machine, aliases=aliases, cgroup=cgroups.get(primary.name))
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(container.machine, peer=primary_machine, aliases=aliases)
+                member = await self._create(
+                    container.machine, peer=primary_machine, aliases=aliases, cgroup=cgroups.get(container.name)
+                )
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1323,15 +1334,19 @@ class LocalMachineFactory:
                 expiry = asyncio.create_task(_expire(task.close, self.ttl))
             return task
         except BaseException:
-            await asyncio.shield(asyncio.gather(*(member._close_local() for member in members)))
+            await finish_owned(own_cleanup(close()))
             raise
 
     async def _create(
-        self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
+        cgroup: MachineCgroup | None = None,
     ) -> LocalMachine:
         source = _check_spec(spec)
         if isinstance(source, (PreparedImage, RegistryImage)):
-            return await self._create_image(spec, source, peer, aliases)
+            return await self._create_image(spec, source, peer, aliases, cgroup=cgroup)
 
         host = source if isinstance(source, HostImage) else HostImage()
         if isinstance(source, PackageSpec) and source.pypi_packages is not None:
@@ -1386,7 +1401,7 @@ class LocalMachineFactory:
             mounts=mounts,
             environment=environment,
             cgroup_parent=self.cgroup_parent,
-            cgroup_pool_size=self.cgroup_pool_size,
+            cgroup=cgroup,
         )
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
@@ -1398,7 +1413,12 @@ class LocalMachineFactory:
         return machine
 
     async def _create_image(
-        self, spec: MachineSpec, source: PreparedImage | RegistryImage, peer: LocalMachine | None, aliases: str | None
+        self,
+        spec: MachineSpec,
+        source: PreparedImage | RegistryImage,
+        peer: LocalMachine | None,
+        aliases: str | None,
+        cgroup: MachineCgroup | None = None,
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
@@ -1430,7 +1450,7 @@ class LocalMachineFactory:
                 image=image,
                 bundle=parent,
                 cgroup_parent=self.cgroup_parent,
-                cgroup_pool_size=self.cgroup_pool_size,
+                cgroup=cgroup,
             )
             await machine._start_keeper(peer)
             if aliases is not None:

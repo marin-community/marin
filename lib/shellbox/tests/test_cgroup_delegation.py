@@ -323,3 +323,46 @@ async def test_cgroup_capacity_waits_for_cleanup_and_cancelled_waiter_does_not_l
     assert replacement.path == first.path
     assert cgroup_limits_applied(replacement.path, cpus=2, memory_mb=256)
     await replacement.close()
+
+
+@pytest.mark.asyncio
+async def test_task_reservations_wait_for_all_members_without_holding_partial_capacity(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=2)
+    first = await pool.acquire(cpus=1, memory_mb=128)
+    limits = (cgroup_module.CgroupLimits(1, 128),) * 2
+    waiting = asyncio.create_task(pool.acquire_many(limits))
+    await asyncio.sleep(0)
+    # The waiting two-container task must leave the one free slot available.
+    second = await pool.acquire(cpus=1, memory_mb=128)
+    assert second.path != first.path
+    await first.close()
+    await second.close()
+    primary, companion = await waiting
+    assert primary.path != companion.path
+    await primary.close()
+    await companion.close()
+    assert len(_child_groups(scope)) == 2
+    small = cgroup_module.LocalCgroupPool(scope, capacity=1)
+    with pytest.raises(cgroup_module.UnsupportedMachineSpec):
+        await small.acquire_many(limits)
+
+
+@pytest.mark.asyncio
+async def test_old_lease_cannot_kill_a_reused_machine_boundary(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=1)
+    previous = await pool.acquire(cpus=1, memory_mb=128)
+    await previous.remove()
+    current = await pool.acquire(cpus=1, memory_mb=128)
+    child = current.create_child()
+    (child.path / "cgroup.procs").write_text("123")
+    previous.kill()
+    await previous.close()
+    assert child.populated
+    await child.close()
+    await current.close()
