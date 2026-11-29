@@ -15,13 +15,15 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from shellbox.backends.local.cgroup import CGROUP_ROOT, MachineCgroup, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import CGROUP_ROOT, MachineCgroup, cgroup_limits_applied, delegated_cgroup_parent
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.machine import Command, ExitReason, HostImage, MachineSpec, MachineTerminated
 from shellbox.task import ContainerSpec, ReadinessProbe, Task, TaskSpec, single_container_task
 
 pytestmark = [pytest.mark.manual, pytest.mark.asyncio]
+DYING_DESCENDANTS_KEY = "nr_dying_descendants"
+DYING_MEMORY_KEY = "nr_dying_subsys_memory"
 HTTP_CLIENT = "import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())"
 
 
@@ -37,7 +39,7 @@ def delegated_parent(pytestconfig) -> Path:
 @pytest_asyncio.fixture
 async def create_task(delegated_parent: Path, pytestconfig) -> AsyncIterator[Callable[[TaskSpec], Awaitable[Task]]]:
     override = pytestconfig.getoption("--local-cgroup-parent")
-    factory = LocalMachineFactory(cgroup_parent=Path(override) if override is not None else None, cgroup_pool_size=None)
+    factory = LocalMachineFactory(cgroup_parent=Path(override) if override is not None else None)
     before = set(delegated_parent.glob("shellbox-*"))
     async with AsyncExitStack() as cleanup:
 
@@ -460,8 +462,11 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
                 stream.flush()
                 os.fsync(stream.fileno())
                 os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-            machine = await factory.create(MachineSpec(HostImage(), cpus=1, memory_mb=128))
+            memory_mb = 128 if index % 2 else 256
+            machine = await factory.create(MachineSpec(HostImage(), cpus=1, memory_mb=memory_mb))
             try:
+                [boundary] = list(scope.glob("shellbox-*"))
+                assert cgroup_limits_applied(boundary, cpus=1, memory_mb=memory_mb)
                 result = await machine.run(Command(("cat", str(path))))
                 assert (result.exit_code, result.stdout) == (0, payload)
             finally:
@@ -474,13 +479,13 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
                     key: int(value)
                     for key, value in (line.split() for line in (scope / "cgroup.stat").read_text().splitlines())
                 }
-                if stats["nr_dying_descendants"] <= maximum_dying:
+                if stats[DYING_DESCENDANTS_KEY] <= maximum_dying:
                     break
                 await asyncio.sleep(0.01)
-        record_property("dying_descendants_after_32_machines", stats["nr_dying_descendants"])
-        record_property("dying_memory_groups_after_32_machines", stats.get("nr_dying_subsys_memory"))
-        if "nr_dying_subsys_memory" in stats:
-            assert stats["nr_dying_subsys_memory"] <= capacity
+        record_property("dying_descendants_after_32_machines", stats[DYING_DESCENDANTS_KEY])
+        record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
+        if DYING_MEMORY_KEY in stats:
+            assert stats[DYING_MEMORY_KEY] <= capacity
         boundaries = list(scope.glob("shellbox-*"))
         assert 1 <= len(boundaries) <= capacity
         assert all(not MachineCgroup(path).populated for path in boundaries)

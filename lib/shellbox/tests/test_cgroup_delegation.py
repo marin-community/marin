@@ -357,7 +357,7 @@ async def test_old_lease_cannot_kill_a_reused_machine_boundary(tmp_path, monkeyp
     monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
     pool = cgroup_module.LocalCgroupPool(scope, capacity=1)
     previous = await pool.acquire(cpus=1, memory_mb=128)
-    await previous.remove()
+    await previous.release()
     current = await pool.acquire(cpus=1, memory_mb=128)
     child = current.create_child()
     (child.path / "cgroup.procs").write_text("123")
