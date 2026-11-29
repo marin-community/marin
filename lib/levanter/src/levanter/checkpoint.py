@@ -482,8 +482,10 @@ class Checkpointer:
                 checkpoints always go to base_path. If None, all checkpoints go to base_path.
             keep_params: a PyTree of FilterSpecs that specifies which parameters to keep in the checkpoint
             dt_now_injection: a function that returns the current time. useful for testing
-            delete_old_temp_checkpoints: if True, carry forward a temporary checkpoint discovered at startup so the
-                next successful save can clean it up according to keep_last_temporary_checkpoints.
+            delete_old_temp_checkpoints: if True, carry forward temporary checkpoints discovered at startup so the
+                next successful save can prune them according to keep_last_temporary_checkpoints, and asynchronously
+                remove abandoned incomplete ``step-*`` directories (missing ``metadata.json`` and any live writer lease)
+                under ``base_path`` and ``temporary_base_path``.
             keep_last_temporary_checkpoints: number of complete temporary checkpoints to retain after a temporary
                 checkpoint commits successfully. Set to 0 to delete temporary checkpoints after they commit. Permanent
                 checkpoints still clean up temporary checkpoints because they supersede them for recovery.
@@ -536,20 +538,23 @@ class Checkpointer:
             self._checkpoint_being_removed = None
 
         if jax.process_index() == 0 and delete_old_temp_checkpoints:
-            self._temporary_checkpoints = self._discover_temporary_checkpoints()
-            if self._temporary_checkpoints:
-                logger.info(
-                    "Found prior temporary checkpoints %s. They will be cleaned up after saving a new checkpoint.",
-                    [record.path for record in self._temporary_checkpoints],
-                )
-            incomplete_checkpoints = self._discover_incomplete_checkpoints()
-            if incomplete_checkpoints:
-                logger.info(
-                    "Found abandoned incomplete checkpoints %s; queueing for removal.",
-                    incomplete_checkpoints,
-                )
-                for path in incomplete_checkpoints:
-                    self._rm_checkpoint(path)
+            self._reconcile_prior_checkpoints()
+
+    def _reconcile_prior_checkpoints(self) -> None:
+        self._temporary_checkpoints = self._discover_temporary_checkpoints()
+        if self._temporary_checkpoints:
+            logger.info(
+                "Found prior temporary checkpoints %s. They will be cleaned up after saving a new checkpoint.",
+                [record.path for record in self._temporary_checkpoints],
+            )
+        incomplete_checkpoints = self._discover_incomplete_checkpoints()
+        if incomplete_checkpoints:
+            logger.info(
+                "Found abandoned incomplete checkpoints %s; queueing for removal.",
+                incomplete_checkpoints,
+            )
+            for path in incomplete_checkpoints:
+                self._rm_checkpoint(path)
 
     def load_checkpoint(
         self,
@@ -1292,11 +1297,9 @@ def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSyst
     return sorted(d for d in ckpt_dirs if fs.exists(prefix_join(d, CHECKPOINT_METADATA_FILENAME)))
 
 
-def _discover_incomplete_checkpoint_paths_single(
-    checkpoint_path: str, fs: AbstractFileSystem | None = None
-) -> list[str]:
+def _discover_incomplete_checkpoint_paths_single(checkpoint_path: str) -> list[str]:
     """Discover abandoned ``step-*`` directories lacking ``metadata.json`` and an active writer lease."""
-    fs, child_dirs = _list_child_directories(checkpoint_path, fs=fs)
+    fs, child_dirs = _list_child_directories(checkpoint_path)
     incomplete: list[str] = []
     for candidate in child_dirs:
         name = os.path.basename(candidate.rstrip("/"))
