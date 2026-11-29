@@ -207,6 +207,9 @@ def worker_command(
         # the host environment does not carry it (the same env-or-GSM pattern the
         # acceptance controls' typed fail-closed path uses).
         command.extend(["--secret", "DAYTONA_EVAL_API_KEY", EVAL_KEY_SPEC])
+    # The vendored Harbor config models sit outside the workspace packages; the
+    # native-shape census imports them from the synced bundle by path.
+    command.extend(["--env-vars", "PYTHONPATH", "/app/vendor/harbor/src"])
     return [*command, "--", *execution.worker_argv]
 
 
