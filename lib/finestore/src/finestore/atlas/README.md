@@ -49,6 +49,12 @@ installed migration or an unknown newer migration is refused. Migration 2 adds
 dispatch contracts, budget accounting and output roles while preserving the
 foundation migration. The installer creates no roles,
 credentials, serving-table updates or current-catalog pointer changes.
+Migration 2 refuses unresolved dispatch intents from migration 1 rather than
+inventing their missing descriptors. Resolve them under their original execution
+contract before upgrading.
+Here unresolved means an intent has no typed terminal-result row. The install
+failure rolls back migration 2. There is no repair command in this library for
+legacy execution state; use the original execution owner's reconciliation path.
 
 The SQL contains immutable identity and evidence facts, typed kind children and
 foreign keys, population/task indexes, claims, selections, release membership,
@@ -63,6 +69,13 @@ and the derived head update commit together. A rollback advances neither. A
 successful claim receives a monotonic fencing token. The command handlers must
 also validate authenticated authority, active lease, allowed state transitions,
 policy and evidence. Those handlers are subsequent work, not passed gates here.
+
+An execution owns one workflow request and its budget. Its work items hold leases
+and fences; a run records one attempt of a named stage. A stage completion records
+the winning run and generation, with an explicit predecessor when replaced.
+Aggregate revisions sequence events; code revision identifies repository code.
+The reuse key pins inputs, definitions, code and output contract rather than an
+attempt number. Work ownership does not itself select or publish a stage result.
 
 Task identity is content-derived under a pinned protocol definition. The experiment
 adapter reuses `taskcompendium.identity.task_identity`: it excludes provenance
@@ -100,6 +113,12 @@ prepared/sealed membership and code identity, the verified dump, non-empty resto
 counts/invariants, compatible evidence destination and all live eligibility again.
 `CodeIdentity` pins the full repository revision and execution code-tree SHA256.
 Its `clean` flag must be true, and finalize must match the prepared identity.
+The canonical tree scope and hashing implementation belong to the pending workflow
+binding; this foundation supplies the typed value, not a code-identity generator.
+Restored counts must cover every ledger table, including legitimate zero-row
+tables. The invariant list must contain the schema/migration identity, selection
+heads, lifecycle counts and applicable release membership checks. Non-empty
+means those check lists exist, not that every table contains data.
 `authority_head` is one global revision for decisions, claim applications, source
 and measurement selections, definition retirement, invalidations and blocking
 privacy evidence. Each prepare records that revision. Finalize locks the head;
@@ -141,6 +160,8 @@ ID. A committed retry reads its original result; an interrupted transaction leav
 no receipt or effects. The caller binding authenticates the actor and reconciles
 dispatches before entering. Eligibility and work-fence checks remain the handler's
 responsibility. This primitive alone does not authorize a workflow.
+New commands lock `authority_head` while checking policy retirement and committing
+their effects, so retirement cannot race that check. A replay only reads history.
 
 `dispatch_store` persists and reconstructs an exact, versioned dispatch plan:
 ordered arguments, the full canonical scheduler job name, workspace artifact,
@@ -158,13 +179,24 @@ from an authenticated provider binding. The receipt cites the terminal observati
 exact usage-event rows, final cost, provider receipt identity and completion time.
 PostgreSQL checks subjects, counts and totals, then seals those links. An explicit
 zero-cost usage event can support a zero-cost receipt; missing cost stays NULL.
+For an authenticated definitive pre-start rejection, reconciliation writes a
+`dispatch_rejection` receipt and a `known_zero_usage` event, then settles through
+the metering receipt. Missing jobs, timeouts and ambiguous replies do not prove
+zero usage. A recorded acceptance prevents this rejection path.
 Future capacity counts actual usage and outstanding reservations. Late usage
 before or after settlement preserves the receipt, appends a typed adjustment and
 updates remaining capacity.
-Output contracts declare permitted artifact, evidence and measurement roles with
-minimum and maximum counts. Completion rejects missing, extra or unknown roles
+If late charges exhaust the budget, later reservations fail; existing charges and
+reservations remain recorded. Accounting does not undo work already dispatched.
+Output contracts must declare at least one permitted artifact, evidence or
+measurement role with minimum and maximum counts. Definition insertion rejects an
+empty contract. Completion rejects missing, extra or unknown roles
 and invalidated artifact candidates; verification locks serialize invalidation
 against completion.
+Cited measurements require current verification and a successful measured outcome.
+They must come from the same run or a sealed explicit `run_binding` input. Receipt
+evidence uses an `evidence` verification head; cited measurement and evidence heads
+remain locked through completion. Invalidated or unverified inputs cannot qualify.
 
 `reconciliation.reconcile_open_dispatches` reads the scheduler by deterministic
 persisted full job name before taking database locks. A mismatched readback is
@@ -231,7 +263,7 @@ calls; lookup by correlation ID before retrying an ambiguous submission. A
 terminal root failure must be reconciled by the next `AtlasCommands` write command
 (including evidence and decision writes, a new request, build and seal) or root
 startup. Every such entry point must
-first reconciles all open dispatch intents against deterministic Iris job names,
+first reconcile all open dispatch intents against deterministic Iris job names,
 records terminal exhaustion and releases its work lease. Scheduler exit zero is
 insufficient for completion without the matching committed stage receipt. No Iris
 controller change, observer process or local poller is required. The phase-1
@@ -273,7 +305,8 @@ The cutovers follow these boundaries after the full schema is installed:
    phase-1 recovery gates pass.
 2. Source identity, versions, lifecycle decisions and selections move after the
    legacy catalog import proves semantic parity. Switch the lifecycle writer
-   atomically; serving readers continue using their existing authority until then.
+   atomically. Frontend readers remain on the existing serving snapshot until
+   their phase-4 cutover.
 3. Definition, population, task-index and measurement writers move after typed
    evidence import and the no-S3 evidence-restore gate pass.
 4. Work-item and release orchestration plus frontend readers move after private
@@ -281,6 +314,10 @@ The cutovers follow these boundaries after the full schema is installed:
 
 Each cutover requires its own validated backup. Keep legacy files until every
 reader has moved, and generate compatibility exports during the transition.
+The cutover backup intent names the migration phase and authority revision rather
+than payload-release membership. The cutover finalizer must revalidate that
+revision before switching writer/reader authority. That operational finalizer,
+its exact import snapshot and deployment switch are not implemented here.
 
 Run the ledger's real-Postgres behavior tests explicitly:
 

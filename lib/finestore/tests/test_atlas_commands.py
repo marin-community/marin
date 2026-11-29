@@ -190,3 +190,32 @@ def test_request_authority_mismatch_creates_no_receipt(
             pytest.fail("unverified authority entered the write scope")
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.command_receipt").scalar_one() == 0
+
+
+def test_policy_retirement_cannot_race_a_command_commit(atlas_engine: Engine, output_command: RegisterOutput):
+    contender = create_engine(atlas_engine.url, connect_args={"startup_params": {"lock_timeout": "100ms"}})
+    retirement = text(
+        "INSERT INTO atlas_ledger.definition_retirement (definition_id,reason_code,reason_text,actor) "
+        "VALUES (:id,'policy_replaced','replacement policy is required','service:policy')"
+    )
+    try:
+        with command_transaction(atlas_engine, output_command, authenticated_actor="service:new") as transaction:
+            record_candidate(transaction, output_command)
+            with pytest.raises(DBAPIError) as error:
+                with contender.begin() as other:
+                    other.execute(retirement, {"id": str(output_command.context.policy_id)})
+            assert error.value.orig.args[0]["C"] == "55P03"
+        with contender.begin() as other:
+            other.execute(retirement, {"id": str(output_command.context.policy_id)})
+        context = output_command.context.model_copy(update={"request_id": uuid4()})
+        new_request = output_command.model_copy(update={"context": context})
+        with pytest.raises(CommandAuthorityError):
+            with command_transaction(atlas_engine, new_request, authenticated_actor="service:new"):
+                pytest.fail("new command accepted the retired policy")
+        with command_transaction(atlas_engine, output_command, authenticated_actor="service:new") as replay:
+            assert replay.replayed
+        with atlas_engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.command_receipt").scalar_one() == 1
+            assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.output_registration").scalar_one() == 1
+    finally:
+        contender.dispose()

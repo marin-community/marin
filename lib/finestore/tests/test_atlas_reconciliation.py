@@ -419,3 +419,18 @@ def test_database_rejects_wrong_job_readback(atlas_engine: Engine, atlas_case: A
             )
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_observation").scalar_one() == 0
+
+
+def test_terminal_observation_cannot_commit_without_typed_result(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=30)
+    with pytest.raises(DBAPIError):
+        with atlas_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.dispatch_observation (id,intent_id,outcome,scheduler_job,reason) "
+                    "VALUES (:observation,:intent,'terminal',:scheduler_job,'partial terminal receipt')"
+                ),
+                values,
+            )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_observation").scalar_one() == 0

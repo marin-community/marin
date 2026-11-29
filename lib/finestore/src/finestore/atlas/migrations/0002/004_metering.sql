@@ -22,7 +22,7 @@ BEGIN
        OR NOT EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_observation o JOIN atlas_ledger.dispatch_terminal_result t
             ON t.observation_id=o.id WHERE o.id=NEW.terminal_observation_id
-            AND o.intent_id=NEW.intent_id AND o.outcome='terminal'
+            AND o.intent_id=NEW.intent_id AND o.outcome IN ('terminal','rejected')
     ) THEN
         RAISE EXCEPTION 'metering completion requires exact final usage and matching terminal readback' USING ERRCODE='23514';
     END IF;

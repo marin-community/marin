@@ -1,17 +1,21 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from uuid import uuid4
+from dataclasses import replace
+from uuid import UUID, uuid4
 
 import pytest
-from finestore.testing.atlas import AtlasFixture, take_over
+from finestore.atlas.inputs import RunBinding
+from finestore.testing.atlas import AtlasFixture, census, take_over
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.docker
 
 
-def output_stage(engine: Engine, case: AtlasFixture) -> dict[str, str]:
+def output_stage(
+    engine: Engine, case: AtlasFixture, *, kind: str = "artifact", inputs: tuple[RunBinding, ...] = ()
+) -> dict[str, str]:
     take_over(engine, case)
     values = {
         "contract": str(uuid4()),
@@ -21,6 +25,7 @@ def output_stage(engine: Engine, case: AtlasFixture) -> dict[str, str]:
         "execution": case.execution,
         "work": case.work,
         "policy": case.policy,
+        "kind": kind,
     }
     with engine.begin() as connection:
         for statement in (
@@ -29,13 +34,28 @@ def output_stage(engine: Engine, case: AtlasFixture) -> dict[str, str]:
             "INSERT INTO atlas_ledger.output_contract_definition (definition_id,schema_name,schema_version,format) "
             "VALUES (:contract,'fixture',1,'parquet')",
             "INSERT INTO atlas_ledger.output_role_requirement (definition_id,role,kind,minimum_count,maximum_count) "
-            "VALUES (:contract,'tasks','artifact',1,1)",
+            "VALUES (:contract,'tasks',:kind,1,1)",
             "INSERT INTO atlas_ledger.run "
             "(id,execution_id,work_item_id,stage_key,attempt,code_revision,code_tree_sha256,"
             "code_clean,reuse_key,output_contract_id) "
             "VALUES (:run,:execution,:work,'roles',1,repeat('a',40),repeat('a',64),TRUE,repeat('b',64),:contract)",
         ):
             connection.execute(text(statement), values)
+        for binding in inputs:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.run_binding (id,run_id,role,measurement_id,evidence_id,digest) "
+                    "VALUES (:id,:run,:role,:measurement,:evidence,:digest)"
+                ),
+                {
+                    "id": str(uuid4()),
+                    "run": values["run"],
+                    "role": binding.role,
+                    "digest": binding.digest,
+                    "measurement": str(binding.id) if binding.kind == "measurement" else None,
+                    "evidence": str(binding.id) if binding.kind == "evidence" else None,
+                },
+            )
     return values
 
 
@@ -170,3 +190,226 @@ def test_artifact_invalidation_serializes_with_completion(atlas_engine: Engine, 
             assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.committed_output").scalar_one() == 1
     finally:
         contender.dispose()
+
+
+@pytest.mark.parametrize("outcome", ["infra", "failed", "unavailable"])
+def test_unverified_measurement_cannot_complete_stage(atlas_engine: Engine, atlas_case: AtlasFixture, outcome: str):
+    values = output_stage(atlas_engine, atlas_case, kind="measurement")
+    measurement = census(atlas_engine, replace(atlas_case, run=values["run"]), outcome)
+    with pytest.raises(DBAPIError):
+        with atlas_engine.begin() as connection:
+            finish(connection, values, (), role="tasks")
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.stage_evidence (completion_id,role,measurement_id) "
+                    "VALUES (:completion,'tasks',:measurement)"
+                ),
+                values | {"measurement": measurement},
+            )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 0
+
+
+def test_output_contract_without_declared_roles_cannot_commit(atlas_engine: Engine, atlas_case: AtlasFixture):
+    contract = str(uuid4())
+    with pytest.raises(DBAPIError):
+        with atlas_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.definition (id,kind,name,version,digest) "
+                    "VALUES (:id,'output_contract',:id,'1',repeat('a',64))"
+                ),
+                {"id": contract},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.output_contract_definition "
+                    "(definition_id,schema_name,schema_version,format) VALUES (:id,'empty',1,'none')"
+                ),
+                {"id": contract},
+            )
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM atlas_ledger.definition WHERE id=:id"), {"id": contract}
+            ).scalar_one()
+            == 0
+        )
+
+
+def receipt_fact(engine: Engine, case: AtlasFixture, *, verified: bool) -> str:
+    evidence = str(uuid4())
+    values = {"id": evidence, "run": case.run, "contract": case.contract, "verified": verified}
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO atlas_ledger.evidence (id,kind,run_id) VALUES (:id,'receipt',:run)"), values
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.receipt_evidence "
+                "(evidence_id,contract_id,stage_key,input_sha256,output_sha256,producer_revision,verified) "
+                "VALUES (:id,:contract,'receipt',repeat('a',64),repeat('b',64),repeat('a',40),:verified)"
+            ),
+            values,
+        )
+        if verified:
+            connection.execute(
+                text("INSERT INTO atlas_ledger.aggregate_head (aggregate_type,aggregate_id) " "VALUES ('evidence',:id)"),
+                values,
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.transition "
+                    "(id,aggregate_type,aggregate_id,revision,expected_revision,event,from_state,"
+                    "to_state,fencing_token,actor,reason) "
+                    "VALUES (:event,'evidence',:id,1,0,'verified','uninitialized','verified',0,"
+                    "'service:verifier','verified receipt')"
+                ),
+                values | {"event": str(uuid4())},
+            )
+    return evidence
+
+
+def verified_subject(engine: Engine, case: AtlasFixture, kind: str) -> str:
+    return census(engine, case, "measured") if kind == "measurement" else receipt_fact(engine, case, verified=True)
+
+
+def finish_evidence(connection: Connection, values: dict[str, str], subject: str, kind: str) -> None:
+    finish(connection, values, (), role="tasks")
+    connection.execute(
+        text(
+            "INSERT INTO atlas_ledger.stage_evidence (completion_id,role,measurement_id,evidence_id) "
+            "VALUES (:completion,'tasks',:measurement,:evidence)"
+        ),
+        values
+        | {
+            "measurement": subject if kind == "measurement" else None,
+            "evidence": subject if kind == "evidence" else None,
+        },
+    )
+
+
+@pytest.mark.parametrize("kind", ["measurement", "evidence"])
+def test_verified_same_run_evidence_completes_stage(atlas_engine: Engine, atlas_case: AtlasFixture, kind: str):
+    values = output_stage(atlas_engine, atlas_case, kind=kind)
+    subject = verified_subject(atlas_engine, replace(atlas_case, run=values["run"]), kind)
+    with atlas_engine.begin() as connection:
+        finish_evidence(connection, values, subject, kind)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 1
+
+
+@pytest.mark.parametrize("kind", ["measurement", "evidence"])
+@pytest.mark.parametrize("bound", [False, True])
+def test_foreign_run_evidence_requires_a_sealed_input_binding(
+    atlas_engine: Engine, atlas_case: AtlasFixture, kind: str, bound: bool
+):
+    subject = verified_subject(atlas_engine, atlas_case, kind)
+    binding = RunBinding(role="prior-proof", kind=kind, id=UUID(subject), digest="a" * 64)
+    values = output_stage(atlas_engine, atlas_case, kind=kind, inputs=(binding,) if bound else ())
+    if bound:
+        with atlas_engine.begin() as connection:
+            finish_evidence(connection, values, subject, kind)
+    else:
+        with pytest.raises(DBAPIError, match="stage evidence must be verified"):
+            with atlas_engine.begin() as connection:
+                finish_evidence(connection, values, subject, kind)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == int(
+            bound
+        )
+
+
+@pytest.mark.parametrize("kind", ["measurement", "evidence"])
+def test_invalidated_bound_input_cannot_complete_stage(atlas_engine: Engine, atlas_case: AtlasFixture, kind: str):
+    subject = verified_subject(atlas_engine, atlas_case, kind)
+    binding = RunBinding(role="prior-proof", kind=kind, id=UUID(subject), digest="a" * 64)
+    values = output_stage(atlas_engine, atlas_case, kind=kind, inputs=(binding,))
+    with atlas_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.transition "
+                "(id,aggregate_type,aggregate_id,revision,expected_revision,previous_event_id,event,from_state,to_state,"
+                "fencing_token,actor,reason) SELECT :event,aggregate_type,aggregate_id,2,1,"
+                "event_id,'invalidated','verified',"
+                "'invalidated',0,'service:verifier','input invalidated' FROM atlas_ledger.aggregate_head "
+                "WHERE aggregate_type=:kind AND aggregate_id=:id"
+            ),
+            {"id": subject, "kind": kind, "event": str(uuid4())},
+        )
+    with pytest.raises(DBAPIError, match="stage evidence must be verified"):
+        with atlas_engine.begin() as connection:
+            finish_evidence(connection, values, subject, kind)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 0
+
+
+def test_unverified_receipt_cannot_complete_stage(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = output_stage(atlas_engine, atlas_case, kind="evidence")
+    subject = receipt_fact(atlas_engine, replace(atlas_case, run=values["run"]), verified=False)
+    with pytest.raises(DBAPIError, match="stage evidence must be verified"):
+        with atlas_engine.begin() as connection:
+            finish_evidence(connection, values, subject, "evidence")
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 0
+
+
+@pytest.mark.parametrize("kind", ["measurement", "evidence"])
+def test_cited_evidence_heads_are_locked_until_completion_commit(
+    atlas_engine: Engine, atlas_case: AtlasFixture, kind: str
+):
+    values = output_stage(atlas_engine, atlas_case, kind=kind)
+    subject = verified_subject(atlas_engine, replace(atlas_case, run=values["run"]), kind)
+    contender = create_engine(atlas_engine.url, connect_args={"startup_params": {"lock_timeout": "100ms"}})
+    try:
+        with atlas_engine.begin() as connection:
+            finish_evidence(connection, values, subject, kind)
+            connection.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
+            with pytest.raises(DBAPIError) as error:
+                with contender.begin() as other:
+                    other.execute(
+                        text(
+                            "SELECT aggregate_id FROM atlas_ledger.aggregate_head "
+                            "WHERE aggregate_type=:kind AND aggregate_id=:id FOR UPDATE"
+                        ),
+                        {"id": subject, "kind": kind},
+                    ).one()
+            assert error.value.orig.args[0]["C"] == "55P03"
+        with atlas_engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 1
+    finally:
+        contender.dispose()
+
+
+def test_failed_superseding_attempt_does_not_block_verified_stage_evidence(
+    atlas_engine: Engine, atlas_case: AtlasFixture
+):
+    values = output_stage(atlas_engine, atlas_case, kind="measurement")
+    subject = census(atlas_engine, replace(atlas_case, run=values["run"]), "measured")
+    with atlas_engine.begin() as connection:
+        later = str(uuid4())
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.measurement "
+                "(id,kind,protocol_definition_id,run_id,outcome,reason_code,"
+                "subject_population_id,verified,supersedes_id) "
+                "VALUES (:id,'census',:protocol,:run,'infra','retry_failed',:population,FALSE,:prior)"
+            ),
+            {
+                "id": later,
+                "protocol": atlas_case.protocol,
+                "run": values["run"],
+                "population": atlas_case.population,
+                "prior": subject,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.census_measurement " "(measurement_id,population_id) VALUES (:id,:population)"
+            ),
+            {"id": later, "population": atlas_case.population},
+        )
+    with atlas_engine.begin() as connection:
+        finish_evidence(connection, values, subject, "measurement")
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.stage_completion").scalar_one() == 1

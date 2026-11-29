@@ -9,7 +9,7 @@ from finestore.testing.atlas import seed_atlas
 from finestore.testing.simulated_s3 import simulated_s3
 from marina.testing import isolated_database
 from marina.testing import test_database as postgres_database
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 
 
 @pytest.fixture
@@ -49,4 +49,12 @@ def atlas_engine(postgres_url: str) -> Iterator[Engine]:
 def atlas_case(atlas_engine: Engine):
     with atlas_engine.begin() as connection:
         install_schema(connection)
-        return seed_atlas(connection)
+        case = seed_atlas(connection)
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.output_role_requirement "
+                "(definition_id,role,kind,minimum_count,maximum_count) VALUES (:id,'tasks','artifact',0,1)"
+            ),
+            {"id": case.contract},
+        )
+        return case

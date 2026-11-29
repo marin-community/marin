@@ -12,10 +12,24 @@ CREATE TRIGGER frozen_parent BEFORE INSERT ON atlas_ledger.output_role_requireme
 CREATE TRIGGER immutable_fact BEFORE UPDATE OR DELETE ON atlas_ledger.output_role_requirement
     FOR EACH ROW EXECUTE FUNCTION atlas_ledger.reject_mutation();
 
+CREATE FUNCTION atlas_ledger.require_output_roles() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM atlas_ledger.output_role_requirement WHERE definition_id=NEW.definition_id) THEN
+        RAISE EXCEPTION 'output contract must declare at least one role requirement' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER required_roles AFTER INSERT ON atlas_ledger.output_contract_definition
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION atlas_ledger.require_output_roles();
+
 CREATE FUNCTION atlas_ledger.check_completion_roles() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE contract UUID;
 BEGIN
     SELECT output_contract_id INTO STRICT contract FROM atlas_ledger.run WHERE id=NEW.run_id;
+    IF NOT EXISTS (SELECT 1 FROM atlas_ledger.output_role_requirement WHERE definition_id=contract) THEN
+        RAISE EXCEPTION 'output contract must declare at least one role requirement' USING ERRCODE='23514';
+    END IF;
     IF EXISTS (
         WITH requirements AS (
             SELECT * FROM atlas_ledger.output_role_requirement WHERE definition_id=contract
@@ -46,6 +60,7 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'stage output is mismatched or no longer verified' USING ERRCODE='23514';
     END IF;
+    PERFORM atlas_ledger.check_stage_evidence(NEW.id,NEW.run_id);
     RETURN NULL;
 END;
 $$;

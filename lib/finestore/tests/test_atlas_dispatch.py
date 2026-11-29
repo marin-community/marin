@@ -1,14 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
-from finestore.atlas.dispatch_store import load_dispatch_contract
-from finestore.atlas.schema import MIGRATION_NAME, foundation_sql, install_schema
-from finestore.testing.atlas import AtlasFixture
-from finestore.testing.atlas_dispatch import seed_another_stage, seed_dispatched_run
+from finestore.atlas.dispatch import dispatch_plan_sha256
+from finestore.atlas.dispatch_store import load_dispatch_contract, register_dispatch_contract
+from finestore.atlas.schema import MIGRATION_NAME, install_schema
+from finestore.testing.atlas import AtlasFixture, seed_atlas, take_over
+from finestore.testing.atlas_dispatch import (
+    seed_another_stage,
+    seed_dispatch_intent,
+    seed_dispatch_plan,
+    seed_dispatched_run,
+)
+from finestore.testing.atlas_migration import install_foundation_only
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
@@ -16,20 +22,8 @@ pytestmark = pytest.mark.docker
 
 
 def test_schema_upgrade_preserves_foundation_digest_and_serving_pointer(atlas_engine: Engine):
-    statements = foundation_sql()
-    digest = sha256("\n".join(statements).encode()).hexdigest()
     with atlas_engine.begin() as connection:
-        connection.exec_driver_sql("CREATE SCHEMA atlas_ledger")
-        connection.exec_driver_sql(
-            "CREATE TABLE atlas_ledger.migration "
-            "(name TEXT PRIMARY KEY,sha256 TEXT NOT NULL,installed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
-        )
-        for statement in statements:
-            connection.exec_driver_sql(statement)
-        connection.execute(
-            text("INSERT INTO atlas_ledger.migration (name,sha256) VALUES (:name,:digest)"),
-            {"name": MIGRATION_NAME, "digest": digest},
-        )
+        digest = install_foundation_only(connection)
         connection.exec_driver_sql("CREATE TABLE public.atlas_current (name TEXT PRIMARY KEY,load_id TEXT)")
         connection.exec_driver_sql("INSERT INTO public.atlas_current VALUES ('latest','legacy-cut')")
     with atlas_engine.begin() as connection:
@@ -61,6 +55,62 @@ def test_dispatch_can_be_reconstructed_without_requester_memory(atlas_engine: En
             ).scalar_one()
             == 30
         )
+
+
+def test_upgrade_refuses_unresolved_legacy_dispatch_instead_of_ignoring_it(atlas_engine: Engine):
+    with atlas_engine.begin() as connection:
+        install_foundation_only(connection)
+        case = seed_atlas(connection)
+    take_over(atlas_engine, case)
+    with atlas_engine.begin() as connection:
+        seed_dispatch_intent(connection, case, intent_id=str(uuid4()), request_sha256="a" * 64)
+    with pytest.raises(DBAPIError, match="resolve legacy open dispatch intents"):
+        with atlas_engine.begin() as connection:
+            install_schema(connection)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.migration").scalar_one() == 1
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 1
+
+
+def test_dispatch_secret_ordinals_cannot_have_gaps(atlas_engine: Engine, atlas_case: AtlasFixture):
+    take_over(atlas_engine, atlas_case)
+    with pytest.raises(DBAPIError, match="secret ordinals must be contiguous"):
+        with atlas_engine.begin() as connection:
+            intent_id = str(uuid4())
+            plan = seed_dispatch_plan(connection, atlas_case, intent_id, maximum_cost_microunits=30)
+            seed_dispatch_intent(connection, atlas_case, intent_id=intent_id, request_sha256=dispatch_plan_sha256(plan))
+            register_dispatch_contract(connection, plan)
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.dispatch_secret_reference "
+                    "(intent_id,ordinal,environment_name,provider,reference) VALUES (:intent,2,"
+                    "'SECOND','iris','second-key')"
+                ),
+                {"intent": intent_id},
+            )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 0
+
+
+def test_iris_secret_reference_rejects_inline_values(atlas_engine: Engine, atlas_case: AtlasFixture):
+    take_over(atlas_engine, atlas_case)
+    with pytest.raises(DBAPIError) as error:
+        with atlas_engine.begin() as connection:
+            intent_id = str(uuid4())
+            plan = seed_dispatch_plan(connection, atlas_case, intent_id, maximum_cost_microunits=30)
+            seed_dispatch_intent(connection, atlas_case, intent_id=intent_id, request_sha256=dispatch_plan_sha256(plan))
+            register_dispatch_contract(connection, plan)
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_ledger.dispatch_secret_reference "
+                    "(intent_id,ordinal,environment_name,provider,reference) VALUES (:intent,1,"
+                    "'SECOND','iris','not an identifier=value')"
+                ),
+                {"intent": intent_id},
+            )
+    assert error.value.orig.args[0]["C"] == "23514"
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_intent").scalar_one() == 0
 
 
 def test_new_intent_cannot_claim_another_intents_scheduler_job(atlas_engine: Engine, atlas_case: AtlasFixture):

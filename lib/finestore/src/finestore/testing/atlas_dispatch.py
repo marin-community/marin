@@ -69,51 +69,52 @@ def seed_dispatch_plan(
     return plan
 
 
+def seed_dispatch_intent(
+    connection: Connection, case: AtlasFixture, *, intent_id: str, request_sha256: str
+) -> dict[str, str]:
+    values = {name: str(uuid4()) for name in ("request", "observation", "event")}
+    values |= {
+        "intent": intent_id,
+        "work": case.work,
+        "run": case.run,
+        "execution": case.execution,
+        "policy": case.policy,
+        "plan_sha256": request_sha256,
+    }
+    values["lease"] = str(
+        connection.execute(
+            text(
+                "SELECT event_id FROM atlas_ledger.aggregate_head WHERE "
+                "aggregate_type='work_item' AND aggregate_id=:work"
+            ),
+            values,
+        ).scalar_one()
+    )
+    for statement in (
+        "INSERT INTO atlas_ledger.command_receipt (request_id,command,request_sha256,actor,policy_id) "
+        "VALUES (:request,'start_work',repeat('a',64),'service:new',:policy)",
+        "INSERT INTO atlas_ledger.start_work_result "
+        "(request_id,execution_id,run_id,work_item_id,lease_event_id) VALUES (:request,:execution,:run,:work,:lease)",
+        "INSERT INTO atlas_ledger.dispatch_intent "
+        "(id,execution_id,run_id,command_request_id,target_cluster,entrypoint_definition_id,"
+        "request_sha256,work_item_id,fencing_token,owner) VALUES "
+        "(:intent,:execution,:run,:request,'fixture',:policy,:plan_sha256,:work,2,'service:new')",
+    ):
+        connection.execute(text(statement), values)
+    return values
+
+
 def seed_dispatched_run(
     engine: Engine, case: AtlasFixture, *, maximum_cost_microunits: int, scheduler_job_name: str | None = None
 ) -> dict[str, str]:
     take_over(engine, case)
-    values = {name: str(uuid4()) for name in ("request", "intent", "observation", "event")}
-    values |= {"work": case.work, "run": case.run, "execution": case.execution, "policy": case.policy}
     with engine.begin() as connection:
-        plan = seed_dispatch_plan(connection, case, values["intent"], maximum_cost_microunits=maximum_cost_microunits)
+        intent_id = str(uuid4())
+        plan = seed_dispatch_plan(connection, case, intent_id, maximum_cost_microunits=maximum_cost_microunits)
         if scheduler_job_name is not None:
             plan = plan.model_copy(update={"scheduler_job_name": scheduler_job_name})
-        values["plan_sha256"] = dispatch_plan_sha256(plan)
+        values = seed_dispatch_intent(connection, case, intent_id=intent_id, request_sha256=dispatch_plan_sha256(plan))
         values["scheduler_job"] = plan.scheduler_job_name
-        values["lease"] = str(
-            connection.execute(
-                text(
-                    "SELECT event_id FROM atlas_ledger.aggregate_head WHERE "
-                    "aggregate_type='work_item' AND aggregate_id=:work"
-                ),
-                values,
-            ).scalar_one()
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.command_receipt (request_id,command,request_sha256,actor,policy_id) "
-                "VALUES (:request,'start_work',repeat('a',64),'service:new',:policy)"
-            ),
-            values,
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.start_work_result "
-                "(request_id,execution_id,run_id,work_item_id,lease_event_id) VALUES "
-                "(:request,:execution,:run,:work,:lease)"
-            ),
-            values,
-        )
-        connection.execute(
-            text(
-                "INSERT INTO atlas_ledger.dispatch_intent "
-                "(id,execution_id,run_id,command_request_id,target_cluster,entrypoint_definition_id,"
-                "request_sha256,work_item_id,fencing_token,owner) VALUES "
-                "(:intent,:execution,:run,:request,'fixture',:policy,:plan_sha256,:work,2,'service:new')"
-            ),
-            values,
-        )
         register_dispatch_contract(connection, plan)
     return values
 

@@ -1,3 +1,14 @@
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM atlas_ledger.dispatch_intent i WHERE NOT EXISTS (
+        SELECT 1 FROM atlas_ledger.dispatch_observation o JOIN atlas_ledger.dispatch_terminal_result t
+            ON t.observation_id=o.id WHERE o.intent_id=i.id
+    )) THEN
+        RAISE EXCEPTION 'resolve legacy open dispatch intents before migration 2' USING ERRCODE='23514';
+    END IF;
+END;
+$$;
+
 CREATE TABLE atlas_ledger.dispatch_descriptor (
     intent_id UUID PRIMARY KEY REFERENCES atlas_ledger.dispatch_intent,
     contract_version INTEGER NOT NULL CHECK (contract_version=1),
@@ -35,6 +46,7 @@ CREATE TABLE atlas_ledger.dispatch_secret_reference (
     PRIMARY KEY (intent_id,environment_name),
     UNIQUE (intent_id,ordinal),
     CHECK (provider<>'environment' OR reference ~ '^[A-Za-z_][A-Za-z0-9_]*$'),
+    CHECK (provider<>'iris' OR reference ~ '^[A-Za-z_][A-Za-z0-9_.-]*$'),
     CHECK (provider<>'gcp_secret_manager' OR reference ~ '^projects/[^/]+/secrets/[^/]+/versions/[^/]+$')
 );
 

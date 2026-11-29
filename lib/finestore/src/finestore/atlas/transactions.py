@@ -85,6 +85,9 @@ def command_transaction(engine: Engine, command: Command, *, authenticated_actor
         if (row.command, row.request_sha256) != (command.command_name, digest):
             raise RequestConflict("request ID already records different command content")
         if inserted is not None:
+            connection.exec_driver_sql(
+                "SELECT revision FROM atlas_ledger.authority_head WHERE singleton FOR UPDATE"
+            ).one()
             policy = connection.execute(
                 text(
                     "SELECT d.digest FROM atlas_ledger.definition d "

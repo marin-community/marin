@@ -90,7 +90,7 @@ class PopulationInput(Record):
 
 class RunBinding(Record):
     role: str = Field(min_length=1)
-    kind: Literal["source_version", "population", "artifact", "definition"]
+    kind: Literal["source_version", "population", "artifact", "definition", "measurement", "evidence"]
     id: UUID
     digest: Sha256
 

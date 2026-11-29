@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from pydantic import Field
 from sqlalchemy import Engine, text
 
+from finestore.atlas.rejection import RejectedDispatch, record_rejection_usage
 from finestore.atlas.types import ErrorClass, Record
 
 
@@ -49,7 +50,9 @@ class TerminalDispatch(Record):
 
 
 class DispatchScheduler(Protocol):
-    def lookup(self, dispatch: OpenDispatch) -> UnresolvedDispatch | RunningDispatch | TerminalDispatch:
+    def lookup(
+        self, dispatch: OpenDispatch
+    ) -> UnresolvedDispatch | RunningDispatch | TerminalDispatch | RejectedDispatch:
         """Read by deterministic correlation identity; never submit during lookup."""
         ...
 
@@ -96,7 +99,7 @@ def reconcile_open_dispatches(engine: Engine, scheduler: DispatchScheduler, *, a
         if not isinstance(observation, UnresolvedDispatch) and observation.scheduler_job != intent.scheduler_job_name:
             raise ValueError("scheduler job identity differs from the persisted dispatch")
         _record_dispatch_observation(engine, intent, observation, actor=actor)
-        if isinstance(observation, TerminalDispatch):
+        if isinstance(observation, (TerminalDispatch, RejectedDispatch)):
             terminal.append(intent.id)
         elif isinstance(observation, UnresolvedDispatch):
             unresolved.append(intent.id)
@@ -106,7 +109,7 @@ def reconcile_open_dispatches(engine: Engine, scheduler: DispatchScheduler, *, a
 def _record_dispatch_observation(
     engine: Engine,
     intent: OpenDispatch,
-    observation: UnresolvedDispatch | RunningDispatch | TerminalDispatch,
+    observation: UnresolvedDispatch | RunningDispatch | TerminalDispatch | RejectedDispatch,
     *,
     actor: str,
 ) -> None:
@@ -143,6 +146,8 @@ def _record_dispatch_observation(
             outcome, job, reason = "ambiguous", None, observation.reason
         elif isinstance(observation, RunningDispatch):
             outcome, job, reason = "reconciled", observation.scheduler_job, "root_running"
+        elif isinstance(observation, RejectedDispatch):
+            outcome, job, reason = "rejected", observation.scheduler_job, observation.reason_code
         else:
             outcome, job, reason = "terminal", observation.scheduler_job, observation.reason_code
         if prior is not None and (prior.outcome, prior.scheduler_job, prior.reason) == (outcome, job, reason):
@@ -155,9 +160,20 @@ def _record_dispatch_observation(
             ),
             values,
         )
-        if not isinstance(observation, TerminalDispatch):
+        if isinstance(observation, RejectedDispatch):
+            result = TerminalDispatch(
+                scheduler_job=observation.scheduler_job,
+                outcome=RootOutcome.FAILED,
+                error_class=observation.error_class,
+                reason_code=observation.reason_code,
+                failure_attempts=0,
+                preemption_attempts=0,
+                cost_microunits=0,
+            )
+        elif isinstance(observation, TerminalDispatch):
+            result = observation
+        else:
             return
-        result = observation
         if result.outcome == RootOutcome.SUCCEEDED:
             completed = connection.execute(
                 text(
@@ -190,6 +206,15 @@ def _record_dispatch_observation(
             ),
             values,
         )
+        if isinstance(observation, RejectedDispatch):
+            record_rejection_usage(
+                connection,
+                intent_id=intent.id,
+                run_id=intent.run_id,
+                observation_id=UUID(values["observation"]),
+                rejection=observation,
+                actor=actor,
+            )
         if head.fencing_token != intent.fencing_token or head.state in TERMINAL_WORK_STATES:
             return
         values |= {

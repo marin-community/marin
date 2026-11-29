@@ -134,6 +134,8 @@ DECLARE
     descriptor atlas_ledger.dispatch_descriptor%ROWTYPE;
     arguments BIGINT;
     last_ordinal BIGINT;
+    secret_count BIGINT;
+    last_secret_ordinal BIGINT;
 BEGIN
     SELECT * INTO STRICT descriptor FROM atlas_ledger.dispatch_descriptor WHERE intent_id=NEW.id;
     PERFORM h.aggregate_id FROM atlas_ledger.aggregate_head h
@@ -147,6 +149,11 @@ BEGIN
     END IF;
     SELECT count(*),max(ordinal) INTO arguments,last_ordinal
         FROM atlas_ledger.dispatch_argument WHERE intent_id=NEW.id;
+    SELECT count(*),max(ordinal) INTO secret_count,last_secret_ordinal
+        FROM atlas_ledger.dispatch_secret_reference WHERE intent_id=NEW.id;
+    IF secret_count>0 AND last_secret_ordinal<>secret_count-1 THEN
+        RAISE EXCEPTION 'dispatch secret ordinals must be contiguous from zero' USING ERRCODE='23514';
+    END IF;
     IF arguments=0 OR last_ordinal<>arguments-1 OR NOT EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_argument WHERE intent_id=NEW.id AND ordinal=0 AND btrim(argument)<>''
     ) OR NOT EXISTS (
