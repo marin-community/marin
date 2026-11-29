@@ -663,3 +663,74 @@ def test_variant_repin_resolves_the_newest_receipt_and_keeps_the_shared_shard(tm
     # an identical re-append is refused
     with pytest.raises(ValueError, match="already referenced"):
         append_variant_license_receipt(index_path, _ifbench_receipt("2026-11-29T00:00:00+00:00"), message="re-pin")
+
+
+def test_ordinary_append_after_a_variant_repin_lands_a_new_source(tmp_path, monkeypatch):
+    union = {
+        "Evalchemy:ifbench": _ifbench_receipt("2026-11-15T20:37:33+00:00").model_dump(mode="json"),
+        "Evalchemy:other": (
+            _ifbench_receipt("2026-11-15T20:37:33+00:00")
+            .model_copy(update={"source_id": "Evalchemy:other", "dataset_id": "Evalchemy/other"})
+            .model_dump(mode="json")
+        ),
+    }
+    index_path = _receipt_index(tmp_path, {"pending_cleanup_union_20261127_v1/part-000.json": union})
+    shared_before = (index_path.parent / "dataset" / "pending_cleanup_union_20261127_v1" / "part-000.json").read_bytes()
+
+    def fake_commit(index, documents, *, message):
+        index_doc = json.loads(Path(index).read_text())
+        for name, payload in documents.items():
+            target = index_path.parent / "dataset" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload.decode())
+            index_doc["references"].append(
+                {
+                    "repo": "open-athena/marin-license-receipts",
+                    "revision": "1" * 40,
+                    "path": name,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        index_path.write_text(json.dumps(index_doc, indent=2, sort_keys=True) + "\n")
+        return "2" * 40
+
+    def local_documents(index_path_arg):
+        index = json.loads(Path(index_path_arg).read_text())
+        return {
+            ref["path"]: json.loads((index_path.parent / "dataset" / ref["path"]).read_text())
+            for ref in index["references"]
+        }
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.license_binding.commit_reference_documents", fake_commit
+    )
+    monkeypatch.setattr("experiments.post_training.task_curation.license_binding.load_referenced_json", local_documents)
+
+    # the variant re-pin of a source whose earlier receipt lives in the shared shard
+    append_variant_license_receipt(index_path, _ifbench_receipt("2026-11-29T00:00:00+00:00"), message="re-pin")
+    variant_before = next(
+        Path(index_path.parent / "dataset" / ref["path"]).read_bytes()
+        for ref in json.loads(index_path.read_text())["references"]
+        if ref["path"].startswith("rebind/")
+    )
+    # an ordinary append of a NEW unrelated source must still succeed
+    new_source = _ifbench_receipt("2026-11-29T01:00:00+00:00").model_copy(
+        update={"source_id": "Evalchemy:newcomer", "dataset_id": "Evalchemy/newcomer"}
+    )
+    commit = append_license_receipt(index_path, new_source, message="new source")
+    assert commit == "2" * 40
+    receipts = read_license_receipts(index_path)
+    assert receipts["Evalchemy:ifbench"].resolved_at == "2026-11-29T00:00:00+00:00"
+    assert receipts["Evalchemy:newcomer"].resolved_at == "2026-11-29T01:00:00+00:00"
+    # the old shared and variant bytes are preserved
+    shared_after = (index_path.parent / "dataset" / "pending_cleanup_union_20261127_v1" / "part-000.json").read_bytes()
+    variant_after = next(
+        Path(index_path.parent / "dataset" / ref["path"]).read_bytes()
+        for ref in json.loads(index_path.read_text())["references"]
+        if ref["path"].startswith("rebind/")
+    )
+    assert shared_after == shared_before and variant_after == variant_before
+    # the newcomer landed in the original part family
+    index = json.loads(index_path.read_text())
+    newcomer_ref = next(ref for ref in index["references"] if "part-001.json" in ref["path"])
+    assert newcomer_ref["path"] == "pending_cleanup_union_20261127_v1/part-001.json"

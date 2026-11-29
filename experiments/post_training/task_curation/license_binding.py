@@ -102,32 +102,41 @@ def append_variant_license_receipt(index_path: Path, receipt: LicenseReceipt, *,
 def append_license_receipt(index_path: Path, receipt: LicenseReceipt, *, message: str) -> str:
     """Register one reviewed receipt in the referenced registry and bump the committed index.
 
-    The write is append-only: the receipt lands in a NEW part file and every existing
-    shard keeps its exact bytes. Rewriting a shared shard invalidates every concurrent
-    writer's verify-current-head gate (the 2026-11-26 InverseIFEval break); a source
-    whose receipt already exists in an older shard is refused with a typed error —
-    re-pinning it needs a variant shard family and a reader that resolves the newest
-    reference, which the receipts owners own.
+    The write is append-only: the receipt lands in a NEW part file in the original shard
+    family and every existing shard keeps its exact bytes. The variant family
+    (``rebind/*.json``) is excluded from the strict part-family validation and the part
+    numbering — it re-pins sources whose earlier receipts live in shared shards, and the
+    newest-reference reader resolves those sources to their re-pins. A source whose
+    resolved receipt already exists (in a shared shard or a variant re-pin) is refused
+    with a typed error: the ordinary append registers new sources only, and re-pinning
+    routes through the variant family.
     """
     key = canonical_source_id(receipt.source_id)
     if key != receipt.source_id:
         raise ValueError("License registry key differs from the receipt source identity")
     documents = load_referenced_json(index_path)
-    existing = receipts_from_documents(documents, LicenseReceipt, "license receipt")
+    original = {
+        name: document
+        for name, document in documents.items()
+        if Path(name).parent != Path(VARIANT_FAMILY) and re.fullmatch(r"part-\d+\.json", Path(name).name)
+    }
+    # The strict duplicate refusal applies within the original part family; the variant
+    # family re-pins sources deliberately (the newest-reference reader resolves them).
+    receipts_from_documents(original, LicenseReceipt, "license receipt")
+    resolved = receipts_from_references(documents, LicenseReceipt, "license receipt")
     row = json.dumps({key: receipt.model_dump(mode="json")}, indent=2, sort_keys=True) + "\n"
-    if key in existing:
+    if key in resolved:
         held = next(name for name, document in documents.items() if key in document)
         raise AppendWouldRewriteSharedShard(
-            f"{key} already holds a receipt in {held}; appending its new pin would rewrite that shared "
-            "shard. Land the bind in a variant shard family with the receipts owners' newest-reference "
-            "reader instead."
+            f"{key} already holds a receipt in {held}; appending its new pin would duplicate the source "
+            "identity across references. Land the re-pin in a variant shard family instead."
         )
-    directories = {Path(name).parent for name in documents}
+    directories = {Path(name).parent for name in original}
     if len(directories) > 1:
         raise ValueError("License receipt shards span multiple directories; select one complete shard family")
     directory = next(iter(directories), Path("."))
     numbered = [
-        int(match.group(1)) for name in documents if (match := re.fullmatch(r"part-(\d+)\.json", Path(name).name))
+        int(match.group(1)) for name in original if (match := re.fullmatch(r"part-(\d+)\.json", Path(name).name))
     ]
     part = max(numbered, default=-1) + 1
     return commit_reference_documents(
