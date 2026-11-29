@@ -100,6 +100,15 @@ placement. Record the operational difference from L10 and monitor GPU headroom,
 pinned host memory and update time from the first steps. Host memory remains
 813 GiB; the offload adds host pressure and device transfer time.
 
+The matched `.715`/S/L3/L10/L3r cohort inherited missing LOCAL image-preparation
+tools in its September task-image pin. Failed math_tir starts are masked out of
+the loss and RLOO baseline. Those submitted arms keep their runtime for the
+matched comparison. Future submissions use the qualified November multi-arch
+task image and check `bwrap`, `skopeo` and `umoci` before starting Ray whenever
+LOCAL is enabled. Qualify a cold OCI image sandbox on both CPU architectures
+when repinning; mutable `latest` is not an architecture or Python-version
+contract. See [runtime issue #12489](https://github.com/marin-community/marin/issues/12489).
+
 Keep final native checkpoints for the regional read-only update-magnitude
 measurement. No campaign retention stage deletes these native inputs.
 

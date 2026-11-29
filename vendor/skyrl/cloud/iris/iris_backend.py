@@ -73,6 +73,7 @@ from cloud.iris.runtime_environment import (
     MARINSKYRL_TASK_ROOT,
     RuntimeProfile,
     local_disk_setup_script,
+    local_sandbox_preflight_script,
     task_setup_script,
 )
 
@@ -745,6 +746,12 @@ def _build_task_shell(
         args.rendezvous_dir, args.ray_spill_backend, args.ray_spill_dir
     ).shell_preflight()
     disk_root = OmegaConf.select(args.config, "skyrl.environment.task_sessions.local.disk_root")
+    local_sandbox_preflight = (
+        shlex.join(["bash", "-c", local_sandbox_preflight_script()]) + "; "
+        if OmegaConf.select(args.config, "skyrl.environment.task_sessions.local") is not None
+        and not _is_checkpoint_export(args)
+        else ""
+    )
     local_disk_setup = (
         shlex.join(["bash", "-c", local_disk_setup_script(str(disk_root))]) + "; "
         if disk_root is not None and not _is_checkpoint_export(args) else ""
@@ -763,6 +770,7 @@ def _build_task_shell(
         f"source {shlex.quote(MARINSKYRL_ACTIVATION_FILE)}; "
         f"export PYTHONPATH={shlex.quote(pythonpath)}:${{PYTHONPATH:-}}; "
         f"export VLLM_USE_V1=1; "
+        f"{local_sandbox_preflight}"
         f"{local_disk_setup}"
         f"{transport_gate}"
         f"exec {ctrl}"
