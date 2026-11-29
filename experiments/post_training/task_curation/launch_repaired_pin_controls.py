@@ -74,11 +74,17 @@ def manifest_uri(rows: list[dict], destination: str) -> str:
 def shard_script(revision: str, manifest: str, output_root: str, shard: int, shard_count: int) -> str:
     """The in-job script: fetch the landed revision, then run the control stage."""
     tree = f"/workspace/marin-{revision}"
+    tarball = f"/workspace/marin-{revision}.tar.gz"
     fetch = (
+        "mkdir -p /workspace && "
         f"test -f {tree}/experiments/post_training/task_curation/repaired_pin_controls.py || "
-        f"(curl -fsSL --retry 5 --retry-delay 5 -o /workspace/marin-{revision}.tar.gz "
-        f"https://github.com/marin-community/marin/archive/{revision}.tar.gz && "
-        f"tar -xzf /workspace/marin-{revision}.tar.gz -C /workspace)"
+        f"(curl -fsSL --retry 5 --retry-delay 5 -o {tarball} "
+        f"https://github.com/marin-community/marin/archive/{revision}.tar.gz; "
+        "echo FETCH-RC=$?; "
+        f"ls -la {tarball} 2>/dev/null || echo TARBALL-MISSING; "
+        f"head -c 200 {tarball} 2>/dev/null | od -c | head -4; "
+        "df -h /workspace | tail -1; "
+        f"tar -xzf {tarball} -C /workspace)"
     )
     srcs = f"$(find {tree}/lib -maxdepth 3 -type d -name src | paste -sd: -)"
     return (
@@ -111,11 +117,13 @@ def probe_command(revision: str) -> str:
         "print('PROBE ' + json.dumps({'bundle': bundle, 'env': env}))\n"
     )
     tree = f"/workspace/marin-{revision}"
+    tarball = f"/workspace/marin-{revision}.tar.gz"
     fetch = (
+        "mkdir -p /workspace && "
         f"test -f {tree}/experiments/post_training/task_curation/repaired_pin_controls.py || "
-        f"(curl -fsSL --retry 5 --retry-delay 5 -o /workspace/marin-{revision}.tar.gz "
+        f"(curl -fsSL --retry 5 --retry-delay 5 -o {tarball} "
         f"https://github.com/marin-community/marin/archive/{revision}.tar.gz && "
-        f"tar -xzf /workspace/marin-{revision}.tar.gz -C /workspace)"
+        f"tar -xzf {tarball} -C /workspace)"
     )
     srcs = f"$(find {tree}/lib -maxdepth 3 -type d -name src | paste -sd: -)"
     vendor_paths = f"{tree}/vendor/skyrl:{tree}/vendor/skyrl/skyrl-train:{tree}/vendor/harbor/src"
