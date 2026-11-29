@@ -379,6 +379,8 @@ def test_nemotron_gym_math_v5_is_deprecated_in_favor_of_the_qa_repair():
     "reason,preserve",
     [
         (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, True),
+        (ExclusionReason.DELIVERY_CONTRACT_MISSING, True),
+        (ExclusionReason.DELIVERY_CONTRACT_MISSING, False),
         (ExclusionReason.LICENSE_BAN, True),
         (ExclusionReason.LICENSE_BAN, False),
         (ExclusionReason.EXECUTION_REQUIREMENT_MISSING, False),

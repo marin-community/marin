@@ -142,6 +142,7 @@ class ExclusionReason(StrEnum):
     NOT_TASKSPEC_CONVERTED = "not-taskspec-converted"
     SNAPSHOT_IDENTITY_MISSING = "snapshot-identity-missing"
     EXECUTION_REQUIREMENT_MISSING = "execution-requirement-missing"
+    DELIVERY_CONTRACT_MISSING = "delivery-contract-missing"
     GRADER_DEFECT = "grader-defect"
     RECIPE_DRIFT = "recipe-drift"
     CONSUMER_REJECTED = "consumer-rejected"
@@ -213,6 +214,9 @@ REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
     ),
     ExclusionReason.SNAPSHOT_IDENTITY_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.DELIVERY_CONTRACT_MISSING: ReasonRoute(
         owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
     ),
     ExclusionReason.EXECUTION_REQUIREMENT_MISSING: ReasonRoute(
@@ -389,6 +393,17 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Snapshot identity missing",
         meaning="No production snapshot identity measurement exists.",
         clears="The snapshot identity measurement receipt at the current pin.",
+    ),
+    ExclusionReason.DELIVERY_CONTRACT_MISSING: ReasonExplanation(
+        label="Delivery contract missing",
+        meaning=(
+            "Current-definition controls found tasks without their own declared oracle execution "
+            "or answer-delivery contract."
+        ),
+        clears=(
+            "Declare the source-owned delivery contracts through atlas-repair and pass "
+            "current-definition oracle/noop qualification."
+        ),
     ),
     ExclusionReason.EXECUTION_REQUIREMENT_MISSING: ReasonExplanation(
         label="Execution requirement missing",
@@ -707,7 +722,12 @@ class ExclusionClaim(BaseModel):
     @model_validator(mode="after")
     def measured_population_binding(self):
         if self.binding is not None and (
-            self.reason not in {ExclusionReason.EXECUTION_REQUIREMENT_MISSING, ExclusionReason.LICENSE_BAN}
+            self.reason
+            not in {
+                ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+                ExclusionReason.DELIVERY_CONTRACT_MISSING,
+                ExclusionReason.LICENSE_BAN,
+            }
             or self.evidence.kind is not ExclusionEvidenceKind.RECEIPT
             or not self.evidence.uri
             or not self.evidence.sha256

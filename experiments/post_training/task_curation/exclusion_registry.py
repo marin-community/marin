@@ -63,7 +63,68 @@ def _unreviewed_license(document_url: str, document_sha256: str, description: st
     )
 
 
+def _reseal_environment_gap() -> tuple[ExclusionClaim, ...]:
+    return (
+        ExclusionClaim(
+            reason=ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE "
+                    "grading without a registry image or Docker build context. Every oracle failed with "
+                    "UnsupportedMachineSpec before producing a grade. CURRENT revision "
+                    "b648b0363fd2e083c2fa32c47457ab2bbbf702b2, "
+                    "tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA "
+                    "1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. "
+                    "The sealed inspection names each source, task, exact consumed archive and SHA, typed grading "
+                    "assessment and actual oracle exception. Population and admission remain lineage. "
+                    "Clears through repair-env-grader-lexical with the source's own runnable environment "
+                    "and passing CURRENT oracle/noop qualification."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/"
+                "inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json",
+                sha256="75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+            ),
+        ),
+    )
+
+
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": _reseal_environment_gap(),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": _reseal_environment_gap(),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": _reseal_environment_gap(),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": _reseal_environment_gap(),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": _reseal_environment_gap(),
+    "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": _reseal_environment_gap(),
+    "TaskTrove:laion__nemo-prism-math-v3": _reseal_environment_gap(),
+    "TaskTrove:laion__nemotron-gym-agent-calendar-v2": _reseal_environment_gap(),
+    "Marin:forge-main-20261117": (
+        ExclusionClaim(
+            reason=ExclusionReason.DELIVERY_CONTRACT_MISSING,
+            binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=(
+                    "Coordinator ruling499 (2026-11-29): 5/32 frozen CURRENT sampled tasks (15.625%) lack "
+                    "their own declared oracle execution/delivery contract; 27/32 pairs passed. "
+                    "This measured source-level gap excludes the complete source from this cut. "
+                    "CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree "
+                    "32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA "
+                    "1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. "
+                    "The current probe records all 32 outcomes and exact diagnostic receipts for the five gaps. "
+                    "The old baseline is unreplayable. Population and admission stay lineage; no contracts "
+                    "are synthesized and the 27 passing rows do not constitute an admitted subset. "
+                    "Clears through atlas-repair by declaring the source-owned delivery contracts and "
+                    "passing CURRENT oracle/noop qualification; owner repair-env-grader-lexical."
+                ),
+                uri="s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/"
+                "control-attempts/20261129T182746-91206e065b2449d5a56ba6651f76726d/sources/"
+                "14c080480b2b2c1fe955215b62633b15fc97418d30a136f60b8aa8d220054360/current.json",
+                sha256="87a5db38089c95c373490140016835c003c0aee213a19ebf3bc455fca550fa25",
+            ),
+        ),
+    ),
     "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified": (
         _unreviewed_license(
             "https://huggingface.co/datasets/PrimeIntellect/Multi-SWE-RL-Verified/resolve/64b3ebf62750b1373e26106cfc658a1861809d0f/README.md",
@@ -1182,7 +1243,12 @@ def preserves_measured_population(source_id: str) -> bool:
     """
     claims = manual_exclusion_claims(source_id)
     return bool(claims) and all(
-        claim.reason in {ExclusionReason.EXECUTION_REQUIREMENT_MISSING, ExclusionReason.LICENSE_BAN}
+        claim.reason
+        in {
+            ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+            ExclusionReason.DELIVERY_CONTRACT_MISSING,
+            ExclusionReason.LICENSE_BAN,
+        }
         and claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
         for claim in claims
     )

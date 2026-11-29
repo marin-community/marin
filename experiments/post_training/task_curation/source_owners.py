@@ -35,6 +35,34 @@ PENDING_ADMISSION_OWNER = SourceOwner(owner="pending-sweep", note="Typed build a
 
 
 SOURCE_OWNERS: dict[str, SourceOwner] = {
+    "TaskTrove:laion__nemo-prism-math-v3": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
     "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": SourceOwner(
         owner="repair-env-grader-lexical",
         note="Coordinator338: CURRENT execution contract lacks a Daytona image/build context; controls-v4 ungraded.",
@@ -192,8 +220,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="metadata exclusion",
     ),
     "Marin:forge-main-20261117": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
     ),
     "Marin:thoughtcrime": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
@@ -565,8 +593,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-agent-calendar-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",

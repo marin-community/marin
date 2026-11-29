@@ -1446,6 +1446,11 @@
       "meaning": "No production snapshot identity measurement exists.",
       "clears": "The snapshot identity measurement receipt at the current pin."
     },
+    "delivery-contract-missing": {
+      "label": "Delivery contract missing",
+      "meaning": "Current-definition controls found tasks without their own declared oracle execution or answer-delivery contract.",
+      "clears": "Declare the source-owned delivery contracts through atlas-repair and pass current-definition oracle/noop qualification."
+    },
     "execution-requirement-missing": {
       "label": "Execution requirement missing",
       "meaning": "No execution-requirement measurement exists for the population.",
