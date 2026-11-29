@@ -6,6 +6,7 @@ import functools
 import logging
 import os
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -250,6 +251,22 @@ def _infer_max_pages_from_hbm(
     )
 
     return max_pages
+
+
+@dataclass(frozen=True)
+class _KvPageReservation:
+    """Budget the KV pages a request can need before the scheduler admits it.
+
+    The request reserves full prompt pages once while any choice is active. Each
+    live choice budgets its own partial prompt page, if any, and its continuation
+    pages through the decode limit. A finished choice gives back its private budget.
+    """
+
+    shared: int
+    per_choice: int
+
+    def total(self, choices: int) -> int:
+        return self.shared + choices * self.per_choice
 
 
 @dataclass(frozen=True)
@@ -977,11 +994,14 @@ class InferenceEngine:
         return score_token_sequence_logprobs(self.model, token_ids, top_k)
 
     def _prefill_batch(
-        self, batch: Sequence[Request], page_requirements: dict[int, int], capture_routes: bool = False
+        self, batch: Sequence[Request], page_requirements: dict[int, _KvPageReservation], capture_routes: bool = False
     ) -> _DecodeOutputs | None:
-        """Admit a batch from the head of the queue that fits in free slots/pages.
+        """Prefill the leading requests that fit the token, slot, and page budgets.
 
-        Returns the decode outputs for the admitted prefill batch, or None if no work was admitted.
+        `page_requirements` maps each active or queued request ID to its shared and
+        per-choice KV reservation.
+
+        Returns the prefill decode outputs, or None when no request fits.
         """
         # Build a single PrefillWork description and run prefill exactly once
         prefill_work = self._prefill_prompts(batch, page_requirements)
@@ -995,23 +1015,27 @@ class InferenceEngine:
         self.gen_state, outputs = new_state
         return outputs
 
-    def _required_kv_pages(self, request: Request) -> int:
+    def _kv_page_reservation(self, request: Request) -> _KvPageReservation:
         page_size = self.config.page_size
         shared_pages = len(request.prompt_tokens) // page_size
         # The final sampled token is returned without being written to the KV cache.
         max_tokens = min(int(request.decode_params.max_num_tokens), self.config.max_seq_len)
         kv_token_count = max(len(request.prompt_tokens), max_tokens - 1)
         pages_per_choice = (kv_token_count + page_size - 1) // page_size
-        return shared_pages + request.n_generations * (pages_per_choice - shared_pages)
+        return _KvPageReservation(shared_pages, pages_per_choice - shared_pages)
 
-    def _prefill_prompts(self, requests: Sequence[Request], page_requirements: dict[int, int]) -> PrefillWork | None:
+    def _prefill_prompts(
+        self, requests: Sequence[Request], page_requirements: dict[int, _KvPageReservation]
+    ) -> PrefillWork | None:
+        """Pack queued requests into prefill work, or return None when no request fits."""
         decode_state = self.gen_state.decode_state
         max_seqs_in_prefill = self.config.max_seqs_in_prefill
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
         max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
-        active_ids = {request_id for request_id, _ in self.local_map.values()}
-        available_pages = decode_state.page_table.num_pages - sum(page_requirements[rid] for rid in active_ids)
+        active_choices = Counter(request_id for request_id, _ in self.local_map.values())
+        reserved_pages = sum(page_requirements[rid].total(choices) for rid, choices in active_choices.items())
+        available_pages = decode_state.page_table.num_pages - reserved_pages
 
         queue_tokens = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
         queue_slot_ids = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
@@ -1051,7 +1075,7 @@ class InferenceEngine:
             if len(seq_tokens) + offset > queue_tokens.shape[0] or num_primary >= max_seqs_in_prefill:
                 break
 
-            required_pages = page_requirements[request.request_id]
+            required_pages = page_requirements[request.request_id].total(request.n_generations)
             if len(self.free_slots) < request.n_generations or required_pages > available_pages:
                 break
             available_pages -= required_pages
@@ -1166,7 +1190,6 @@ class InferenceEngine:
         for request in requests:
             self.config.validate_request_size(len(request.prompt_tokens), request.n_generations)
 
-
     def generate(
         self, requests: Sequence[Request], step_callback=None, *, capture_routes: bool = False
     ) -> GenerationResult:
@@ -1179,7 +1202,7 @@ class InferenceEngine:
             requests: Sequence of generation requests
             step_callback: Optional callback function called at each decode iteration with iteration number.
             capture_routes: Retain the expert IDs used to score each Snowball choice. Routes align with
-                the prompt followed by generated tokens. The unscheduled terminal row is invalid.
+                the prompt followed by its generated tokens. The unscheduled terminal row is invalid.
         """
         if not requests:
             return GenerationResult(
@@ -1188,8 +1211,9 @@ class InferenceEngine:
         if capture_routes and not self.supports_route_capture:
             raise ValueError("Expert route capture requires a Snowball model")
         self._validate_generation_requests(requests)
-        page_requirements = {request.request_id: self._required_kv_pages(request) for request in requests}
-        if max(page_requirements.values()) > self.gen_state.decode_state.page_table.num_pages:
+        page_requirements = {request.request_id: self._kv_page_reservation(request) for request in requests}
+        num_pages = self.gen_state.decode_state.page_table.num_pages
+        if any(page_requirements[req.request_id].total(req.n_generations) > num_pages for req in requests):
             raise ValueError("A request and its choices must fit within the KV page table")
 
         # for now, reset the engine state between each batch - the engine cannot be called with
@@ -1432,10 +1456,10 @@ class InferenceEngine:
             count = int(routes.count)
             slots = routes.slots.array[:count]
             for slot in np.unique(slots):
-                request = self.local_map[int(slot)]
+                request_choice = self.local_map[int(slot)]
                 take = slots == slot
                 chunk = (routes.positions.array[:count][take], routes.experts.array[:count][take])
-                route_chunks.setdefault(request, []).append(chunk)
+                route_chunks.setdefault(request_choice, []).append(chunk)
         n = int(pending_outputs.num_tokens)
         fins = pending_outputs.finished.array
         toks_arr = pending_outputs.tokens.array
