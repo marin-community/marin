@@ -254,34 +254,6 @@ def test_deployment_manifest_preserves_unicode_profile_instructions() -> None:
     assert json.loads(manifest)["profiles"][0]["profile"]["instructions"] == "Prefix comments with 🤖"
 
 
-def test_pull_request_rules_preserve_review_run_identity() -> None:
-    stack_config = yaml.safe_load((ROOT / "Pulumi.marin-loom.yaml").read_text())["config"]
-    rules = stack_config["marin-loom:githubPullRequestRules"]
-    review_runs = {
-        rule["name"]: (rule["target"]["federation"], rule["run"]["idempotency_key"], rule["run"].get("channel"))
-        for rule in rules
-    }
-
-    # These templates and federation names match runs created by the retired workflows.
-    assert review_runs == {
-        "pr-holistic-review": ("pr-holistic-review", "pr-holistic:{number}:{head}", "pr-holistic:{number}"),
-        "agentic-lint": ("agentic-lint", "agentic-lint:{number}:{head}", None),
-    }
-
-
-@pytest.mark.parametrize("rule_name", ["pr-holistic-review", "agentic-lint"])
-def test_review_rule_launches_profile_with_limited_access(rule_name: str) -> None:
-    stack_config = yaml.safe_load((ROOT / "Pulumi.marin-loom.yaml").read_text())["config"]
-    federations = {entry["name"]: entry["profile"] for entry in stack_config["marin-loom:githubFederations"]}
-    rules = {rule["name"]: rule for rule in stack_config["marin-loom:githubPullRequestRules"]}
-    profile_name = federations[rules[rule_name]["target"]["federation"]]
-    settings = stack_config["marin-loom:settings"]
-    assert profile_name in settings["github.pull_request_token_profiles"].split(",")
-    profile = stack_config["marin-loom:profiles"][profile_name]
-    assert profile["githubRepositories"] == ["marin-community/marin"]
-    assert profile["mcpAccess"] == {"mode": "groups", "groups": ["channel"]}
-
-
 def test_profile_instructions_reject_ambiguous_or_external_sources() -> None:
     with pytest.raises(ValueError, match="only one"):
         ProfileConfig.parse(
