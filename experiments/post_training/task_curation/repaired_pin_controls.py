@@ -100,6 +100,20 @@ def rollout_spec_settings(yaml_path: Path | None = None) -> dict:
     return yaml.safe_load(path.read_text())["task_spec"]
 
 
+IRIS_CONTROL_MACHINE = {
+    "backend": "iris",
+    "cpus": 2,
+    "memory_mb": 4096,
+    "storage_mb": None,
+    "gpus": 0,
+    "network": "allow",
+    "user": None,
+    "startup_timeout": 600,
+    "cleanup_timeout": 60,
+}
+"""The controls' task-machine template: the in-region Iris container machines on the
+08a arm64 nodes (the maintained campaign route, pulling through the nodes'
+ghcr-read-pull imagePullSecret); the rows' runtimes overlay their declared sizing."""
 DAYTONA_CONTROL_MACHINE = {
     "backend": "daytona",
     "cpus": 2,
@@ -111,12 +125,12 @@ DAYTONA_CONTROL_MACHINE = {
     "startup_timeout": 600,
     "cleanup_timeout": 60,
 }
-"""The controls' task-machine template on the EVAL-declarative Daytona placement;
-the rows' published runtimes overlay their declared sizing."""
+"""The controls' verifier-machine template on the EVAL-declarative Daytona placement."""
 
 
 def rollout_spec(row: dict) -> TaskRolloutSpec:
-    """The task rollout spec with both machines on the EVAL-declarative Daytona placement."""
+    """Lower one row with the task machine on the in-region Iris placement and the
+    verifier on the EVAL-declarative Daytona placement."""
     assert platform.machine() in {
         "aarch64",
         "arm64",
@@ -124,7 +138,7 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     settings = rollout_spec_settings()
     settings["session"]["max_turns"] = 8
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
-    settings["task_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
+    settings["task_machine_by_dataset"] = {dataset: dict(IRIS_CONTROL_MACHINE)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
     return TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
 
@@ -190,16 +204,26 @@ def bridge_delivered_secrets() -> None:
 
 
 async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
-    """The control factories: BOTH machines run on the EVAL-declarative Daytona placement.
+    """The control factories: the task machines on the in-region Iris container
+    placement (the maintained campaign route, CampaignMachines' image factory on the
+    08a arm64 nodes, pulling through the nodes' ghcr-read-pull imagePullSecret) and
+    the verifier on the EVAL-declarative Daytona placement.
 
-    The 2026-12-01 placement ruling: the rows' pinned images pull through the
-    EVAL org's GHCR secret, so the node-side skopeo pull, the LOCAL backend's
-    amd64-only constraint and the disk pool all drop out — no LOCAL factory at
-    all. The factory is inlined rather than imported because acceptance_controls
+    The EVAL factory is inlined rather than imported because acceptance_controls
     pulls the marin execution stack, whose jax dependency the vendor environment
     does not carry (the 2026-12-01 smoke10 finding).
     """
     bridge_delivered_secrets()
+    from experiments.post_training.task_curation.ingest_stages.backend import (  # noqa: PLC0415
+        campaign_machines,
+    )
+
+    machines = campaign_machines()
+    image_factory = machines.image_factory
+    if image_factory is None:
+        raise RuntimeError(
+            "the control stage runs outside an Iris job; the in-region image backend needs the enclosing controller"
+        )
     from rigging.secrets import get_secret  # noqa: PLC0415
 
     # The eval key resolves on the SUBMITTER side and arrives in the delivered
@@ -219,9 +243,10 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
         target=os.environ.get("DAYTONA_TARGET", "us"),
     )
     return {
+        "iris": image_factory,
         "daytona": DaytonaMachineFactory(
             client_factory=connection.client_factory(), image_build=DaytonaImageBuild.DECLARATIVE
-        )
+        ),
     }
 
 

@@ -291,12 +291,12 @@ def _pin_evidence(record, *, original, output, filtered, canonical, admitted, co
 
 
 @pytest.mark.data_integration
-def test_pin_rows_lower_to_the_eval_daytona_task_machines():
+def test_pin_rows_lower_to_the_iris_task_machines():
     """The 2026-12-01 placement ruling: both control rows' task machines run on
-    the EVAL-declarative Daytona placement (no LOCAL bwrap backend), so each
-    smoke manifest row lowers with a daytona task machine and a daytona
-    verifier machine. The check runs under the tree's vendor environment, the
-    same environment the control stage runs in."""
+    the in-region Iris container placement (the maintained campaign route; no
+    LOCAL bwrap backend), so each smoke manifest row lowers with an iris task
+    machine and a daytona verifier machine. The check runs under the tree's
+    vendor environment, the same environment the control stage runs in."""
     root = Path(__file__).resolve().parents[4]
     script = (
         "import json, sys\n"
@@ -309,10 +309,10 @@ def test_pin_rows_lower_to_the_eval_daytona_task_machines():
         "    entry = json.loads(StoragePath(manifest_uri).read_text())[0]\n"
         "    row = load_row_task(entry['repo'], entry['revision'], entry['task_id'])\n"
         "    lowered = json.loads(rollout_spec(row).model_dump_json())\n"
-        "    assert lowered['task_machine']['backend'] == 'daytona', lowered['task_machine']\n"
+        "    assert lowered['task_machine']['backend'] == 'iris', lowered['task_machine']\n"
         "    assert lowered['verifier_machine']['backend'] == 'daytona', lowered['verifier_machine']\n"
         "    assert lowered['limits']['max_turns'] == 8, lowered['limits']\n"
-        "    print('DAYTONA-LOWERED', entry['task_id'])\n"
+        "    print('IRIS-LOWERED', entry['task_id'])\n"
     )
     vendor = (root / "vendor" / "skyrl").resolve()
     manifests = [
@@ -350,7 +350,7 @@ def test_pin_rows_lower_to_the_eval_daytona_task_machines():
         env=dict(os.environ),
     )
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-    lowered = [line for line in result.stdout.splitlines() if line.startswith("DAYTONA-LOWERED")]
+    lowered = [line for line in result.stdout.splitlines() if line.startswith("IRIS-LOWERED")]
     assert len(lowered) == 2, lowered
 
 
