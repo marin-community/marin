@@ -1,0 +1,13 @@
+experiment: X0282
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: static per-head distance table replaces Inkling bias
+    flags:
+    - --model-set
+    - inkling_static_table=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
