@@ -260,6 +260,8 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
         result = subprocess.run(
             [
                 str(Path.home() / ".local/bin/atlas-push"),
+                "--registry-update",
+                proposal.as_posix(),
                 "--test",
                 f"{check} && {tests}",
                 "--waivers",
