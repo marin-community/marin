@@ -105,7 +105,7 @@ def _declaration_inputs(tmp_path: Path, prior: ArtifactRef, revision: str) -> de
 
 def test_declarations_write_seals_document_and_refuses_rerun(tmp_path, monkeypatch):
     declarations = {SOURCE_A: _declaration("fixture-a"), SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: declarations[SOURCE_A].model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     inputs = _declaration_inputs(tmp_path, prior, revision)
@@ -127,7 +127,7 @@ def test_declarations_write_seals_document_and_refuses_rerun(tmp_path, monkeypat
 
 def test_declarations_dry_run_writes_nothing(tmp_path, monkeypatch):
     declarations = {SOURCE_A: _declaration("fixture-a"), SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: declarations[SOURCE_A].model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     inputs = _declaration_inputs(tmp_path, prior, revision)
@@ -142,7 +142,7 @@ def test_declarations_dry_run_writes_nothing(tmp_path, monkeypatch):
 
 def test_declarations_refusals(tmp_path, monkeypatch):
     declarations = {SOURCE_A: _declaration("fixture-a"), SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: declarations[SOURCE_A].model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     registry = _registry(declarations)
@@ -209,7 +209,7 @@ def test_declarations_refusals(tmp_path, monkeypatch):
 
 def test_declarations_refuse_unplanned_removals_and_allow_planned_ones(tmp_path, monkeypatch):
     declarations = {SOURCE_A: _declaration("fixture-a"), SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: declarations[SOURCE_A].model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     # the current set drops the prior's only source: a refusal unless the plan removes it
@@ -409,7 +409,7 @@ def test_deliberate_exclusion_carries_the_served_declaration(tmp_path, monkeypat
     old_a = _declaration("fixture-a")
     drifted_a = old_a.model_copy(update={"dataset_id": "fixture-drifted"})
     declarations = {SOURCE_A: drifted_a, SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: old_a.model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     inputs = dataclasses.replace(_declaration_inputs(tmp_path, prior, revision), deliberate_exclusions=(SOURCE_A,))
@@ -428,7 +428,7 @@ def test_deliberate_exclusion_carries_the_served_declaration(tmp_path, monkeypat
 
 def test_deliberate_exclusion_unknown_to_prior_refuses(tmp_path, monkeypatch):
     declarations = {SOURCE_A: _declaration("fixture-a"), SOURCE_B: _declaration("fixture-b")}
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     prior = _seal_json(tmp_path, "prior-declarations.json", {SOURCE_A: declarations[SOURCE_A].model_dump(mode="json")})
     revision = _init_repo(tmp_path / "repo")
     inputs = dataclasses.replace(

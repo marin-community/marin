@@ -42,6 +42,7 @@ from experiments.post_training.task_curation.pipeline import process_rows
 from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
 from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.source import SourceOrigin
+from experiments.post_training.task_curation.source_owners import PENDING_ADMISSION_OWNER, SOURCE_OWNERS
 from experiments.post_training.task_curation.tests.admission_fixtures import with_admission_census
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license, with_license
 from experiments.post_training.task_curation.tests.numbers_pipeline import NUMBERS_DATASET, number_source
@@ -496,7 +497,7 @@ def test_catalog_retains_unavailable_metadata_without_admitting_population(tmp_p
 
 @pytest.mark.parametrize("status", ["Excluded", "Deprecated", "Pending"])
 @pytest.mark.parametrize("use", ["train", "eval"])
-def test_unlicensed_lifecycle_metadata_never_becomes_payload_permission(tmp_path, status, use):
+def test_unlicensed_lifecycle_metadata_never_becomes_payload_permission(tmp_path, monkeypatch, status, use):
     declaration = with_admission_census(number_source(tmp_path / "input.txt")).declaration.model_copy(
         update={
             "status": SourceStatus(status),
@@ -506,6 +507,7 @@ def test_unlicensed_lifecycle_metadata_never_becomes_payload_permission(tmp_path
             "replacement_source_id": "Marin:replacement" if status == "Deprecated" else None,
         }
     )
+    monkeypatch.setitem(SOURCE_OWNERS, declaration.id, PENDING_ADMISSION_OWNER)
     require_lifecycle_declaration(declaration)
     assert lifecycle_row(declaration.model_dump(mode="json")).content_withheld
     permitted = declaration.model_dump(mode="json")

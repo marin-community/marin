@@ -371,10 +371,11 @@ path that substitutes a declared count for conversion.
 The lifecycle inventory retains Pending, Excluded and Deprecated metadata when
 license or population evidence is incomplete. These entries contribute no payload.
 `Available` sources require a canonically passing source license receipt and
-population admission evidence, for both TRAIN and EVAL. Without license permission,
-lifecycle content is withheld. Generic catalog snapshots still enforce their license
-gate. Lifecycle metadata grants
-no permission to ingest, train on, evaluate or publish the source's data.
+population admission evidence for their declared use, TRAIN or EVAL. Without
+license permission, task text and samples are withheld while lifecycle metadata
+remains visible. Generic catalog snapshots still enforce their license gate.
+Lifecycle metadata grants no permission to ingest, train on, evaluate or publish
+the source's data.
 Every Excluded entry carries at least one typed exclusion
 reason with evidence; see
 [source status and exclusion taxonomy](task-curation.md#source-status-and-exclusion-taxonomy).
