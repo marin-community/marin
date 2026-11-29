@@ -98,7 +98,7 @@ def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None =
         admitted = evidence.admitted_count
         original = evidence.original_count
     if (
-        filter_version not in {3, 4}
+        filter_version not in {3, 4, 6}
         or filtered_release.model_dump(mode="json") != declaration["current_release"]
         or (filtered_release.repo, filtered_release.revision)
         != (declaration["dataset_id"], declaration["dataset_revision"])
@@ -117,16 +117,22 @@ def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None =
             "reason": "Complete filtration retained no tasks; the source is excluded, with no admission claimed.",
         }
     if (
-        filter_version != 4
+        filter_version not in {4, 6}
         or declaration["status"] != "Available"
         or declaration.get("oracle_validation") != OracleValidation.EXECUTED
     ):
         return pending
     try:
         # Served rows also carry display projections, which cannot assert qualification.
-        qualified = SourceDeclaration.model_validate(
-            {key: value for key, value in declaration.items() if key in SourceDeclaration.model_fields}
-        )
+        qualification = {key: value for key, value in declaration.items() if key in SourceDeclaration.model_fields}
+        if projected_list:
+            # The loader validated the complete receipt before projecting its
+            # task list. Validate the independent census/content contracts
+            # without inventing IDs to refill that intentionally omitted list.
+            if raw["private"] is not True or original != admitted + sum(raw["exclusion_counts"].values()):
+                return pending
+            qualification["oracle_filtration"] = None
+        qualified = SourceDeclaration.model_validate(qualification)
         require_population_admission(qualified)
         require_content_result(qualified, None, None)
         if qualified.intended_use is None:
@@ -136,6 +142,13 @@ def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None =
         )
     except ValueError:
         return pending
+    if filter_version == 6:
+        mixed = declared_static_population(declaration, pending)
+        if mixed is None:
+            return pending
+        retained = NoOracleStaticRetentionEvidence.model_validate(mixed["static_retention_receipt"])
+        if retained.exclusion_counts or retained.retained_cohort.sha256 != raw["tasks_parquet"]["sha256"]:
+            return pending
     # Header totals describe the current retained population; original exclusions stay in the receipt.
     return {
         "example_count": admitted,

@@ -12,6 +12,8 @@ from finestore.rl.curation import (
     DaytonaMeasurement,
     LexicalContaminationEvidence,
     LexicalUse,
+    NoOracleExecutabilityPolicy,
+    NoOracleStaticRetentionEvidence,
     OracleFiltrationEvidence,
     OraclePendingExclusion,
     OraclePendingExclusionReason,
@@ -37,6 +39,7 @@ from experiments.post_training.task_curation.prebuilt import (
     import_oracle_harbor_prebuilt,
     import_taskcompendium_prebuilt,
 )
+from experiments.post_training.task_curation.remediation_binding import StaticRetentionBinding
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt
 from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
@@ -47,6 +50,7 @@ from experiments.post_training.task_curation.tests.admission_fixtures import (
     with_consumer_receipt,
 )
 from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
+from infra.marina.apps.rl_data_catalog.load import served_declaration_projection
 from infra.marina.apps.rl_data_catalog.release_evidence import projected_sources, task_totals
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
@@ -211,12 +215,31 @@ def test_harbor_oracle_admitted_receipt_binds_but_cannot_admit(admitted_release)
 
 
 @pytest.mark.parametrize("missing_grading", [False, True])
-def test_served_oracle_rows_keep_real_qualification_independent_of_display_fields(admitted_release, missing_grading):
+@pytest.mark.parametrize("projected_pending_list", [False, True])
+def test_served_oracle_rows_keep_real_qualification_independent_of_display_fields(
+    admitted_release, missing_grading, projected_pending_list
+):
     source, receipt = admitted_release
+    if projected_pending_list:
+        receipt = OracleAdmittedReleaseReceipt.model_validate(
+            {
+                **receipt.model_dump(mode="json"),
+                "filtration": {
+                    **receipt.filtration.model_dump(mode="json"),
+                    "exclusion_counts": {OraclePendingExclusionReason.INFRASTRUCTURE.value: 1},
+                    "pending_exclusions": [
+                        {
+                            "task_id": "excluded-infrastructure-row",
+                            "reason": OraclePendingExclusionReason.INFRASTRUCTURE.value,
+                        }
+                    ],
+                },
+            }
+        )
     bound = bind_derived_oversight(
         with_consumer_receipt(bind_oracle_admitted_release(source, receipt)), receipt.sample, None
     )
-    declaration = bound.declaration.model_dump(mode="json")
+    declaration = served_declaration_projection(bound.declaration.model_dump(mode="json"))
     served = {
         **declaration,
         "quality": "QUICK",  # A display label cannot grant or remove admission.
@@ -537,3 +560,48 @@ def test_passing_population_is_selectable_with_pending_originals(admitted_releas
     assert bound.current_release == filtration.filtered_release
     assert bound.info.oracle_filtration == filtration
     assert filtration.exclusion_counts == {reason: 1}
+
+
+@pytest.mark.parametrize("binding", ["current", "missing", "foreign-input", "foreign-cohort"])
+def test_complete_mixed_filtration_requires_both_current_oracle_and_static_receipts(admitted_release, binding):
+    source, receipt = admitted_release
+    policy = NoOracleExecutabilityPolicy(
+        version=1,
+        executability_proof_required_for_no_oracle=False,
+        decision=ContentEvidenceReference(uri="https://example.org/static-policy", sha256="a" * 64),
+    )
+    retained = NoOracleStaticRetentionEvidence(
+        source_id=receipt.source_id,
+        source_release=receipt.filtration.filtered_release,
+        current_input=receipt.actor.input,
+        intended_use=receipt.intended_use,
+        retained_cohort=receipt.filtration.tasks_parquet,
+        retained_count=1,
+        static_retained_count=0,
+        oracle_retained_count=1,
+        exclusion_counts={},
+        oracle_filter=receipt.filtration.oracle_filter,
+        policy_sha256=policy.sha256,
+    )
+    mixed_receipt = OracleAdmittedReleaseReceipt.model_validate(
+        {
+            **receipt.model_dump(mode="json"),
+            "filtration": {**receipt.filtration.model_dump(mode="json"), "oracle_filter_version": 6},
+            "static_retention": StaticRetentionBinding(policy=policy, evidence=retained),
+        }
+    )
+    bound = bind_derived_oversight(
+        with_consumer_receipt(bind_oracle_admitted_release(source, mixed_receipt)),
+        receipt.sample,
+        None,
+    )
+    declaration = bound.declaration.model_dump(mode="json")
+    if binding == "missing":
+        declaration["no_oracle_static_retention"] = None
+    elif binding == "foreign-input":
+        declaration["no_oracle_static_retention"]["current_input"]["task_specs_sha256"] = "f" * 64
+    elif binding == "foreign-cohort":
+        declaration["no_oracle_static_retention"]["retained_cohort"]["sha256"] = "f" * 64
+    projected = filtration(declaration)
+    assert projected["state"] == ("complete" if binding == "current" else "pending")
+    assert projected["example_count"] == (1 if binding == "current" else None)
