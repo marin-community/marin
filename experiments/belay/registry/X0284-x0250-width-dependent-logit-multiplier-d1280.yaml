@@ -1,0 +1,12 @@
+id: X0284
+slug: x0250-width-dependent-logit-multiplier-d1280
+name: X0250 + width-dependent logit multiplier d1280
+category: Output head and loss
+summary: 🤖 Posted on behalf of @armorfaye.
+source: intake
+status: approved
+track: competitive-d1280
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7252927332
+  author: armorfaye
+  approved_by: armorfaye (trusted)
