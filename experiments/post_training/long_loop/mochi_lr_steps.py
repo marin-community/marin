@@ -67,8 +67,10 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         Arm.LR10_RATIO: 1e-4,
     }[arm]
     if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO):
-        factor = 3 if arm is Arm.LR3_RATIO else 10
-        optimizer["optimizer_kwargs"]["adam_lr"] *= factor
+        optimizer["optimizer_kwargs"]["adam_lr"] = {
+            Arm.LR3_RATIO: 6.923076923076923e-6,
+            Arm.LR10_RATIO: 2.307692307692308e-5,
+        }[arm]
     trainer["callbacks"] = [
         {**callback, "save_steps": 50} if callback["type"] == "hf_model_save" else callback
         for callback in trainer["callbacks"]
