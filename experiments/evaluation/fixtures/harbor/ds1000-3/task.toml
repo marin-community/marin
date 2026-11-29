@@ -12,5 +12,3 @@ timeout_sec = 900
 [agent]
 timeout_sec = 900
 
-
-[environment]
