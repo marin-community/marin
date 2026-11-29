@@ -75,9 +75,18 @@ def test_a_config_cannot_register_its_own_source(excluded):
 def test_ingest_cannot_be_used_to_bypass_repair_eligibility(excluded):
     policy, declaration = excluded
     assert require_starting_state(policy, {}) is None
-    with pytest.raises(ValueError, match="requires an unknown source"):
+    with pytest.raises(ValueError, match="requires an unknown or pending source"):
         require_starting_state(policy, {policy.source_id: declaration})
     repair = policy.model_copy(update={"mode": IngestMode.REPAIR})
     assert require_starting_state(repair, {policy.source_id: declaration}).source_id == policy.source_id
     with pytest.raises(ValueError, match="already declared"):
         require_starting_state(repair, {})
+
+
+def test_ingest_accepts_a_pending_intake_source(excluded):
+    policy, declaration = excluded
+    pending = {policy.source_id: {**declaration, "status": "Pending", "exclusion_claims": []}}
+    assert require_starting_state(policy, pending) is None
+    repair = policy.model_copy(update={"mode": IngestMode.REPAIR})
+    with pytest.raises(ValueError, match="requires an Excluded Atlas source"):
+        require_starting_state(repair, pending)

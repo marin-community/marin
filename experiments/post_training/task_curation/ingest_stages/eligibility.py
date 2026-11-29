@@ -53,9 +53,15 @@ def eligible_source(policy: IngestConfig, declarations: Mapping[str, dict]) -> E
 
 
 def require_starting_state(policy: IngestConfig, declarations: Mapping[str, dict]) -> ExcludedSource | None:
-    """Ingest accepts unknown sources; repair accepts only pinned exclusions."""
+    """Ingest accepts unknown and pending-intake sources; repair accepts only pinned exclusions.
+
+    A pending-intake source is declared Pending in the starting map — the Atlas measures it
+    through the claimed candidates row before admission — so only a known non-Pending
+    declaration redirects to the repair flow.
+    """
     if policy.mode is IngestMode.REPAIR:
         return eligible_source(policy, declarations)
-    if canonical_source_id(policy.source_id) in canonical_source_map(declarations):
-        raise ValueError("atlas-ingest requires an unknown source; use atlas-repair for an Excluded source")
+    entry = canonical_source_map(declarations).get(canonical_source_id(policy.source_id))
+    if entry is not None and entry.get("status") != "Pending":
+        raise ValueError("atlas-ingest requires an unknown or pending source; use atlas-repair for an Excluded source")
     return None
