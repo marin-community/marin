@@ -31,6 +31,14 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec
 
 
+def control_environment(packet: Task) -> EnvironmentConfig:
+    """Select the maintained TaskSpec factory while preserving native package execution."""
+    return EnvironmentConfig(
+        type="daytona",
+        kwargs={"provisioning": "declarative"} if packet.paths.task_spec_path.is_file() else {},
+    )
+
+
 def native_grade(path: Path, packet: Task) -> dict | None:
     document = json.loads(path.read_text())
     if (packet.paths.task_dir / "task-spec.json").is_file() or (path.parent / "verifier/verdict.json").exists():
@@ -81,7 +89,7 @@ async def physical_controls(request: dict) -> dict:
         TrialConfig(
             task=task_config,
             agent=AgentConfig(name="oracle"),
-            environment=EnvironmentConfig(type="daytona"),
+            environment=control_environment(packet),
             trial_name="oracle",
             trials_dir=root / "positive-arm",
         ),
@@ -110,7 +118,7 @@ async def physical_controls(request: dict) -> dict:
         TrialConfig(
             task=task_config,
             agent=AgentConfig(name="nop"),
-            environment=EnvironmentConfig(type="daytona"),
+            environment=control_environment(packet),
             trial_name="attempt",
             trials_dir=negative_root / "trials",
         ),

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ import pytest
 from daytona_api_client_async import SandboxDesiredState, SandboxState
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256, task_spec_json, task_spec_sha256
-from taskcompendium.models import ExecutionRequirements, Source, TaskSpec
+from taskcompendium.models import AnswerType, DockerBuildContext, ExecutionRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -33,7 +34,8 @@ from experiments.post_training.task_curation.release_stages.definition_process i
     freeze_value,
     thaw_value,
 )
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification import (
     ComparisonState,
     DefinitionProbe,
@@ -45,16 +47,23 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     compare_definitions,
     stratified_sample,
 )
-from experiments.post_training.task_curation.release_stages.reverification_controls import ControlAdmission
+from experiments.post_training.task_curation.release_stages.reverification_controls import (
+    ControlAdmission,
+    DefinitionProcessError,
+    PhysicalPass,
+)
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
     baseline_from_filter,
     selected_filter_evidence,
     stage_verified,
 )
+from experiments.post_training.task_curation.release_stages.reverification_jobs import validate_control_retry
 from experiments.post_training.task_curation.release_stages.reverification_packet import prepare_packet
+from experiments.post_training.task_curation.release_stages.reverification_plan import ReverificationPlan
 from experiments.post_training.task_curation.release_stages.reverification_prepare import population_sample
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
 from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
+from lib.taskcompendium.tests.test_root_delivery_contract import delivered_contract
 
 
 def task_document(task_id):
@@ -105,6 +114,25 @@ def packet_request(task, *, setup="native_no_setup", cpus=1):
     }
 
 
+def control_plan():
+    reference = ArtifactRef(uri="s3://regional/metadata.json", sha256="1" * 64)
+    return ReverificationPlan(
+        triggers=reference,
+        bindings=reference,
+        current_revision="a" * 40,
+        current_tree_sha="b" * 40,
+        artifact_root="s3://regional/attempt",
+        cluster="cw-us-east-02a",
+        prepare_job="prepare",
+        controls_job="controls",
+        controls_concurrency=1,
+        sources=(),
+        unavailable={},
+        pending=(),
+        out_of_scope=(),
+    )
+
+
 def test_native_control_packet_preserves_source_solution_and_only_fills_sealed_missing_limits(tmp_path):
     task, files = native_control_task()
     original = task_spec_json(task)
@@ -141,6 +169,58 @@ def test_control_packet_keeps_unexecutable_source_limits_and_ambiguous_setup_una
     task, _ = native_control_task(b"```bash\nfirst\n```\n```bash\nsecond\n```\n")
     with pytest.raises(ValueError, match="unambiguous original bash block"):
         prepare_packet(packet_request(task, setup="native_script"), tmp_path / "ambiguous")
+
+
+def test_original_docker_context_is_preserved_for_declarative_controls(tmp_path):
+    task = TaskSpec.model_validate(task_document("declared-build"))
+    context = DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM python:3.12-slim\n"),))
+    task = task.model_copy(
+        update={
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "grader": task.grader.model_copy(
+                update={
+                    "answer_path": None,
+                    "environment": task.grader.environment.model_copy(
+                        update={"docker_build": context, "docker_image": None}
+                    ),
+                }
+            ),
+            "integrity_contract": delivered_contract(),
+            "resources": task.resources.model_copy(
+                update={"oracle": (inline_resource("solution/solve.sh", b"true\n"),)}
+            ),
+        }
+    )
+    original = task_spec_json(task)
+    packet = prepare_packet(packet_request(task), tmp_path / "declarative")
+    assert packet["docker_build_execution"] == "declarative"
+    assert (Path(packet["packet"]) / "task-spec.json").read_text().strip() == original
+    assert (
+        TaskSpec.model_validate_json(
+            (Path(packet["packet"]) / "task-spec.json").read_text()
+        ).grader.environment.docker_build
+        == context
+    )
+
+
+def test_failed_packet_process_keeps_its_diagnostic_after_scratch_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAYTONA_RL_API_KEY", "fixture-key")
+    worker = PhysicalPass(control_plan(), tmp_path / "scratch", StoragePath(str(tmp_path / "evidence")), {})
+    task, _ = native_control_task()
+    folder = tmp_path / "sample"
+    folder.mkdir()
+    with pytest.raises(DefinitionProcessError) as error:
+        worker.process(
+            Path(__file__).resolve().parents[4],
+            "reverification_packet.py",
+            packet_request(task, cpus=6),
+            folder,
+            "packet",
+        )
+    diagnostic = read_ref(error.value.diagnostic)
+    assert diagnostic["returncode"] != 0 and "ValueError" in diagnostic["output"]
+    shutil.rmtree(folder)
+    assert read_ref(error.value.diagnostic) == diagnostic
 
 
 def test_unresolved_owned_control_blocks_a_waiting_budget_admission(tmp_path):
@@ -401,3 +481,25 @@ def test_frozen_converter_arguments_and_enum_types_survive_separate_interpreters
     restored = thaw_value(freeze_value(function))
     assert restored.func is replace and restored.keywords == function.keywords
     assert thaw_value(freeze_value(ComparisonState.MATCHED)) is ComparisonState.MATCHED
+
+
+def test_retry_cannot_reuse_another_panel_or_bypass_blocked_admission(tmp_path):
+    plan = control_plan()
+    preparation = seal(str(tmp_path / "preparation.json"), {"source": "frozen-panel"})
+    previous = {
+        "kind": "atlas-definition-physical-controls-v1",
+        "preparation": preparation.model_dump(mode="json"),
+        "revision": plan.current_revision,
+        "tree_sha": plan.current_tree_sha,
+        "admission_blocked": None,
+    }
+    reference = seal(str(tmp_path / "previous.json"), previous)
+    validate_control_retry(plan, preparation, "registered-retry", reference)
+    with pytest.raises(ValueError, match="new registered job"):
+        validate_control_retry(plan, preparation, plan.controls_job, reference)
+    other = seal(str(tmp_path / "other-panel.json"), {"source": "another-panel"})
+    with pytest.raises(ValueError, match="Retry evidence differs"):
+        validate_control_retry(plan, other, "registered-retry", reference)
+    blocked = seal(str(tmp_path / "blocked.json"), {**previous, "admission_blocked": "unresolved owned create"})
+    with pytest.raises(ValueError, match="prior admission remains blocked"):
+        validate_control_retry(plan, preparation, "registered-retry", blocked)

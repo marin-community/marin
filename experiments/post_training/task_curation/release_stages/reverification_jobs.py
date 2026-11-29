@@ -141,7 +141,33 @@ def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
     )
 
 
-def submit_controls(plan: ReverificationPlan, plan_ref: ArtifactRef, preparation_ref: ArtifactRef) -> str:
+def validate_control_retry(
+    plan: ReverificationPlan, preparation_ref: ArtifactRef, job_name: str, prior_controls: ArtifactRef | None
+) -> None:
+    """Keep retry roots distinct and bound to their own resolved prior attempt."""
+    if job_name == plan.controls_job:
+        if prior_controls is not None:
+            raise ValueError("A retry must use a new registered job name")
+        return
+    if prior_controls is None:
+        raise ValueError("A separately registered retry requires its previous sealed control receipt")
+    previous = read_ref(prior_controls)
+    if (
+        previous["kind"] != "atlas-definition-physical-controls-v1"
+        or previous["preparation"] != preparation_ref.model_dump(mode="json")
+        or (previous["revision"], previous["tree_sha"]) != (plan.current_revision, plan.current_tree_sha)
+        or previous["admission_blocked"] is not None
+    ):
+        raise ValueError("Retry evidence differs or its prior admission remains blocked")
+
+
+def submit_controls(
+    plan: ReverificationPlan,
+    plan_ref: ArtifactRef,
+    preparation_ref: ArtifactRef,
+    job_name: str,
+    prior_controls: ArtifactRef | None,
+) -> str:
     """Submit the registered physical worker against an immutable prepared panel."""
     revision = require_clean_landed_checkout()
     if not guard.sha_is_ancestor(plan.current_revision, revision, REPO_ROOT):
@@ -149,16 +175,20 @@ def submit_controls(plan: ReverificationPlan, plan_ref: ArtifactRef, preparation
     prepared = read_ref(preparation_ref)
     if prepared["plan"] != plan_ref.model_dump(mode="json"):
         raise ValueError("Physical submission requires the exact plan used by preparation")
+    validate_control_retry(plan, preparation_ref, job_name, prior_controls)
     driver = {
         "revision": revision,
         "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
         "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
+        "execution_job": job_name,
+        "planned_job": plan.controls_job,
+        "retry_of": prior_controls.model_dump(mode="json") if prior_controls else None,
     }
     driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{revision}.json"), driver)
     return submit_worker(
         plan,
         WorkerSubmission(
-            name=plan.controls_job,
+            name=job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
             timeout=Duration.from_hours(24),
             secrets=("DAYTONA_RL_API_KEY",),
@@ -206,6 +236,9 @@ def main() -> None:
         command.add_argument("--plan-ref", type=Path, required=True)
         if name in {"submit-controls", "controls"}:
             command.add_argument("--preparation-ref", type=Path, required=True)
+        if name == "submit-controls":
+            command.add_argument("--job-name", required=True, help="The exact root registered before submission")
+            command.add_argument("--prior-controls-ref", type=Path, help="Previous sealed receipt for a new retry root")
         if name == "controls":
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
@@ -251,7 +284,8 @@ def main() -> None:
         return
     if args.mode == "submit-controls":
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
-        print("SUBMITTED " + submit_controls(frozen, reference, preparation))
+        prior = ArtifactRef.model_validate_json(args.prior_controls_ref.read_text()) if args.prior_controls_ref else None
+        print("SUBMITTED " + submit_controls(frozen, reference, preparation, args.job_name, prior))
         return
     guard.assert_submission_allowed(REPO_ROOT)
     for key in UV_DRIVER_ENVIRONMENT_KEYS:
@@ -267,6 +301,8 @@ def main() -> None:
             raise ValueError("The physical controller differs from its landed driver attestation")
         os.environ["DAYTONA_RL_API_KEY"] = require_secret("DAYTONA_RL_API_KEY")
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
+        prior = ArtifactRef.model_validate(driver["retry_of"]) if driver["retry_of"] else None
+        validate_control_retry(frozen, preparation, driver["execution_job"], prior)
         with tempfile.TemporaryDirectory(prefix="atlas-physical-controls-") as temporary:
             result = run_controls(frozen, preparation, Path(temporary), driver)
         print("CONTROL_RECEIPT " + json.dumps(result["receipt"]), flush=True)

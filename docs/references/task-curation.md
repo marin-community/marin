@@ -3628,8 +3628,13 @@ printed after `PREPARE_RECEIPT` as `prepare-ref.json`, then submit that worker:
 
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
-  submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json
+  submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json \
+  --job-name REGISTERED_CONTROL_ROOT
 ```
+
+A retry uses a new registered root and `--prior-controls-ref` naming its previous
+sealed receipt. The preparation and frozen executable definitions stay bound to
+the original plan. A prior blocked admission must be resolved before retrying.
 
 The physical worker uses production Harbor oracle and nop Trials under each
 selected definition's own locked runtime. It reserves two role machines per

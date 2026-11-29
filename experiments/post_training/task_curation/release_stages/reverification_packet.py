@@ -18,7 +18,7 @@ from taskcompendium.harbor.negative_control import NegativeControlSetupKind
 from taskcompendium.harbor.oracle import write_oracle_command
 from taskcompendium.harbor.runtime import write_source_runtime
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
-from taskcompendium.models import AnswerType, ExecutionRequirements, NoGrader, TaskSpec
+from taskcompendium.models import AnswerType, DockerBuildExecution, ExecutionRequirements, NoGrader, TaskSpec
 from taskcompendium.runtime.resources import has_oracle_solution
 
 from experiments.post_training.task_curation.release_stages.definition_process import thaw_value
@@ -48,7 +48,7 @@ def prepare_packet(request: dict, folder: Path) -> dict:
     if native:
         write_native_task(task, original)
     else:
-        write_harbor_task(task, original, shape)
+        write_harbor_task(task, original, shape, docker_build=DockerBuildExecution.DECLARATIVE)
     runtime = json.loads(request["runtime"])
     expected_runtime = sealed.get("runtime_sha256")
     if not native and expected_runtime is not None and canonical_sha256(runtime) != expected_runtime:
@@ -109,6 +109,7 @@ def prepare_packet(request: dict, folder: Path) -> dict:
         "verifier_execution_requirements": verifier,
         "native_setup": setup,
         "native_success_policy": sealed.get("native_success_policy"),
+        "docker_build_execution": "native-package" if native else DockerBuildExecution.DECLARATIVE.value,
     }
 
 

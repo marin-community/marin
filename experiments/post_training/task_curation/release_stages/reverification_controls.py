@@ -54,6 +54,16 @@ from experiments.post_training.task_curation.release_stages.reverification_prepa
 )
 
 
+class DefinitionProcessError(RuntimeError):
+    """A failed frozen process whose complete output survives private scratch cleanup."""
+
+    def __init__(self, operation: str, returncode: int, diagnostic: ArtifactRef):
+        self.diagnostic = diagnostic
+        super().__init__(
+            f"{operation} exited {returncode}; private diagnostic {diagnostic.uri} sha256={diagnostic.sha256}"
+        )
+
+
 class ControlAdmission:
     """Keep two worst-case role machines reserved until exact absence is established."""
 
@@ -132,14 +142,20 @@ class PhysicalPass:
                 *command[1:],
             ]
         with (folder / f"{name}.log").open("w") as log:
-            subprocess.run(
+            process = subprocess.run(
                 command,
                 cwd=root,
                 env=definition_environment(root),
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                check=True,
+                check=False,
             )
+        if process.returncode:
+            diagnostic = seal(
+                str(self.output / "diagnostics" / f"{canonical_sha256(str(folder))}-{name}.json"),
+                {"operation": name, "returncode": process.returncode, "output": (folder / f"{name}.log").read_text()},
+            )
+            raise DefinitionProcessError(name, process.returncode, diagnostic)
         return json.loads(outgoing.read_text())
 
     def task(self, source: SourceReverification, prepared: dict, record: dict, qualification: dict, *, baseline: bool):
