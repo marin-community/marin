@@ -41,10 +41,10 @@ from rigging.secrets import require_secret
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import ModelTurn, TaskRolloutSpec
 from skyrl_gym.rollout_specs import ShellHarnessSettings, shell_harness
-from skyrl_train.dataset.tasks import canonical_task_spec
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
-from taskcompendium.models import NoGrader, TaskSpec
-from taskcompendium.runtime.integrity import require_integrity_contract
+from taskcompendium.models import TaskSpec
+
+from experiments.post_training.task_curation.pin_task_lowering import bind_runtime
 
 LOGGER = logging.getLogger(__name__)
 
@@ -95,56 +95,36 @@ def load_row_task(repo: str, revision: str, task_id: str) -> dict:
     raise ValueError(f"Release {repo}@{revision} carries no row for task {task_id}")
 
 
+CONTAINER_SESSION_YAML = Path("/app/vendor/skyrl/skyrl-train/skyrl_train/config/task_session_config/default.yaml")
+
+
+def rollout_spec_settings(yaml_path: Path | None = None) -> dict:
+    """The task_spec session settings, from the fetched tree's vendor when it carries them.
+
+    The stage runs at the fetched revision with that tree's own vendor
+    environment; the container's baked tree is only the fallback for a checkout
+    that does not vendor SkyRL.
+    """
+    tree_yaml = (
+        Path(__file__).resolve().parents[3]
+        / "vendor/skyrl/skyrl-train/skyrl_train/config/task_session_config/default.yaml"
+    )
+    path = yaml_path or (tree_yaml if tree_yaml.exists() else CONTAINER_SESSION_YAML)
+    return yaml.safe_load(path.read_text())["task_spec"]
+
+
 def rollout_spec(row: dict) -> TaskRolloutSpec:
     """The task rollout spec with the local arm64 task and verifier machines."""
-    assert platform.machine() == "aarch64", platform.machine()
-    settings = yaml.safe_load(
-        Path("/app/vendor/skyrl/skyrl-train/skyrl_train/config/task_session_config/default.yaml").read_text()
-    )["task_spec"]
+    assert platform.machine() in {
+        "aarch64",
+        "arm64",
+    }, platform.machine()  # the job's Linux arm64 and the macOS rehearsal
+    settings = rollout_spec_settings()
     settings["session"]["max_turns"] = 8
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
     settings["task_machine_by_dataset"] = {dataset: dict(LOCAL)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(LOCAL)}
     return TaskRolloutSpec.model_validate_json(bind_runtime(row, settings)["task_rollout_spec"])
-
-
-def bind_runtime(row: dict, environment: dict) -> dict:
-    """Lower the unchanged task through the native adapter, retaining published sizing.
-
-    Promoted from the repair lane's validated campaign lowering (which the proof
-    machinery executed through the container's tree): the settings merge preserves
-    the published sizing, the native recipe's image-machine template selects the
-    backend, and the native lowering applies the TaskSpec's declared allocation
-    minima and deadlines before any overlay.
-    """
-    task = TaskSpec.model_validate_json(row["task_spec"])
-    require_integrity_contract(task)
-    settings = {
-        **environment,
-        "harness_by_dataset": dict(environment["harness_by_dataset"]),
-        "task_machine_by_dataset": dict(environment["task_machine_by_dataset"]),
-        "verifier_machine_by_dataset": dict(environment.get("verifier_machine_by_dataset", {})),
-    }
-    dataset = task.source.dataset
-    runtime = json.loads(row["runtime"]) if isinstance(row.get("runtime"), str) else row.get("runtime", {})
-    if "harbor" in task.tags and isinstance(task.grader, NoGrader):
-        settings["harness_by_dataset"][task.source.dataset] = "harbor_trial"
-    if runtime.get("task_machine") is not None:
-        settings["task_machine_by_dataset"][dataset] = {
-            **environment["task_machine_by_dataset"].get(dataset, environment["image_verifier"]),
-            **{key: value for key, value in runtime["task_machine"].items() if value is not None},
-        }
-    if runtime.get("verifier_machine") is not None:
-        shape = {key: value for key, value in runtime["verifier_machine"].items() if value is not None}
-        for field in ("image_verifier", "package_verifier"):
-            settings[field] = {**environment[field], **shape}
-        if dataset in settings["verifier_machine_by_dataset"]:
-            settings["verifier_machine_by_dataset"][dataset] = {
-                **settings["verifier_machine_by_dataset"][dataset],
-                **shape,
-            }
-    lowered = canonical_task_spec(task, settings)
-    return {**row, "task_rollout_spec": lowered.model_dump_json()}
 
 
 def oracle_commands(task: dict) -> list[str]:
