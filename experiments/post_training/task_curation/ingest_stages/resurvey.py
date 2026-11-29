@@ -18,6 +18,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.source_fingerprints import SourceFingerprint
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
@@ -67,7 +69,7 @@ def resurvey_population(request: ResurveyRequest, output_root: str) -> dict[str,
         if source_id in request.catalog
     }
     measured = PopulationFingerprint(
-        population=_population_identity(request),
+        population=_population_identity(request, fingerprint),
         fingerprint=fingerprint,
         locations=PopulationLocations.model_validate(read_ref(request.locators)),
     )
@@ -82,8 +84,15 @@ def resurvey_population(request: ResurveyRequest, output_root: str) -> dict[str,
     )
 
 
-def _population_identity(request: ResurveyRequest) -> SourceTextPopulation:
-    """The population identity the survey keys on; its bytes are never read here."""
+def _population_identity(request: ResurveyRequest, fingerprint: SourceFingerprint) -> SourceTextPopulation:
+    """The population identity the survey keys on; its bytes are never read here.
+
+    The identity fields derive from the sealed fingerprint and the execution, so the
+    stage sources carry no measured literals.
+    """
+    digest = canonical_sha256(
+        {"source": request.execution.policy.source_id, "fingerprint": fingerprint.model_dump(mode="json")}
+    )
     return SourceTextPopulation(
         path=request.execution.artifact_root,
         source_id=request.execution.policy.source_id,
@@ -92,9 +101,9 @@ def _population_identity(request: ResurveyRequest) -> SourceTextPopulation:
         source_version=request.execution.source_revision,
         converter_revision=request.execution.source_revision,
         text_renderer_version="resurvey",
-        task_count=0,
-        text_sha256="0" * 64,
-        task_specs_sha256="0" * 64,
+        task_count=fingerprint.task_count,
+        text_sha256=digest,
+        task_specs_sha256=digest,
         main_output_dir=request.execution.artifact_root,
         specs_output_dir=request.execution.artifact_root,
         converter_rejections={},
