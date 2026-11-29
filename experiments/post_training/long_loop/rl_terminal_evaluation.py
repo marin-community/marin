@@ -338,7 +338,9 @@ def best_and_final_evaluations(
 
         def comparison_config(context: StepContext) -> ComparisonEvaluation:
             return ComparisonEvaluation(
-                comparison_build(context), prefix_join(context.prefix, early_name, training.version), context.output_path
+                comparison_build(context),
+                prefix_join(context.prefix, f"{early_name}/{training.version}"),
+                context.output_path,
             )
 
         comparison_evaluation = dataclasses.replace(
