@@ -62,13 +62,11 @@ def copy_one(path: str) -> str:
     kwargs = dict(entity=DST_ENTITY, project=DST_PROJECT, name=src.name, config=config,
                   tags=list(src.tags or []) + ["copied-from-understanding-sam"], group=src.group,
                   notes=f"Copied from {src.url}", resume="allow", settings=settings)
-    try:
-        run = wandb.init(id=src.id, **kwargs)
-    except Exception as e:
-        # A half-written copy that was deleted leaves its id unusable (W&B 410 "previously created and deleted").
-        if "previously created and deleted" not in str(e):
-            raise
-        run = wandb.init(id=f"{src.id}-copy", **kwargs)
+    # A half-written copy that was deleted leaves its id unusable (W&B 410 "previously created and deleted"), and a
+    # second wandb.init in the same process after that error runs offline and uploads nothing. So the id is chosen
+    # before init: ``--new-id`` (COPY_ID_SUFFIX) gives every run of this pass the id <id>-copy, and mode is online so
+    # a failure raises instead of logging offline.
+    run = wandb.init(id=src.id + os.environ.get("COPY_ID_SUFFIX", ""), mode="online", **kwargs)
     rows = 0
     for row in src.scan_history(page_size=500):
         step = row.get("_step")
@@ -97,8 +95,11 @@ def copy_one(path: str) -> str:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--new-id", action="store_true", help="copy under the id <id>-copy (ids of deleted copies)")
     p.add_argument("rids", nargs="+")
     a = p.parse_args()
+    if a.new_id:
+        os.environ["COPY_ID_SUFFIX"] = "-copy"
     paths = []
     for rid in a.rids:
         found = source_paths(rid)
