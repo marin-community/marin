@@ -607,3 +607,11 @@ passes it to both shared-budget admission and the frozen physical worker.
 Ambient provider routing cannot select another account or target. Each retry
 uses a separately registered root and its prior sealed receipt; driver artifacts
 are keyed by their full content, so retry lineage cannot overwrite another run.
+
+When an old runtime is unreplayable, a fresh CURRENT qualification uses the same
+frozen sampled panel. Its oracle must pass and its physical noop must fail.
+`CURRENT_QUALIFIED` seals the current definition hash with typed
+`old-baseline-unreplayable` provenance pointing to the actual old-runtime probe.
+A failed current control produces `recipe-drift`; a current infrastructure or
+unscored outcome remains `UNAVAILABLE`. A retry may reuse an old-runtime failure
+only when its source, actor input, definition and complete sample match exactly.

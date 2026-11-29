@@ -47,12 +47,14 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     TaskProbe,
     admitted_control_concurrency,
     compare_definitions,
+    qualify_current_definition,
     stratified_sample,
 )
 from experiments.post_training.task_curation.release_stages.reverification_controls import (
     ControlAdmission,
     DefinitionProcessError,
     PhysicalPass,
+    unreplayable_baseline,
 )
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
     baseline_from_filter,
@@ -61,7 +63,10 @@ from experiments.post_training.task_curation.release_stages.reverification_evide
 )
 from experiments.post_training.task_curation.release_stages.reverification_jobs import validate_control_retry
 from experiments.post_training.task_curation.release_stages.reverification_packet import prepare_packet
-from experiments.post_training.task_curation.release_stages.reverification_plan import ReverificationPlan
+from experiments.post_training.task_curation.release_stages.reverification_plan import (
+    ReverificationPlan,
+    SourceReverification,
+)
 from experiments.post_training.task_curation.release_stages.reverification_prepare import population_sample
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
 from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
@@ -559,3 +564,106 @@ def test_no_shared_budget_without_owned_controls_still_blocks(tmp_path, monkeypa
     with pytest.raises(RuntimeError, match="no measured capacity"):
         admission.acquire()
     assert admission.active == 0 and admission.stopped is not None
+
+
+@pytest.mark.parametrize(
+    "state,expected", [("passed", "CURRENT_QUALIFIED"), ("failed", "RECIPE_DRIFT"), ("unavailable", "UNAVAILABLE")]
+)
+def test_unreplayable_old_runtime_requires_conclusive_current_qualification(tmp_path, state, expected):
+    panel, sample_ref, old, current = probes()
+    failure = old.tasks[0].model_copy(
+        update={
+            "state": ProbeState.UNAVAILABLE,
+            "outcome": None,
+            "detail": "Frozen producer has no ownership logging API",
+        }
+    )
+    old = old.model_copy(update={"tasks": (failure, *old.tasks[1:])})
+    old_ref = seal(str(tmp_path / "old-failure.json"), old.model_dump(mode="json"))
+    tasks = tuple(
+        TaskProbe(
+            task_id=row.task_id,
+            state=state,
+            outcome=(
+                None
+                if state == "unavailable"
+                else {"oracle": {"reward": 1 if state == "passed" else 0}, "noop": {"reward": 0}}
+            ),
+        )
+        for row in current.tasks
+    )
+    current = current.model_copy(update={"tasks": tasks})
+    result = qualify_current_definition(panel, sample_ref, old, old_ref, current)
+    assert result.state.value == expected
+    assert result.state is not ComparisonState.MATCHED
+    assert result.baseline_unreplayable is not None
+    assert result.baseline_unreplayable.kind == "old-baseline-unreplayable"
+    assert result.baseline_unreplayable.old_probe == old_ref
+    assert result.baseline_unreplayable.task_errors == {failure.task_id: failure.detail}
+    assert read_ref(old_ref)["tasks"][0]["state"] == "unavailable"
+    if state == "passed":
+        # A retained/static label is not an oracle+noop qualification.
+        incomplete = current.model_copy(
+            update={"tasks": tuple(row.model_copy(update={"outcome": {"retained": True}}) for row in tasks)}
+        )
+        assert (
+            qualify_current_definition(panel, sample_ref, old, old_ref, incomplete).state is ComparisonState.UNAVAILABLE
+        )
+
+
+@pytest.mark.parametrize("foreign", ["sample", "population"])
+def test_retry_reuses_only_the_exact_old_runtime_failure(tmp_path, foreign):
+    panel, sample_ref, old, current = probes()
+    old = old.model_copy(
+        update={
+            "tasks": tuple(
+                row.model_copy(
+                    update={
+                        "state": ProbeState.UNAVAILABLE,
+                        "outcome": None,
+                        "detail": "Historical runtime import failed",
+                    }
+                )
+                for row in old.tasks
+            )
+        }
+    )
+    old_ref = seal(str(tmp_path / "old.json"), old.model_dump(mode="json"))
+    source = SourceReverification(
+        source_id=panel.source_id,
+        mode="controls",
+        declaration={},
+        population={},
+        current_input={"measured_tasks": panel.population},
+        recipe={},
+        old_definition=old.definition,
+        current_definition=current.definition,
+    )
+    plan = control_plan().model_copy(
+        update={
+            "current_revision": current.definition.revision,
+            "current_tree_sha": current.definition.tree_sha,
+            "sources": (source,),
+        }
+    )
+    comparison = seal(
+        str(tmp_path / "comparison.json"),
+        {"current_input": source.current_input, "old": old_ref.model_dump(mode="json")},
+    )
+    previous = seal(
+        str(tmp_path / "previous.json"),
+        {
+            "revision": plan.current_revision,
+            "tree_sha": plan.current_tree_sha,
+            "results": [{"source_id": source.source_id, "comparison": comparison.model_dump(mode="json")}],
+        },
+    )
+    cached = unreplayable_baseline(plan, source, panel, sample_ref, previous)
+    assert cached is not None
+    assert cached.reference == old_ref and cached.probe == old
+    if foreign == "sample":
+        sample_ref = ArtifactRef(uri="s3://foreign/sample", sha256="f" * 64)
+    else:
+        source = source.model_copy(update={"current_input": {"measured_tasks": panel.population + 1}})
+    with pytest.raises(ValueError, match="complete exact source and sampled panel"):
+        unreplayable_baseline(plan, source, panel, sample_ref, previous)

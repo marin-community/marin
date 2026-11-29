@@ -13,6 +13,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -36,9 +37,11 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     DaytonaControlEndpoint,
     DefinitionProbe,
     DeterministicSample,
+    ProbeState,
     TaskProbe,
     admitted_control_concurrency,
     compare_definitions,
+    qualify_current_definition,
 )
 from experiments.post_training.task_curation.release_stages.reverification_collect import collect_controls
 from experiments.post_training.task_curation.release_stages.reverification_evidence import (
@@ -107,6 +110,46 @@ class ControlAdmission:
             else:
                 self.active -= 1
             self.condition.notify_all()
+
+
+@dataclass(frozen=True)
+class UnreplayableBaseline:
+    reference: ArtifactRef
+    probe: DefinitionProbe
+
+
+def unreplayable_baseline(
+    plan: ReverificationPlan,
+    source: SourceReverification,
+    sample: DeterministicSample,
+    sample_ref: ArtifactRef,
+    prior_ref: ArtifactRef | None,
+) -> UnreplayableBaseline | None:
+    """Reuse an actual old-runtime failure only for this exact retry panel and definition."""
+    if prior_ref is None:
+        return None
+    prior = read_ref(prior_ref)
+    if (prior["revision"], prior["tree_sha"]) != (plan.current_revision, plan.current_tree_sha):
+        raise ValueError("Old-runtime failure belongs to another frozen execution tree")
+    rows = [row for row in prior["results"] if row["source_id"] == source.source_id]
+    if len(rows) > 1:
+        raise ValueError("Prior controls repeat an old-runtime source")
+    if not rows or "comparison" not in rows[0]:
+        return None
+    document = read_ref(ArtifactRef.model_validate(rows[0]["comparison"]))
+    reference = ArtifactRef.model_validate(document["old"])
+    old = DefinitionProbe.model_validate(read_ref(reference))
+    if (
+        document["current_input"] != source.current_input
+        or old.source_id != source.source_id
+        or old.definition != source.old_definition
+        or old.sample != sample_ref
+        or {row.task_id for row in old.tasks} != {row.task_id for row in sample.selected}
+    ):
+        raise ValueError("Old-runtime failure does not bind the complete exact source and sampled panel")
+    if old.execution != "executed" or not any(row.state is ProbeState.UNAVAILABLE for row in old.tasks):
+        return None
+    return UnreplayableBaseline(reference, old)
 
 
 class PhysicalPass:
@@ -302,6 +345,12 @@ class PhysicalPass:
             if prepared["baseline"]
             else None
         )
+        old_ref = None
+        if old is None:
+            previous = ArtifactRef.model_validate(self.driver["retry_of"]) if self.driver.get("retry_of") else None
+            cached = unreplayable_baseline(self.plan, source, sample, sample_ref, previous)
+            if cached is not None:
+                old, old_ref = cached.probe, cached.reference
         qualification = {}
         if source.oracle_filter is not None:
             path = stage_verified(source.oracle_filter, self.scratch / "evidence" / source.oracle_filter.sha256)
@@ -381,9 +430,14 @@ class PhysicalPass:
             elapsed_seconds=time.monotonic() - started,
         )
         output = self.output / "sources" / canonical_sha256(source.source_id)
-        old_ref = seal(str(output / "old.json"), old.model_dump(mode="json"))
+        if old_ref is None:
+            old_ref = seal(str(output / "old.json"), old.model_dump(mode="json"))
         current_ref = seal(str(output / "current.json"), current.model_dump(mode="json"))
-        comparison = compare_definitions(sample, sample_ref, old, current)
+        comparison = (
+            qualify_current_definition(sample, sample_ref, old, old_ref, current)
+            if any(row.state is ProbeState.UNAVAILABLE for row in old.tasks)
+            else compare_definitions(sample, sample_ref, old, current)
+        )
         result = {
             "comparison": comparison.model_dump(mode="json"),
             "old": old_ref.model_dump(mode="json"),

@@ -138,8 +138,19 @@ class DefinitionProbe(BaseModel):
 
 class ComparisonState(StrEnum):
     MATCHED = "MATCHED"
+    CURRENT_QUALIFIED = "CURRENT_QUALIFIED"
     RECIPE_DRIFT = "RECIPE_DRIFT"
     UNAVAILABLE = "UNAVAILABLE"
+
+
+class BaselineReplayUnavailable(BaseModel):
+    """Actual failed old-runtime probes retained beside a fresh CURRENT qualification."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["old-baseline-unreplayable"] = "old-baseline-unreplayable"
+    old_probe: ArtifactRef
+    task_errors: dict[str, str] = Field(min_length=1)
 
 
 class DefinitionComparison(BaseModel):
@@ -153,6 +164,7 @@ class DefinitionComparison(BaseModel):
     changed_tasks: tuple[str, ...]
     unavailable_tasks: tuple[str, ...]
     policy: Literal["atlas-definition-reverification-v1"] = SAMPLE_POLICY
+    baseline_unreplayable: BaselineReplayUnavailable | None = None
 
 
 def compare_definitions(
@@ -191,6 +203,43 @@ def compare_definitions(
         current_definition=current.definition,
         changed_tasks=tuple(sorted(changed)),
         unavailable_tasks=tuple(sorted(unavailable)),
+    )
+
+
+def qualify_current_definition(
+    sample: DeterministicSample,
+    sample_ref: ArtifactRef,
+    old: DefinitionProbe,
+    old_ref: ArtifactRef,
+    current: DefinitionProbe,
+) -> DefinitionComparison:
+    """Qualify the same CURRENT panel when the old runtime cannot produce a baseline."""
+    paired = compare_definitions(sample, sample_ref, old, current)
+    failures = {row.task_id: row.detail for row in old.tasks if row.state is ProbeState.UNAVAILABLE}
+    if old.execution != "executed" or not failures:
+        raise ValueError("Fresh CURRENT qualification requires actual unreplayable old-runtime evidence")
+    changed, unavailable = [], []
+    for row in current.tasks:
+        outcome = row.outcome
+        conclusive = isinstance(outcome, dict) and all(
+            isinstance(outcome.get(arm), dict) and outcome[arm] for arm in ("oracle", "noop")
+        )
+        if row.state is ProbeState.UNAVAILABLE or not conclusive:
+            unavailable.append(row.task_id)
+        elif row.state is ProbeState.FAILED:
+            changed.append(row.task_id)
+    state = (
+        ComparisonState.UNAVAILABLE
+        if unavailable
+        else ComparisonState.RECIPE_DRIFT if changed else ComparisonState.CURRENT_QUALIFIED
+    )
+    return paired.model_copy(
+        update={
+            "state": state,
+            "changed_tasks": tuple(sorted(changed)),
+            "unavailable_tasks": tuple(sorted(unavailable)),
+            "baseline_unreplayable": BaselineReplayUnavailable(old_probe=old_ref, task_errors=failures),
+        }
     )
 
 
