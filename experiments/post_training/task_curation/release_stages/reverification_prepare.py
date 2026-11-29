@@ -53,12 +53,24 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
     SourceReverification,
 )
 
+UV_DRIVER_ENVIRONMENT_KEYS = frozenset(
+    {"UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_WORKING_DIRECTORY", "UV_PYTHON", "VIRTUAL_ENV"}
+)
+
 
 @dataclass(frozen=True)
 class SampleContracts:
     grader: str
     backend: str
     blocker_contract: str
+
+
+def definition_environment(root: Path) -> dict[str, str]:
+    """Keep the frozen checkout independent of the Iris driver's activated uv project."""
+    return {
+        **{key: value for key, value in os.environ.items() if key not in UV_DRIVER_ENVIRONMENT_KEYS},
+        "PYTHONPATH": str(root),
+    }
 
 
 def descriptors(document: dict) -> SampleContracts:
@@ -171,8 +183,18 @@ class RegionalPreparation:
             root.mkdir(parents=True, exist_ok=True)
             with tarfile.open(archive) as bundle:
                 bundle.extractall(root, filter="data")
+            environment = {**definition_environment(root), "UV_PROJECT_ENVIRONMENT": str(root / ".venv")}
             with (root.parent / f"{definition.code.sha256}-environment.log").open("w") as log:
-                subprocess.run(["uv", "sync", "--frozen"], cwd=root, stdout=log, stderr=subprocess.STDOUT, check=True)
+                subprocess.run(
+                    ["uv", "sync", "--frozen", "--project", str(root)],
+                    cwd=root,
+                    env=environment,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    check=True,
+                )
+            if not (root / ".venv/bin/python").is_file():
+                raise RuntimeError("The frozen definition's own Python environment was not created")
             self.environments[definition.code.sha256] = root
             return root
 
@@ -244,7 +266,7 @@ class RegionalPreparation:
         incoming, outgoing = folder / "request.json", folder / "result.json"
         incoming.write_text(json.dumps(request))
         script = Path(__file__).with_name("definition_process.py")
-        environment = {**os.environ, "PYTHONPATH": str(root)}
+        environment = definition_environment(root)
         with (folder / "process.log").open("w") as log:
             subprocess.run(
                 [str(root / ".venv/bin/python"), str(script), "--request", str(incoming), "--output", str(outgoing)],

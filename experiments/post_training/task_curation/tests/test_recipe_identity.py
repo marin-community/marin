@@ -3,15 +3,19 @@
 
 """Grader identity follows executable dependencies, not source registration prose."""
 
+import os
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
 
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
+from experiments.post_training.task_curation.release_stages.reverification import FrozenDefinition
 from experiments.post_training.task_curation.release_stages.reverification_evidence import stage_verified
 from experiments.post_training.task_curation.release_stages.reverification_plan import code_archive
+from experiments.post_training.task_curation.release_stages.reverification_prepare import RegionalPreparation
 
 MODULE = "experiments.post_training.task_curation.datasets.fixture"
 FOLDER = Path("experiments/post_training/task_curation/datasets")
@@ -64,6 +68,51 @@ def test_compressed_definition_archive_replays_the_frozen_tree_after_checkout_ch
     assert (restored / FOLDER / "fixture.py").read_text() == original
     current = code_archive(repo, git(repo, "rev-parse", "HEAD"), str(tmp_path / "artifacts"), write=True)
     assert current.sha256 != reference.sha256
+
+
+def test_definition_environments_do_not_sync_into_the_activated_iris_driver(recipe_repo, tmp_path, monkeypatch):
+    repo, _ = recipe_repo
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname="definition-environment-fixture"\nversion="0.0.0"\nrequires-python=">=3.12"\ndependencies=[]\n'
+    )
+    subprocess.run(
+        ["uv", "lock", "--project", str(repo), "--offline", "--python", sys.executable],
+        env={**os.environ, "UV_FROZEN": "0"},
+        check=True,
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Freeze an executable fixture environment")
+    old = git(repo, "rev-parse", "HEAD")
+    path = repo / FOLDER / "fixture.py"
+    path.write_text(path.read_text().replace("config = 1", "config = 2"))
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Advance the fixture definition")
+    revisions = (old, git(repo, "rev-parse", "HEAD"))
+    archives = [code_archive(repo, revision, str(tmp_path / "artifacts"), write=True) for revision in revisions]
+    foreign = tmp_path / "driver-environment"
+    subprocess.run(["uv", "venv", str(foreign), "--python", sys.executable, "--offline"], check=True)
+    driver_config = (foreign / "pyvenv.cfg").read_bytes()
+    (foreign / "driver-marker").write_text("owned by Iris")
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(foreign))
+    monkeypatch.setenv("VIRTUAL_ENV", str(foreign))
+    preparation = RegionalPreparation(None, tmp_path / "worker", str(tmp_path / "output"))
+    prefixes = []
+    for revision, reference in zip(revisions, archives, strict=True):
+        definition = FrozenDefinition(
+            revision=revision,
+            tree_sha=git(repo, "rev-parse", f"{revision}^{{tree}}"),
+            definition_sha256=reference.sha256,
+            code=reference,
+        )
+        root = preparation.environment(definition)
+        prefix = subprocess.check_output(
+            [str(root / ".venv/bin/python"), "-c", "import sys; print(sys.prefix)"], text=True
+        ).strip()
+        assert Path(prefix) == root / ".venv"
+        prefixes.append(prefix)
+    assert prefixes[0] != prefixes[1]
+    assert (foreign / "driver-marker").read_text() == "owned by Iris"
+    assert (foreign / "pyvenv.cfg").read_bytes() == driver_config
 
 
 def test_grader_helper_change_is_detected_even_when_the_converter_file_is_unchanged(recipe_repo):

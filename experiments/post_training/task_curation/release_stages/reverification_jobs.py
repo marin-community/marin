@@ -30,7 +30,10 @@ from experiments.post_training.task_curation.release_stages.exposure_probe impor
 from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification_plan import ReverificationPlan, prepare_plan
-from experiments.post_training.task_curation.release_stages.reverification_prepare import run_prepare
+from experiments.post_training.task_curation.release_stages.reverification_prepare import (
+    UV_DRIVER_ENVIRONMENT_KEYS,
+    run_prepare,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -156,6 +159,8 @@ def main() -> None:
     guard.assert_submission_allowed(REPO_ROOT)
     if guard.attested_revision() != frozen.current_revision:
         raise ValueError("The regional worker differs from its frozen executable revision")
+    for key in UV_DRIVER_ENVIRONMENT_KEYS:
+        os.environ.pop(key, None)
     output = os.environ.get("IRIS_OUTPUT_DIR")
     with tempfile.TemporaryDirectory(prefix="atlas-reverification-") as temporary:
         result = run_prepare(frozen, reference, Path(temporary))
