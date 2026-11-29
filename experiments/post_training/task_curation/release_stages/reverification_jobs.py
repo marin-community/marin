@@ -192,10 +192,10 @@ def validate_control_retry(
             raise ValueError("Retry evidence differs or its prior admission remains blocked")
         # Provider SDK dependencies remain optional for metadata-only planning.
         from experiments.post_training.task_curation.release_stages.reverification_ownership import (  # noqa: PLC0415
-            validate_v4_reconciliation,
+            validate_ownership_reconciliation,
         )
 
-        validate_v4_reconciliation(prior_controls, ownership_reconciliation)
+        validate_ownership_reconciliation(prior_controls, ownership_reconciliation)
     elif ownership_reconciliation is not None or account_isolation is not None:
         raise ValueError("An unblocked prior attempt has no ownership settlement to consume")
 

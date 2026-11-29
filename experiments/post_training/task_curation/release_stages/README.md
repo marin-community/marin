@@ -654,10 +654,11 @@ records definition qualification. This collector does not change catalog
 lifecycle or install a build hook; the maintained catalog loader remains its
 sole writer.
 
-### Reconcile controls-v4 unbound creates
+### Reconcile the ruled RL create requests
 
 Pass the coordinator's ownership ruling as a typed input for
-`/benfeuer/atlas-drift-reverify-20261128-controls-v4`. Its unbound creates are
+`/benfeuer/atlas-drift-reverify-20261128-controls-v4` or the separately approved
+`/benfeuer/atlas-drift-reverify-20261128-controls-v5`. Their unbound creates are
 requests with no confirmed sandbox ID. The ruling permits read-only
 reconciliation of those exact requests more than one hour after
 Iris records its terminal attempt. The command verifies the Iris lifecycle
@@ -668,7 +669,7 @@ unresolved; the command deletes no sandboxes and creates no grading evidence.
 
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_ownership \
-  --controls-ref controls-v4-ref.json --ruling ownership-ruling.json \
+  --controls-ref controls-ref.json --ruling ownership-ruling.json \
   --output reconciliation-ref.json
 ```
 
@@ -676,14 +677,20 @@ The controls reference contains the sealed receipt's `uri` and `sha256`.
 The ruling file contains `message_id`, `execution_job` and `policy`; its policy is
 `not-created-after-one-hour-exact-name-and-label-search`. The receipt preserves
 that typed coordinator input alongside the landed reconciler revision and tree.
+The ruling's `execution_job` must match the sealed control receipt and the exact
+terminal Iris job. A v4 ruling cannot settle a v5 request. New receipts use
+schema v2 and retain a digest-verified durable copy of the small Iris lifecycle
+archive beside the settlement, recording its original URI and digest. The
+already sealed v4 schema-v1 receipts keep their original scope and bytes.
 Receipts append under that attempt's `ownership-reconciliations/` prefix. A lookup
 failure, matching identity, incomplete inventory, or insufficient age cannot
 release capacity. Sealing the receipt does not start a job or change the old
 ledger. Pass `--ownership-reconciliation-ref reconciliation-ref.json` to the
 maintained `submit-controls` retry command; both submitter and worker verify the
 receipt against the actual archived requests before admitting a new control.
-This ruling is scoped to controls-v4; ordinary ownership
-reconciliation keeps its existing exact-ID requirements.
+Only those two expressly ruled RL executions use this policy; ordinary ownership
+reconciliation keeps its existing exact-ID requirements. It cannot settle a
+request in the EVAL account.
 
 ### Select the qualification account
 
