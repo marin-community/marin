@@ -121,6 +121,7 @@ def submit_job(job_name: str, entries: list[dict], credential_source: str) -> No
         "32GB",
         "--disk",
         "200GB",
+        "--enable-extra-resources",
         "--timeout",
         "28800",
         "--priority",
