@@ -1,4 +1,1 @@
-{
-  "sha256": "8fb1797242c241e1881c954064fdc40808cd4f02e43cad98c40b97e7bcffb8f9",
-  "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/regional-qualification-catalog/ceabd28d6c52c963e5972f2e204202a3bb4ed07993a5c46119291d8f0997304e.json"
-}
+{"uri":"s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-lego-reseal-v1/0330d7d256eb08a91f808dc5ff6b721f8a0b70d578b3e91d63bdeb4f3bf98ae3.json","sha256":"3b6e09bd5e1b6433481633ea07485f9c5311c1a2f73163a4ce9fe9f34b00075b"}
