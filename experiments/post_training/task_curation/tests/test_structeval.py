@@ -166,6 +166,33 @@ def test_the_repair_binding_declares_the_official_invalid_submission_reward():
         }
     )
     assert structeval_repair.negative_reward(csv_task) == 0.2
-    assert structeval_repair.negative_reward(task) == 0.0
+    yaml_payload = {**payload, "output_type": "yaml"}
+    yaml_task = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(
+                update={
+                    "verifier": (
+                        *task.resources.verifier[:1],
+                        inline_resource("config.json", json.dumps(yaml_payload).encode()),
+                    )
+                }
+            )
+        }
+    )
+    assert structeval_repair.negative_reward(yaml_task) == 0.2
+    json_payload = {**payload, "output_type": "json"}
+    json_task = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(
+                update={
+                    "verifier": (
+                        *task.resources.verifier[:1],
+                        inline_resource("config.json", json.dumps(json_payload).encode()),
+                    )
+                }
+            )
+        }
+    )
+    assert structeval_repair.negative_reward(json_task) == 0.0
     reply = structeval_repair.negative(task)
     assert reply.event.content and "structured" in reply.event.content

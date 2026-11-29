@@ -30,9 +30,12 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
 
 HERE = Path(__file__).parent
 
-CSV_PARSE_CREDIT = 0.2
-"""The official evaluator awards an empty CSV reply its parse credit — a DictReader over an
-empty document is truthy — with no matched paths; every other format parses falsy or fails."""
+PARSE_CREDIT = 0.2
+"""The official evaluator's parse credit, awarded whenever the reply parses truthily with no
+matched metric paths. CSV reads any line as a record and YAML accepts any plain scalar, so
+those formats cannot score below the credit on any submission; the other formats fail to
+parse unstructured text and score zero."""
+PARSE_CREDIT_FORMATS = frozenset({"csv", "yaml"})
 
 
 def negative(task: TaskSpec) -> Reply:
@@ -41,12 +44,12 @@ def negative(task: TaskSpec) -> Reply:
 
 
 def negative_reward(task: TaskSpec) -> float:
-    """The official reward an invalid submission earns: parse credit alone, when the reply's
-    output format parses the invalid text truthily (CSV reads any line as a record)."""
+    """The official reward an invalid submission earns: parse credit alone, for the formats
+    whose parser accepts unstructured text."""
     config = json.loads(
         resource_bytes(next(resource for resource in task.resources.verifier if resource.path == "config.json"))
     )
-    return CSV_PARSE_CREDIT if str(config["output_type"]).lower() == "csv" else 0.0
+    return PARSE_CREDIT if str(config["output_type"]).lower() in PARSE_CREDIT_FORMATS else 0.0
 
 
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask:
