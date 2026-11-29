@@ -13,7 +13,12 @@ selects the published private pin as the runnable consumer.
 import hashlib
 from dataclasses import replace as dataclass_replace
 
-from finestore.rl.curation import OversightEvidence, OversightLevel, WithinSourceDedupEvidence
+from finestore.rl.curation import (
+    OracleFiltrationEvidence,
+    OversightEvidence,
+    OversightLevel,
+    WithinSourceDedupEvidence,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -167,6 +172,113 @@ SWE_REBENCH_SEALED_BINDINGS = {
         ),
         "carry_forward": None,
     },
+    "oracle_filtration": OracleFiltrationEvidence.model_validate(
+        {
+            "admitted_count": 7207,
+            "exclusion_counts": {
+                "negative_control_pending": 210,
+                "oracle_failed": 42,
+                "resource_calibration:infrastructure": 9,
+                "resource_calibration:oom": 14,
+                "resource_calibration:verifier_timeout": 2,
+            },
+            "filtered_release": {
+                "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
+                "revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
+                "url": (
+                    "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tree/adaba5629b54ca31f8e6055ae2ae680d5555fd49"
+                ),
+            },
+            "oracle_filter": {
+                "sha256": "b66aef3a3fcbdd1d60e6340006d65a1d9aa6693246a38119e22a192a1c78aae7",
+                "uri": (
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/seal-recollect-v2-delta6/oracle-filter.json"
+                ),
+            },
+            "oracle_filter_version": 4,
+            "original_cohort": {
+                "sha256": "0efa4150c0edd0f5ff5a10d05a6b2308a5c2cd6420fea953884ce31fe10f393c",
+                "uri": (
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/seal-recollect-v2-delta6/cohort-full.parquet"
+                ),
+            },
+            "original_count": 7484,
+            "original_release": {
+                "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
+                "revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
+                "url": (
+                    "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c"
+                ),
+            },
+            "pending_exclusions": [
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-1087b2300635bb88a00004990a4bc57479988e91814751d02403aad2d5fc7b4f"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-1d42f335c7ab80f08227948ca674f82302a1d8c662a8d3f8d7491006d2e25ba7"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-214f4302fbd246909628e1bd86dd4ac2e3b4279f937d262f1463a1a6254577e4"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-26dc473315346fbd3197090a88a25bf58ff8557edc981e30597333b76a752cdd"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-7f884dc63f87b6d3db71efec5afbc365ea7364af1c7dc5841381a32bcc42744e"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-966c288341521a563bf612aaa66e06192cae9b2ce6eb73690da6067b19e493ac"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-99e30cd580f04f04c77726b8907166f788d2bb03063f8b8deaeb3e354824e92d"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-e8cc353ed96c2c6019b48828773bd35ea67ad25c4bb336cb55b48fb18662ec5b"
+                    ),
+                },
+                {
+                    "reason": "resource_calibration:infrastructure",
+                    "task_id": (
+                        "swe-rebench-v2-1-repaired-fa71fcb710b23178d2ef2a63401e5b5fe9d1c48068ae9d7afcfae10287b6f9ff"
+                    ),
+                },
+            ],
+            "private": True,
+            "tasks_parquet": {
+                "sha256": "5134a5ac7cd86b5ab7f8f570c7b6459d3afc198c6347f2733f07973fee1a9e1d",
+                "uri": "hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tasks.parquet",
+            },
+            "validation": {
+                "sha256": "b30a1445e408e6e73abc4f7a2c87a9a615ef91d932a715f144bcb1f1af7383cf",
+                "uri": (
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/result.json"
+                ),
+            },
+        },
+    ),
 }
 
 

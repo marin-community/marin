@@ -676,6 +676,11 @@ def all_sources() -> dict[str, RlDataSource]:
     for source_id, receipt in admitted.items():
         if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
+        if sources[source_id].info.oracle_filtration is not None:
+            # the receipt-binding admission already bound this cohort's filtration
+            # evidence (the repair_releases cohort entry's constants) — the bind's
+            # identity check would refuse the already-admitted pin
+            continue
         sources[source_id] = bind_oracle_admitted_release(sources[source_id], receipt)
     sources = {source_id: crosscode_python_repair.bind_source(source) for source_id, source in sources.items()}
     # The oracle-flow conversion admissions (the 2026-11-26 base-pinned conversions):
