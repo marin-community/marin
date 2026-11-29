@@ -28,6 +28,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
@@ -211,6 +212,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="ProofNet-Verified",
                 build_path="Lean kernel replay",
                 family="math-proof",
+                task_format=TaskFormat.TASKSPEC,
                 tags=("eval", "lean", "theorem-proving", "single-turn", "benchmark", "license:apache-2.0"),
                 count=367,
                 notes="Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",

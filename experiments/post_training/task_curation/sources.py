@@ -108,6 +108,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import structure
 from experiments.post_training.task_curation.datasets.terminal_lego import tasks as terminal_lego
 from experiments.post_training.task_curation.datasets.terminalworld import qualified as terminalworld
 from experiments.post_training.task_curation.derived_contract_tags import bind_derived_contract_tags
+from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.grading_binding import bind_grading_census
 from experiments.post_training.task_curation.ingest_registration import registered_sources
 from experiments.post_training.task_curation.lexical_binding import bind_lexical_measurement
@@ -279,6 +280,30 @@ ADMITTED_LISTED_IDS = frozenset(
 # exclusions drive the served Excluded status; they leave the pending-intake listing.
 EXCLUDED_VISIBLE_IDS = frozenset(
     {
+        # The 2026-11-30 measurement-receipts-incomplete batch: the claims-carrying
+        # rows serve Excluded with their Reasons and leave the pending-intake listing.
+        "TaskTrove:tasktrove-e2egit-v2-rebuilt",
+        "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1",
+        "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL",
+        "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL",
+        "marcusm117:ProofNet-Verified",
+        "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2",
+        "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2",
+        "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2",
+        "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2",
+        "TaskTrove:laion__wizardlm-orca-v4",
+        "TaskTrove:tasktrove-competitive-coding-rebuilt-v1",
+        "TaskTrove:tasktrove-nl2bash-rebuilt-v1",
+        "TaskTrove:tasktrove-pymethods2test-rebuilt-v1",
+        "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
+        "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+        "TaskTrove:tasktrove-taco-built-image",
+        "GoedelLM:RL_dataset_V2/lean4_revision",
+        "GoedelLM:RL_dataset_V2/lean4_completion",
+        "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123",
+        "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k",
+        "FWeindel:validated-tasks/endless",
+        "FWeindel:validated-tasks/pymethods2test_v1",
         "Anthropic:hh_rlhf/harmless-base",
         "Anthropic:hh_rlhf/helpful-base",
         "Anthropic:hh_rlhf/helpful-online",
@@ -303,7 +328,7 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
     Computed at first call, not at import: a pending source's module may read its
     pinned registry document, and importing ``sources`` must do no network I/O.
     """
-    return (
+    staged = (
         *(
             source
             for source in repair_releases.sources()
@@ -395,6 +420,14 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
         *(source for source in tasktrove_structured_native.sources() if source.info.id not in UNFROZEN_ADMITTED_IDS),
         *(source for source in tasktrove_judged.candidate_sources() if source.info.id in MAIN_SYNC_STAGED_IDS),
     )
+    # A claims-carrying source is dispositioned (Excluded with its Reasons); it
+    # leaves the pending-intake listing.
+    return tuple(source for source in staged if not _dispositioned(source))
+
+
+def _dispositioned(source: RlDataSource) -> bool:
+    """Whether the source carries a claims-registry exclusion (dispositioned, not intake)."""
+    return bool(manual_exclusion_claims(source.info.id))
 
 
 def measured_pending_sources(selected: set[str]) -> dict[str, RlDataSource]:
@@ -449,6 +482,7 @@ def configured_sources() -> list[RlDataSource]:
         *swe_rebench_v2.admitted_sources(),
         *tasktrove_math.sources(),
         *(source for source in tasktrove_judged.sources() if source.info.id not in OUT_OF_REGION_PENDING_IDS),
+        *(source for source in tasktrove_judged.candidate_sources() if source.info.id in EXCLUDED_VISIBLE_IDS),
         *tasktrove_qa.sources(),
         *tasktrove_calendar.sources(),
         *tasktrove_instructions.sources(),
@@ -475,7 +509,17 @@ def configured_sources() -> list[RlDataSource]:
         *nemotron_ultra_renames_admitted.sources(),
         *workplace.sources(),
         *nemo_mcqa.sources(),
-        *(source for source in cascade.sources() if source.info.subset in CASCADE_RETAINED_SUBSETS),
+        *(
+            source
+            for source in cascade.sources()
+            if source.info.subset in CASCADE_RETAINED_SUBSETS or source.info.id in EXCLUDED_VISIBLE_IDS
+        ),
+        # The claims-carrying rows from the pending-only modules serve Excluded
+        # with their Reasons (the exclusion-declaration ruling's generalization).
+        *(source for source in lean_proofs.sources() if source.info.id in EXCLUDED_VISIBLE_IDS),
+        *(source for source in pymethods2test.sources() if source.info.id in EXCLUDED_VISIBLE_IDS),
+        *(source for source in tasktrove_identity_repair.repaired_sources() if source.info.id in EXCLUDED_VISIBLE_IDS),
+        *(source for source in goedel_lean.sources() if source.info.id in EXCLUDED_VISIBLE_IDS),
         *ifbench.sources(),
         *openresearcher.sources(),
         *polaris.sources(),
@@ -527,7 +571,13 @@ instead of failing the run."""
 
 
 def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
-    """Bind each source's measurement receipts and retained release, in serving order."""
+    """Bind each source's measurement receipts and retained release, in serving order.
+
+    A claims-carrying source skips the strict measurement bindings: its
+    claims-registry exclusion is the status, and the measurement chain re-seals
+    at its declared pin through atlas-repair (the measurement-receipts-incomplete
+    ruling 2026-11-30).
+    """
     actor_receipts = actor_census_receipts()
     lexical_receipts = lexical_measurements()
     retained_receipts = retained_release_receipts()
@@ -535,25 +585,29 @@ def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
     dedup_receipts = read_dedup_receipts(
         Path(__file__).with_name("datasets") / "within_source_dedup.json", load_json=read_registry_json
     )
-    sources = [bind_actor_census(source, actor_receipts.get(source.info.id)) for source in sources]
-    sources = [
+    dispositioned = {source.info.id for source in sources if manual_exclusion_claims(source.info.id)}
+    measured = [source for source in sources if source.info.id not in dispositioned]
+    measured = [bind_actor_census(source, actor_receipts.get(source.info.id)) for source in measured]
+    measured = [
         bind_lexical_measurement(source, lexical_receipts.get(source.info.id), source_lexical_use(source))
-        for source in sources
+        for source in measured
     ]
-    sources = [bind_within_source_dedup(source, dedup_receipts[source.info.id]) for source in sources]
-    sources = [
+    measured = [bind_within_source_dedup(source, dedup_receipts[source.info.id]) for source in measured]
+    measured = [
         retained_binding(source, retained_receipts[source.info.id]) if source.info.id in retained_receipts else source
-        for source in sources
+        for source in measured
     ]
     # Retained selection changes the active pin and actor input for new measurements.
-    sources = [
+    measured = [
         bind_lexical_measurement(source, lexical_receipts.get(source.info.id), source_lexical_use(source))
-        for source in sources
+        for source in measured
     ]
-    return [
+    measured = [
         bind_grading_census(source, grading_receipts[source.info.id]) if source.info.id in grading_receipts else source
-        for source in sources
+        for source in measured
     ]
+    by_id = {source.info.id: source for source in measured}
+    return [by_id.get(source.info.id, source) for source in sources]
 
 
 def sources_before_oracle_filtration() -> dict[str, RlDataSource]:
@@ -585,12 +639,17 @@ def all_sources() -> dict[str, RlDataSource]:
         raise ValueError("A source cannot select both empty and admitted oracle releases")
     originals = sources_before_oracle_filtration()
     sources = dict(originals)
+    # A claims-carrying source skips the admission-evidence bindings: its
+    # claims-registry exclusion is the status, and the evidence re-seals at its
+    # declared pin through atlas-repair (the measurement-receipts-incomplete
+    # ruling 2026-11-30).
+    claim_carried = {source_id for source_id in sources if manual_exclusion_claims(source_id)}
     for source_id, receipt in receipts.items():
-        if source_id not in sources:
+        if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
         sources[source_id] = bind_oracle_filtered_release(sources[source_id], receipt)
     for source_id, receipt in admitted.items():
-        if source_id not in sources:
+        if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
         sources[source_id] = bind_oracle_admitted_release(sources[source_id], receipt)
     sources = {source_id: crosscode_python_repair.bind_source(source) for source_id, source in sources.items()}
@@ -610,13 +669,17 @@ def all_sources() -> dict[str, RlDataSource]:
         source_id: retained_lineage(receipt) for source_id, receipt in retained_records.items() if source_id in sources
     }
     selected = {
-        source_id: bind_selected_source_content(
-            originals[source_id],
-            source,
-            samples.get(source_id),
-            full_content.get(source_id),
-            retained_lineage=lineages.get(source_id),
-            content_identity=content_identities.get(source_id),
+        source_id: (
+            source
+            if source_id in claim_carried
+            else bind_selected_source_content(
+                originals[source_id],
+                source,
+                samples.get(source_id),
+                full_content.get(source_id),
+                retained_lineage=lineages.get(source_id),
+                content_identity=content_identities.get(source_id),
+            )
         )
         for source_id, source in sources.items()
     }

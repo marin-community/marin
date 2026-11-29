@@ -132,6 +132,7 @@ class ExclusionReason(StrEnum):
     ACTOR_CENSUS_STALE = "actor-census-stale"
     RETAINED_POPULATION_EMPTY = "retained-population-empty"
     GRADING_CENSUS_INCOMPLETE = "grading-census-incomplete"
+    MEASUREMENT_RECEIPTS_INCOMPLETE = "measurement-receipts-incomplete"
     GRADING_CENSUS_COUNTS_INCOMPLETE = "grading-census-counts-incomplete"
     GRADER_MISSING = "grader-missing"
     LEXICAL_RECEIPT_MISSING = "lexical-receipt-missing"
@@ -227,6 +228,9 @@ REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
         owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
     ),
     ExclusionReason.GRADING_CENSUS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE: ReasonRoute(
         owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
     ),
     ExclusionReason.GRADING_CENSUS_COUNTS_INCOMPLETE: ReasonRoute(
@@ -335,6 +339,11 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Grading census incomplete",
         meaning="The grading census does not cover the complete retained population.",
         clears="A grading census receipt covering every retained task.",
+    ),
+    ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE: ReasonExplanation(
+        label="Measurement receipts incomplete",
+        meaning="The source's measurement receipt chain does not exist at its declared release pin.",
+        clears="The measurement chain seals at the declared pin through atlas-repair.",
     ),
     ExclusionReason.GRADING_CENSUS_COUNTS_INCOMPLETE: ReasonExplanation(
         label="Grading census counts incomplete",

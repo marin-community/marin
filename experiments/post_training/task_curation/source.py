@@ -18,6 +18,7 @@ from finestore.rl.curation import (
     ConvertedExamples,
     DatasetRelease,
     DaytonaMeasurement,
+    DaytonaSafety,
     DaytonaUnsafeReason,
     GradingEnvironmentEvidence,
     IndependentQC,
@@ -46,6 +47,9 @@ from finestore.rl.curation import (
 )
 from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
+)
+from finestore.rl.curation import (
+    SourceDeclaration as CatalogSourceDeclaration,
 )
 from finestore.rl.licenses import LicenseReceipt, require_license
 from finestore.rl.status_taxonomy import (
@@ -403,7 +407,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
         )
 
     @property
-    def catalog_declaration(self) -> SourceDeclaration | None:
+    def catalog_declaration(self) -> CatalogSourceDeclaration | None:
         """Hold metadata pending while QUICK produces the actor census.
 
         A claim-carrying row (the 2026-11-30 exclusion-declaration ruling)
@@ -747,8 +751,64 @@ class RlDataSource[ConfigT: CatalogConfig]:
             return "multi-turn"
         return "mixed"
 
+    def _claim_only_declaration(self, claims: tuple) -> CatalogSourceDeclaration:
+        """The base declaration for a claim-carrying source with no measured population.
+
+        The claim is the status: Excluded with its typed Reasons and evidence (the
+        status module reads the claims registry directly, so the Reasons stay
+        visible). The population fields stay unmeasured (task_count None) — the
+        catalog's Examples count reflects the admitted population, which is zero
+        for an unmeasured row. atlas-repair re-seals the measurement chain at the
+        declared pin and the row re-qualifies through the strict projection.
+        """
+        info = self.info
+        dataset = self.dataset
+        tags = info.tags
+        return CatalogSourceDeclaration(
+            id=info.id,
+            display_name=source_display_name(info.id),
+            origin=str(info.origin.value) if hasattr(info.origin, "value") else str(info.origin),
+            build_path=info.build_path,
+            upstream_dataset=info.upstream_dataset,
+            upstream_name=info.upstream_name,
+            family=info.family,
+            tags=list(tags),
+            task_count=None,
+            notes=info.notes,
+            dataset_id=dataset.name if dataset else None,
+            dataset_revision=dataset.revision if dataset else None,
+            url=info.upstream_url or (dataset.url if dataset else None),
+            task_format=info.task_format,
+            type=next(
+                (
+                    label
+                    for tag, label in (
+                        ("eval", "eval"),
+                        ("rlvr", "RLVR"),
+                        ("agentic", "Agentic"),
+                        ("alignment", "Alignment"),
+                    )
+                    if tag in tags
+                ),
+                "",
+            ),
+            turns=next(
+                (label for tag, label in (("single-turn", "Single-turn"), ("multi-turn", "Multi-turn")) if tag in tags),
+                "",
+            ),
+            is_benchmark="benchmark" in tags,
+            kind="Generator" if "generator" in tags else "Dataset",
+            status=self.status,
+            pipeline=self.pipeline_reference,
+            license_receipt=info.license_receipt,
+            daytona_safety=DaytonaSafety.UNASSESSED,
+            oracle_validation=info.oracle_validation,
+            oversight=info.oversight.level if info.oversight else OversightLevel.NONE,
+            oversight_evidence=info.oversight,
+        )
+
     @property
-    def declaration(self) -> SourceDeclaration:
+    def declaration(self) -> CatalogSourceDeclaration:
         """Project a source declaration into catalog metadata without executing it."""
         info, pipeline = self.info, self.pipeline
         if pipeline is None or self.config is None:
@@ -757,6 +817,14 @@ class RlDataSource[ConfigT: CatalogConfig]:
         invocation = self.pipeline_reference
         dedup = info.within_source_dedup
         if dedup is None:
+            claims = manual_exclusion_claims(info.id)
+            if claims:
+                # The measurement-receipts-incomplete path (the 2026-11-30 ruling):
+                # a claim-carrying source whose measurement chain has not sealed at
+                # its declared pin projects the base declaration — the claim is the
+                # status (Excluded with its Reasons), the population fields stay
+                # unmeasured, and atlas-repair re-seals the chain at the pin.
+                return self._claim_only_declaration(claims)
             raise ValueError(f"Source {info.id} requires a complete within-source deduplication census")
         tags = info.tags
         if info.oracle_filtration is not None and info.oracle_filtration.admitted_count == 0:

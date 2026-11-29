@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.datasets import native_releases
 from experiments.post_training.task_curation.datasets.litecoder import tasks as litecoder
 from experiments.post_training.task_curation.datasets.mcp_atlas_easy import tasks as mcp_atlas_easy
 from experiments.post_training.task_curation.datasets.mimo import tasks as mimo
+from experiments.post_training.task_curation.datasets.tasktrove import judged
 from experiments.post_training.task_curation.datasets.terminal_lego import tasks as terminal_lego
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.retained_release import RetainedCohort
@@ -169,6 +170,8 @@ def test_main_sync_sources_stage_for_r41_intake_outside_the_served_catalog(sourc
     """
     if source_id in source_catalog.EXCLUDED_VISIBLE_IDS:
         pytest.skip("dispositioned by the 2026-11-30 exclusion-declaration ruling")
+    if source_id in judged.SUBSTITUTED_JUDGE_SOURCES:
+        pytest.skip("qualifying toward Available via the judge-substitution ruling")
     pending = {source.info.id: source for source in source_catalog.pending_measurement_sources()}
     source = pending[source_id]
     assert source.info.id in source_catalog.R41_PENDING_SOURCE_IDS

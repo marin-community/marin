@@ -40,6 +40,249 @@ def _math_delivery_contract_gap(probe_uri: str, probe_sha256: str) -> ExclusionE
 
 
 MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
+    # The 2026-11-30 measurement-receipts-incomplete batch (the user's Pending P0
+    # ruling 1a0976dd: every Pending source resolves Admitted or Excluded with typed
+    # Reasons; nothing parks). Each claim records what exists, what is missing at the
+    # declared pin, and the atlas-repair clearing path; repair-census
+    # (ses_ddc38f71fffe) owns the re-qualification.
+    "TaskTrove:tasktrove-e2egit-v2-rebuilt": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The curl-repair-20261130a republish re-pinned the cohort to the repaired release "
+                "(468be1f4) whose network setup steps are baked into the digest-pinned image. What "
+                "exists: the -f acceptance controls passed 12/12 through the composed-image grading "
+                "machine (atlas-curl-repair-accept-e2egit-20261130f) and the actor census staged at the "
+                "new pin. What is missing: the dedup/lexical/grading/derived receipts at the new pin - "
+                "the Pending path cannot produce them (the command gap, coordinator ruling 1a0976dd). "
+                "Clears when the measurement chain seals at the rebuilt pin through atlas-repair; "
+                "repair-census (ses_ddc38f71fffe) owns the re-qualification."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The curl-repair-20261130a republish re-pinned the cohort to the repaired release "
+                "(3bbc5a1d). What exists: the -f acceptance controls passed for both grader families "
+                "(12 pytest-only head, 10 heavy tail, atlas-curl-repair-accept-curriculum-head/tail-"
+                "20261130f) and the actor census staged at the new pin. What is missing: the "
+                "dedup/lexical/grading/derived receipts at the new pin. Clears when the measurement "
+                "chain seals at the rebuilt pin through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake never ran: the conversion, census, lexical and grading stages are "
+                "unstarted (ingest B stopped; no driver job live). Nothing exists at the declared pin. "
+                "Clears when the intake chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake never ran: the conversion, census, lexical and grading stages are "
+                "unstarted (ingest B stopped; no driver job live). Nothing exists at the declared pin. "
+                "Clears when the intake chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "marcusm117:ProofNet-Verified": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged lean source waits for measurement outside the assembled catalog; no "
+                "measurement receipts exist at the declared pin. Clears when the source is measured "
+                "through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake's measurement stages never ran (ingest B stopped; no driver job "
+                "live): no census, lexical or grading receipts exist at the declared pin. Clears when "
+                "the measurement chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake's measurement stages never ran (ingest B stopped; no driver job "
+                "live): no census, lexical or grading receipts exist at the declared pin. Clears when "
+                "the measurement chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake's measurement stages never ran (ingest B stopped; no driver job "
+                "live): no census, lexical or grading receipts exist at the declared pin. Clears when "
+                "the measurement chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake's measurement stages never ran (ingest B stopped; no driver job "
+                "live): no census, lexical or grading receipts exist at the declared pin. Clears when "
+                "the measurement chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__wizardlm-orca-v4": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The staged intake's measurement stages never ran (ingest B stopped; no driver job "
+                "live): no census, lexical or grading receipts exist at the declared pin. Clears when "
+                "the measurement chain runs through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-competitive-coding-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired, frozen to pending). "
+                "The measurement chain cannot seal against the disagreement. Clears when the delta "
+                "reconciles and the chain seals at the declared pin through atlas-repair; repair-census "
+                "owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-nl2bash-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the "
+                "delta reconciles and the chain seals through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the "
+                "delta reconciles and the chain seals through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the "
+                "delta reconciles and the chain seals through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the "
+                "delta reconciles and the chain seals through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:tasktrove-taco-built-image": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The declared census binding disagrees with every reachable population record by a "
+                "census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the "
+                "delta reconciles and the chain seals through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "GoedelLM:RL_dataset_V2/lean4_revision": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The conversion requires a new Lean-RL recipe (the Aesop import restriction blocked the "
+                "staged conversion; ingest C stopped): no measurement receipts exist at the declared "
+                "pin. Clears when the recipe lands and the chain runs through atlas-repair; "
+                "repair-census owns."
+            ),
+        ),
+    ),
+    "GoedelLM:RL_dataset_V2/lean4_completion": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The conversion requires a new Lean-RL recipe (the Aesop import restriction blocked the "
+                "staged conversion; ingest C stopped): no measurement receipts exist at the declared "
+                "pin. Clears when the recipe lands and the chain runs through atlas-repair; "
+                "repair-census owns."
+            ),
+        ),
+    ),
+    "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The repaired variant stages at its sealed intake pin until its release adopts it: the "
+                "registry receipts bind without entering the served declarations, and the measurement "
+                "chain for the adopted release has not sealed. Clears when the release adopts the "
+                "variant and the chain seals (R41); repair-census owns."
+            ),
+        ),
+    ),
+    "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The FACET-Terminal import unfroze for R41 (its blockers were fixed) but the intake's "
+                "measurement chain has not sealed at the declared pin. Clears when the chain seals "
+                "through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "FWeindel:validated-tasks/endless": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The Endless import unfroze for R41 (its blockers were fixed) but the intake's "
+                "measurement chain has not sealed at the declared pin. Clears when the chain seals "
+                "through atlas-repair; repair-census owns."
+            ),
+        ),
+    ),
+    "FWeindel:validated-tasks/pymethods2test_v1": (
+        ExclusionClaim(
+            reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+            evidence=_note(
+                "The intake census is complete (4,990 rows at the census pin) and the license question "
+                "is resolved, but the conversion and the downstream measurement receipts have not "
+                "sealed at the declared pin. Clears when the chain completes through atlas-repair; "
+                "repair-census owns."
+            ),
+        ),
+    ),
+    # The glaive and tezos grader-judge-unavailable claims are REMOVED: the
+    # source-judge-substitution ruling (2026-11-23, applied 2026-11-30) met their
+    # own clearing condition (the rotation claimed them; the judge re-declared to
+    # the served Together GLM-5.3-Flash route) and they qualify toward Available.
     # The 2026-11-26 15:20 EST user rule (nothing stays Pending indefinitely): intake
     # rows whose owner shows no live work driving them to admission by the atlas-
     # 2026.11.27 release are Excluded with their typed reason, the clearing path and
@@ -57,33 +300,6 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
                 "grader and graders fail closed. Clears when the repaired taskspec-20261127b release "
                 "admits on its full-corpus oracle qualification (only oracle-qualified rows); this claim "
                 "is removed at that admission."
-            ),
-        ),
-    ),
-    "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2": (
-        ExclusionClaim(
-            reason=ExclusionReason.GRADER_JUDGE_UNAVAILABLE,
-            evidence=_note(
-                "Staged intake with no live driver (the 2026-11-26 15:20 EST user rule): the declared "
-                "judge grader (MEDIUM MiniMax-M3, binary full-rubric, no reference) has no runtime "
-                "qualification — CANDIDATES parks it for the coordinator-directed fresh three-source "
-                "rotation and ingest B's live groups (QA-Abstention, Formatting, Edge) do not include "
-                "it. Judge-only over code that is never run; graders fail closed. Clears when the "
-                "rotation claims it and the native-judge runtime qualification (oracle/no-op controls "
-                "through the declared judge) seals."
-            ),
-        ),
-    ),
-    "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2": (
-        ExclusionClaim(
-            reason=ExclusionReason.GRADER_JUDGE_UNAVAILABLE,
-            evidence=_note(
-                "Staged intake with no live driver (the 2026-11-26 15:20 EST user rule): the declared "
-                "judge grader (MEDIUM MiniMax-M3, binary full-rubric, no reference) has no runtime "
-                "qualification — CANDIDATES parks it for the coordinator-directed fresh three-source "
-                "rotation and ingest B's live groups (QA-Abstention, Formatting, Edge) do not include "
-                "it. Judge-only Tezos answers; the _copyN duplicates fall to dedup. Clears when the "
-                "rotation claims it and the native-judge runtime qualification seals."
             ),
         ),
     ),
