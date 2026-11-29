@@ -39,13 +39,13 @@ test -f "$TREE/experiments/post_training/task_curation/repaired_pin_controls.py"
 # carries the marin sources and the skyrl/harbor vendor packages; the fetched
 # tree's own sources lead the path so the stage runs at the landed revision.
 SRC_DIRS="$(find "$TREE/lib" -maxdepth 3 -type d -name src | paste -sd: -)"
-export PYTHONPATH="$TREE:$SRC_DIRS:/app:/app/vendor/harbor/src:/app/vendor/skyrl:/app/vendor/skyrl/skyrl-train"
+export PYTHONPATH="$TREE:$SRC_DIRS:$TREE/vendor/skyrl:$TREE/vendor/skyrl/skyrl-train:$TREE/vendor/harbor/src"
 
 LOCAL_ROOT="$WORKDIR/controls/shard-$SHARD"
 mkdir -p "$LOCAL_ROOT"
-cd /app/vendor/skyrl
+cd "$TREE/vendor/skyrl"
 uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --no-python-downloads \
-  uv run --project /app/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads \
+  uv run --project "$TREE/vendor/skyrl" --python-preference system --python '==3.12.*' --no-python-downloads \
   --frozen --extra cpu --no-group dev --group harbor-test \
   python -m experiments.post_training.task_curation.repaired_pin_controls \
   --manifest "$MANIFEST_URI" --output-root "$LOCAL_ROOT" --shard "$SHARD" --shard-count "$SHARD_COUNT"

@@ -71,9 +71,9 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     return (
         f"{fetch}; "
         f'export PYTHONPATH="{tree}:{srcs}:'
-        '/app:/app/vendor/harbor/src:/app/vendor/skyrl:/app/vendor/skyrl/skyrl-train"; '
+        f'{tree}/vendor/skyrl:{tree}/vendor/skyrl/skyrl-train:{tree}/vendor/harbor/src"; '
         "exec uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --no-python-downloads "
-        "uv run --project /app/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads "
+        f"uv run --project {tree}/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads "
         "--frozen --extra cpu --no-group dev --group harbor-test "
         "python -m experiments.post_training.task_curation.repaired_pin_controls "
         f"--manifest {manifest} --output-root {output_root} --shard {shard} --shard-count {shard_count}"
