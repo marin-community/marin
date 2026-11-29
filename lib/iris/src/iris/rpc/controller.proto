@@ -138,6 +138,10 @@ message Controller {
     // job back only to that requester) and runs the job in its own DAG on its own
     // backends. Absent for an ordinary local submission.
     FederationHandoff federation = 38;
+
+    // Caller-stable UUID, accepted only by SubmitJob. Never mint a new value
+    // when retrying an ambiguous submission. Propagated unchanged to peers.
+    string submission_id = 42;
   }
 
   // Attribution carried on a federated handoff (LaunchJobRequest.federation).
@@ -158,10 +162,20 @@ message Controller {
     // means a new incarnation (the existing-job policy applies, so a finished
     // previous run is replaced and re-run).
     string handoff_nonce = 4;
+    // Original caller scope, asserted by the authenticated parent for SubmitJob.
+    string submission_scope = 5;
   }
 
   message LaunchJobResponse {
     string job_id = 1;
+  }
+
+  message SubmissionReceipt {
+    string request_id = 1;
+    string request_sha256 = 2;
+    string admission_id = 3;
+    string job_id = 4;
+    int64 submitted_at_ms = 5;
   }
 
   message GetJobStatusRequest {
@@ -903,6 +917,10 @@ message StringList { repeated string values = 1; }
 service ControllerService {
   // Job lifecycle
   rpc LaunchJob(Controller.LaunchJobRequest) returns (Controller.LaunchJobResponse);
+  // Durable, caller-scoped submission. Requires submission_id and ERROR policy.
+  // Identical retries return the original receipt even after job pruning.
+  // Older controllers return UNIMPLEMENTED; clients must never fall back.
+  rpc SubmitJob(Controller.LaunchJobRequest) returns (Controller.SubmissionReceipt);
   rpc GetJobStatus(Controller.GetJobStatusRequest) returns (Controller.GetJobStatusResponse);
   rpc GetJobState(Controller.GetJobStateRequest) returns (Controller.GetJobStateResponse);
   rpc TerminateJob(Controller.TerminateJobRequest) returns (iris.job.Empty);

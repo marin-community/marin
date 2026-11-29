@@ -22,6 +22,9 @@ class ControllerService(Protocol):
     async def launch_job(self, request: controller__pb2.Controller.LaunchJobRequest, ctx: RequestContext) -> controller__pb2.Controller.LaunchJobResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
+    async def submit_job(self, request: controller__pb2.Controller.LaunchJobRequest, ctx: RequestContext) -> controller__pb2.Controller.SubmissionReceipt:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
     async def get_job_status(self, request: controller__pb2.Controller.GetJobStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetJobStatusResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
@@ -124,6 +127,16 @@ class ControllerServiceASGIApplication(ConnectASGIApplication[ControllerService]
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=svc.launch_job,
+                ),
+                "/iris.cluster.ControllerService/SubmitJob": Endpoint.unary(
+                    method=MethodInfo(
+                        name="SubmitJob",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.LaunchJobRequest,
+                        output=controller__pb2.Controller.SubmissionReceipt,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.submit_job,
                 ),
                 "/iris.cluster.ControllerService/GetJobStatus": Endpoint.unary(
                     method=MethodInfo(
@@ -442,6 +455,26 @@ class ControllerServiceClient(ConnectClient):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.LaunchJobRequest,
                 output=controller__pb2.Controller.LaunchJobResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    async def submit_job(
+        self,
+        request: controller__pb2.Controller.LaunchJobRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.SubmissionReceipt:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="SubmitJob",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.LaunchJobRequest,
+                output=controller__pb2.Controller.SubmissionReceipt,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -1153,6 +1186,8 @@ class EndpointServiceClient(ConnectClient):
 class ControllerServiceSync(Protocol):
     def launch_job(self, request: controller__pb2.Controller.LaunchJobRequest, ctx: RequestContext) -> controller__pb2.Controller.LaunchJobResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def submit_job(self, request: controller__pb2.Controller.LaunchJobRequest, ctx: RequestContext) -> controller__pb2.Controller.SubmissionReceipt:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def get_job_status(self, request: controller__pb2.Controller.GetJobStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetJobStatusResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def get_job_state(self, request: controller__pb2.Controller.GetJobStateRequest, ctx: RequestContext) -> controller__pb2.Controller.GetJobStateResponse:
@@ -1226,6 +1261,16 @@ class ControllerServiceWSGIApplication(ConnectWSGIApplication):
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=service.launch_job,
+                ),
+                "/iris.cluster.ControllerService/SubmitJob": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="SubmitJob",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.LaunchJobRequest,
+                        output=controller__pb2.Controller.SubmissionReceipt,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.submit_job,
                 ),
                 "/iris.cluster.ControllerService/GetJobStatus": EndpointSync.unary(
                     method=MethodInfo(
@@ -1544,6 +1589,26 @@ class ControllerServiceClientSync(ConnectClientSync):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.LaunchJobRequest,
                 output=controller__pb2.Controller.LaunchJobResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def submit_job(
+        self,
+        request: controller__pb2.Controller.LaunchJobRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.SubmissionReceipt:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="SubmitJob",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.LaunchJobRequest,
+                output=controller__pb2.Controller.SubmissionReceipt,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
