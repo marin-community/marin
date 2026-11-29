@@ -1,8 +1,8 @@
 {
   "source_id": "TaskTrove:laion__exp_rpt_nemotron-junit-v6",
   "upstream": {
-    "repository": "open-athena/task-trove-laion-exp-rpt-nemotron-junit-v6-906a48b7-retained-20261116-v1",
-    "revision": "88680ca4aed168966070ae3c596a974dc88984e0",
+    "repository": "open-athena/task-trove-laion-exp-rpt-nemotron-junit-v6-2fbbabc0-taskcompendium-20261112",
+    "revision": "92731ca6f403ec471f923d60e112e98c2e8b40d8",
     "path": "tasks.parquet"
   },
   "intended_use": [
