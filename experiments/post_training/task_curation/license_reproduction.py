@@ -101,6 +101,24 @@ def _receipt(document: dict) -> LicenseReceipt:
     return LicenseReceipt.model_validate(document)
 
 
+def reproduction_verdict(comparison: dict) -> bool:
+    """Whether the produced receipt reproduces the sealed one exactly.
+
+    The evidence inventory itself must match: the per-evidence comparison runs
+    to the shorter list, so an added or dropped trailing document leaves zero
+    per-entry mismatches and only the count exposes it.
+    """
+    return (
+        comparison["pins"]["dataset_id"]["produced"] == comparison["pins"]["dataset_id"]["sealed_resolved"]
+        and comparison["pins"]["revision"]["produced"] == comparison["pins"]["revision"]["sealed_resolved"]
+        and comparison["evidence_count"]["produced"] == comparison["evidence_count"]["sealed"]
+        and comparison["per_evidence_mismatch_count"] == 0
+        and comparison["produced"]["check"]["verdict"] == comparison["sealed"]["check"]["verdict"]
+        and comparison["produced"]["classification"] == comparison["sealed"]["classification"]
+        and comparison["resolver_version"]["produced"] == comparison["resolver_version"]["sealed"]
+    )
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -126,14 +144,7 @@ def main() -> None:
         {
             "source_id": args.source_id,
             "upstream": {"dataset_id": target.dataset_id, "revision": target.revision, "url": target.url},
-            "reproduced": (
-                comparison["pins"]["dataset_id"]["produced"] == comparison["pins"]["dataset_id"]["sealed_resolved"]
-                and comparison["pins"]["revision"]["produced"] == comparison["pins"]["revision"]["sealed_resolved"]
-                and comparison["per_evidence_mismatch_count"] == 0
-                and comparison["produced"]["check"]["verdict"] == comparison["sealed"]["check"]["verdict"]
-                and comparison["produced"]["classification"] == comparison["sealed"]["classification"]
-                and comparison["resolver_version"]["produced"] == comparison["resolver_version"]["sealed"]
-            ),
+            "reproduced": reproduction_verdict(comparison),
             "produced_at": datetime.now(UTC).isoformat(),
         }
     )

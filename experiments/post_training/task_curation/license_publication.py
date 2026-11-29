@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 from finestore.rl.licenses import (
+    LicenseCheckRule,
     LicenseCheckVerdict,
     LicenseDecision,
     LicenseDecisionKind,
@@ -428,8 +429,9 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
     A card-check escalation stays blocked unless the receipts registry binds this exact
     repo@revision to a user-cleared parent lineage exception covering the publication's
     use; the recorded decision then carries the pass and stays in the evidence. Fail
-    verdicts never clear: a restricted or banned pin fails its own publication — except
-    at a repackager pin whose folder-lineage receipt carries an approved per-folder
+    verdicts never clear: a restricted or banned pin fails its own publication, and so
+    does any other explicit failure — the one exception is the repackager's missing
+    license (F2) at a pin whose folder-lineage receipt carries an approved per-folder
     decision (the repackager-license-follows-upstream ruling): the license follows each
     included folder's original upstream, so the repackager's own empty card does not
     fail the publication.
@@ -450,7 +452,7 @@ def check_publication(source_id: str, dataset_id: str, revision: str, use: str, 
                 "verdict": LicenseCheckVerdict.PASS.value,
                 "lineage_exception": exception.model_dump(mode="json"),
             }
-    if result.verdict is LicenseCheckVerdict.FAIL and lineage is not None:
+    if result.verdict is LicenseCheckVerdict.FAIL and result.rule_id is LicenseCheckRule.MISSING and lineage is not None:
         record = lineage.get(source_id)
         resolved = (result.dataset_id, result.revision)
         wrapper = evidence.get("receipt", {}).get("resolved_source") or {}
