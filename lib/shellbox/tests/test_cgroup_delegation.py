@@ -3,6 +3,7 @@
 
 """Delegation target selection and limit readback tests against a fake cgroup v2 filesystem."""
 
+import asyncio
 import errno
 import logging
 import shutil
@@ -272,3 +273,96 @@ def test_delegated_parent_enforces_and_cleans_up_delegation_probes():
     assert delegated_cgroup_parent() == parent
     after = {path for path in boundary.rglob("shellbox-*")}
     assert before == after == set()
+
+
+@pytest.mark.asyncio
+async def test_reused_cgroups_reap_children_reset_limits_and_bound_allocations(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=4)
+    first = await pool.acquire(cpus=2, memory_mb=512)
+    path = first.path
+    child = first.create_child()
+    (child.path / "cgroup.procs").write_text("123")
+    await child.close()
+    await first.close()
+    for _ in range(100):
+        group = await pool.acquire(cpus=None, memory_mb=None)
+        assert group.path == path
+        assert (path / "cgroup.procs").read_text().strip() == ""
+        assert (path / "cpu.max").read_text() == f"max {CPU_PERIOD}"
+        assert (path / "memory.max").read_text() == "max"
+        assert _child_groups(path) == []
+        await group.close()
+    assert _child_groups(scope) == [path.name]
+    group = await pool.acquire(cpus=1, memory_mb=128)
+    assert cgroup_limits_applied(group.path, cpus=1, memory_mb=128)
+    await group.close()
+
+
+@pytest.mark.asyncio
+async def test_cgroup_capacity_waits_for_cleanup_and_cancelled_waiter_does_not_lose_lease(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=1)
+    first = await pool.acquire(cpus=1, memory_mb=128)
+    child = first.create_child()
+    (child.path / "cgroup.procs").write_text("123")
+    waiting = asyncio.create_task(pool.acquire(cpus=2, memory_mb=256))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert _child_groups(scope) == [first.path.name]
+    await child.close()
+    await first.close()
+    replacement = await pool.acquire(cpus=2, memory_mb=256)
+    assert replacement.path == first.path
+    assert cgroup_limits_applied(replacement.path, cpus=2, memory_mb=256)
+    await replacement.close()
+
+
+@pytest.mark.asyncio
+async def test_task_reservations_wait_for_all_members_without_holding_partial_capacity(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=2)
+    first = await pool.acquire(cpus=1, memory_mb=128)
+    limits = (cgroup_module.CgroupLimits(1, 128),) * 2
+    waiting = asyncio.create_task(pool.acquire_many(limits))
+    await asyncio.sleep(0)
+    # The waiting two-container task must leave the one free slot available.
+    second = await pool.acquire(cpus=1, memory_mb=128)
+    assert second.path != first.path
+    await first.close()
+    await second.close()
+    primary, companion = await waiting
+    assert primary.path != companion.path
+    await primary.close()
+    await companion.close()
+    assert len(_child_groups(scope)) == 2
+    small = cgroup_module.LocalCgroupPool(scope, capacity=1)
+    with pytest.raises(cgroup_module.UnsupportedMachineSpec):
+        await small.acquire_many(limits)
+
+
+@pytest.mark.asyncio
+async def test_old_lease_cannot_kill_a_reused_machine_boundary(tmp_path, monkeypatch):
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    scope = _group(root, "worker.scope")
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
+    pool = cgroup_module.LocalCgroupPool(scope, capacity=1)
+    previous = await pool.acquire(cpus=1, memory_mb=128)
+    await previous.release()
+    current = await pool.acquire(cpus=1, memory_mb=128)
+    child = current.create_child()
+    (child.path / "cgroup.procs").write_text("123")
+    previous.kill()
+    await previous.close()
+    assert child.populated
+    await child.close()
+    await current.close()

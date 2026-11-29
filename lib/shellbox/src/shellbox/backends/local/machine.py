@@ -32,7 +32,13 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO, cast
 
 from shellbox.backends.local import launch, nix
-from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import (
+    CgroupLimits,
+    LocalCgroupPool,
+    MachineCgroup,
+    check_cgroup_parent,
+    delegated_cgroup_parent,
+)
 from shellbox.backends.local.disk import LocalDisk, LocalDiskPool
 from shellbox.backends.local.images import PreparedLocalImage, cached_local_image, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -506,6 +512,7 @@ class LocalMachine:
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_parent: Path | None = None,
+        cgroup: MachineCgroup | None = None,
         disk: LocalDisk | None = None,
     ):
         self.spec = spec
@@ -516,7 +523,7 @@ class LocalMachine:
         self._bundle = bundle
         self._disk = disk
         self._cgroup_parent = cgroup_parent
-        self._cgroup: MachineCgroup | None = None
+        self._cgroup = cgroup
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
         self._run_commands: dict[MachineCgroup, asyncio.Task[asyncio.subprocess.Process]] = {}
@@ -544,9 +551,10 @@ class LocalMachine:
         if self._disk is not None:
             self._disk.check_limit()
 
-    async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
-        if self._cgroup_parent is not None:
+    def _prepare_cgroup(self) -> None:
+        if self._cgroup is None and self._cgroup_parent is not None:
             self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup is not None:
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -554,6 +562,9 @@ class LocalMachine:
                 self.spec.cpus,
                 self.spec.memory_mb,
             )
+
+    async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
+        self._prepare_cgroup()
         if self.image is None:
             arguments = _sandbox_argv(
                 self._bwrap,
@@ -908,7 +919,7 @@ class LocalMachine:
         if self._cgroup is None:
             return None
         for group in tuple(self._background_cgroups):
-            if group.remove_if_empty():
+            if group.release_if_empty():
                 self._background_cgroups.discard(group)
                 self._command_cgroups.discard(group)
                 self._run_commands.pop(group, None)
@@ -1162,7 +1173,7 @@ class LocalMachine:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
                 await self._keeper_cgroup.close()
-            await self._cgroup.remove()
+            await self._cgroup.release()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
         if self._init_pidfd is not None:
@@ -1294,6 +1305,7 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        cgroup_pool_size: int | None = None,
         disk_pool: LocalDiskPool | None = None,
     ):
         if ttl is not None and ttl <= 0:
@@ -1303,6 +1315,11 @@ class LocalMachineFactory:
         self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
+        self.cgroup_pool = (
+            LocalCgroupPool(self.cgroup_parent, cgroup_pool_size)
+            if self.cgroup_parent is not None and cgroup_pool_size is not None
+            else None
+        )
         # Local guests run the host's own binaries, so they pull the host's image platform.
         self.image_cache = process_image_cache(
             image_cache or Path.home() / ".cache/shellbox/images", authfile, policy, host_image_architecture()
@@ -1329,6 +1346,14 @@ class LocalMachineFactory:
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent, disk_pool=self.disk_pool)
 
+    async def _reserve_cgroups(self, spec: TaskSpec) -> dict[str, MachineCgroup]:
+        if self.cgroup_pool is None:
+            return {}
+        groups = await self.cgroup_pool.acquire_many(
+            tuple(CgroupLimits(container.machine.cpus, container.machine.memory_mb) for container in spec.containers)
+        )
+        return dict(zip((container.name for container in spec.containers), groups, strict=True))
+
     async def create(self, spec: MachineSpec) -> LocalMachine:
         task = await self.create_task(single_container_task(spec))
         return cast(LocalMachine, task.primary)
@@ -1344,6 +1369,7 @@ class LocalMachineFactory:
         primary = spec.primary_container
         if primary.entrypoint is not None or primary.arguments is not None:
             raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+        cgroups = await self._reserve_cgroups(spec)
         members: list[LocalMachine] = []
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
@@ -1353,6 +1379,7 @@ class LocalMachineFactory:
             if expiry is not None:
                 expiry.cancel()
             await asyncio.gather(*(member._close_local() for member in members))
+            await asyncio.gather(*(group.close() for group in cgroups.values()))
             for monitor in monitors:
                 if not monitor.done():
                     monitor.cancel()
@@ -1360,13 +1387,15 @@ class LocalMachineFactory:
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create(primary.machine, aliases=aliases)
+            primary_machine = await self._create(primary.machine, aliases=aliases, cgroup=cgroups.get(primary.name))
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(container.machine, peer=primary_machine, aliases=aliases)
+                member = await self._create(
+                    container.machine, peer=primary_machine, aliases=aliases, cgroup=cgroups.get(container.name)
+                )
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1394,15 +1423,19 @@ class LocalMachineFactory:
                 expiry = asyncio.create_task(_expire(task.close, self.ttl))
             return task
         except BaseException:
-            await asyncio.shield(asyncio.gather(*(member._close_local() for member in members)))
+            await finish_owned(own_cleanup(close()))
             raise
 
     async def _create(
-        self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
+        cgroup: MachineCgroup | None = None,
     ) -> LocalMachine:
         source = _check_spec(spec, self.disk_pool)
         if isinstance(source, (PreparedImage, RegistryImage)):
-            return await self._create_image(spec, source, peer, aliases)
+            return await self._create_image(spec, source, peer, aliases, cgroup=cgroup)
 
         host = source if isinstance(source, HostImage) else HostImage()
         if isinstance(source, PackageSpec) and source.pypi_packages is not None:
@@ -1466,6 +1499,7 @@ class LocalMachineFactory:
                 mounts=mounts,
                 environment=environment,
                 cgroup_parent=self.cgroup_parent,
+                cgroup=cgroup,
                 disk=disk,
             )
         except BaseException:
@@ -1486,7 +1520,12 @@ class LocalMachineFactory:
         return machine
 
     async def _create_image(
-        self, spec: MachineSpec, source: PreparedImage | RegistryImage, peer: LocalMachine | None, aliases: str | None
+        self,
+        spec: MachineSpec,
+        source: PreparedImage | RegistryImage,
+        peer: LocalMachine | None,
+        aliases: str | None,
+        cgroup: MachineCgroup | None = None,
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
@@ -1525,6 +1564,7 @@ class LocalMachineFactory:
                 image=image,
                 bundle=parent,
                 cgroup_parent=self.cgroup_parent,
+                cgroup=cgroup,
                 disk=disk,
             )
             await machine._start_keeper(peer)
