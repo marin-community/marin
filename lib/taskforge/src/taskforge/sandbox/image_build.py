@@ -25,7 +25,13 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from taskforge.sandbox import image_archive
+# The pinned build image ships this module and ``image_archive.py`` as workdir files;
+# in the installed package the same module arrives through taskforge. The two contexts
+# share one file, so the import tries the package first and falls back to the sibling.
+try:
+    from taskforge.sandbox import image_archive
+except ModuleNotFoundError:  # the build job's workdir: the sibling ships beside this file
+    import image_archive
 
 CHUNK_BYTES = 1 << 20
 # The variables ``image_builder`` sets for this job.
