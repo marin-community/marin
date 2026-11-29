@@ -17,6 +17,17 @@ _FENCE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)?\s*(.*?)```", re.DOTALL)
 _WHITESPACE = re.compile(r"\s+")
 # Longest-first: ``$$`` must be tried before ``$``.
 _MATH_DELIMITERS = ((r"\[", r"\]"), (r"\(", r"\)"), ("$$", "$$"), ("$", "$"))
+_DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
+_LATEX_BRACE = re.compile(r"\\.|[{}]")
+
+_CLAIM_LABEL = r"(?:the\s+)?(?:final\s+)?(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
+_FINAL_CLAIM = re.compile(
+    rf"(?:^|(?<=[.?!,])\s+)(?:(?:so|therefore|thus|hence)\b[,\s]+)?" rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})\s*",
+    re.IGNORECASE,
+)
+_CLAIM_EXPLANATION = re.compile(r"\s+(?:because|since)\b|,\s*which\b|\.(?=\s+(?:this|that|it|the|we)\s)", re.IGNORECASE)
+_COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
+_BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*")
 
 ANSWER_HEADING = re.compile(r"(?im)^#{1,6}\s*answer\s*$")
 NEXT_SECTION = re.compile(r"(?m)^(?:#{1,6}\s|---\s*$|```)")
@@ -68,6 +79,42 @@ def last_line(text: str) -> str | None:
     return None
 
 
+def _outside_braces(text: str) -> str:
+    """Mask LaTeX groups while retaining the offsets of surrounding prose."""
+    if "{" not in text:
+        return text
+    result = list(text)
+    depth = start = 0
+    for token in _LATEX_BRACE.finditer(text):
+        if token[0] == "{":
+            if depth == 0:
+                start = token.start()
+            depth += 1
+        elif token[0] == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                result[start : token.end()] = "\0" * (token.end() - start)
+    if depth:
+        result[start:] = "\0" * (len(text) - start)
+    return "".join(result)
+
+
+def final_math_claim(line: str) -> str:
+    """Read a complete math claim from the final unboxed line."""
+    outside = _outside_braces(line)
+    if claim := _FINAL_CLAIM.search(outside):
+        explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
+        end = explanation.start() if explanation else len(line)
+        line = line[claim.end() : end]
+    elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
+        line = line[counting.start(1) : counting.end(1)]
+
+    answer = line.strip().removesuffix(".").rstrip()
+    if bold := _BOLD_ANSWER.fullmatch(answer):
+        answer = bold[1].strip().removesuffix(".").rstrip()
+    return answer
+
+
 def collapse_whitespace(text: str) -> str:
     """Every run of whitespace becomes a single space, and the result is stripped."""
     return _WHITESPACE.sub(" ", text).strip()
@@ -88,11 +135,10 @@ def strip_math_delimiters(text: str) -> str:
                 continue
             if not (value.startswith(left) and value.endswith(right)):
                 continue
-            if left == "$$" and value.count("$") != 4:
+            content = value[len(left) : -len(right)]
+            if left.startswith("$") and _DOLLAR_CONTENT.fullmatch(content) is None:
                 continue
-            if left == "$" and value.count("$") != 2:
-                continue
-            value = value[len(left) : -len(right)].strip()
+            value = content.strip()
             changed = True
             break
     return value

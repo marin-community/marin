@@ -13,6 +13,7 @@ import latex2sympy2_extended
 import math_verify
 import sympy
 from math_verify.errors import TimeoutException
+from verifyit.candidate import grade_candidate
 from verifyit.execution.worker import call_bounded
 from verifyit.grade import GradingInfraError, InvalidTask, Status, run, write_reward
 from verifyit.grade import grade as dispatch
@@ -74,10 +75,26 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         ("2", "Answer: $2$ or $3$.", 0.0),
         ("2", "I tried 2 but could not solve it.", 0.0),
         ("2", "First I calculated 2.\nThe answer is ...", 0.0),
+        ("2", r"Final answer: \begin{pmatrix} 1 & 2 \end{pmatrix}", 0.0),
+        ("2", r"Answer: \begin{pmatrix} 1 & 2 \end{pmatrix} + 2", 0.0),
+        ("42", "Final answer: 42", 1.0),
+        ("42", "The answer is:42.", 1.0),
+        ("42", "**Answer:** 42", 1.0),
+        ("42", "The answer is **42**.", 1.0),
+        (r"\text{It is not possible}", r"\text{It is not possible}", 1.0),
+        (r"\text{A. Parallel}", r"\text{A. Parallel}", 1.0),
+        (r"\$49", r"$\$49$", 1.0),
+        ("2", "The answer is 2 because the total is 4.", 1.0),
+        ("4", "The answer is 2 because the total is 4.", 0.0),
+        ("2", "The answer is 2. The total is 4.", 1.0),
+        ("2", "The answer is 2, which is the smallest prime.", 1.0),
+        ("10", "There are 10 ways.", 1.0),
+        ("5", "5 cm", 1.0),
+        ("2", r"The answer is 2 \text{or 3}.", 0.0),
     ],
 )
 def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
-    result = grade_math.grade_math_text_candidate(MathSpec(expected=expected), text)
+    result = grade_candidate(MathSpec(expected=expected), text, {})
     assert (result.status, result.reward) == (Status.SCORED, reward)
 
 
@@ -468,8 +485,8 @@ def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, 
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 
 
-@pytest.mark.parametrize("operation", ["parse", "verify"])
-def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation):
+@pytest.mark.parametrize("operation, status", [("parse", Status.SCORED), ("verify", Status.INFRA_ERROR)])
+def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation, status):
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text('mode="math"\nexpected="2"\n')
     _answer(tmp_path, "The answer is 1+1.")
@@ -493,12 +510,15 @@ def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, op
     else:
         monkeypatch.setattr(math_verify, "verify", expired)
     result = run(spec_path, tmp_path)
-    assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
-    assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert (result.status, result.reward) == (status, 0.0)
     write_reward(logs, result)
-    assert not (logs / "reward.txt").exists()
-    assert not (logs / "reward.json").exists()
-    assert json.loads((logs / "verdict.json").read_text())["status"] == Status.INFRA_ERROR
+    assert json.loads((logs / "verdict.json").read_text())["status"] == status
+    if status is Status.SCORED:
+        assert float((logs / "reward.txt").read_text()) == 0.0
+    else:
+        assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
+        assert not (logs / "reward.txt").exists()
+        assert not (logs / "reward.json").exists()
 
 
 def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
