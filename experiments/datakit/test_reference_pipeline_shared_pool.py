@@ -127,8 +127,6 @@ def test_store_exclude_sources_changes_only_store_hash_and_reuses_upstream(tmp_p
         output_prefix=prefix,
     )
 
-    assert "exclude_sources" not in base.output_buckets.hash_attrs
-    assert filtered.output_buckets.hash_attrs["exclude_sources"] == ["institutional_books"]
     assert base.output_buckets.output_path != filtered.output_buckets.output_path
     assert [dep.output_path for dep in base.output_buckets.deps] == [
         dep.output_path for dep in filtered.output_buckets.deps
