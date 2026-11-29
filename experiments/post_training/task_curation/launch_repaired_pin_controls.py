@@ -22,6 +22,7 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_repaired_pin_controls.sh"
 CLUSTER = "cw-us-east-08a"
@@ -133,59 +134,72 @@ def main() -> None:
                 "bash /workspace/run_repaired_pin_controls.sh "
                 f"{args.revision} {manifest} {output_root} {shard} {args.shards}"
             )
-            argv = [
-                "uv",
-                "run",
-                "--no-sync",
-                "iris",
-                "--cluster",
-                CLUSTER,
-                "job",
-                "run",
-                "--no-wait",
-                "--enable-extra-resources",
-                "--cpu",
-                "8",
-                "--memory",
-                "32GB",
-                "--disk",
-                "200GB",
-                "--gpu",
-                "GB200x1",
-                "--priority",
-                "batch",
-                "--timeout",
-                "21600",
-                "--max-retries",
-                "0",
-                "--job-name",
-                name,
-                "--container-profile",
-                "container_profile_privileged",
-                "--secret-behavior",
-                "isolate",
-                "--secret",
-                "HF_TOKEN",
-                "env:HF_TOKEN",
-                "--secret",
-                "CW_KEY_ID",
-                "env:CW_KEY_ID",
-                "--secret",
-                "CW_KEY_SECRET",
-                "env:CW_KEY_SECRET",
-                "--secret",
-                "GHCR_AUTH",
-                "env:GHCR_AUTH",
-                "--secret",
-                "DAYTONA_RL_API_KEY",
-                "env:DAYTONA_RL_API_KEY",
-                "--",
-                "bash",
-                "-c",
-                command,
-            ]
+            argv = submit_argv(name, command)
             submit(argv, log_root / f"{name}-submission.log")
             print("submitted", name)
+
+
+def submit_argv(name: str, command: str) -> list[str]:
+    """The iris submission argv for one control shard, with its resolved secret references.
+
+    The Daytona verifier factory reads its org key from the task environment; the
+    launcher resolves the named credential through rigging.secrets (the mounted
+    bundle, not the shell) and injects it as a job env var, the way maintained
+    RL launches pass the key. GHCR auth rides the iris-managed secret of the
+    same name, the pattern the repair lane's proofs validated.
+    """
+    daytona_key = require_secret("DAYTONA_RL_API_KEY")
+    return [
+        "uv",
+        "run",
+        "--no-sync",
+        "iris",
+        "--cluster",
+        CLUSTER,
+        "job",
+        "run",
+        "--no-wait",
+        "--enable-extra-resources",
+        "--cpu",
+        "8",
+        "--memory",
+        "32GB",
+        "--disk",
+        "200GB",
+        "--gpu",
+        "GB200x1",
+        "--priority",
+        "batch",
+        "--timeout",
+        "21600",
+        "--max-retries",
+        "0",
+        "--job-name",
+        name,
+        "--container-profile",
+        "container_profile_privileged",
+        "--secret-behavior",
+        "isolate",
+        "--secret",
+        "HF_TOKEN",
+        "env:HF_TOKEN",
+        "--secret",
+        "CW_KEY_ID",
+        "env:CW_KEY_ID",
+        "--secret",
+        "CW_KEY_SECRET",
+        "env:CW_KEY_SECRET",
+        "--secret",
+        "GHCR_AUTH",
+        "env:GHCR_AUTH",
+        "--env-vars",
+        "DAYTONA_RL_API_KEY",
+        daytona_key,
+        "--",
+        "bash",
+        "-c",
+        command,
+    ]
 
 
 if __name__ == "__main__":
