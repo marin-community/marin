@@ -17,6 +17,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.datasets.openswe.launch_fidelity_gate import eval_key
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import resurvey
 from experiments.post_training.task_curation.ingest_stages.environment import (
@@ -225,7 +226,17 @@ def submit_worker(
             (bundle / ".venv").symlink_to(repo_root / ".venv", target_is_directory=True)
             converter = converter_directory(repo_root, execution.policy).relative_to(repo_root).as_posix()
             secrets = tuple(name for name in WORKER_SECRETS if os.environ.get(name))
-            subprocess.run(worker_command(execution, phase, converter, secrets), cwd=bundle, check=True)
+            if "DAYTONA_EVAL_API_KEY" not in secrets:
+                # The controls' eval task machines need the eval key; the host
+                # resolves it through GSM at submission (the OpenSWE fidelity-gate
+                # pattern) when the operating environment does not carry it.
+                secrets = (*secrets, "DAYTONA_EVAL_API_KEY")
+            submission_env = {**os.environ}
+            if not submission_env.get("DAYTONA_EVAL_API_KEY"):
+                submission_env["DAYTONA_EVAL_API_KEY"] = eval_key()
+            subprocess.run(
+                worker_command(execution, phase, converter, secrets), cwd=bundle, check=True, env=submission_env
+            )
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=repo_root, check=True)
     completed = worker_report(execution, phase, repo_root)
