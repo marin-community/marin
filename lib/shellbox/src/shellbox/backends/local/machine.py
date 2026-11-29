@@ -53,7 +53,7 @@ from shellbox.task import Task, TaskSpec, single_container_task
 logger = logging.getLogger(__name__)
 
 
-def _check_spec(
+def check_local_spec(
     spec: MachineSpec, disk_root: Path | None = None
 ) -> HostImage | PackageSpec | PreparedImage | RegistryImage:
     if not isinstance(spec.source, (HostImage, PackageSpec, PreparedImage, RegistryImage)):
@@ -83,7 +83,7 @@ def check_local_environment(
     disk_root: Path | None = None,
 ) -> None:
     """Check local execution support without acquiring a bubblewrap sandbox."""
-    source = _check_spec(spec, disk_root)
+    source = check_local_spec(spec, disk_root=disk_root)
     origin = source.source if isinstance(source, PreparedImage) else source
     reference = origin.reference if isinstance(origin, RegistryImage) else None
     capabilities = LINUX_PROCESS_CAPABILITIES
@@ -167,8 +167,9 @@ class LocalMachineFactory:
             # identity-cached, so per-trial factories re-use the verified pool, and an
             # unsupported image cache fails before any disk allocation or guest creation.
             _verified_local_disk_pool(self.disk_root)
-            self.image_cache.directory.mkdir(parents=True, exist_ok=True)
-            require_native_image_cache(self.image_cache.directory)
+            local_lowers = self.image_cache.directory / "local-lowers"
+            local_lowers.mkdir(parents=True, exist_ok=True)
+            require_native_image_cache(local_lowers)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]
@@ -198,7 +199,7 @@ class LocalMachineFactory:
     async def create_task(self, spec: TaskSpec) -> Task:
         """Start named containers with private filesystems and one network."""
         for container in spec.containers:
-            _check_spec(container.machine, self.disk_root)
+            check_local_spec(container.machine, disk_root=self.disk_root)
         if len(spec.containers) > 1 and spec.network is not NetworkPolicy.DENY:
             raise UnsupportedMachineSpec("Local multi-container tasks require denied external networking")
         if any(re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", container.name) is None for container in spec.containers):
@@ -271,7 +272,7 @@ class LocalMachineFactory:
     async def _create(
         self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
     ) -> LocalMachine:
-        source = _check_spec(spec, self.disk_root)
+        source = check_local_spec(spec, disk_root=self.disk_root)
         if isinstance(source, (PreparedImage, RegistryImage)):
             return await self._create_image(spec, source, peer, aliases)
 

@@ -63,8 +63,7 @@ from harbor_config.models.trial.config import AgentConfig  # pyrefly: ignore[mis
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import s3_credential_options
 from rigging.task_errors import ErrorCategory, errors_by_category, known_error_types
-from shellbox.backends.local.machine import check_local_environment
-from shellbox.machine import CommandSemantics
+from shellbox.backends.local.machine import check_local_spec
 
 from marin.evaluation.harbor.agent_context import (
     CANDIDATE_API_KEY_ENV,
@@ -84,20 +83,6 @@ _STABLE_JOBS_DIR = "/__marin_jobs__"
 _STABLE_MODEL = "__marin_model__"
 _STABLE_ENDPOINT = "http://marin.invalid/v1"
 _HF_DATASET_PREFIX = "hf://"
-
-
-@dataclass(frozen=True)
-class _StoragePreflightRequirements:
-    """The requirements slice the preflight storage decision checks.
-
-    The cgroup-dependent capabilities stay with the per-trial factory check, which
-    resolves them against the worker's delegated cgroups.
-    """
-
-    command_semantics: CommandSemantics = CommandSemantics.LINUX_PROCESS
-    capabilities: tuple[str, ...] = ()
-    docker_image: str | None = None
-
 
 _MODEL_RELAY_ENVIRONMENT_KWARGS = frozenset(
     {
@@ -266,15 +251,11 @@ def _validate_job_tasks(job: Job) -> None:
                 cpu_enforcement_policy=environment.cpu_enforcement_policy,
                 memory_enforcement_policy=environment.memory_enforcement_policy,
             )
-            # The storage decision runs once here, through the same check the per-trial
-            # factory performs: a task that declares storage_mb without a supplied
-            # disk_root fails at preflight instead of once per trial at start. The
-            # requirements stay empty so the host-dependent cgroup capability check
-            # remains with the per-trial factory.
-            check_local_environment(
-                _StoragePreflightRequirements(),
+            # The storage decision runs once here, through Shellbox's public spec
+            # check: a task that declares storage_mb without a supplied disk_root
+            # fails at preflight instead of once per trial at start.
+            check_local_spec(
                 prepared.task.primary_container.machine,
-                cgroup_parent=None,
                 disk_root=None if environment.kwargs.get("disk_root") is None else Path(environment.kwargs["disk_root"]),
             )
             if task.config.steps:
