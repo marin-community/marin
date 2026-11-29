@@ -1125,17 +1125,12 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": (
-        ExclusionClaim(
-            reason=ExclusionReason.NO_SUPPORTED_BACKEND,
-            evidence=_note(
-                "BackendSurvey (v21 preview catalog): every surveyed backend reports unsupported "
-                "with per-task validation errors 'agent: Unresolved Docker build context must be "
-                "built and pinned before execution'; DifficultyGap.TOOL_PROVIDER_REQUIRED "
-                "(2026-11-16 exclude ruling)."
-            ),
-        ),
-    ),
+    # The 2026-11-16 no-supported-backend ruling for the selfinstruct cohort is
+    # superseded by its landed repair qualification (admission 40d39f5a2b90 at the
+    # pinned fe3a228d@c2dbc82c conversion): the compose grader-bridge backend
+    # qualified end-to-end — measured chain, SAMPLE panel, ruled row drops
+    # (2026-11-29 coordinator rulings) — so the row re-qualifies through the
+    # strict measurement projection and serves Available.
     "TaskTrove:laion__magicoder-v4": (
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
