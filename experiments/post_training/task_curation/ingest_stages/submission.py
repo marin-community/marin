@@ -328,6 +328,8 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         RESURVEY_MEMORY,
         "--disk",
         SOURCE_DISK,
+        # iris requires the extra-resources gate at this memory size.
+        "--enable-extra-resources",
         "--priority",
         "interactive",
         "--timeout",
