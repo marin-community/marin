@@ -77,7 +77,7 @@ def probe_cgroup_limits(parent: Path, *, cpus: int = 1, memory_mb: int = 1024) -
         return cgroup_limits_applied(cgroup.path, cpus=cpus, memory_mb=memory_mb)
     finally:
         cgroup.kill()
-        cgroup.remove_if_empty()
+        cgroup.release_if_empty()
 
 
 def _delegation_target(current: Path) -> tuple[Path, Path | None]:
@@ -168,7 +168,7 @@ def _apply_resource_limits(parent: Path, path: Path, *, cpus: int | None, memory
 @dataclass(eq=False)
 class MachineCgroup:
     path: Path
-    release: Callable[[Path], None] | None = field(default=None, repr=False)
+    return_to_pool: Callable[[Path], None] | None = field(default=None, repr=False)
     _closing: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _released: bool = field(default=False, init=False, repr=False)
 
@@ -198,7 +198,7 @@ class MachineCgroup:
     def populated(self) -> bool:
         return "populated 1" in (self.path / "cgroup.events").read_text()
 
-    def remove_if_empty(self) -> bool:
+    def release_if_empty(self) -> bool:
         if self._released:
             return True
         if self._closing is not None or self.populated:
@@ -215,7 +215,7 @@ class MachineCgroup:
 
     async def _close(self) -> None:
         self.kill()
-        await self.remove()
+        await self.release()
 
     def kill(self) -> None:
         if self._released:
@@ -225,13 +225,13 @@ class MachineCgroup:
     def _release_path(self) -> None:
         if self._released:
             return
-        if self.release is None:
+        if self.return_to_pool is None:
             self.path.rmdir()
         else:
-            self.release(self.path)
+            self.return_to_pool(self.path)
         self._released = True
 
-    async def remove(self) -> None:
+    async def release(self) -> None:
         if self._released:
             return
         async with asyncio.timeout(CLOSE_TIMEOUT):
@@ -289,11 +289,11 @@ class LocalCgroupPool:
                     if path is not None:
                         self._idle.append(path)
                     raise
-                groups.append(MachineCgroup(path, release=self._release))
+                groups.append(MachineCgroup(path, return_to_pool=self._release))
         except BaseException:
             self._leased -= count - len(groups)
             for group in groups:
-                group.remove_if_empty()
+                group.release_if_empty()
             self._changed.set()
             raise
         return tuple(groups)
