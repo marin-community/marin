@@ -83,7 +83,7 @@ def instruction_following_evaluation(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.24",
+                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.29",
                 operation=(
                     OperationKind.TEXT_GENERATION
                     if profile is InstructionProfile.HARNESS
@@ -95,7 +95,9 @@ def instruction_following_evaluation(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=(),
-                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": False},
+                    # IFBench runs thinking-on: thinking off, models whose "off" still reasons outscored stronger
+                    # models whose reasoning truly stops, so the score tracked the reasoning setting.
+                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": True},
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=tuple(
