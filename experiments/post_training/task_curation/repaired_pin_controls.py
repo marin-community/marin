@@ -219,12 +219,19 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     )
     prepare_disk_root(DISK_ROOT)
     if any(declares_storage(entry) for entry in rows):
+        from rigging.secrets import get_secret  # noqa: PLC0415
         from shellbox.backends.local.disk import verified_local_disk_pool  # noqa: PLC0415
         from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
         from shellbox.machine import Backend  # noqa: PLC0415
 
+        # The pinned images pull through skopeo with the GHCR pull config as the
+        # authfile (the difficulty runtime's pattern); without it the preparation
+        # dies at the registry auth (the 2026-12-01 smoke8 finding).
+        authfile = Path(DISK_ROOT) / "registry-auth.json"
+        authfile.write_text(get_secret("GHCR_AUTH"))
+        authfile.chmod(0o600)
         pool = await verified_local_disk_pool(Path(DISK_ROOT))
-        factories[Backend.LOCAL] = LocalMachineFactory(disk_pool=pool)
+        factories[Backend.LOCAL] = LocalMachineFactory(authfile=authfile, disk_pool=pool)
     return factories
 
 
