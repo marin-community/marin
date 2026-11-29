@@ -199,6 +199,7 @@ class MachineCgroup:
         return "populated 1" in (self.path / "cgroup.events").read_text()
 
     def release_if_empty(self) -> bool:
+        """Return True once released; False while populated or closing."""
         if self._released:
             return True
         if self._closing is not None or self.populated:
