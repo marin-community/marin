@@ -82,9 +82,11 @@ def select_subset_overlap(
 
 def resurvey_receipt(request: SubsetResurveyRequest) -> OracleAdmittedReleaseReceipt:
     """Recheck the fixed publication and its still-active hold without changing payload state."""
+    region = StoragePath(region_deployment(request.cluster).region_prefix)
+    for reference in (request.publication, request.catalog):
+        StoragePath(reference.uri).relative_to(region)
     result = read_ref(request.publication)
     publication = RuledSubsetPublication.model_validate(result["request"])
-    region = StoragePath(region_deployment(request.cluster).region_prefix)
     if StoragePath(request.region_prefix) != region or publication.region_prefix != request.region_prefix:
         raise ValueError("Subset overlap refresh must remain in the publication's region")
     if not StoragePath(request.artifact_root).relative_to(region):
@@ -157,13 +159,14 @@ def main() -> None:
     parser.add_argument("--request", type=Path)
     args = parser.parse_args()
     configure_coreweave_s3()
+    repo = Path(__file__).resolve().parents[3]
     if args.mode == "seal":
         if args.request is None:
             parser.error("seal requires --request")
         request = SubsetResurveyRequest.model_validate_json(args.request.read_text())
         if (
             require_clean_landed_checkout() != request.producer_revision
-            or pointers_at_revision(Path.cwd(), "HEAD") != request.registry
+            or pointers_at_revision(repo, "HEAD") != request.registry
         ):
             raise ValueError("Subset overlap request differs from the landed producer or registry")
         resurvey_receipt(request)
@@ -176,7 +179,7 @@ def main() -> None:
     if args.mode == "submit":
         if (
             require_clean_landed_checkout() != request.producer_revision
-            or pointers_at_revision(Path.cwd(), "HEAD") != request.registry
+            or pointers_at_revision(repo, "HEAD") != request.registry
         ):
             raise ValueError("Subset overlap submission differs from its frozen producer or registry")
         resurvey_receipt(request)

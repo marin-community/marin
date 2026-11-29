@@ -3848,12 +3848,26 @@ and the committed declaration audit verify all sealed parent, proof and count
 bytes; unavailable or mismatched evidence fails admission.
 
 If the fingerprint or locator registry advances before the subset lands, run a
-registered `ruled_subset_resurvey` job against the new registry and catalog. Its
-request pins the original publication result. It rechecks the same population
+registered `ruled_subset_resurvey` job pinning both current fingerprint and
+locator registry revisions and the current declaration catalog. Its request pins the original
+publication result, regional artifact directory, cluster, producer revision and
+registered job name. It rechecks the same population
 bytes and the normal overlap gates, with no publication, oracle or model calls.
-Pass its sealed result to `ruled_subset_landing --survey-ref refresh-result.ref.json`.
+Seal and submit the request through the maintained entry point:
+
+```bash
+uv run python -m experiments.post_training.task_curation.ruled_subset_resurvey seal \
+  --request refresh-request.json --request-ref refresh-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_resurvey submit \
+  --request-ref refresh-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_landing \
+  --result-ref publication-result.ref.json --survey-ref refresh-result.ref.json \
+  --proposal subset-registry-update.json
+```
+
 The landing rejects a refresh for another publication, source or registry, and
-still compares the complete receipt families and registry pair under the push lock.
+still compares the complete admitted-release and SAMPLE receipt families and both
+registry pointers under the push lock.
 
 #### Targeted requalification after an approved harness change
 
