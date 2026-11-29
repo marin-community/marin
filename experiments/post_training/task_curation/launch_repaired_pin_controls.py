@@ -93,16 +93,40 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     )
 
 
-def probe_script() -> str:
-    """The delivery probe: which secret NAMES reached the task, never their values."""
+def probe_command(revision: str) -> str:
+    """The delivery probe through the stage's exact entry path.
+
+    The probe runs in the same environment the control stage runs in — the
+    fetched revision, the tree's vendor project, the job's PYTHONPATH — so the
+    delivery it proves is the delivery the smoke will see. It prints only
+    which secret NAMES reached the task, never their values.
+    """
     names = json.dumps(SECRET_REFERENCE_NAMES)
-    return (
+    script = (
         "import json, os\n"
         f"names = {names}\n"
         "from rigging.secrets import get_secret\n"
         "bundle = {name: get_secret(name) is not None for name in names}\n"
         "env = {name: (name in os.environ) for name in names}\n"
         "print('PROBE ' + json.dumps({'bundle': bundle, 'env': env}))\n"
+    )
+    tree = f"/workspace/marin-{revision}"
+    fetch = (
+        f"test -f {tree}/experiments/post_training/task_curation/repaired_pin_controls.py || "
+        f"(curl -fsSL --retry 5 --retry-delay 5 -o /workspace/marin-{revision}.tar.gz "
+        f"https://github.com/marin-community/marin/archive/{revision}.tar.gz && "
+        f"tar -xzf /workspace/marin-{revision}.tar.gz -C /workspace)"
+    )
+    srcs = f"$(find {tree}/lib -maxdepth 3 -type d -name src | paste -sd: -)"
+    vendor_paths = f"{tree}/vendor/skyrl:{tree}/vendor/skyrl/skyrl-train:{tree}/vendor/harbor/src"
+    return (
+        f"{fetch}; "
+        f'export PYTHONPATH="{tree}:{srcs}:{vendor_paths}"; '
+        f"cd {tree}/vendor/skyrl && "
+        "uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --no-python-downloads "
+        f"uv run --project {tree}/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads "
+        "--frozen --extra cpu --no-group dev --group harbor-test "
+        f"python -c {json.dumps(script)}"
     )
 
 
@@ -123,7 +147,7 @@ def build_environment(secret_values: Mapping[str, str]) -> EnvironmentSpec:
     )
 
 
-def submit(name: str, command: str, *, secret_values: Mapping[str, str], probe: bool = False) -> str:
+def submit(name: str, command: str, *, secret_values: Mapping[str, str], revision: str, probe: bool = False) -> str:
     """Submit one control shard (or the delivery probe) through the Iris Python API.
 
     The job request carries the secrets dict BY NAME — the campaign launcher's
@@ -138,13 +162,7 @@ def submit(name: str, command: str, *, secret_values: Mapping[str, str], probe: 
     credentials = client_credentials(config, CLUSTER)
     client = IrisClient.remote(controller_url, credentials=credentials)
     job = client.submit(
-        entrypoint=(
-            # The bare image's PATH python lacks the marin venv's packages (rigging);
-            # the image's /app/.venv carries them.
-            Entrypoint.from_command("/app/.venv/bin/python", "-c", probe_script())
-            if probe
-            else Entrypoint.from_command("bash", "-c", command)
-        ),
+        entrypoint=(Entrypoint.from_command("bash", "-c", probe_command(revision) if probe else command)),
         name=name,
         resources=(
             ResourceSpec(cpu=1, memory="1GB")
@@ -200,7 +218,8 @@ def main() -> None:
     log_root = Path("build") / "repaired-pin-controls"
     log_root.mkdir(parents=True, exist_ok=True)
     if args.probe:
-        submit(f"atlas-pin-controls-{args.job_stamp}-probe", "", secret_values=secret_sources, probe=True)
+        name = f"atlas-pin-controls-{args.job_stamp}-probe"
+        submit(name, "", secret_values=secret_sources, revision=args.revision, probe=True)
         return
     for slug, repo, revision, admission_root in (
         ("rst", args.rst_repo, args.rst_revision, args.rst_root),
@@ -222,7 +241,7 @@ def main() -> None:
                 "bash /workspace/run_repaired_pin_controls.sh "
                 f"{args.revision} {manifest} {output_root} {shard} {args.shards}"
             )
-            submit(name, command, secret_values=secret_sources)
+            submit(name, command, secret_values=secret_sources, revision=args.revision)
 
 
 def submit_argv(name: str, command: str) -> list[str]:
