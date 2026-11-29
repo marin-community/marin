@@ -64,9 +64,9 @@ def _timeout() -> int:
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
-TEXT_ALTERNATIVE = re.compile(r"(?<=\S)\s*\\(?:text|mbox|mathrm)\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
+TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
 # Unit normalization strips terminal text groups and their powers.
@@ -182,8 +182,22 @@ def _parse_whole_expression(text: str, *, strip_units: bool = True) -> tuple[lis
 
 
 def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list, bool]:
-    from latex2sympy2_extended import latex2sympy, normalize_latex  # noqa: PLC0415
+    from latex2sympy2_extended import latex2sympy  # noqa: PLC0415
     from math_verify.grader import should_treat_as_complex  # noqa: PLC0415
+
+    result = _normalize_whole_expression(text, strip_units=strip_units)
+    if result is None:
+        return [], False
+    normalized, use_stripped = result
+    # Parse directly so math-verify cannot recover an inner fragment or the last equation.
+    parsed = latex2sympy(
+        normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
+    )
+    return ([parsed] if parsed is not None else []), use_stripped
+
+
+def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, bool] | None:
+    from latex2sympy2_extended import normalize_latex  # noqa: PLC0415
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
@@ -191,13 +205,13 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
-        return [], False
+        return None
     for text_group in text_groups:
         # Unit normalization removes a terminal text-group suffix. It can
         # also swallow any intervening expression up to the final closing brace.
         _, first_close = _scan_brackets(value[text_group.end() - 1 :])
         if first_close is None:
-            return [], False
+            return None
         group_contents = value[text_group.end() : text_group.end() + first_close - 1]
         suffix = value[text_group.end() + first_close :].strip()
         terminal_unit_suffix = TERMINAL_UNIT_SUFFIX.fullmatch(suffix)
@@ -207,7 +221,7 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
             and not re.fullmatch(TERMINAL_UNIT_POWER, suffix)
             and not UNIT_GROUP_CONTENT.fullmatch(group_contents)
         ):
-            return [], False
+            return None
         if suffix and not terminal_unit_suffix:
             prefix = value[: text_group.start()].rstrip()
             upright_symbol = text_group.group() == r"\mathrm{" and len(group_contents) == 1 and group_contents.isalpha()
@@ -215,11 +229,11 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
             if not re.fullmatch(r"[^\s~]+", group_contents) or (
                 prefix and prefix[-1] not in "([{=+-*/^" and not upright_symbol and not no_gap_before_group
             ):
-                return [], False
+                return None
             # A text symbol starting a term or adjacent to one is part of the expression.
             symbolic_text_group = True
         if text_group.start() == 0 and len(group_contents.split()) > 4:
-            return [], False
+            return None
     latex = LatexExtractionConfig(boxed_match_priority=-1)
 
     normalized = normalize_latex(value, config=latex.normalization_config)
@@ -232,16 +246,7 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
         unitless = normalize_latex(value, config=replace(latex.normalization_config, units=False))
         use_stripped = strip_units and not symbolic_text_group and normalized == unitless
         normalized = unitless
-    # math-verify can match an inner math fragment or retry only the last equation.
-    is_real = not should_treat_as_complex(normalized)
-    try:
-        parsed = latex2sympy(normalized, is_real=is_real, convert_degrees=False, normalization_config=None)
-    except Exception as error:
-        # latex2sympy reports syntax errors as bare Exception.
-        if type(error) is not Exception:
-            raise
-        return [], False
-    return ([parsed] if parsed is not None else []), use_stripped
+    return normalized, use_stripped
 
 
 def _parse_reference(text: str) -> tuple[list, bool]:
@@ -252,11 +257,21 @@ def _parse_reference(text: str) -> tuple[list, bool]:
         raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
 
 
-def _parse_final_expression(text: str, strip_units: bool) -> list:
+def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
+    try:
+        return _parse_final_expression(text, strip_units)
+    except InvalidTask:
+        raise
+    except (Exception, TimeoutException):
+        # A failed candidate parse, including a deadline, scores as an unreadable reply.
+        return []
+
+
+def _parse_final_expression(text: str, strip_units: bool) -> list:
     value = strip_math_delimiters(text)
-    if not value or TEXT_ALTERNATIVE.search(value):
+    if not value or TEXT_ALTERNATIVE.search(value, 1):
         return []
     if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
         value = quantity[1]
@@ -270,13 +285,7 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
             from sympy import Rational  # noqa: PLC0415
 
             return [Rational(percentage.numerator, percentage.denominator * 100)]
-    try:
-        parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
-    except InvalidTask:
-        raise
-    except (Exception, TimeoutException):
-        # An unsupported expression or exhausted candidate parser cannot earn credit.
-        return []
+    parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
     return parsed
 
 
@@ -767,7 +776,7 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     if spec.profile is not MathProfile.ANCHORED:
         return grade_math_candidate(spec, line)
 
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_final_expression)
+    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
