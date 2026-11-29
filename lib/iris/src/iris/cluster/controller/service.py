@@ -3,6 +3,8 @@
 
 """Thin protobuf adapter for the controller's operation modules."""
 
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
 from finelog.client import LogClient
 from rigging.timing import Timer
@@ -116,6 +118,13 @@ class ControllerServiceImpl:
         ctx: RequestContext,
     ) -> controller_pb2.Controller.LaunchJobResponse:
         return jobs.launch_job(self._jobs, request, ctx)
+
+    def submit_job(
+        self,
+        request: controller_pb2.Controller.LaunchJobRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        raise ConnectError(Code.UNIMPLEMENTED, "Durable admission is not installed")
 
     def get_job_status(
         self,
