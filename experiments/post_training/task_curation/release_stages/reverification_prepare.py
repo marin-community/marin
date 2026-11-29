@@ -411,6 +411,7 @@ def run_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef, scratch: Path) 
         "pending": list(plan.pending),
         "out_of_scope": list(plan.out_of_scope),
         "states": dict(Counter(row["state"] for row in results)),
+        "deferred": {key: value.model_dump(mode="json") for key, value in plan.deferred.items()},
         "known_demotions": {
             key: [claim.model_dump(mode="json") for claim in claims] for key, claims in plan.known_demotions.items()
         },

@@ -3741,6 +3741,20 @@ checkout and set `--output` to the selected qualification reference file. Land
 that reference through the normal Atlas landing path. Blocked or forged indexes
 cannot enter the catalog.
 
+A staged pass uses `reverification_jobs plan --deferral-ref` with a pinned
+request naming the exact current census input, existing ruled task exclusions,
+registered publication job and coordinator ruling. The planner accepts it only
+when the measured source needs re-verification and its ruled rows remain
+unpublished. Select an early hold through `qualification_catalog --deferrals-ref`
+before running the partial pass. It adds a deferral entry without inventing a
+completed qualification pass.
+
+The plan and index retain the deferral. The build continues to require
+re-verification even if publication changes the source's dataset pin. A later
+qualification pass can satisfy the hold only with a seal at the source's current
+input and CURRENT code, or a measured exclusion at that input. Task exclusion
+rulings remain cumulative across the catalog, including after that later pass.
+
 #### Targeted requalification after an approved harness change
 
 An explicit source-specific decision may replace a fresh full-population pass with

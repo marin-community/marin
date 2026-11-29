@@ -309,6 +309,7 @@ def main() -> None:
     plan.add_argument("--controls-job", required=True)
     plan.add_argument("--write", action="store_true")
     plan.add_argument("--output", type=Path, required=True)
+    plan.add_argument("--deferral-ref", type=Path)
     for name in ("submit-prepare", "prepare-static", "submit-controls", "controls"):
         command = modes.add_parser(name)
         command.add_argument("--plan-ref", type=Path, required=True)
@@ -334,10 +335,13 @@ def main() -> None:
     if args.mode == "plan":
         triggers = ArtifactRef.model_validate_json(args.triggers_ref.read_text())
         bindings = ArtifactRef.model_validate_json(args.bindings_ref.read_text())
+        deferral = ArtifactRef.model_validate_json(args.deferral_ref.read_text()) if args.deferral_ref else None
         if args.write:
             require_clean_landed_checkout()
             triggers = seal(f"{args.artifact_root}/inputs/triggers.json", read_ref(triggers))
             bindings = seal(f"{args.artifact_root}/inputs/bindings.json", read_ref(bindings))
+            if deferral is not None:
+                deferral = seal(f"{args.artifact_root}/inputs/deferrals.json", read_ref(deferral))
         result = prepare_plan(
             REPO_ROOT,
             triggers=triggers,
@@ -347,6 +351,7 @@ def main() -> None:
             prepare_job=args.prepare_job,
             controls_job=args.controls_job,
             write=args.write,
+            deferral_ref=deferral,
         )
         args.output.write_text(result.model_dump_json(indent=2) + "\n")
         if args.write:

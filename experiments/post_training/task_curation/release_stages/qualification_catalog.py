@@ -4,10 +4,11 @@
 """Compose immutable qualification passes without replacing their source plans."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from finestore.rl.curation import RuledTaskExclusion
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -15,6 +16,10 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification_deferral import (
+    ReverificationDeferral,
+    read_deferrals,
+)
 from experiments.post_training.task_curation.release_stages.reverification_index import (
     ReverificationIndex,
     collect_index,
@@ -32,6 +37,14 @@ class QualificationCatalog(BaseModel):
     addition: ArtifactRef
 
 
+class QualificationDeferralCatalog(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-definition-qualification-deferral-v1"] = "atlas-definition-qualification-deferral-v1"
+    previous: ArtifactRef
+    request: ArtifactRef
+
+
 @dataclass(frozen=True)
 class QualificationPass:
     reference: ArtifactRef
@@ -45,6 +58,7 @@ class QualificationPass:
             | set(self.index.demotions)
             | set(self.index.planned_pending)
             | set(self.index.excluded)
+            | set(self.index.deferred)
         )
 
 
@@ -52,10 +66,29 @@ class QualificationPass:
 class Qualifications:
     authority: ArtifactRef
     passes: tuple[QualificationPass, ...]
+    deferrals: dict[str, ReverificationDeferral] = field(default_factory=dict)
+    archived_exclusions: dict[str, tuple[RuledTaskExclusion, ...]] = field(default_factory=dict)
+    deferral_resolutions: dict[str, ArtifactRef] = field(default_factory=dict)
 
     @property
     def owners(self) -> dict[str, QualificationPass]:
         return {source_id: entry for entry in self.passes for source_id in entry.source_ids}
+
+    @property
+    def row_exclusions(self) -> dict[str, tuple[RuledTaskExclusion, ...]]:
+        """Retain every task ruling, including after a source receives a later qualification."""
+        result: dict[str, dict[str, RuledTaskExclusion]] = {}
+        groups = list(self.archived_exclusions.items())
+        for entry in self.passes:
+            groups.extend((source_id, row.row_exclusions) for source_id, row in entry.index.qualified.items())
+            groups.extend((source_id, row.required_exclusions) for source_id, row in entry.index.deferred.items())
+        for source_id, rows in groups:
+            current = result.setdefault(source_id, {})
+            for row in rows:
+                if row.task_id in current and current[row.task_id] != row:
+                    raise ValueError("Qualification catalog contains conflicting task exclusion rulings")
+                current[row.task_id] = row
+        return {source_id: tuple(rows.values()) for source_id, rows in result.items() if rows}
 
 
 def read_qualification_index(reference: ArtifactRef) -> QualificationPass:
@@ -68,7 +101,7 @@ def read_qualification_index(reference: ArtifactRef) -> QualificationPass:
 
 def read_qualifications(reference: ArtifactRef) -> Qualifications:
     """Validate the append-only chain and select each source's latest participating pass."""
-    chain, additions, visited = reference, [], set()
+    chain, events, visited = reference, [], set()
     for _ in range(MAX_CATALOG_DEPTH):
         identity = (chain.uri, chain.sha256)
         if identity in visited:
@@ -78,16 +111,36 @@ def read_qualifications(reference: ArtifactRef) -> Qualifications:
         if document.get("kind") == "atlas-definition-qualification-index-v1":
             entries = [read_qualification_index(chain)]
             break
-        catalog = QualificationCatalog.model_validate(document)
-        additions.append(catalog.addition)
-        chain = catalog.previous
+        event = (
+            QualificationDeferralCatalog.model_validate(document)
+            if document.get("kind") == "atlas-definition-qualification-deferral-v1"
+            else QualificationCatalog.model_validate(document)
+        )
+        events.append(event)
+        chain = event.previous
     else:
         raise ValueError("Qualification catalog exceeds the bounded history depth")
-    for addition in reversed(additions):
-        if any(addition == entry.reference for entry in entries):
+    deferred = dict(entries[0].index.deferred)
+    resolutions: dict[str, ArtifactRef] = {}
+    archived: dict[str, tuple[RuledTaskExclusion, ...]] = {}
+    for event in reversed(events):
+        if isinstance(event, QualificationDeferralCatalog):
+            for source_id, row in read_deferrals(event.request).items():
+                deferred[source_id] = row
+                resolutions.pop(source_id, None)
+                archived[source_id] = (*archived.get(source_id, ()), *row.required_exclusions)
+            continue
+        if any(event.addition == entry.reference for entry in entries):
             raise ValueError("Qualification catalog repeats a completed pass")
-        entries.append(read_qualification_index(addition))
-    return Qualifications(reference, tuple(entries))
+        entry = read_qualification_index(event.addition)
+        entries.append(entry)
+        for source_id in entry.source_ids:
+            if source_id in entry.index.deferred:
+                deferred[source_id] = entry.index.deferred[source_id]
+                resolutions.pop(source_id, None)
+            elif source_id in entry.index.qualified or source_id in entry.index.demotions:
+                resolutions[source_id] = entry.reference
+    return Qualifications(reference, tuple(entries), deferred, archived, resolutions)
 
 
 def publish_catalog(previous: ArtifactRef, addition: ArtifactRef, output_root: str) -> ArtifactRef:
@@ -100,17 +153,44 @@ def publish_catalog(previous: ArtifactRef, addition: ArtifactRef, output_root: s
     return seal(str(StoragePath(output_root) / (canonical_sha256(document) + ".json")), document)
 
 
+def deferral_catalog(previous: ArtifactRef, request: ArtifactRef) -> QualificationDeferralCatalog:
+    """Bind an early hold to existing qualified inputs and already ruled task exclusions."""
+    existing = read_qualifications(previous)
+    for source_id, row in read_deferrals(request).items():
+        prior = existing.deferrals.get(source_id)
+        if prior is not None and prior.ruling == row.ruling and source_id in existing.deferral_resolutions:
+            raise ValueError("A later qualification decision already superseded this staged ruling")
+        owner = existing.owners.get(source_id)
+        qualified = owner.index.qualified.get(source_id) if owner else None
+        baseline_matches = qualified is not None and qualified.current_input == row.current_input
+        held_matches = existing.deferrals.get(source_id) == row
+        if (
+            not (baseline_matches or held_matches)
+            or existing.row_exclusions.get(source_id, ()) != row.required_exclusions
+        ):
+            raise ValueError("Qualification deferral does not bind its existing qualified input and task rulings")
+    return QualificationDeferralCatalog(previous=previous, request=request)
+
+
+def publish_deferrals(previous: ArtifactRef, request: ArtifactRef, output_root: str) -> ArtifactRef:
+    candidate = deferral_catalog(previous, request).model_dump(mode="json")
+    return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous-ref", type=Path, required=True)
-    parser.add_argument("--addition-ref", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--addition-ref", type=Path)
+    action.add_argument("--deferrals-ref", type=Path)
     parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()
     previous = ArtifactRef.model_validate_json(args.previous_ref.read_text())
-    addition = ArtifactRef.model_validate_json(args.addition_ref.read_text())
+    addition = ArtifactRef.model_validate_json(args.addition_ref.read_text()) if args.addition_ref else None
+    deferrals = ArtifactRef.model_validate_json(args.deferrals_ref.read_text()) if args.deferrals_ref else None
     if args.write:
         # The submission module imports the build gate, which consumes this catalog.
         from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
@@ -118,8 +198,17 @@ def main() -> None:
         )
 
         require_clean_landed_checkout()
-        reference = publish_catalog(previous, addition, args.artifact_root)
+        reference = (
+            publish_catalog(previous, addition, args.artifact_root)
+            if addition is not None
+            else publish_deferrals(previous, deferrals, args.artifact_root)
+        )
         args.output.write_text(reference.model_dump_json() + "\n")
+        return
+    if deferrals is not None:
+        candidate = deferral_catalog(previous, deferrals)
+        args.output.write_text(candidate.model_dump_json(indent=2) + "\n")
+        print("Read-only: validated explicit source deferrals")
         return
     existing = read_qualifications(previous)
     new = read_qualification_index(addition)

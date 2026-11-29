@@ -24,6 +24,10 @@ from experiments.post_training.task_curation.release_stages.definition_process i
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.recipe_identity import definition_fingerprints
 from experiments.post_training.task_curation.release_stages.reverification import FrozenDefinition
+from experiments.post_training.task_curation.release_stages.reverification_deferral import (
+    ReverificationDeferral,
+    validated_deferrals,
+)
 from experiments.post_training.task_curation.retained_release import RetainedCohort
 from experiments.post_training.task_curation.sources import all_sources, configured_sources
 
@@ -61,6 +65,7 @@ class ReverificationPlan(BaseModel):
     pending: tuple[str, ...]
     out_of_scope: tuple[str, ...]
     known_demotions: dict[str, tuple[ExclusionClaim, ...]] = Field(default_factory=dict)
+    deferred: dict[str, ReverificationDeferral] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 def git_value(repo: Path, *arguments: str) -> str:
@@ -235,10 +240,12 @@ def prepare_plan(
     prepare_job: str,
     controls_job: str,
     write: bool,
+    deferral_ref: ArtifactRef | None = None,
 ) -> ReverificationPlan:
     """Resolve exact current declarations and registered raw converters, without task payloads."""
     report = read_ref(triggers)["drift"]
     evidence = read_ref(bindings)
+    deferred = validated_deferrals(deferral_ref, report, evidence)
     current_revision = git_value(repo, "rev-parse", "HEAD")
     tree = git_value(repo, "rev-parse", "HEAD^{tree}")
     declared = {source.info.id: source for source in all_sources().values()}
@@ -290,6 +297,8 @@ def prepare_plan(
         )
 
     for source_id in requested:
+        if source_id in deferred:
+            continue
         if source_id in pending:
             continue
         if source_id in unavailable:
@@ -360,5 +369,6 @@ def prepare_plan(
         pending=tuple(sorted(pending.intersection(requested))),
         out_of_scope=tuple(sorted(out_of_scope)),
         known_demotions={key: tuple(value) for key, value in demotions.items()},
+        deferred=deferred,
     )
     return plan

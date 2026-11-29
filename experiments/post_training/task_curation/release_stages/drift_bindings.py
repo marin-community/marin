@@ -69,8 +69,12 @@ def derive_drift_bindings(
     if qualification_ref is None and pointer.is_file():
         qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
     qualified, planned, recipe_names, measured_demotions, frozen_replays, owners = {}, {}, {}, {}, {}, {}
+    row_exclusions, deferred, resolutions = {}, {}, {}
     if qualification_ref is not None:
         collection = read_qualifications(qualification_ref)
+        row_exclusions = collection.row_exclusions
+        deferred = dict(collection.deferrals)
+        resolutions = collection.deferral_resolutions
         owners = collection.owners
         by_id = {source.info.id: source for source in sources.values()}
         for entry in collection.passes:
@@ -99,7 +103,6 @@ def derive_drift_bindings(
             for source_id, claims in entry.index.demotions.items():
                 if owners.get(source_id) is entry:
                     measured_demotions[source_id] = claims
-    row_exclusions = {source_id: row.row_exclusions for source_id, row in qualified.items() if row.row_exclusions}
     unavailable = {}
     reverification_demotions = {}
     for source in sources.values():
@@ -159,6 +162,13 @@ def derive_drift_bindings(
                     catalog=qualification_ref if owners[source_id].reference != qualification_ref else None,
                 )
                 recipe_revision = qualification.definition.revision
+            fresh = qualifications.get(source_id)
+            if (
+                source_id in deferred
+                and resolutions.get(source_id) == owners[source_id].reference
+                and ((fresh is not None and fresh.unchanged) or source_id in reverification_demotions)
+            ):
+                deferred.pop(source_id)
             recipes[source_id] = RecipeBinding(
                 actor_converter_revision=binding.converter_revision,
                 identity=recipe_identity(repo_root, module, symbol, recipe_revision, current_revision),
@@ -181,6 +191,7 @@ def derive_drift_bindings(
         qualification_index=qualification_ref,
         reverification_demotions=reverification_demotions,
         row_exclusions=row_exclusions,
+        deferred_reverifications=deferred,
     )
 
 

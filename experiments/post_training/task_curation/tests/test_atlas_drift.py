@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.release_stages.atlas_drift import (
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.qualification_types import QualificationFreshness
 from experiments.post_training.task_curation.release_stages.recipe_identity import RecipeDifference, RecipeIdentity
+from experiments.post_training.task_curation.release_stages.reverification_deferral import ReverificationDeferral
 from experiments.post_training.task_curation.tests.admission_fixtures import with_declaration_admission_census
 from infra.marina.apps.rl_data_catalog.tests.contamination_fixtures import contamination_declarations
 from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
@@ -174,6 +175,8 @@ def test_measured_census_drift_outranks_missing_examples_pending_guard():
         ("revision", CheckState.UNAVAILABLE),
         ("catalog", CheckState.CLEAN),
         ("foreign-catalog", CheckState.UNAVAILABLE),
+        ("deferred", CheckState.REVERIFICATION_REQUIRED),
+        ("deferred-new-pin", CheckState.REVERIFICATION_REQUIRED),
     ],
 )
 def test_qualification_seal_checks_current_executable_definition_and_exact_input(change, expected):
@@ -207,7 +210,28 @@ def test_qualification_seal_checks_current_executable_definition_and_exact_input
         qualified_executable_sha256="a" * 64,
         current_executable_sha256=("b" if change == "definition" else "a") * 64,
     )
+    deferred = {}
+    if change in {"deferred", "deferred-new-pin"}:
+        deferred[declaration.id] = ReverificationDeferral(
+            source_id=declaration.id,
+            current_input=(
+                binding.model_copy(update={"dataset_revision": "previous-pin"})
+                if change == "deferred-new-pin"
+                else binding
+            ),
+            required_exclusions=(
+                {
+                    "task_id": "held-row",
+                    "reason": "environment-build-failed",
+                    "ruling": "Fixture ruling",
+                    "evidence": [{"uri": "https://example.test/build", "sha256": "f" * 64}],
+                },
+            ),
+            publication_job="registered-publication",
+            ruling={"uri": "https://example.test/staged", "sha256": "f" * 64},
+        )
     evidence = DriftEvidence(
+        deferred_reverifications=deferred,
         census={declaration.id: {"declaration": row, "inventory": {"retained_tasks": declaration.task_count}}},
         recipes={
             declaration.id: RecipeBinding(

@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     compare_definitions,
     qualify_current_definition,
 )
+from experiments.post_training.task_curation.release_stages.reverification_deferral import ReverificationDeferral
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     SourceReverification,
@@ -80,6 +81,7 @@ class ReverificationIndex(BaseModel):
     planned_pending: tuple[str, ...]
     excluded: dict[str, ControlScopeExclusion]
     admission_blocked: str | None
+    deferred: dict[str, ReverificationDeferral] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @property
     def blocked(self) -> bool:
@@ -424,6 +426,7 @@ def collect_index(
         planned_pending=plan.pending,
         excluded=excluded,
         admission_blocked=controls["admission_blocked"],
+        deferred=plan.deferred,
     )
 
 

@@ -21,6 +21,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.qualification_types import QualificationFreshness
 from experiments.post_training.task_curation.release_stages.recipe_identity import RecipeIdentity
+from experiments.post_training.task_curation.release_stages.reverification_deferral import ReverificationDeferral
 from experiments.post_training.task_curation.source import RlDataSource
 from infra.marina.apps.rl_data_catalog.server.admission import require_declaration_license
 from infra.marina.apps.rl_data_catalog.server.admission_projection import admission_pending_claims, guard_available
@@ -174,6 +175,7 @@ class DriftEvidence(BaseModel):
     qualification_index: ArtifactRef | None = None
     reverification_demotions: dict[str, tuple[ExclusionClaim, ...]] = Field(default_factory=dict)
     row_exclusions: dict[str, tuple[RuledTaskExclusion, ...]] = Field(default_factory=dict)
+    deferred_reverifications: dict[str, ReverificationDeferral] = Field(default_factory=dict)
 
 
 def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftReport:
@@ -316,7 +318,13 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 )
             )
         recipe = evidence.recipes.get(source_id)
-        if recipe is None:
+        if source_id in evidence.deferred_reverifications:
+            state, reason, message = (
+                CheckState.REVERIFICATION_REQUIRED,
+                None,
+                evidence.deferred_reverifications[source_id].model_dump_json(),
+            )
+        elif recipe is None:
             state, reason, message = (
                 CheckState.UNAVAILABLE,
                 None,
