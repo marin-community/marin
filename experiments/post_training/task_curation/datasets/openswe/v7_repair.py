@@ -104,7 +104,15 @@ def _execute_command() -> VerifierCommand:
 
 def wire_grader(task: TaskSpec) -> TaskSpec:
     """Declare the fail-closed script grader from the row's own verifier machinery."""
-    private = tuple(sorted(task.resources.verifier, key=lambda item: item.path))
+    # The root-delivery restore lands every private file at /tests/{path}: the
+    # rows' verifier paths already carry the tests/ prefix, so the delivered
+    # set drops it (tests/test.sh -> /tests/test.sh) while the setup machinery
+    # keeps its relative layout (/tests/setup_files/setup.sh).
+    private = []
+    for resource in sorted(task.resources.verifier, key=lambda item: item.path):
+        relative = resource.path.removeprefix("tests/")
+        private.append(resource.model_copy(update={"path": relative}))
+    private = tuple(sorted(private, key=lambda item: item.path))
     grader = native_file_reward_grader(
         task.environment_requirements,
         private,
@@ -115,7 +123,14 @@ def wire_grader(task: TaskSpec) -> TaskSpec:
         dependency_state=SharedDependencyState.AGENT_MUTABLE,
         agent_user=None,
         undeclared_deadline=False,
-        verifier_files=_delivered_files(task),
+        verifier_files=tuple(
+            DeliveredVerifierFile(
+                name=resource.path,
+                mode=int(resource.mode, 8),
+                sha256=hashlib.sha256(base64.b64decode(resource.source.content_base64)).hexdigest(),
+            )
+            for resource in private
+        ),
     )
     # The setup_files are agent-side: the source's solve.sh runs them at
     # /setup_files/ on the agent machine (the oracle control's reference path),

@@ -118,18 +118,16 @@ def test_convert_wires_the_source_own_verifier_as_the_grader():
     assert grader.timeout == 750.0
     # the root-delivery contract delivers the agent's mutable workspace
     assert repaired.integrity_contract.dependency_state is SharedDependencyState.AGENT_MUTABLE
+    # the restore root is /tests: the delivered names drop the rows' tests/
+    # prefix so the machinery finds /tests/test.sh, and the setup machinery
+    # keeps its relative layout under /tests/setup_files/
+    delivered = {file.name for file in repaired.integrity_contract.verifier_files}
+    assert {"test.sh", "config.json", "test_patch.diff", "setup_files/setup.sh", "task.toml"} <= delivered
+    assert "tests/test.sh" not in delivered
     # the setup files ride the worker resources: the agent machine's solve.sh
     # runs them at /setup_files/ (the oracle control's reference path)
     worker_paths = {resource.path for resource in repaired.resources.worker}
     assert "setup_files/setup.sh" in worker_paths
-    delivered = {file.name for file in repaired.integrity_contract.verifier_files}
-    assert {
-        "task.toml",
-        "tests/test.sh",
-        "tests/config.json",
-        "tests/test_patch.diff",
-        "setup_files/setup.sh",
-    } <= delivered
     changes = {change.field for change in result.changes}
     assert changes == {"grader", "integrity_contract", "source"}
     # the graph's binding is retained: the served identity and provenance
@@ -200,8 +198,10 @@ timeout_sec = 1800.0
 
 def test_delivered_files_hash_every_verifier_resource():
     task = task_spec()
-    files = {file.name: file.sha256 for file in v7_repair._delivered_files(task)}
-    assert files["tests/test.sh"] == hashlib.sha256(b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n").hexdigest()
+    result = v7_repair.convert(raw_row(task), ConversionContext({}, None))
+    assert isinstance(result, NormalizedTask)
+    files = {file.name: file.sha256 for file in result.task.integrity_contract.verifier_files}
+    assert files["test.sh"] == hashlib.sha256(b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n").hexdigest()
     assert (
         files["task.toml"]
         == hashlib.sha256(b"[verifier]\ntimeout_sec = 750.0\n[agent]\ntimeout_sec = 1800.0\n").hexdigest()
