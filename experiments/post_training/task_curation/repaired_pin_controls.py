@@ -41,6 +41,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import ModelTurn, TaskRolloutSpec
+from shellbox.machine import MachineFactory
 from skyrl_gym.rollout_specs import ShellHarnessSettings, shell_harness
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
 from taskcompendium.models import TaskSpec
@@ -169,6 +170,43 @@ def scripted_model(commands: list[str], harness: str):
     return complete
 
 
+def declares_storage(entry: dict) -> bool:
+    """Whether the row's published runtime machine template declares storage."""
+    row = load_row_task(entry["repo"], entry["revision"], entry["task_id"])
+    runtime = json.loads(row["runtime"]) if isinstance(row.get("runtime"), str) else row.get("runtime", {})
+    return (runtime.get("task_machine") or {}).get("storage_mb") is not None
+
+
+async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
+    """The control factories, with the verified LOCAL disk pool when any row declares storage.
+
+    The LOCAL backend enforces a machine's declared ``storage_mb`` only through a
+    verified disk pool; the rows' published runtimes declare it (the Lego cohort:
+    5120 MB), so a plain factory refuses the row at machine validation (the
+    2026-12-01 smoke6 finding). The pool verifies the privileged worker's disk
+    root — the node-side placement the job's profile provides.
+    """
+    factories = task_machine_factories(
+        OmegaConf.create(
+            {
+                "local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"},
+                # The graders' delivery path selects the Daytona backend (the campaign's
+                # image_verifier template); reuse the existing factory, keyed by the RL org.
+                "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 30},
+            }
+        )
+    )
+    prepare_disk_root(DISK_ROOT)
+    if any(declares_storage(entry) for entry in rows):
+        from shellbox.backends.local.disk import verified_local_disk_pool  # noqa: PLC0415
+        from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
+        from shellbox.machine import Backend  # noqa: PLC0415
+
+        pool = await verified_local_disk_pool(Path(DISK_ROOT))
+        factories[Backend.LOCAL] = LocalMachineFactory(disk_pool=pool)
+    return factories
+
+
 async def run_control(factories, spec_obj: TaskRolloutSpec, task: dict) -> dict:
     """Run one row's oracle and noop tiers; return the sealed outcome record."""
     engine = RolloutEngine(factories, {spec_obj.harness: shell_harness(spec_obj.harness)})
@@ -207,7 +245,7 @@ def prepare_disk_root(root: str) -> None:
     subprocess.run(["bash", "-c", setup(root)], check=True)
 
 
-async def control_row(entry: dict, output_root: Path) -> dict:
+async def control_row(entry: dict, output_root: Path, factories: dict) -> dict:
     """Run one row's fresh control pair and seal its receipt."""
     row = load_row_task(entry["repo"], entry["revision"], entry["task_id"])
     task = json.loads(row["task_spec"])
@@ -215,17 +253,6 @@ async def control_row(entry: dict, output_root: Path) -> dict:
         if env.get("docker_image") != entry["image"]:
             raise ValueError(f"Row {task['id']} serves another image than its manifest entry")
     spec_obj = rollout_spec(row)
-    factories = task_machine_factories(
-        OmegaConf.create(
-            {
-                "local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"},
-                # The graders' delivery path selects the Daytona backend (the campaign's
-                # image_verifier template); reuse the existing factory, keyed by the RL org.
-                "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 30},
-            }
-        )
-    )
-    prepare_disk_root(DISK_ROOT)
     outcomes = await run_control(factories, spec_obj, task)
     runtime = row.get("runtime")
     receipt = {
@@ -249,9 +276,10 @@ async def control_row(entry: dict, output_root: Path) -> dict:
 
 async def run_shard(rows: list[dict], output_root: Path, shard: int) -> dict:
     """Run every manifest row in this shard; seal each receipt, then the summary."""
+    factories = await build_factories(rows)
     passed, failed = 0, 0
     for entry in rows:
-        receipt = await control_row(entry, output_root)
+        receipt = await control_row(entry, output_root, factories)
         if receipt["oracle_reward"] == ORACLE_REWARD and receipt["noop_reward"] == NOOP_REWARD:
             passed += 1
         else:
