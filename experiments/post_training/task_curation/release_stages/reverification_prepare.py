@@ -184,7 +184,14 @@ class RegionalPreparation:
                 return self.acquisitions[key]
             output = f"{self.plan.artifact_root}/raw-inputs/{key}"
             runtime = CampaignRuntime()
-            with local_client() as client, ZephyrContext(client=client, max_workers=1) as context:
+            with (
+                local_client() as client,
+                ZephyrContext(
+                    client=client,
+                    max_workers=1,
+                    chunk_storage_prefix=str(StoragePath(self.output_root) / "scratch" / key),
+                ) as context,
+            ):
                 with runtime.activate(context):
                     download_source(DownloadRequest(source=source, output_path=output), campaign=runtime)
             self.acquisitions[key] = output
