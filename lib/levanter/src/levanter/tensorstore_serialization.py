@@ -588,7 +588,7 @@ class _CommitOrder:
 
     def acquire(self) -> _HeldCommit:
         # Changes when a new holder creates the file or the current one refreshes it.
-        holder = _server_file_identity(self._path)
+        lock_state = _server_file_identity(self._path)
         checked = time.monotonic()
         deadline = checked + _COMMIT_ORDER_TIMEOUT_S
         while True:
@@ -600,8 +600,8 @@ class _CommitOrder:
                 if now - checked >= _COMMIT_ORDER_CHECK:
                     checked = now
                     current = _server_file_identity(self._path)
-                    if current != holder:
-                        holder = current
+                    if current != lock_state:
+                        lock_state = current
                         deadline = now + _COMMIT_ORDER_TIMEOUT_S
                 if now >= deadline:
                     raise TimeoutError(

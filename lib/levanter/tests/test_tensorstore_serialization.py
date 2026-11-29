@@ -721,27 +721,14 @@ class _HandoffClock:
         os.replace(handoff, self._lock)
 
 
-def test_a_commit_queued_behind_many_short_holds_waits_past_the_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("refresh", [False, True], ids=["many_short_holds", "one_refreshed_hold"])
+def test_a_live_lock_keeps_its_waiter_past_the_timeout(tmp_path, monkeypatch, refresh):
     timeout = 1.0
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
     monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
     lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
     lock.write_text("holder 0\n")
-    clock = _HandoffClock(lock, handoffs=10, step=0.2)
-    monkeypatch.setattr(tensorstore_serialization, "time", clock)
-
-    tensorstore_serialization._CommitOrder(str(tmp_path)).acquire().release()
-
-    assert clock.now > timeout
-
-
-def test_a_commit_waits_past_the_timeout_behind_a_holder_that_keeps_refreshing(tmp_path, monkeypatch):
-    timeout = 1.0
-    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
-    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
-    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
-    lock.write_text("holder 0\n")
-    clock = _HandoffClock(lock, handoffs=10, step=0.2, refresh=True)
+    clock = _HandoffClock(lock, handoffs=10, step=0.2, refresh=refresh)
     monkeypatch.setattr(tensorstore_serialization, "time", clock)
 
     tensorstore_serialization._CommitOrder(str(tmp_path)).acquire().release()
