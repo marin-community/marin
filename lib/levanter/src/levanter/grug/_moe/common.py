@@ -132,12 +132,9 @@ _CHECKPOINT_DISPATCH_OUTPUT = "grug_moe_dispatch_output"
 _CHECKPOINT_MOE_OUTPUT = "grug_moe_output"
 _CHECKPOINT_SELECTED_EXPERTS = "grug_moe_selected_experts"
 
-# Checkpoint names every MoE backend tags on its dispatch tensors. A remat
-# policy of jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
-# keeps these alive for backward instead of re-running expert dispatch —
-# including the EP collectives — during the recompute. The top-k expert choice
-# is saved with them: a recomputed choice can flip on a near-tie and send the
-# saved rows' gradients to other tokens and experts.
+# Save the forward's top-k choice with the dispatch tensors so remat can reuse
+# both without repeating EP collectives. A near-tie can flip during recompute
+# and send the saved rows' gradients to other tokens and experts.
 MOE_REMAT_SAVE_NAMES = (
     _CHECKPOINT_SELECTED_EXPERTS,
     _CHECKPOINT_DISPATCH_INPUT,
