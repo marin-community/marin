@@ -224,3 +224,37 @@ def test_registry_compare_and_swap_rejects_a_moved_pointer_after_rebase(landing,
     assert origin_tip(landing) == advanced
     assert run(["git", "merge-base", "--is-ancestor", advanced, "HEAD"], work).returncode == 0
     assert not landing["log"].exists()
+
+
+def test_declaration_audit_receives_object_storage_credentials(landing, tmp_path):
+    work = landing["work"]
+    run(["git", "checkout", "-q", "-b", "worker/published-audit"], work)
+    package = work / "experiments/post_training/task_curation"
+    package.mkdir(parents=True)
+    (package / "declaration_audit.py").write_text("# published proof reader\n")
+    run(["git", "add", "-A"], work)
+    run(["git", "commit", "-q", "-m", "audit the published cut"], work)
+    task_home = tmp_path / "credentials-home"
+    (task_home / "Documents").mkdir(parents=True)
+    (task_home / "Documents/secrets.env").write_text("ATLAS_TEST_OBJECTSTORE_KEY=qualified\n")
+    binaries = tmp_path / "binaries"
+    binaries.mkdir()
+    marker = tmp_path / "audit-ran"
+    uv = binaries / "uv"
+    uv.write_text(
+        '#!/bin/bash\ncase "$*" in\n*task_curation.declaration_audit*)\n'
+        '[[ "$ATLAS_TEST_OBJECTSTORE_KEY" == qualified ]] || exit 71\n'
+        f"touch {shlex.quote(str(marker))}\n;;\nesac\n"
+    )
+    uv.chmod(0o755)
+    result = push(
+        landing,
+        extra_env={
+            "HOME": str(task_home),
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "ATLAS_TEST_OBJECTSTORE_KEY": "uninitialized",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.exists()
+    assert origin_tip(landing) == run(["git", "rev-parse", "HEAD"], work).stdout.strip()

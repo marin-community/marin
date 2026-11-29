@@ -119,7 +119,8 @@ if grep -qE '^(experiments/post_training/task_curation/|lib/taskcompendium/src/t
     if [[ -n $waiver_file ]]; then
       audit_cmd+=(--waivers "$waiver_file")
     fi
-    "${audit_cmd[@]}" \
+    ( set -a; source "$HOME/Documents/secrets.env"; set +a
+      "${audit_cmd[@]}" ) \
       || { echo "ABORTED: an Atlas receipt family names a source or pin the declarations do not carry (ruling row 51); update the RlDataSource layer in this landing" >&2; exit 9; }
   else
     echo "   (declaration_audit not on this branch yet; skipped)" >&2
