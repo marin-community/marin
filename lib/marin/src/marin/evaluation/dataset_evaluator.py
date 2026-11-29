@@ -200,7 +200,9 @@ class DatasetEvaluator:
         job = iris_ctx().client.submit(
             entrypoint=Entrypoint.from_callable(run_worker, self.datasets, output_dir, config, DEFAULT_MAX_ATTEMPTS),
             name=f"curated-eval-{uuid.uuid4().hex[:8]}",
-            resources=ResourceSpec(cpu=8, memory="12g", disk="64g"),
+            # Each item graded in a local sandbox leaves about 3 MB the worker does not reclaim; 48 GB covers a
+            # 12,000-item benchmark such as MMLU-Pro.
+            resources=ResourceSpec(cpu=8, memory="48g", disk="64g"),
             environment=EnvironmentSpec(
                 setup_scripts=(worker_setup_script(config),),
                 secrets=secrets,
