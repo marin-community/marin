@@ -3723,6 +3723,17 @@ remain `UNAVAILABLE`. Private artifact archives preserve the actual production
 results and public-setup nop evidence. Each comparison binds the sampled input,
 old and current executable trees, and the landed collection-driver tree.
 
+Physical-proof freshness retains the original full worker-script hashes and
+driver archives. For tasks with collected oracle and noop artifacts, equal typed
+`emit-task` scope hashes permit reuse even when the full hashes differ. This scope
+includes `definition_process.py`, `reverification_packet.py` and
+`reverification_physical.py`, with only the unreachable suffix of `run_probe`
+after its unconditional task-emission return removed. A static-audit change in
+that suffix does not invalidate physical controls. Static samples keep the
+full-script comparison. Changes before the return, in packet preparation or in
+the physical control worker require re-verification; an unrecognized emission
+branch receives no scoped reuse.
+
 Save the physical worker's `CONTROL_RECEIPT` JSON object alongside the preparation
 reference in the release record. These commands produce evidence without changing
 source lifecycle or advancing a catalog pointer. The build hook reads the selected

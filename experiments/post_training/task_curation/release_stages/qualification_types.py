@@ -22,6 +22,16 @@ class FrozenDigestReplay(BaseModel):
     current_definition_sha256: str
 
 
+class PhysicalEmitScope(BaseModel):
+    """Script identity through the unconditional emit-task return, for physical pairs only."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-physical-emit-task-scope-v1"] = "atlas-physical-emit-task-scope-v1"
+    qualified_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    current_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ExecutedPhysicalProof(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -35,10 +45,13 @@ class ExecutedPhysicalProof(BaseModel):
     task_ids: tuple[str, ...] = Field(min_length=1)
     scripts_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     current_scripts_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    emit_scope: PhysicalEmitScope | None = None
 
     @property
     def unchanged(self) -> bool:
-        return self.scripts_sha256 == self.current_scripts_sha256
+        return self.scripts_sha256 == self.current_scripts_sha256 or (
+            self.emit_scope is not None and self.emit_scope.qualified_sha256 == self.emit_scope.current_sha256
+        )
 
 
 class QualificationFreshness(BaseModel):

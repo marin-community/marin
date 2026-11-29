@@ -6,13 +6,17 @@
 import ast
 import hashlib
 from collections.abc import Callable
+from copy import deepcopy
 from functools import cache
 from pathlib import Path
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.release_stages.qualification_types import ExecutedPhysicalProof
+from experiments.post_training.task_curation.release_stages.qualification_types import (
+    ExecutedPhysicalProof,
+    PhysicalEmitScope,
+)
 from experiments.post_training.task_curation.release_stages.recipe_identity import git_module
-from experiments.post_training.task_curation.release_stages.reverification import DefinitionProbe
+from experiments.post_training.task_curation.release_stages.reverification import DefinitionProbe, TaskProbe
 from experiments.post_training.task_curation.release_stages.reverification_index import checked_comparison
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     SourceReverification,
@@ -36,6 +40,52 @@ def physical_scripts_digest(repo: Path, revision: str) -> str:
         digest.update(module.encode())
         digest.update(ast.dump(tree, include_attributes=False).encode())
     return digest.hexdigest()
+
+
+@cache
+def emit_scripts_digest(repo: Path, revision: str) -> str | None:
+    """Retain every script AST except run_probe's unreachable suffix in emit-task mode."""
+    digest = hashlib.sha256()
+    predicate = ast.dump(ast.parse('request["mode"] == "emit-task"', mode="eval").body)
+    for module in PHYSICAL_SCRIPTS:
+        _, original = git_module(repo, revision, module)
+        tree = deepcopy(original)
+        if module == PHYSICAL_SCRIPTS[0]:
+            functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_probe"]
+            if len(functions) != 1:
+                return None
+            function = functions[0]
+            branches = [
+                index
+                for index, node in enumerate(function.body)
+                if isinstance(node, ast.If) and ast.dump(node.test) == predicate
+            ]
+            if len(branches) != 1:
+                return None
+            index = branches[0]
+            branch = function.body[index]
+            if not isinstance(branch, ast.If) or branch.orelse or not isinstance(branch.body[-1], ast.Return):
+                return None
+            function.body = function.body[: index + 1]
+        digest.update(module.encode())
+        digest.update(ast.dump(tree, include_attributes=False).encode())
+    return digest.hexdigest()
+
+
+def observed_physical_pair(task: TaskProbe) -> bool:
+    """Static samples lack the physical collector's compiled task and oracle/noop artifacts."""
+    observations = task.observations
+    return (
+        isinstance(task.outcome, dict)
+        and set(task.outcome) == {"oracle", "noop"}
+        and isinstance(observations, dict)
+        and isinstance(observations.get("compiled_task_sha256"), str)
+        and len(observations["compiled_task_sha256"]) == 64
+        and isinstance(observations.get("oracle"), dict)
+        and bool(observations["oracle"].get("result_sha256"))
+        and isinstance(observations.get("negative_control"), dict)
+        and bool(observations["negative_control"].get("trial"))
+    )
 
 
 @cache
@@ -83,6 +133,9 @@ def physical_proofs(
         fresh = tuple(sorted(actual - reused_ids))
         if fresh:
             driver = document["driver"]
+            physical_ids = {task.task_id for task in probe.tasks if observed_physical_pair(task)}
+            old_scope = emit_scripts_digest(repo, driver["revision"])
+            current_scope = emit_scripts_digest(repo, current_revision)
             binding = ExecutedPhysicalProof(
                 source_id=source.source_id,
                 comparison=reference,
@@ -96,7 +149,16 @@ def physical_proofs(
                 current_scripts_sha256=current_digest,
             )
             verify_driver_archive(repo, binding.revision, binding.tree_sha, binding.code.uri, binding.code.sha256)
-            inherited.append(binding)
+            for physical in (True, False):
+                identifiers = tuple(task for task in fresh if (task in physical_ids) == physical)
+                if not identifiers:
+                    continue
+                scope = (
+                    PhysicalEmitScope(qualified_sha256=old_scope, current_sha256=current_scope)
+                    if physical and old_scope is not None and current_scope is not None
+                    else None
+                )
+                inherited.append(binding.model_copy(update={"task_ids": identifiers, "emit_scope": scope}))
         covered = [task for binding in inherited for task in binding.task_ids]
         if len(set(covered)) != len(covered) or set(covered) != actual:
             raise ValueError("Physical driver provenance does not cover the exact current panel")

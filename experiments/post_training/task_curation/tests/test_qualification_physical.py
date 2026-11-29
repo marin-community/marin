@@ -138,3 +138,62 @@ def test_retry_preserves_original_driver_and_rejects_a_foreign_archive(tmp_path)
     forged["driver"]["code"]["sha256"] = "f" * 64
     with pytest.raises(ValueError, match="archive differs"):
         physical_proofs(repo, source, seal(str(tmp_path / "forged.json"), forged), updated)
+
+
+EMIT_WORKER = """def run_probe(request):
+    task = request["task"]
+    if request["mode"] == "emit-task":
+        return {"task": task}
+    if request["mode"] == "static":
+        return {"retained": True}
+    raise ValueError("Unknown mode")
+"""
+
+
+def observed_comparison(tmp_path, reference, physical):
+    comparison = read_ref(reference)
+    probe = read_ref(ArtifactRef.model_validate(comparison["current"]))
+    probe["tasks"][0]["observations"] = (
+        {
+            "compiled_task_sha256": "a" * 64,
+            "oracle": {"result_sha256": "b" * 64},
+            "negative_control": {"trial": {"result_sha256": "c" * 64}},
+        }
+        if physical
+        else {"blockers": []}
+    )
+    comparison["current"] = seal(str(tmp_path / "observed.json"), probe).model_dump(mode="json")
+    return seal(str(tmp_path / "comparison-observed.json"), comparison)
+
+
+@pytest.mark.parametrize("physical", [True, False])
+def test_static_tail_change_preserves_only_observed_physical_pair(tmp_path, physical):
+    repo = tmp_path / "repo"
+    fixture_repo(repo)
+    worker = PHYSICAL_SCRIPTS[0].replace(".", "/") + ".py"
+    original = commit_file(repo, worker, EMIT_WORKER)
+    source, reference, _ = recorded_comparison(tmp_path / "receipts", repo, original)
+    observed = observed_comparison(tmp_path, reference, physical)
+    updated = commit_file(repo, worker, EMIT_WORKER.replace('"retained": True', '"retained": False'))
+    binding = physical_proofs(repo, source, observed, updated)[0]
+    assert binding.scripts_sha256 != binding.current_scripts_sha256
+    assert binding.revision == original and binding.comparison == observed
+    assert binding.unchanged is physical
+    if physical:
+        assert binding.emit_scope is not None
+        assert binding.emit_scope.qualified_sha256 == binding.emit_scope.current_sha256
+
+    changed = commit_file(repo, worker, EMIT_WORKER.replace('task = request["task"]', "task = None"))
+    assert not physical_proofs(repo, source, observed, changed)[0].unchanged
+
+
+@pytest.mark.parametrize("module", PHYSICAL_SCRIPTS[1:])
+def test_packet_and_control_changes_still_require_reverification(tmp_path, module):
+    repo = tmp_path / "repo"
+    fixture_repo(repo)
+    original = commit_file(repo, PHYSICAL_SCRIPTS[0].replace(".", "/") + ".py", EMIT_WORKER)
+    source, reference, _ = recorded_comparison(tmp_path / "receipts", repo, original)
+    reference = observed_comparison(tmp_path, reference, True)
+    assert physical_proofs(repo, source, reference, original)[0].emit_scope is not None
+    changed = commit_file(repo, module.replace(".", "/") + ".py", "def run(request):\n    return None\n")
+    assert not physical_proofs(repo, source, reference, changed)[0].unchanged
