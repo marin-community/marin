@@ -54,6 +54,8 @@ dependencies = [
     # as marin-dupekit's runtime dependency. `scripts/rust_mode.py dev` swaps
     # marin-dupekit-native to a local source build.
     "marin-dupekit",
+    # The ingest stages' backend controls build declared environments through taskforge.
+    "marin-taskforge",
     # StructEval's local grader tests use the parser pinned in its runtime environment.
     "xmltodict==0.14.2",
 ]
