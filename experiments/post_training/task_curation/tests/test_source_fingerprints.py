@@ -42,7 +42,10 @@ from taskcompendium.source_fingerprints import (
 from experiments.post_training.task_curation import native_source_survey
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey, identity_survey_payload
 from experiments.post_training.task_curation.duplicate_review import review_pairs
-from experiments.post_training.task_curation.source_duplicate_ci import changed_source_declarations
+from experiments.post_training.task_curation.source_duplicate_ci import (
+    changed_source_declarations,
+    unexempted_missing,
+)
 from experiments.post_training.task_curation.source_duplicates import fingerprint_manifest
 from experiments.post_training.task_curation.source_fingerprints import (
     SourceStanding,
@@ -1019,3 +1022,33 @@ def test_real_e2egit_subset_folds_under_directly_measured_larger_mix():
     assert review.verdict.label is DuplicateLabel.PARTIAL_OVERLAP
     assert review.measurement.left_to_right.exact_matched == 475
     assert review.measurement.left_to_right.population == 477
+
+
+def _excluded_declaration(identifier: str, revision: str = "pin") -> dict:
+    declaration = source_input_declaration(identifier, revision)
+    declaration["status"] = "Excluded"
+    declaration["exclusion_claims"] = [
+        {"reason": "measurement-receipts-incomplete", "evidence": {"kind": "note", "message": "the chain"}}
+    ]
+    return declaration
+
+
+def test_excluded_with_claims_passes_the_fingerprint_gate_without_one():
+    """The overlap requirement applies to sources being admitted: an Excluded
+    source with typed claims is exempt (not served for training)."""
+    current = {"excluded-row": _excluded_declaration("excluded-row")}
+    assert unexempted_missing({"excluded-row"}, current) == set()
+
+
+def test_available_without_fingerprint_still_fails_the_gate():
+    current = {"available-row": source_input_declaration("available-row")}
+    current["available-row"]["status"] = "Available"
+    assert unexempted_missing({"available-row"}, current) == {"available-row"}
+
+
+def test_excluded_to_available_transition_requires_the_fingerprint():
+    """The exemption never escapes into the training set: the transition
+    re-runs the gate at the Available status."""
+    current = {"transitioned": _excluded_declaration("transitioned")}
+    current["transitioned"]["status"] = "Available"
+    assert unexempted_missing({"transitioned"}, current) == {"transitioned"}
