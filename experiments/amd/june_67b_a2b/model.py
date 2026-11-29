@@ -105,7 +105,13 @@ ATTENTION_REMAT_SAVE_NAME = "context"
 GATED_NORM_REMAT_SAVE_NAME = "gated_norm_hidden"
 # The attention's head-gate logits ``x attn_gate`` ([B, S, num_heads]).
 HEAD_GATE_REMAT_SAVE_NAME = "attn_head_gate"
+# The top-k expert choice. The policy saves ``ring_filtered``'s dispatched rows and expert hidden states, so the backward
+# must route with the same choice: recomputed, a near-tie can pick another expert, and the saved rows' gradients go to
+# the wrong tokens and experts. Without it the d768 loss-match config stops improving at loss 7.4-7.6 by step 40 on
+# MI355X and TPU; saved, it trains like the June trainer (6.0-6.4 at step 150).
+ROUTING_REMAT_SAVE_NAME = "moe_selected_experts"
 REMAT_SAVE_NAMES = (
+    ROUTING_REMAT_SAVE_NAME,
     *MOE_REMAT_SAVE_NAMES,
     ATTENTION_REMAT_SAVE_NAME,
     GATED_NORM_REMAT_SAVE_NAME,
@@ -596,7 +602,8 @@ class MoEMLP(eqx.Module):
                 num_experts=cfg.num_experts,
             )
         with jax.named_scope("moe_experts"):
-            selected_experts = selected_experts.astype(jnp.int32)
+            # Saved, so the backward dispatches with the forward's expert choice (see ROUTING_REMAT_SAVE_NAME).
+            selected_experts = checkpoint_name(selected_experts.astype(jnp.int32), ROUTING_REMAT_SAVE_NAME)
             if _mesh_axis_size(mesh, "expert") > 1:
                 routed_flat, drops = _ring_filtered_experts(
                     self.expert_mlp, x_flat, selected_experts, combine_weights, valid, mesh
