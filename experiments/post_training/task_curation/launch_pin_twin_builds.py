@@ -144,7 +144,10 @@ def main() -> None:
         )
 
     entries = json.loads(Path(args.plan).read_text())
-    chunks = [entries[i :: args.shard_count] for i in range(args.shard_count)]
+    # Contiguous chunks keep the plan's head (the smoke rows' contexts) in job 0,
+    # so the smoke mapping assembles from one job's bindings.
+    size = -(-len(entries) // args.shard_count)
+    chunks = [entries[i * size : (i + 1) * size] for i in range(args.shard_count)]
     for shard, chunk in enumerate(chunks):
         if not chunk:
             continue
