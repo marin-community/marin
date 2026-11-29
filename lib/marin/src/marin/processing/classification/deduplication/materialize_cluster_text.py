@@ -393,6 +393,6 @@ def cluster_text_step(
         name=name,
         output_path_prefix=output_path_prefix,
         deps=[plan],
-        hash_attrs={"version": 1, "params": params.model_dump(mode="json")},
+        hash_attrs={"version": 2, "params": params.model_dump(mode="json")},
         fn=build,
     )
