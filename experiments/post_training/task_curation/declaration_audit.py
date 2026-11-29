@@ -48,6 +48,7 @@ from experiments.post_training.task_curation.registry import (
     read_registry_document,
     read_registry_json,
 )
+from experiments.post_training.task_curation.release_stages.fingerprint_index import registry_index_document
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.release_stages.published_release import read_current_publication
 from experiments.post_training.task_curation.sources import configured_sources
@@ -775,9 +776,6 @@ def main() -> None:
     # that skips the registry-index update fails the landing gate here, before any
     # cut composes against an incomplete index. The gate covers the configured
     # declarations — the intake queue composes only when it graduates.
-    from experiments.post_training.task_curation.release_stages.fingerprint_index import (  # noqa: PLC0415
-        registry_index_document,
-    )
     from experiments.post_training.task_curation.release_stages.plan_derivation import (  # noqa: PLC0415
         REGISTRY_INDEX_PATH,
     )
