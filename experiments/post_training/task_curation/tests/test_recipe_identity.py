@@ -3,6 +3,7 @@
 
 """Grader identity follows executable dependencies, not source registration prose."""
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -11,10 +12,17 @@ from pathlib import Path
 
 import pytest
 
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.qualification_freshness import replay_frozen_digests
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
 from experiments.post_training.task_curation.release_stages.reverification import FrozenDefinition
 from experiments.post_training.task_curation.release_stages.reverification_evidence import stage_verified
-from experiments.post_training.task_curation.release_stages.reverification_plan import code_archive, definition_digest
+from experiments.post_training.task_curation.release_stages.reverification_plan import (
+    ReverificationPlan,
+    SourceReverification,
+    code_archive,
+    definition_digest,
+)
 from experiments.post_training.task_curation.release_stages.reverification_prepare import RegionalPreparation
 
 MODULE = "experiments.post_training.task_curation.datasets.fixture"
@@ -306,3 +314,115 @@ def test_qualification_freshness_ignores_runtime_tests_but_detects_runtime_and_d
             definition_digest(repo, current, MODULE, "grade", "controls", qualification=True, runtime_code_only=True)
             != before
         )
+
+
+def test_qualification_hashes_are_independent_of_other_sources_and_replay_historical_seals(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "fixture")
+    git(tmp_path, "config", "user.email", "fixture@example.org")
+    files = {
+        str(
+            FOLDER / "fixture.py"
+        ): 'def grade(answer):\n    return answer == "yes"\n\ndef other(answer):\n    return answer == "no"\n',
+        "experiments/post_training/task_curation/calibration_inventory.py": "def task_blockers(task):\n    return []\n",
+        "uv.lock": "version = 1\n",
+    }
+    for name, body in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "Seal two converter callbacks")
+    revision = git(tmp_path, "rev-parse", "HEAD")
+    reference = ArtifactRef(uri="https://example.org/plan", sha256="a" * 64)
+    # Recorded from the original shared-cache algorithm on these exact files.
+    # Its third source carries definitions leaked from the preceding callback.
+    historical = (
+        (
+            "grade",
+            "9fd2686887b76a28051a6adb5054d93b28340b5332fbffa754aabd2aa30964b5",
+            "37fe5279fcb795a232a44e0dda7ed93651ba8d86f8887b5117f6729bd6823245",
+        ),
+        (
+            "other",
+            "37fe5279fcb795a232a44e0dda7ed93651ba8d86f8887b5117f6729bd6823245",
+            "5d3790645b183be0f046253b4ed1b979cf7f927259fe2c321c9a5d99dcb39d84",
+        ),
+        (
+            "grade",
+            "5d3790645b183be0f046253b4ed1b979cf7f927259fe2c321c9a5d99dcb39d84",
+            "20c009067f129ed7f8c6c0f3110243688632d00814ffe0a3cc541886e15d9025",
+        ),
+    )
+    sources = []
+    for number, (callback, old_digest, current_digest) in enumerate(historical):
+        frozen = FrozenDefinition(
+            revision=revision,
+            tree_sha=git(tmp_path, "rev-parse", "HEAD^{tree}"),
+            definition_sha256=old_digest,
+            code=reference,
+        )
+        sources.append(
+            SourceReverification(
+                source_id=f"Fixture:{number}",
+                mode="static",
+                declaration={},
+                population={},
+                current_input={},
+                recipe={"callback": {"kind": "function", "module": MODULE, "name": callback}},
+                old_definition=frozen,
+                current_definition=frozen.model_copy(update={"definition_sha256": current_digest}),
+            )
+        )
+    plan = ReverificationPlan(
+        triggers=reference,
+        bindings=reference,
+        current_revision=revision,
+        current_tree_sha=git(tmp_path, "rev-parse", "HEAD^{tree}"),
+        artifact_root=str(tmp_path / "artifacts"),
+        cluster="fixture",
+        prepare_job="prepare",
+        controls_job="controls",
+        controls_concurrency=1,
+        sources=tuple(sources),
+        unavailable={},
+        pending=(),
+        out_of_scope=(),
+    )
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(plan.model_dump_json())
+    reference = ArtifactRef(uri=str(plan_file), sha256=hashlib.sha256(plan_file.read_bytes()).hexdigest())
+    importer = {"module": MODULE, "name": "grade"}
+
+    def digest(source):
+        return definition_digest(
+            tmp_path,
+            revision,
+            MODULE,
+            "grade",
+            "static",
+            qualification=True,
+            importer=importer,
+            configuration=source.recipe,
+        )
+
+    first = digest(sources[0])
+    digest(sources[1])
+    assert digest(sources[0]) == first
+    recipe_names = {source.source_id: {"recipe_definition": {"module": MODULE, "symbol": "grade"}} for source in sources}
+    importers = {source.source_id: importer for source in sources}
+    replay = replay_frozen_digests(tmp_path, reference, plan, recipe_names, importers)
+    assert set(replay) == set(importers)
+    assert replay["Fixture:2"].current_definition_sha256 != first
+    assert digest(sources[0]) == first
+    reversed_plan = plan.model_copy(update={"sources": tuple(reversed(sources))})
+    with pytest.raises(ValueError, match="immutable ordered plan"):
+        replay_frozen_digests(tmp_path, reference, reversed_plan, recipe_names, importers)
+    foreign = sources[2].model_copy(
+        update={"current_definition": sources[2].current_definition.model_copy(update={"definition_sha256": "f" * 64})}
+    )
+    foreign_plan = plan.model_copy(update={"sources": (*sources[:2], foreign)})
+    foreign_file = tmp_path / "foreign-plan.json"
+    foreign_file.write_text(foreign_plan.model_dump_json())
+    foreign_ref = ArtifactRef(uri=str(foreign_file), sha256=hashlib.sha256(foreign_file.read_bytes()).hexdigest())
+    assert "Fixture:2" not in replay_frozen_digests(tmp_path, foreign_ref, foreign_plan, recipe_names, importers)

@@ -11,6 +11,16 @@ from pydantic import BaseModel, ConfigDict
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 
 
+class FrozenDigestReplay(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-original-plan-order-digests-v1"] = "atlas-original-plan-order-digests-v1"
+    plan: ArtifactRef
+    source_id: str
+    old_definition_sha256: str
+    current_definition_sha256: str
+
+
 class QualificationFreshness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -22,6 +32,7 @@ class QualificationFreshness(BaseModel):
     current_revision: str
     qualified_executable_sha256: str
     current_executable_sha256: str
+    frozen_digest_replay: FrozenDigestReplay | None = None
 
     @property
     def unchanged(self) -> bool:

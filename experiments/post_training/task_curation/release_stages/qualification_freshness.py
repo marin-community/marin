@@ -8,7 +8,11 @@ from pathlib import Path
 from taskcompendium.pipeline.fingerprints import callable_identity
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.release_stages.qualification_types import QualificationFreshness
+from experiments.post_training.task_curation.release_stages.qualification_types import (
+    FrozenDigestReplay,
+    QualificationFreshness,
+)
+from experiments.post_training.task_curation.release_stages.recipe_identity import definition_fingerprints
 from experiments.post_training.task_curation.release_stages.reverification_index import (
     ReverificationIndex,
     collect_index,
@@ -17,6 +21,7 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
     ReverificationPlan,
     SourceReverification,
     definition_digest,
+    definition_digest_with_reader,
     frozen_source_recipe,
 )
 from experiments.post_training.task_curation.source import RlDataSource
@@ -30,6 +35,55 @@ def read_qualifications(reference: ArtifactRef) -> tuple[ReverificationIndex, Re
     return index, ReverificationPlan.model_validate(read_ref(index.plan))
 
 
+def replay_frozen_digests(
+    repo: Path, plan_ref: ArtifactRef, plan: ReverificationPlan, recipe_names: dict, importers: dict[str, dict]
+) -> dict[str, FrozenDigestReplay]:
+    """Verify historical order-dependent seals without changing the shared fingerprint cache."""
+    if ReverificationPlan.model_validate(read_ref(plan_ref)) != plan:
+        raise ValueError("Frozen digest replay does not bind its immutable ordered plan")
+    cache = {}
+
+    def original_reader(root: Path, revision: str, module: str, symbol: str) -> dict[str, str]:
+        key = (root, revision, module, symbol)
+        if key not in cache:
+            cache[key] = dict(definition_fingerprints(root, revision, module, symbol)[0])
+        return cache[key]
+
+    verified = {}
+    for source in plan.sources:
+        if source.source_id not in importers:
+            continue
+        recipe = recipe_names[source.source_id]["recipe_definition"]
+        old = definition_digest_with_reader(
+            repo,
+            source.old_definition.revision,
+            recipe["module"],
+            recipe["symbol"],
+            source.mode,
+            reader=original_reader,
+            qualification=False,
+        )
+        current = definition_digest_with_reader(
+            repo,
+            source.current_definition.revision,
+            recipe["module"],
+            recipe["symbol"],
+            source.mode,
+            reader=original_reader,
+            qualification=True,
+            importer=importers[source.source_id],
+            configuration=source.recipe,
+        )
+        if old == source.old_definition.definition_sha256 and current == source.current_definition.definition_sha256:
+            verified[source.source_id] = FrozenDigestReplay(
+                plan=plan_ref,
+                source_id=source.source_id,
+                old_definition_sha256=old,
+                current_definition_sha256=current,
+            )
+    return verified
+
+
 def measure_qualification_freshness(
     repo: Path,
     source: RlDataSource,
@@ -39,6 +93,7 @@ def measure_qualification_freshness(
     index_ref: ArtifactRef,
     comparison: ArtifactRef,
     current_revision: str,
+    frozen_replay: FrozenDigestReplay | None = None,
 ) -> QualificationFreshness:
     """Preserve the original seal while comparing executable code and current configuration."""
     importer = callable_identity(source.pipeline)
@@ -53,7 +108,12 @@ def measure_qualification_freshness(
     original_digest = definition_digest(
         repo, baseline.revision, recipe_name["module"], recipe_name["symbol"], planned.mode, **keywords
     )
-    if original_digest != baseline.definition_sha256:
+    if original_digest != baseline.definition_sha256 and (
+        frozen_replay is None
+        or frozen_replay.source_id != planned.source_id
+        or frozen_replay.old_definition_sha256 != planned.old_definition.definition_sha256
+        or frozen_replay.current_definition_sha256 != baseline.definition_sha256
+    ):
         raise ValueError("Cannot reconstruct the sealed executable definition from its frozen recipe and importer")
     sealed = definition_digest(
         repo,
@@ -82,4 +142,5 @@ def measure_qualification_freshness(
         current_revision=current_revision,
         qualified_executable_sha256=sealed,
         current_executable_sha256=current,
+        frozen_digest_replay=frozen_replay if original_digest != baseline.definition_sha256 else None,
     )

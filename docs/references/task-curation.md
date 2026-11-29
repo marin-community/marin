@@ -3674,9 +3674,18 @@ a conclusive passed CURRENT oracle/noop pair, and every other included source
 panel must be `MATCHED` or `CURRENT_QUALIFIED`. Those proofs remain linked to their
 original artifacts. The qualification index retains the typed row exclusion. The build check carries
 that decision independently of the sampled pass. An Available source must bind
-the same ruled exclusion in its complete current-pin filtration receipt before
-it can ship. A source held Pending by the full-filtration guard ships no payload;
-its missing full receipt is never replaced by the sampled controls.
+the same ruled exclusion in its [full-population oracle-filter receipt](#full-population-oracle-filter)
+at the selected dataset pin before it can ship. The build holds a source Pending
+when that full-population admission proof is missing. Pending sources ship no
+payload; sampled controls cannot replace the full receipt.
+
+Definition hashing copies cached recipe maps before adding source-specific
+qualification fields. Historical plans created with the shared mutable cache
+remain immutable. The build reconstructs their old and CURRENT hashes in the
+original plan order. A typed replay witness records exact matches to both hashes
+stored in the historical plan, preserving the original receipt identity.
+It then compares independently computed executable hashes at the frozen and
+current trees; a replay cannot clear a changed definition or an input mismatch.
 If the replacement's build fails, the pass stops for coordinator review; it cannot
 trigger another substitution.
 

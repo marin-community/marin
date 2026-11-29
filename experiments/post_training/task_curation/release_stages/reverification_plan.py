@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -79,7 +80,35 @@ def definition_digest(
     runtime_code_only: bool = False,
 ) -> str:
     """Hash the executable recipe and the actual qualification code, excluding narrative edits."""
-    definitions, _ = definition_fingerprints(repo, revision, module, symbol)
+    return definition_digest_with_reader(
+        repo,
+        revision,
+        module,
+        symbol,
+        mode,
+        reader=lambda root, commit, package, name: dict(definition_fingerprints(root, commit, package, name)[0]),
+        qualification=qualification,
+        importer=importer,
+        configuration=configuration,
+        runtime_code_only=runtime_code_only,
+    )
+
+
+def definition_digest_with_reader(
+    repo: Path,
+    revision: str,
+    module: str,
+    symbol: str,
+    mode: str,
+    *,
+    reader: Callable[[Path, str, str, str], dict[str, str]],
+    qualification: bool,
+    importer: dict | None = None,
+    configuration: dict | None = None,
+    runtime_code_only: bool = False,
+) -> str:
+    """Extend reader-owned definitions; original-order replay supplies its own isolated mutable cache."""
+    definitions = reader(repo, revision, module, symbol)
     roots = [("experiments.post_training.task_curation.calibration_inventory", "task_blockers")]
     if mode == "controls":
         roots.append(("taskcompendium.pipeline.controls", "run_controls"))
@@ -97,7 +126,7 @@ def definition_digest(
             elif isinstance(value, list):
                 pending.extend(value)
         for dependency, name in roots:
-            measured, _ = definition_fingerprints(repo, revision, dependency, name)
+            measured = reader(repo, revision, dependency, name)
             definitions.update(measured)
         if mode == "controls":
             runtime_paths = (

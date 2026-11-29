@@ -23,6 +23,7 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 from experiments.post_training.task_curation.release_stages.qualification_freshness import (
     measure_qualification_freshness,
     read_qualifications,
+    replay_frozen_digests,
 )
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
 from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
@@ -67,13 +68,25 @@ def derive_drift_bindings(
     pointer = repo_root / "experiments/post_training/task_curation/release_stages/definition_qualifications.ref.json"
     if qualification_ref is None and pointer.is_file():
         qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
-    qualified, planned, recipe_names, measured_demotions = {}, {}, {}, {}
+    qualified, planned, recipe_names, measured_demotions, frozen_replays = {}, {}, {}, {}, {}
     if qualification_ref is not None:
         index, plan = read_qualifications(qualification_ref)
         qualified = index.qualified
         measured_demotions = index.demotions
         planned = {source.source_id: source for source in plan.sources}
         recipe_names = read_ref(plan.bindings)["census"]
+        by_id = {source.info.id: source for source in sources.values()}
+        importers = {}
+        for frozen in plan.sources:
+            current = by_id.get(frozen.source_id)
+            if current is None or current.pipeline is None:
+                current = configured.get(frozen.source_id)
+            if current is not None and current.pipeline is not None:
+                importer = callable_identity(current.pipeline)
+                while "function" in importer:
+                    importer = importer["function"]
+                importers[frozen.source_id] = importer
+        frozen_replays = replay_frozen_digests(repo_root, index.plan, plan, recipe_names, importers)
     row_exclusions = {source_id: row.row_exclusions for source_id, row in qualified.items() if row.row_exclusions}
     unavailable = {}
     reverification_demotions = {}
@@ -130,6 +143,7 @@ def derive_drift_bindings(
                     qualification_ref,
                     qualification.comparison,
                     current_revision,
+                    frozen_replays.get(source_id),
                 )
                 recipe_revision = qualification.definition.revision
             recipes[source_id] = RecipeBinding(
