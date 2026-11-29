@@ -13,6 +13,7 @@ control replays.
 """
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,10 @@ SQL_INSTRUCTION = (
     "answers the question. Return only the query, inside <solution></solution>."
 )
 GEEKSFORGEEKS_HOST = "geeksforgeeks.org"
+# Eurus-2 closes every code prompt with this sentence, so its "solve" names no function of the row.
+EURUS2_CODE_CLOSING = (
+    "\n\nWrite Python code to solve the problem. Present the code in \n```python\nYour code\n```\nat the end."
+)
 
 APPS_RUBRIC = """
 Check the public problem and starter code against every hidden test. Multiple valid outputs and permissive source
@@ -206,6 +211,25 @@ def is_code_row(row: dict[str, Any], _context: ConversionContext) -> bool:
     return row["ability"] == "code"
 
 
+def call_based_tests(ground_truth: str) -> dict[str, Any] | None:
+    """The APPS-layout tests of a call-based row, or ``None`` for any other ground truth."""
+    try:
+        tests = json.loads(ground_truth)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(tests, dict) and isinstance(tests.get("fn_name"), str) and isinstance(tests.get("outputs"), list):
+        return tests
+    return None
+
+
+def plain_return_values(tests: dict[str, Any]) -> dict[str, Any]:
+    """Take each return value out of its one-element list, as JSON text; other outputs stay as they are."""
+    outputs = tests["outputs"]
+    if all(isinstance(output, list) and len(output) == 1 for output in outputs):
+        return {**tests, "outputs": [json.dumps(output[0]) for output in outputs]}
+    return tests
+
+
 def convert_eurus2_code(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     messages, reward = row.data.get("prompt"), row.data.get("reward_model")
     ground_truth = reward.get("ground_truth") if isinstance(reward, dict) else None
@@ -214,7 +238,15 @@ def convert_eurus2_code(row: RawRow, context: ConversionContext) -> TaskSpec | I
     events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
     evidence = {key: row.data[key] for key in ("extra_info", "data_source", "ability") if key in row.data}
     # Eurus-2 publishes no solutions, so these tasks have no golden control.
-    return _lcb_task(row, context, events, ground_truth, None, evidence)
+    tests = call_based_tests(ground_truth)
+    if tests is None:
+        return _lcb_task(row, context, events, ground_truth, None, evidence)
+    task = _lcb_task(row, context, events, json.dumps(plain_return_values(tests)), None, evidence)
+    function = tests["fn_name"]
+    statement = "\n".join(event.content for event in events if event.role == "user").removesuffix(EURUS2_CODE_CLOSING)
+    if isinstance(task, TaskSpec) and not re.search(rf"\b{re.escape(function)}\b", statement):
+        return source_defect("hidden_function_name", f"The tests call {function}, which the statement does not name")
+    return task
 
 
 def convert_verifiable_code(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -352,7 +384,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_code_row,
                 ),
                 convert=convert_eurus2_code,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=EURUS2_CODE_RUBRIC,
                 controls=CONTROLS,

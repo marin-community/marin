@@ -4,7 +4,10 @@
 """SkyRL declarations turn source-shaped rows into tasks with the right graders."""
 
 import json
+import subprocess
+import sys
 from copy import deepcopy
+from pathlib import Path
 from typing import cast
 
 import pyarrow as pa
@@ -388,6 +391,72 @@ def test_eurus2_row_that_one_stored_output_cannot_check_is_rejected(statement, r
 )
 def test_eurus2_row_with_one_right_output_stays(statement):
     assert isinstance(convert_row(RECIPES["eurus2_code"], eurus2_stdin_row(statement)), TaskSpec)
+
+
+def script_reward(task: TaskSpec, reply: str, tmp_path: Path) -> float:
+    """Run the task's grade script with /tests and /app moved under ``tmp_path``."""
+    tests, answer = tmp_path / "tests", tmp_path / "answer.txt"
+    tests.mkdir()
+    answer.write_text(reply)
+    for resource in task.resources.verifier:
+        (tests / resource.path).parent.mkdir(parents=True, exist_ok=True)
+        (tests / resource.path).write_bytes(resource_bytes(resource))
+    script = (tests / "grade.py").read_text()
+    (tests / "grade.py").write_text(script.replace("/tests", str(tests)).replace("/app/answer.txt", str(answer)))
+    result = subprocess.run([sys.executable, str(tests / "grade.py")], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-500:]
+    return float(result.stdout.splitlines()[-1])
+
+
+def eurus2_call_row(statement: str, function: str, inputs: list, outputs: list) -> dict:
+    """A call-based Eurus-2 row in the APPS layout."""
+    tests = {"fn_name": function, "inputs": inputs, "outputs": outputs}
+    return {
+        **ROWS["eurus2_code"],
+        "prompt": [{"role": "user", "content": statement}],
+        "reward_model": {"ground_truth": json.dumps(tests), "style": "rule"},
+    }
+
+
+EURUS2_ADD = ("Write add(a, b), which returns the sum.", "add", [[1, 2], [3, 4]], [[3], [7]])
+EURUS2_SHOW = ("Write show(n), which returns n as a string.", "show", [[12], [7]], [["12"], ["7"]])
+EURUS2_EVENS = ("Write evens(n), the even numbers below n.", "evens", [[4], [1]], [[0, 2], [0]])
+
+
+@pytest.mark.parametrize(
+    ("row", "code", "reward"),
+    [
+        (EURUS2_ADD, "def add(a, b):\n    return a + b", 1.0),
+        (EURUS2_ADD, "def add(a, b):\n    return [a + b]", 0.0),
+        (EURUS2_ADD, "def add(a, b):\n    return a - b", 0.0),
+        (EURUS2_SHOW, "def show(n):\n    return str(n)", 1.0),
+        (EURUS2_SHOW, "def show(n):\n    return n", 0.0),
+        (EURUS2_EVENS, "def evens(n):\n    return list(range(0, n, 2))", 1.0),
+    ],
+)
+def test_eurus2_call_based_row_pays_the_return_value(row, code, reward, tmp_path):
+    """The stored outputs of add and show wrap each return value in a list; those of evens are the values themselves."""
+    task = converted_task(RECIPES["eurus2_code"], eurus2_call_row(*row))
+    assert script_reward(task, f"```python\n{code}\n```", tmp_path) == reward
+
+
+@pytest.mark.parametrize(
+    ("statement", "function"),
+    [
+        ("Return the sum of the address and two numbers.", "add"),
+        (
+            "Return the sum of two numbers.\n\nWrite Python code to solve the problem. "
+            "Present the code in \n```python\nYour code\n```\nat the end.",
+            "solve",
+        ),
+    ],
+)
+def test_eurus2_row_that_hides_the_called_function_is_rejected(statement, function):
+    """The second statement ends with the sentence Eurus-2 closes every code prompt with."""
+    row = eurus2_call_row(statement, function, [[1, 2]], [[3]])
+    result = convert_row(RECIPES["eurus2_code"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "hidden_function_name")
 
 
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
