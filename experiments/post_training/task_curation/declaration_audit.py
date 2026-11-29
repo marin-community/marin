@@ -150,6 +150,7 @@ def committed_ruled_subsets(checkout: Path) -> dict[str, RuledSubsetLineage]:
     for source_id, receipt in receipts.items():
         if receipt.ruled_subset is None:
             continue
+        receipt.verify_ruled_subset()
         parent = read_registry_document(receipt.ruled_subset.parent_receipt)[source_id]
         actor = parent["actor"]["input"]
         result[source_id] = RuledSubsetLineage(

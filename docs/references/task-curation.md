@@ -3842,6 +3842,10 @@ The declaration audit accepts
 the archived parent's per-pin receipts only through a committed, validated subset
 receipt at its exact selected output. The source remains held until a separately
 registered CURRENT re-seal qualifies the newly published pin.
+Catalog deserialization validates the subset's typed population and count
+bindings without fetching its S3 proof or audit. Publication, the landing command
+and the committed declaration audit verify all sealed parent, proof and count
+bytes; unavailable or mismatched evidence fails admission.
 
 #### Targeted requalification after an approved harness change
 

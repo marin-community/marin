@@ -411,6 +411,7 @@ def publish_subset(request: RuledSubsetPublication, workspace: Path) -> Artifact
             ),
         }
     )
+    receipt.verify_ruled_subset()
     overlap = survey_subset(request, payload, bind_oracle_admitted_release(original, receipt))
     return seal(
         str(root / "result.json"),

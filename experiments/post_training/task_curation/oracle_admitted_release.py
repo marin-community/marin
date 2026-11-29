@@ -215,10 +215,18 @@ class OracleAdmittedReleaseReceipt(BaseModel):
             raise ValueError("Filtered SAMPLE observations are incomplete")
         require_sample_qualification(self.sample)
         if self.ruled_subset is not None:
-            self._verify_ruled_subset()
+            counts = self.ruled_subset.count_evidence
+            if (
+                counts.source_id != self.source_id
+                or counts.input != self.actor.input
+                or counts.intended_use != self.intended_use
+                or counts.static_audit != self.ruled_subset.counts
+            ):
+                raise ValueError("Ruled subset typed counts belong to another source, population or audit")
         return self
 
-    def _verify_ruled_subset(self) -> None:
+    def verify_ruled_subset(self) -> None:
+        """Verify external proof and parent bytes at publication and admission, outside catalog loading."""
         binding = self.ruled_subset
         assert binding is not None
         parent = OracleAdmittedReleaseReceipt.model_validate(

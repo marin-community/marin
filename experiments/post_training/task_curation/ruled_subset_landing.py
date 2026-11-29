@@ -87,6 +87,7 @@ def stage_subset(result_ref: ArtifactRef, checkout: Path, proposal: Path) -> tup
     receipt = OracleAdmittedReleaseReceipt.model_validate(result["receipt"])
     if receipt.source_id != source_id or receipt.ruled_subset is None:
         raise ValueError("Ruled subset result lacks its typed parent and unchanged-task binding")
+    receipt.verify_ruled_subset()
     if (
         receipt.ruled_subset.parent_receipt != request.parent
         or receipt.ruled_subset.parent_qualification != parent.consumer

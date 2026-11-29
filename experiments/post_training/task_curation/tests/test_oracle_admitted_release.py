@@ -6,6 +6,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from finestore.rl.curation import (
@@ -306,6 +307,19 @@ def test_ruled_subset_preserves_parent_oracle_and_physical_sample_lineage(admitt
         ),
     ).model_dump(mode="json")
     accepted = OracleAdmittedReleaseReceipt.model_validate(raw)
+    accepted.verify_ruled_subset()
+    stored_proof = Path(proof_ref.uri)
+    proof_bytes = stored_proof.read_bytes()
+    stored_proof.unlink()
+    loaded = OracleAdmittedReleaseReceipt.model_validate(raw)
+    assert loaded.actor.input == current.actor.input
+    with pytest.raises(FileNotFoundError):
+        loaded.verify_ruled_subset()
+    stored_proof.write_bytes(proof_bytes)
+    foreign_counts = json.loads(json.dumps(raw))
+    foreign_counts["ruled_subset"]["count_evidence"]["input"] = parent.actor.input.model_dump(mode="json")
+    with pytest.raises(ValueError, match="typed counts belong to another"):
+        OracleAdmittedReleaseReceipt.model_validate(foreign_counts)
     assert accepted.filtration.admitted_count == 100 and parent.filtration.admitted_count == 101
     assert accepted.filtration.oracle_filter == parent.filtration.oracle_filter
     assert accepted.sample.review.records_path == parent.sample.review.records_path
@@ -320,15 +334,15 @@ def test_ruled_subset_preserves_parent_oracle_and_physical_sample_lineage(admitt
     changed = json.loads(json.dumps(raw))
     changed["filtration"]["oracle_filter"]["sha256"] = "9" * 64
     with pytest.raises(ValueError, match="full original oracle ledger"):
-        OracleAdmittedReleaseReceipt.model_validate(changed)
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
     changed = json.loads(json.dumps(raw))
     changed["sample"]["review"]["records_sha256"] = "9" * 64
     with pytest.raises(ValueError, match="physical SAMPLE"):
-        OracleAdmittedReleaseReceipt.model_validate(changed)
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
     changed = json.loads(json.dumps(raw))
     changed["lexical"]["eval_corpus_version"] = "foreign-corpus"
     with pytest.raises(ValueError, match="frozen lexical corpus"):
-        OracleAdmittedReleaseReceipt.model_validate(changed)
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
 
 
 def test_native_filtered_pin_is_selectable_with_fresh_qualification(admitted_release):
