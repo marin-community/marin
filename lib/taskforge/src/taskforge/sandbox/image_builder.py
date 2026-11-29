@@ -432,8 +432,12 @@ class IrisImageBuilder:
         """The async form of :meth:`submit_build_with_timings`; the event loop stays free."""
         return await asyncio.to_thread(self.submit_build_with_timings, build, repository, memory_bytes=memory_bytes)
 
-    def publish_with_timings(self, build: DockerBuild, repository: str) -> Published:
-        """Publish ``build`` under ``repository``, blocking until the image is pushed and read back."""
+    def publish_with_timings(self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None) -> Published:
+        """Publish ``build`` under ``repository``, blocking until the image is pushed and read back.
+
+        ``memory_bytes`` raises the build job's memory above the default 4 GiB for heavy
+        builds (the same override ``submit_build_with_timings`` and the CLI take).
+        """
         check_build_limits(build, BUILD_LIMITS)
         if not REPOSITORY.fullmatch(repository):
             raise ValueError(f"not an OCI repository name: {repository!r}")
@@ -468,6 +472,7 @@ class IrisImageBuilder:
                     secrets={},
                     target_cluster=self.target_cluster,
                     policy=self.policy,
+                    memory_bytes=memory_bytes,
                 )
                 jobs.append(build_job)
                 logger.info("submitted build job %s for %s", build_job.job_id, destination)

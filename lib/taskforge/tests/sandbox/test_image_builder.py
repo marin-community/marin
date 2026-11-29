@@ -66,6 +66,13 @@ class RecordingCluster:
         self.resources: dict[str, job_pb2.ResourceSpecProto] = {}
         self.kwargs: dict[str, dict[str, object]] = {}
 
+    def get_job_states(self, job_ids):
+        """The fake cluster reports every job finished, so publish's finally skips cancels.
+
+        Values are the wire job-state enum numbers; SUCCEEDED decodes without a prefix.
+        """
+        return {job_id.to_wire(): job_pb2.JobState.Value("JOB_STATE_SUCCEEDED") for job_id in job_ids}
+
     def submit_job(
         self,
         job_id: JobName,
@@ -409,6 +416,49 @@ def test_a_builder_without_a_target_cluster_pins_no_cluster(tmp_path, monkeypatc
     build_name = sorted(cluster.env_vars)[0]
     proto_constraints = [constraint for constraint in submitted_build_constraints(cluster, build_name)]
     assert not proto_constraints
+
+
+def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monkeypatch):
+    """publish_with_timings takes the same memory override as the no-wait submit: the
+    build job's resources carry it (the push job keeps the default)."""
+    (tmp_path / REGISTRY_CREDENTIAL_ENV).write_text(CREDENTIAL_JSON)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
+    cluster = RecordingCluster()
+    builder = IrisImageBuilder(
+        cluster="marin",
+        target_cluster="cw-us-east-02a",
+        credential=RegistryCredential.from_json(CREDENTIAL_JSON),
+        policy=POLICY,
+    )
+    context = Path(tmp_path) / "ctx"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM docker.io/library/bash:5\n")
+    build = docker_build_from_directory(context, BUILD_LIMITS)
+    entered: list[SimpleNamespace] = []
+
+    @contextlib.contextmanager
+    def fake_connect(**kwargs):
+        entered.append(SimpleNamespace(**kwargs))
+        yield SimpleNamespace(url="http://controller.example", credentials=None)
+
+    archive = SimpleNamespace(uri="https://example.test/archive", size_bytes=1, sha256="a" * 64)
+    with monkeypatch.context() as patcher:
+        patcher.setattr("taskforge.sandbox.image_builder.connect_controller", fake_connect)
+        patcher.setattr(
+            "taskforge.sandbox.image_builder.IrisClient",
+            SimpleNamespace(remote=lambda *a, **k: IrisClient(cast(ClusterClient, cluster))),
+        )
+        patcher.setattr("taskforge.sandbox.image_builder.wait_succeeded", lambda *a, **k: None)
+        patcher.setattr("taskforge.sandbox.image_builder.is_job_finished", lambda *a, **k: True)
+        patcher.setattr("taskforge.sandbox.image_builder.output_archive", lambda *a, **k: archive)
+        patcher.setattr("taskforge.sandbox.image_builder.manifest_readback", lambda *a, **k: "sha256:" + "b" * 64)
+        published = builder.publish_with_timings(build, "example/repo", memory_bytes=32 * 1024**3)
+
+    build_name, push_name = sorted(cluster.env_vars)
+    assert "build" in build_name and "push" in push_name
+    assert cluster.resources[build_name].memory_bytes == 32 * 1024**3
+    assert cluster.resources[push_name].memory_bytes == 4 * 1024**3
+    assert published.image.endswith("@sha256:" + "b" * 64)
 
 
 def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:
