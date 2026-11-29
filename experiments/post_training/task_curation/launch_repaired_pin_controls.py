@@ -99,23 +99,15 @@ def shard_script(revision: str, manifest: str, output_root: str, shard: int, sha
     )
 
 
-def probe_command(revision: str) -> str:
+def probe_command(revision: str, script_path: str) -> str:
     """The delivery probe through the stage's exact entry path.
 
     The probe runs in the same environment the control stage runs in — the
     fetched revision, the tree's vendor project, the job's PYTHONPATH — so the
-    delivery it proves is the delivery the smoke will see. It prints only
-    which secret NAMES reached the task, never their values.
+    delivery it proves is the delivery the smoke will see. Its python step runs
+    the caller's workdir script, which prints only which secret NAMES reached
+    the task, never their values.
     """
-    names = json.dumps(SECRET_REFERENCE_NAMES)
-    script = (
-        "import json, os\n"
-        f"names = {names}\n"
-        "from rigging.secrets import get_secret\n"
-        "bundle = {name: get_secret(name) is not None for name in names}\n"
-        "env = {name: (name in os.environ) for name in names}\n"
-        "print('PROBE ' + json.dumps({'bundle': bundle, 'env': env}))\n"
-    )
     tree = f"/workspace/marin-{revision}"
     tarball = f"/workspace/marin-{revision}.tar.gz"
     fetch = (
@@ -134,8 +126,27 @@ def probe_command(revision: str) -> str:
         "uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --no-python-downloads "
         f"uv run --project {tree}/vendor/skyrl --python-preference system --python '==3.12.*' --no-python-downloads "
         "--frozen --extra cpu --no-group dev --group harbor-test "
-        f"python -c {json.dumps(script)}"
+        f"python {script_path}"
     )
+
+
+def probe_workdir_files() -> dict[str, bytes]:
+    """The delivery probe's script: which secret NAMES reached the task.
+
+    The probe rides the stage's fetched tree (its PYTHONPATH carries the marin
+    sources), so rigging resolves. It prints only NAMES — the rigging bundle's
+    presence and the os.environ presence per name — never their values.
+    """
+    names = json.dumps(SECRET_REFERENCE_NAMES)
+    script = (
+        "import json, os\n"
+        f"names = {names}\n"
+        "from rigging.secrets import get_secret\n"
+        "bundle = {name: get_secret(name) is not None for name in names}\n"
+        "env = {name: (name in os.environ) for name in names}\n"
+        "print('PROBE ' + json.dumps({'bundle': bundle, 'env': env}))\n"
+    )
+    return {"pin-delivery-probe.py": script.encode()}
 
 
 def build_environment(secret_values: Mapping[str, str]) -> EnvironmentSpec:
@@ -164,25 +175,31 @@ def submit(name: str, command: str, *, secret_values: Mapping[str, str], revisio
     org key from the task environment, so the stage bridges the delivered
     bundle names into os.environ at control time.
     """
+    if probe:
+        # The probe's script passes as a workdir file so no shell escaping mangles it.
+        entrypoint = Entrypoint(
+            command=["bash", "-c", probe_command(revision, script_path="$IRIS_WORKDIR/pin-delivery-probe.py")],
+            workdir_files=probe_workdir_files(),
+        )
+        resources_spec = ResourceSpec(cpu=2, memory="8GB", disk="20GB")
+        timeout = Duration.from_seconds(600)
+    else:
+        entrypoint = Entrypoint.from_command("bash", "-c", command)
+        resources_spec = ResourceSpec(cpu=8, memory="32GB", disk="200GB", device=gpu_device("GB200", 1))
+        timeout = Duration.from_seconds(21600)
     config = load_config(CLUSTER_CONFIG)
     resources = ExitStack()
     controller_url, _ = _resolve_controller_url(config, None, CLUSTER_CONFIG, resources)
     credentials = client_credentials(config, CLUSTER)
     client = IrisClient.remote(controller_url, credentials=credentials)
     job = client.submit(
-        entrypoint=(Entrypoint.from_command("bash", "-c", probe_command(revision) if probe else command)),
+        entrypoint=entrypoint,
         name=name,
-        resources=(
-            # The probe fetches and unpacks the revision's tree and builds the
-            # vendor environment: the same shape the stage's fetch needs.
-            ResourceSpec(cpu=2, memory="8GB", disk="20GB")
-            if probe
-            else ResourceSpec(cpu=8, memory="32GB", disk="200GB", device=gpu_device("GB200", 1))
-        ),
+        resources=resources_spec,
         environment=build_environment(secret_values),
         max_task_failures=0,
         max_retries_failure=0,
-        timeout=Duration.from_seconds(600) if probe else Duration.from_seconds(21600),
+        timeout=timeout,
         container_profile=job_pb2.ContainerProfile.CONTAINER_PROFILE_PRIVILEGED,
         priority_band=priority_band_value("batch"),
     )
