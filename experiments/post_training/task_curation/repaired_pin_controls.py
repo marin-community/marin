@@ -26,6 +26,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import platform
 import subprocess
 from pathlib import Path
@@ -48,7 +49,8 @@ from experiments.post_training.task_curation.pin_task_lowering import bind_runti
 
 LOGGER = logging.getLogger(__name__)
 
-DISK_ROOT = "/var/lib/shellbox-disk-pool"
+DISK_ROOT = os.environ.get("REPAIRED_PIN_DISK_ROOT", "/var/lib/shellbox-disk-pool")
+"""The local backend's disk pool root; overridable for a host rehearsal (the job keeps the pod default)."""
 LOCAL = {
     "backend": "local",
     "cpus": 1,
@@ -214,7 +216,14 @@ async def control_row(entry: dict, output_root: Path) -> dict:
             raise ValueError(f"Row {task['id']} serves another image than its manifest entry")
     spec_obj = rollout_spec(row)
     factories = task_machine_factories(
-        OmegaConf.create({"local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"}})
+        OmegaConf.create(
+            {
+                "local": {"disk_root": DISK_ROOT, "registry_auth_secret": "GHCR_AUTH"},
+                # The graders' delivery path selects the Daytona backend (the campaign's
+                # image_verifier template); reuse the existing factory, keyed by the RL org.
+                "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 30},
+            }
+        )
     )
     prepare_disk_root(DISK_ROOT)
     outcomes = await run_control(factories, spec_obj, task)
