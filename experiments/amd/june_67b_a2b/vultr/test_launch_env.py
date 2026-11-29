@@ -73,15 +73,9 @@ rotate_rank_logs "{prefix}" "attempt0"
 def test_srun_with_hang_recovery_returns_126_on_wedged_step_creation(tmp_path):
     env = _base_env(tmp_path, num_nodes=2)
     bin_dir = tmp_path / "bin"
-    # First srun call stages ANP symlinks and succeeds; training srun simulates wedged Slurm step creation.
     _write_executable(
         bin_dir / "srun",
         """#!/bin/bash
-for arg in "$@"; do
-  if [[ "$arg" == *"librccl-anp.so"* ]]; then
-    exit 0
-  fi
-done
 echo "srun: Job step creation temporarily disabled, retrying (Requested nodes are busy)" >&2
 exec sleep 30
 """,

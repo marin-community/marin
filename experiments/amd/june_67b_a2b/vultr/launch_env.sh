@@ -33,11 +33,11 @@ export XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.9
 export RAGGED_DOT_IMPL=triton JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES=none PYTHONUNBUFFERED=1
 export TRITON_CACHE_DIR=/tmp/$USER/triton-$SLURM_JOB_ID XDG_CACHE_HOME=/tmp/$USER/xdg-$SLURM_JOB_ID
 
-# Pensando ANP RCCL net plugin (about 1.45x the all-reduce bandwidth). Only the plugin is put on the library path,
-# not the rest of the system ROCm 7.2 libraries.
-export NCCL_NET_PLUGIN=librccl-anp.so NCCL_IB_TC=104 NCCL_MIN_NCHANNELS=32 HSA_FORCE_FINE_GRAIN_PCIE=1 \
-  NCCL_GDR_FLUSH_DISABLE=1 NCCL_GDRCOPY_ENABLE=0 NCCL_IB_PCI_RELAXED_ORDERING=1 NCCL_IGNORE_CPU_AFFINITY=1 \
-  RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0
+# Use the venv's bundled RCCL native Ionic GDA transport directly rather than system ROCm 7.2's librccl-anp.so.
+# Under NCCL_PROTO=Simple, in-tree RCCL is ~26% faster on the 2x8 67B step (3.14 s vs 3.97 s) and avoids ANP clique hangs.
+unset NCCL_NET_PLUGIN
+export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
+
 # requeue_slurm_job: requeue the current Slurm allocation onto healthy nodes and exit 0, or return 126 outside Slurm.
 requeue_slurm_job() {
   if [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
@@ -47,15 +47,6 @@ requeue_slurm_job() {
   return 126
 }
 
-ANP_DIR=/tmp/$USER/anp-${SLURM_JOB_ID:-$$}
-if ! timeout "${ANP_SETUP_TIMEOUT:-120}" srun --ntasks-per-node=1 \
-  bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"; then
-  echo "=== ALERT job ${SLURM_JOB_ID:-local} failed to stage ANP plugin on ${SLURM_JOB_NODELIST:-unknown}" >&2
-  requeue_slurm_job || return 126 2>/dev/null || exit 126
-fi
-export LD_LIBRARY_PATH=$ANP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
-
 # Keep W&B's active write buffers on node-local /tmp so checkpoint saves on /work NFS cannot stall logging.
 export WANDB_API_KEY=${WANDB_API_KEY:-$(cat "$WORK/secrets/wandb_api_key")} WANDB_ENTITY=marin-community WANDB_RESUME=allow
 WANDB_LOCAL=${WANDB_LOCAL:-/tmp/$USER/wandb-${SLURM_JOB_ID:-$$}}
@@ -63,8 +54,7 @@ export WANDB_DIR=${WANDB_DIR:-$WANDB_LOCAL/files} WANDB_CACHE_DIR=${WANDB_CACHE_
   WANDB_CONFIG_DIR=${WANDB_CONFIG_DIR:-$WORK/wandb/config} WANDB_DATA_DIR=${WANDB_DATA_DIR:-$WANDB_LOCAL/data}
 mkdir -p "$WANDB_DIR" "$WANDB_CACHE_DIR" "$WANDB_CONFIG_DIR" "$WANDB_DATA_DIR"
 
-# With the ANP plugin, RCCL communicator creation sometimes never completes: two ranks never join XLA's
-# "Initialize clique" rendezvous and the others wait forever, logging that they "may be stuck".
+# RCCL communicator creation can occasionally stall in XLA's "Initialize clique" rendezvous, logging "may be stuck".
 STUCK_TIMEOUT=${STUCK_TIMEOUT:-300}
 STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
