@@ -227,7 +227,7 @@ LR_L3_FINAL = _rl_ckpt(
 )
 LR_L10_FINAL = _rl_ckpt(
     "lr-1e-4-final",
-    f"{LOOP}/mochi-lr-steps/lr-1e-4/2026.11.28.733/checkpoints/global_step_50/policy",
+    f"{LOOP}/mochi-lr-steps/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
     50,
     "LR/step-count pivot; exact .715 initializer and training population; MuonH 1e-4",
 )
