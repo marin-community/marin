@@ -15,7 +15,6 @@ from taskcompendium.identity import canonical_sha256
 from experiments.post_training.task_curation.datasets.oracle_admitted_releases import oracle_admitted_release_receipts
 from experiments.post_training.task_curation.datasets.sample_qc_results import sample_qc_receipts
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
-    RegistryPointers,
     pointers_at_revision,
     publish_update,
     receipt_family_head,
@@ -29,8 +28,10 @@ from experiments.post_training.task_curation.receipt_shards import write_receipt
 from experiments.post_training.task_curation.registry import RegistryReference, archive_registry_documents
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification_jobs import require_clean_landed_checkout
+from experiments.post_training.task_curation.ruled_subset_overlap import SubsetOverlap
 from experiments.post_training.task_curation.ruled_subset_publication import RuledSubsetPublication, held_parent
-from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
+from experiments.post_training.task_curation.ruled_subset_resurvey import SubsetResurveyResult, select_subset_overlap
+from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
 from experiments.post_training.task_curation.sources import sources_before_oracle_filtration
 
@@ -72,7 +73,9 @@ def stage_receipt_families(
         return tuple(changed)
 
 
-def stage_subset(result_ref: ArtifactRef, checkout: Path, proposal: Path) -> tuple[Path, ...]:
+def stage_subset(
+    result_ref: ArtifactRef, checkout: Path, proposal: Path, survey_ref: ArtifactRef | None = None
+) -> tuple[Path, ...]:
     """Prepare a reviewable pointer update; atlas-push compares all captured heads under its lock."""
     require_clean_landed_checkout()
     result = read_ref(result_ref)
@@ -102,11 +105,15 @@ def stage_subset(result_ref: ArtifactRef, checkout: Path, proposal: Path) -> tup
     if proof["exclusions"] != [entry.model_dump(mode="json") for entry in request.deferral.required_exclusions]:
         raise ValueError("Ruled subset result changed its exact authorized task exclusions")
     bound = bind_oracle_admitted_release(sources_before_oracle_filtration()[source_id], receipt)
-    overlap = result["overlap"]
-    expected = RegistryPointers.model_validate(overlap["registry"])
-    if expected != request.registry or pointers_at_revision(checkout, "HEAD") != expected:
+    original_overlap = SubsetOverlap.model_validate(result["overlap"])
+    if original_overlap.registry != request.registry:
+        raise ValueError("Subset publication changed its frozen registry")
+    refreshed = SubsetResurveyResult.model_validate(read_ref(survey_ref)) if survey_ref is not None else None
+    overlap = select_subset_overlap(result_ref, source_id, original_overlap, refreshed)
+    expected = overlap.registry
+    if pointers_at_revision(checkout, "HEAD") != expected:
         raise ValueError("Registry pointers moved; repeat the in-region overlap survey before landing")
-    fingerprint = FingerprintReference.model_validate(overlap["fingerprint"])
+    fingerprint = overlap.fingerprint
     if fingerprint.input_sha256 != canonical_sha256(
         fingerprint_input(bound.declaration.model_dump(mode="json")).model_dump(mode="json")
     ):
@@ -136,7 +143,7 @@ def stage_subset(result_ref: ArtifactRef, checkout: Path, proposal: Path) -> tup
     update = publish_update(
         expected,
         {source_id: fingerprint},
-        PopulationLocations.model_validate(read_ref(ArtifactRef.model_validate(overlap["locators"]))),
+        PopulationLocations.model_validate(read_ref(overlap.locators)),
         registry_head=api.repo_info(expected.fingerprints.repo, repo_type="dataset").sha,
     ).model_copy(update={"receipt_families": heads})
     stage_update(checkout, update, proposal)
@@ -147,10 +154,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--result-ref", type=Path, required=True)
     parser.add_argument("--proposal", type=Path, required=True)
+    parser.add_argument("--survey-ref", type=Path)
     args = parser.parse_args()
     configure_coreweave_s3()
     checkout = Path(__file__).resolve().parents[3]
-    for path in stage_subset(ArtifactRef.model_validate_json(args.result_ref.read_text()), checkout, args.proposal):
+    survey = ArtifactRef.model_validate_json(args.survey_ref.read_text()) if args.survey_ref else None
+    for path in stage_subset(
+        ArtifactRef.model_validate_json(args.result_ref.read_text()), checkout, args.proposal, survey
+    ):
         print(path.as_posix())
 
 

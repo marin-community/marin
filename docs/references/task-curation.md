@@ -3847,6 +3847,14 @@ bindings without fetching its S3 proof or count audit receipt. Publication, the 
 and the committed declaration audit verify all sealed parent, proof and count
 bytes; unavailable or mismatched evidence fails admission.
 
+If the fingerprint or locator registry advances before the subset lands, run a
+registered `ruled_subset_resurvey` job against the new registry and catalog. Its
+request pins the original publication result. It rechecks the same population
+bytes and the normal overlap gates, with no publication, oracle or model calls.
+Pass its sealed result to `ruled_subset_landing --survey-ref refresh-result.ref.json`.
+The landing rejects a refresh for another publication, source or registry, and
+still compares the complete receipt families and registry pair under the push lock.
+
 #### Targeted requalification after an approved harness change
 
 Static plans freeze their build route from the original producer summary or a

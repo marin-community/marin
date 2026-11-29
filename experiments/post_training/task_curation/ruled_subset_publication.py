@@ -37,8 +37,6 @@ from experiments.post_training.task_curation.census_binding import (
     receipt_from_census,
 )
 from experiments.post_training.task_curation.datasets.oracle_admitted_releases import oracle_admitted_release_receipts
-from experiments.post_training.task_curation.ingest_stages.overlap import baseline_survey_at, review_population
-from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
 from experiments.post_training.task_curation.ingest_stages.registry_update import RegistryPointers
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.license_publication import (
@@ -55,7 +53,6 @@ from experiments.post_training.task_curation.registry import RegistryReference, 
 from experiments.post_training.task_curation.release_stages import guard
 from experiments.post_training.task_curation.release_stages.census import (
     CensusSourceRow,
-    declared_binding,
     measure_source,
 )
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
@@ -73,9 +70,9 @@ from experiments.post_training.task_curation.retained_grading import RetainedGra
 from experiments.post_training.task_curation.retained_release import RetainedCohort, RetainedImport, run_retained_import
 from experiments.post_training.task_curation.ruled_subset_carry import carry_sample, carry_zero_overlap
 from experiments.post_training.task_curation.ruled_subset_evidence import RuledSubsetBinding, RuledSubsetProof
+from experiments.post_training.task_curation.ruled_subset_overlap import measure_subset_overlap
 from experiments.post_training.task_curation.ruled_subset_population import SubsetPopulation, write_ruled_subset
 from experiments.post_training.task_curation.source import RlDataSource
-from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.sources import sources_before_oracle_filtration
 from experiments.post_training.task_curation.within_source_census import DROP_SCHEMA
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
@@ -253,34 +250,15 @@ def measure_subset_actor(
 
 def survey_subset(request: RuledSubsetPublication, payload: PublishedSubset, bound: RlDataSource) -> dict:
     """Measure the new pin and run overlap gates against the frozen registry selection."""
-    root = StoragePath(request.artifact_root)
-    population_ref = seal(str(root / "population.json"), payload.population.model_dump(mode="json"))
-    measured = fingerprint_population(
-        request.deferral.source_id,
-        declared_binding(bound.declaration, request.deferral.source_id),
-        population_ref,
+    return measure_subset_overlap(
+        payload.population,
+        bound,
+        registry=request.registry,
+        catalog=request.catalog,
+        artifact_root=request.artifact_root,
         region_prefix=request.region_prefix,
-    )
-    baseline, locations = baseline_survey_at(
-        request.registry,
-        read_ref(request.catalog),
-        request.artifact_root,
-        canonical_sha256(request.model_dump(mode="json")),
-    )
-    outputs = review_population(request.artifact_root, measured, baseline, locations, str(root / "overlap"))
-    survey = outputs["survey"]
-    fingerprint = FingerprintReference(
-        uri=survey.uri,
-        sha256=survey.sha256,
-        input_sha256=canonical_sha256(
-            fingerprint_input(bound.declaration.model_dump(mode="json")).model_dump(mode="json")
-        ),
-    )
-    return {
-        "registry": request.registry.model_dump(mode="json"),
-        "fingerprint": fingerprint.model_dump(mode="json"),
-        "locators": outputs["locators"].model_dump(mode="json"),
-    }
+        snapshot_id=canonical_sha256(request.model_dump(mode="json")),
+    ).model_dump(mode="json")
 
 
 def publish_subset(request: RuledSubsetPublication, workspace: Path) -> ArtifactRef:
