@@ -166,7 +166,7 @@ def test_http_capability_reports_guest_stderr_on_startup_failure(readiness, erro
             return await super().open_process(replace(command, argv=("python3", "-u", "-c", script)))
 
     async def check():
-        async def handler(request: HttpRequest) -> HttpResponse:
+        async def handler(_request: HttpRequest) -> HttpResponse:
             pytest.fail("The host handler ran before the guest was ready")
 
         with pytest.RaisesGroup(pytest.RaisesExc(error_type, match=diagnostic)):
