@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "f4afbb0166093ac89288147cc1dc4d8a62c7841a",
+  "revision": "20c287af24bc5832e37dcd5dfd53c4aa7073ea52",
   "path": "experiments/post_training/task_curation/retired-inventory-only.json",
-  "sha256": "59b91afcdcdf10af0b7bbc4d0315c8ec8f84dcfe63f8219ef229c26cbf433827"
+  "sha256": "28b7983fdf351f6468179739db5f101e6cb0c2d9f25d6e5ac12c0534eeba6a25"
 }
