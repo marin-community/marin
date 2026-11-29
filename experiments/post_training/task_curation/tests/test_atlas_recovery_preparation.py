@@ -4,6 +4,7 @@
 import json
 import subprocess
 from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -12,8 +13,17 @@ from iris.cluster.client.bundle import create_workspace_zip
 from experiments.post_training.task_curation.atlas_recovery.preparation import reviewed_code
 
 
-@pytest.mark.parametrize("target_kind", ["included", "excluded", "external"])
-def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypatch, target_kind):
+@pytest.mark.parametrize(
+    ("target_kind", "repository_form"),
+    [
+        ("included", "canonical"),
+        ("included", "relative"),
+        ("included", "linked"),
+        ("excluded", "canonical"),
+        ("external", "canonical"),
+    ],
+)
+def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypatch, target_kind, repository_form):
     repository = tmp_path / "repository"
     repository.mkdir()
     target = {
@@ -52,7 +62,17 @@ def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypat
             reviewed_code(repository)
         return
 
-    reviewed_code(repository)
+    identity = reviewed_code(repository)
+    if repository_form == "relative":
+        monkeypatch.chdir(tmp_path)
+        repository_argument = Path("repository")
+    elif repository_form == "linked":
+        parent = tmp_path / "linked-parent"
+        parent.symlink_to(tmp_path, target_is_directory=True)
+        repository_argument = parent / "repository"
+    else:
+        repository_argument = repository
+    assert reviewed_code(repository_argument) == identity
     with ZipFile(BytesIO(create_workspace_zip(repository))) as archive:
         assert archive.read("alias.sh") == payload
         assert archive.read("entry.sh") == payload

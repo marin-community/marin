@@ -45,6 +45,7 @@ class BuildPlan(Record):
 
 def reviewed_code(repository: Path) -> CodeIdentity:
     """Bind the code identity to the exact maintained workspace file contents."""
+    repository = repository.resolve()
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=repository):
         raise ValueError("preparation requires a clean reviewed checkout")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
