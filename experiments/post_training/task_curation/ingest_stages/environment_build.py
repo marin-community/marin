@@ -22,7 +22,8 @@ from tempfile import TemporaryDirectory
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.runtime.resources import resource_bytes
 from taskforge.sandbox.image_builder import (
     REGISTRY_CREDENTIAL_ENV,
     TARGET_CLUSTER,
@@ -36,8 +37,6 @@ __all__ = [
     "TARGET_CLUSTER",
     "bake_environment",
     "environment_image",
-    "lock_bytes_for",
-    "referenced_lock_paths",
     "rewrite_baked",
     "write_context",
 ]
@@ -61,24 +60,28 @@ def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ..
     return tuple(paths)
 
 
-def lock_bytes_for(task: TaskSpec, paths: tuple[str, ...]) -> dict[str, bytes]:
-    """The task resources' bytes at the absolute paths the setup commands reference.
+def setup_resource_files(task: TaskSpec, environment: EnvironmentRequirements, *, grader: bool) -> dict[str, bytes]:
+    """The task resources' bytes at the guest paths the declared setup references.
 
-    A locked setup installs from ``/locks/actor.lock`` (a worker resource) and
-    ``/tests/locks/grader.lock`` (a verifier resource); the build context needs
-    those bytes at the referenced paths.
+    The setup replays on the machine the runtime prepares for the role: the actor's
+    machine stages ``all`` and worker resources at their declared paths below ``/``,
+    and the grader's machine stages the verifier resources below ``/tests``. A declared
+    setup may read any of them — a hashed-lock install or a staged setup script alike —
+    so the build context carries every staged resource whose absolute guest path a
+    setup command names.
     """
-    wanted = set(paths)
+    staged: dict[str, TaskResource] = {}
+    if grader:
+        for resource in task.resources.verifier:
+            staged[f"/tests/{resource.path}"] = resource
+    else:
+        for resource in (*task.resources.all, *task.resources.worker):
+            staged[f"/{resource.path}"] = resource
+    commands = "\n".join(environment.setup_commands)
     files: dict[str, bytes] = {}
-    for resource in (*task.resources.worker, *task.resources.verifier, *task.resources.all):
-        for absolute in (f"/{resource.path}", f"/tests/{resource.path}"):
-            if absolute in wanted and absolute not in files:
-                from taskcompendium.runtime.resources import resource_bytes  # noqa: PLC0415
-
-                files[absolute] = resource_bytes(resource)
-    missing = sorted(wanted - set(files))
-    if missing:
-        raise ValueError(f"The task's resources do not carry the setup's lock files: {missing}")
+    for guest, resource in sorted(staged.items()):
+        if guest in commands and guest not in files:
+            files[guest] = resource_bytes(resource)
     return files
 
 
@@ -167,7 +170,7 @@ def bake_environment(
     environment = task.grader.environment if grader else task.environment_requirements
     if environment is None or not environment.setup_commands:
         return task, {}
-    files = lock_bytes_for(task, referenced_lock_paths(environment))
+    files = setup_resource_files(task, environment, grader=grader)
     reference, identity = environment_image(
         environment, files, repository=repository, controller_url=controller_url, credential=credential
     )

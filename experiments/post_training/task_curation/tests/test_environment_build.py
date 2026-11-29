@@ -17,6 +17,7 @@ from taskcompendium.models import (
     CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
+    ExecutionRequirements,
     PlainText,
     ResourceGroups,
     ScriptGrader,
@@ -34,6 +35,7 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     environment_image,
     referenced_lock_paths,
     rewrite_baked,
+    setup_resource_files,
 )
 
 PINNED_BASE = "python:3.10-slim@sha256:" + "7" * 64
@@ -180,3 +182,75 @@ def test_rewrite_baked_uses_an_existing_image_without_rebuilding(monkeypatch) ->
     )
     assert task.environment_requirements.docker_image == shared
     assert task.environment_requirements.setup_commands == ()
+
+
+def _task_with_setup(setup_commands: tuple[str, ...]) -> TaskSpec:
+    return TaskSpec(
+        id="calibforge-rebuilt-task",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Prepare the environment."),)),
+        environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image="ubuntu:24.04@sha256:" + "1" * 64,
+            setup_commands=setup_commands,
+        ),
+        execution_requirements=ExecutionRequirements(
+            cpus=1, memory_mb=512, storage_mb=1024, agent_timeout_sec=60, verifier_timeout_sec=60
+        ),
+        answer_type=AnswerType.FILE,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("bash", "/tests/test.sh"),
+            cwd="/app",
+            answer_path=None,
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="ubuntu:24.04@sha256:" + "2" * 64,
+            ),
+        ),
+        resources=ResourceGroups(
+            all=(
+                inline_resource("setup_files/calibforge-initialize.sh", b"# initialize the fixtures\n"),
+                inline_resource("setup_files/calibforge-fixtures.tar.gz", b"fixtures"),
+            ),
+            verifier=(
+                inline_resource("locks/grader.lock", b"grader-lock-bytes\n"),
+                inline_resource("test.sh", b"exit 0\n"),
+            ),
+        ),
+    )
+
+
+def test_the_bake_context_carries_the_setup_referenced_staged_resources():
+    task = _task_with_setup(("sh /setup_files/calibforge-initialize.sh",))
+    files = setup_resource_files(task, task.environment_requirements, grader=False)
+    assert set(files) == {"/setup_files/calibforge-initialize.sh"}
+    assert files["/setup_files/calibforge-initialize.sh"] == b"# initialize the fixtures\n"
+
+
+def test_the_bake_context_covers_the_lock_and_the_grader_setup_paths():
+    task = _task_with_setup(("python3 -m pip install --require-hashes -r /locks/actor.lock",))
+    task = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(
+                update={
+                    "worker": (inline_resource("locks/actor.lock", b"actor-lock-bytes\n"),),
+                    "verifier": (
+                        *task.resources.verifier,
+                        inline_resource("locks/grader-setup.sh", b"grader-setup\n"),
+                    ),
+                }
+            ),
+            "grader": task.grader.model_copy(
+                update={
+                    "environment": task.grader.environment.model_copy(
+                        update={"setup_commands": ("sh /tests/locks/grader-setup.sh",)}
+                    )
+                }
+            ),
+        }
+    )
+    actor_files = setup_resource_files(task, task.environment_requirements, grader=False)
+    assert set(actor_files) == {"/locks/actor.lock"}
+    grader_files = setup_resource_files(task, task.grader.environment, grader=True)
+    assert set(grader_files) == {"/tests/locks/grader-setup.sh"}
