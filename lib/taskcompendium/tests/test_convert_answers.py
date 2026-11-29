@@ -113,6 +113,8 @@ def test_math_choice_with_clock_time_accepts_the_label_and_literal_value():
 
     assert reward(task, r"\boxed{C}") == 1.0
     assert reward(task, rf"\boxed{{{answer}}}") == 1.0
+    assert reward(task, r"8:00 \text{ p.m.}") == 1.0
+    assert reward(task, r"8:00\,\text{p.m.}") == 1.0
     assert reward(task, r"\boxed{(C) 9:00\text{ p.m.}}") == 0.0
     assert reward(task, r"\boxed{(B) 8:00\text{ p.m.}}") == 0.0
 

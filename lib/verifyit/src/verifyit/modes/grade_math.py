@@ -113,8 +113,12 @@ def _split_choice(text: str, label_pattern: re.Pattern[str]) -> tuple[str, str] 
     return letter[0], value
 
 
-def _choice_value_text(text: str) -> str:
+def _unwrap_choice_text(text: str) -> str:
     return strip_math_delimiters(text.strip().removesuffix(".")).removesuffix(".")
+
+
+def _choice_value_text(text: str) -> str:
+    return re.sub(_CHOICE_GAP, "", text)
 
 
 def math_reference_choice(text: str) -> tuple[str, str] | None:
@@ -127,7 +131,7 @@ def math_reference_choice(text: str) -> tuple[str, str] | None:
         pattern = _CHOICE_CANDIDATE if separator.start() == 0 else _CHOICE_REFERENCE
         if pattern.match(value, separator.end()):
             return None
-    return label, _choice_value_text(value)
+    return label, _unwrap_choice_text(value)
 
 
 def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = None, **kwargs: Any) -> list:
@@ -655,15 +659,16 @@ def _grade_math_choice(spec: MathSpec, candidate: str, choice: tuple[str, str]) 
         # The source label still identifies the option when the parser rejects its value.
         references = None
 
-    answer = _choice_value_text(_CHOICE_ANSWER_PREFIX.sub("", candidate.strip()))
+    answer = _unwrap_choice_text(_CHOICE_ANSWER_PREFIX.sub("", candidate.strip()))
     selection = _split_choice(answer, _CHOICE_CANDIDATE)
     if selection:
         selected_label, answer = selection
         if selected_label != label or not answer:
             return scored(float(selected_label == label), extracted=candidate, expected=spec.expected)
-        answer = _choice_value_text(answer)
+        answer = _unwrap_choice_text(answer)
     if references is None:
-        match = bool(answer) and answer == reference
+        text = _choice_value_text(answer)
+        match = bool(text) and text == _choice_value_text(reference)
         return scored(float(match), extracted=candidate, expected=spec.expected)
     return _grade_parsed_math(spec, answer, references, extracted=candidate)
 
