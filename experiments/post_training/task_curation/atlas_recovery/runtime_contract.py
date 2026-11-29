@@ -14,7 +14,7 @@ from experiments.post_training.task_curation.atlas_recovery.manifest import (
     PRIOR_BUILD_ROOT,
     planned_cpu_milliseconds,
 )
-from experiments.post_training.task_curation.atlas_recovery.metering import JobMetering, PriorBuildWindow
+from experiments.post_training.task_curation.atlas_recovery.metering import CompletedBuild, JobMetering, PriorBuildWindow
 
 
 class RuntimeContext(Record):
@@ -27,7 +27,7 @@ class RuntimeContext(Record):
 
 
 class ImageBuildSpec(Record):
-    contract_version: Literal[2]
+    contract_version: Literal[3]
     code: CodeIdentity
     context: RuntimeContext
     context_uri: str
@@ -36,6 +36,7 @@ class ImageBuildSpec(Record):
     repository: Literal["marin-community/rollout-images"]
     deadline: AwareDatetime
     prior_build: PriorBuildWindow
+    completed_build: CompletedBuild
 
     @model_validator(mode="after")
     def check_sources(self) -> "ImageBuildSpec":
@@ -47,7 +48,7 @@ class ImageBuildSpec(Record):
             or self.prior_build.cpu_millicores != 1000
         ):
             raise ValueError("the prior bound does not identify the approved failed build attempt")
-        if planned_cpu_milliseconds(self.prior_build) > CPU_BUDGET_MILLISECONDS:
+        if planned_cpu_milliseconds(self.prior_build, self.completed_build) > CPU_BUDGET_MILLISECONDS:
             raise ValueError("prior native allocation bounds and this build exceed the CPU-hour cap")
         prefix = "s3://marin-us-east-02a/atlas-db-recovery/"
         if not self.context_uri.startswith(prefix) or not self.receipt_uri.startswith(prefix):
@@ -56,7 +57,7 @@ class ImageBuildSpec(Record):
 
 
 class RuntimePublished(Record):
-    contract_version: Literal[2]
+    contract_version: Literal[3]
     code: CodeIdentity
     context: RuntimeContext
     image: str
@@ -68,3 +69,4 @@ class RuntimePublished(Record):
     push_metering: JobMetering
     root_metering: JobMetering
     prior_build: PriorBuildWindow
+    completed_build: CompletedBuild

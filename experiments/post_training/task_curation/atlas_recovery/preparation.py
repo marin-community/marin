@@ -15,7 +15,7 @@ from rigging.filesystem.conditional_object import VersionedBytes, conditional_ob
 from rigging.telemetry.serialization import json_bytes
 from taskcompendium.identity import canonical_sha256
 
-from experiments.post_training.task_curation.atlas_recovery.desktop import prior_build_window
+from experiments.post_training.task_curation.atlas_recovery.desktop import completed_build_metering, prior_build_window
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
     CLUSTER,
@@ -89,7 +89,8 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     """Prepare the separately approved outer build root; this function never submits."""
     code = reviewed_code(repository)
     prior = prior_build_window()
-    if planned_cpu_milliseconds(prior) > CPU_BUDGET_MILLISECONDS:
+    completed = completed_build_metering()
+    if planned_cpu_milliseconds(prior, completed) > CPU_BUDGET_MILLISECONDS:
         raise ValueError("prior native allocation bounds and this build exceed the CPU-hour cap")
     destination.mkdir(parents=True, exist_ok=False)
     bundle = create_workspace_zip(repository, max_size_bytes=25 * 1024**2)
@@ -104,7 +105,7 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
     now = datetime.now(UTC)
     receipt_uri = f"{ROOT}/runtime-build/{code.revision}/{uuid4().hex}/receipt.json"
     spec = ImageBuildSpec(
-        contract_version=2,
+        contract_version=3,
         code=code,
         context=context,
         context_uri=archive_uri,
@@ -113,6 +114,7 @@ def prepare_build(repository: Path, destination: Path) -> BuildPlan:
         repository="marin-community/rollout-images",
         deadline=now + timedelta(seconds=ABSOLUTE_TIMEOUT),
         prior_build=prior,
+        completed_build=completed,
     )
     data = json_bytes(spec.model_dump(mode="json"))
     digest = sha256(data).hexdigest()
@@ -139,18 +141,23 @@ def prepare_gate(plan: BuildPlan, receipt_ref: RuntimeBuildBinding, destination:
     spec = ImageBuildSpec.model_validate_json(read_small(plan.spec).data)
     if receipt.code != plan.code or receipt.context.code_revision != plan.code.revision:
         raise ValueError("runtime image build differs from the reviewed harness")
-    if receipt.context != spec.context or receipt.prior_build != spec.prior_build:
+    if (
+        receipt.context != spec.context
+        or receipt.prior_build != spec.prior_build
+        or receipt.completed_build != spec.completed_build
+    ):
         raise ValueError("runtime receipt differs from its sealed context or prior allocation bound")
     now = datetime.now(UTC)
     run_id = uuid4()
     manifest = GateManifest(
-        contract_version=2,
+        contract_version=3,
         id=run_id,
         code=plan.code,
         runtime_image=receipt.image,
         workspace=plan.workspace,
         runtime_build=receipt_ref,
         prior_build=receipt.prior_build,
+        completed_build=receipt.completed_build,
         payload_root=f"{ROOT}/runs/{run_id}/payloads",
         database_name="atlas_recovery_r1",
         started_at=now,

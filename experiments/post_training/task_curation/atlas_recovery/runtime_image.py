@@ -17,7 +17,9 @@ from taskforge.sandbox.images import BUILD_LIMITS, build_context_archive, build_
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimeContext
 
 POSTGRES_BASE = "docker.io/pgvector/pgvector@sha256:eb2a451bbc37d71947fafac0bb76d2992c6aafb305942a708e0d6c567eb42985"
-UV_BASE = "ghcr.io/astral-sh/uv@sha256:a12ede1e6dc90d3b3e600d0901731e71f0ab0f4d72683ea097b76c19c43cc8df"
+UV_ARCHIVE = "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_ARCHIVE_SHA256 = "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+DEBIAN_SNAPSHOT = "http://snapshot.debian.org/archive/debian/20261101T000000Z"
 PYTHON_VERSION = "3.12.15"
 RUNTIME_PACKAGES = ("iris", "finestore", "rigging", "finelog", "taskcompendium", "verifyit", "shellbox")
 
@@ -29,10 +31,20 @@ def dockerfile(revision: str, iris_date: str) -> str:
         revision: Marin checkout Git revision recorded in the image's code-revision label.
         iris_date: Iris tree's last commit date (YYYY-MM-DD), stored in IRIS_REVISION_DATE.
     """
-    return f"""FROM {UV_BASE} AS uv
-FROM {POSTGRES_BASE}
-COPY --from=uv /uv /usr/local/bin/uv
+    return f"""FROM {POSTGRES_BASE}
+RUN echo 'deb [check-valid-until=no] {DEBIAN_SNAPSHOT} bookworm main' > /tmp/atlas-build.list \\
+    && apt-get -o Dir::Etc::sourcelist=/tmp/atlas-build.list -o Dir::Etc::sourceparts=- \\
+        -o APT::Update::Error-Mode=any update \\
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/tmp/atlas-build.list \\
+        -o Dir::Etc::sourceparts=- install -y --no-install-recommends \\
+        gcc=4:12.2.0-3 libc6-dev=2.36-9+deb12u14 ca-certificates=20230311+deb12u1 \\
+    && rm /tmp/atlas-build.list && rm -rf /var/lib/apt/lists/*
+ADD {UV_ARCHIVE} /tmp/atlas-uv.tar.gz
+RUN echo '{UV_ARCHIVE_SHA256}  /tmp/atlas-uv.tar.gz' | sha256sum -c - \\
+    && tar -xzf /tmp/atlas-uv.tar.gz -C /usr/local/bin --strip-components=1 uv-x86_64-unknown-linux-gnu/uv \\
+    && rm /tmp/atlas-uv.tar.gz
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/atlas/.venv UV_LINK_MODE=copy
+ENV UV_CACHE_DIR=/tmp/atlas-uv-cache
 ENV PATH=/opt/atlas/.venv/bin:/usr/lib/postgresql/16/bin:/usr/local/bin:/usr/bin:/bin
 ENV IRIS_REVISION_DATE={iris_date}
 LABEL atlas.code_revision={revision}

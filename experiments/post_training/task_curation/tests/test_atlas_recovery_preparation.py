@@ -84,9 +84,12 @@ def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypat
         assert archive.read("entry.sh") == payload
 
 
-@pytest.mark.parametrize("prior_window_seconds", [60, 1800])
+@pytest.mark.parametrize(
+    ("prior_window_seconds", "completed_build_seconds", "accepted"),
+    [(60, 1, True), (2100, 1, False), (60, 1200, False)],
+)
 def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhausted_history(
-    tmp_path, prior_window_seconds
+    tmp_path, prior_window_seconds, completed_build_seconds, accepted
 ):
     repository = tmp_path / "repository"
     iris = repository / "lib" / "iris"
@@ -141,6 +144,7 @@ def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhauste
         CW_KEY_SECRET="fixture-cw-secret",
         AWS_EC2_METADATA_DISABLED="true",
         ATLAS_TEST_HISTORY_WINDOW_SECONDS=str(prior_window_seconds),
+        ATLAS_TEST_COMPLETED_BUILD_SECONDS=str(completed_build_seconds),
         RIGGING_SECRETS_DIR=str(tmp_path / "empty-secrets"),
         ATLAS_PUSH_LOG=str(landing_log),
         PYTHONPATH=str(Path(__file__).resolve().parents[4]),
@@ -171,7 +175,7 @@ def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhauste
         finally:
             server.shutdown()
             thread.join()
-    if prior_window_seconds == 1800:
+    if not accepted:
         assert result.returncode != 0
         assert not objects
         assert not output.exists()
@@ -186,3 +190,5 @@ def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhauste
     spec = json.loads(next(data for path, data in objects.items() if "/runtime-build/spec/" in path))
     assert spec["prior_build"]["metering_state"] == "unavailable"
     assert spec["prior_build"]["submitted_at"] != spec["prior_build"]["terminal_at"]
+    assert spec["completed_build"]["root"]["state"] == "complete"
+    assert spec["completed_build"]["build"]["state"] == "complete"

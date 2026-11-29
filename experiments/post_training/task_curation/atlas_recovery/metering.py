@@ -76,6 +76,27 @@ class JobMetering(Record):
         return total
 
 
+class CompletedBuild(Record):
+    root: JobMetering
+    build: JobMetering
+
+    @model_validator(mode="after")
+    def check_complete(self) -> "CompletedBuild":
+        if any(item.allocated_cpu_milliseconds is None for item in (self.root, self.build)):
+            raise ValueError("both failed build jobs require complete native allocation observations")
+        return self
+
+    @property
+    def allocated_cpu_milliseconds(self) -> int:
+        total = 0
+        for item in (self.root, self.build):
+            value = item.allocated_cpu_milliseconds
+            if value is None:
+                raise ValueError("incomplete native allocation cannot settle a failed build")
+            total += value
+        return total
+
+
 def observed_metering(
     description: TaskDescription,
     *,

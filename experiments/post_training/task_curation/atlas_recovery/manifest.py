@@ -10,17 +10,21 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from finestore.atlas.types import CodeIdentity, Record, Sha256
 from pydantic import AwareDatetime, Field, model_validator
 
-from experiments.post_training.task_curation.atlas_recovery.metering import PriorBuildWindow
+from experiments.post_training.task_curation.atlas_recovery.metering import CompletedBuild, PriorBuildWindow
 
 CLUSTER = "cw-us-east-02a"
 REGION = "US-EAST-02A"
 PREFIX = "/benfeuer/atlas-db-recovery-dba5aaeb0d-r1"
-BUILD_ROOT = f"{PREFIX}-runtime-build-r2"
+BUILD_ROOT = f"{PREFIX}-runtime-build-r3"
+COMPLETED_BUILD_ROOT = f"{PREFIX}-runtime-build-r2"
+COMPLETED_BUILD_CHILD = f"{COMPLETED_BUILD_ROOT}/taskforge-image-build-9b8df5b2cfdc"
+COMPLETED_ROOT_UID = "f5c7941285aa4768"
+COMPLETED_CHILD_UID = "1de12d4e212e8c68"
 PRIOR_BUILD_ROOT = f"{PREFIX}-runtime-build"
 PRIOR_BUILD_ATTEMPT_UID = "4f5bc052f7be907c"
 CPU_HOUR_MILLISECONDS = 3_600_000
 CPU_BUDGET_MILLISECONDS = 6 * CPU_HOUR_MILLISECONDS
-PREPARATION_CPU_MILLISECONDS = 7_500_000
+PREPARATION_CPU_MILLISECONDS = 7_020_000
 ABSOLUTE_TIMEOUT = 45 * 60
 MAX_CPU_MILLICORES = 6000
 MAX_MEMORY_BYTES = 10 * 1024**3
@@ -74,13 +78,14 @@ class RuntimeBuildBinding(Record):
 
 
 class GateManifest(Record):
-    contract_version: Literal[2]
+    contract_version: Literal[3]
     id: UUID
     code: CodeIdentity
     runtime_image: str = Field(pattern=r"^[^@\s]+@sha256:[0-9a-f]{64}$")
     workspace: Workspace
     runtime_build: RuntimeBuildBinding
     prior_build: PriorBuildWindow
+    completed_build: CompletedBuild
     payload_root: str
     database_name: Literal["atlas_recovery_r1"]
     started_at: AwareDatetime
@@ -105,7 +110,7 @@ class GateManifest(Record):
             raise ValueError("gate payloads and code must stay in the dedicated regional prefix")
         if self.workspace.uri.rsplit("/", 1)[-1] != self.workspace.sha256:
             raise ValueError("workspace bytes must have a digest-addressed URI")
-        if planned_cpu_milliseconds(self.prior_build) > CPU_BUDGET_MILLISECONDS:
+        if planned_cpu_milliseconds(self.prior_build, self.completed_build) > CPU_BUDGET_MILLISECONDS:
             raise ValueError("prior native allocation bounds and this gate exceed the CPU-hour cap")
         return self
 
@@ -157,10 +162,29 @@ def jobs() -> tuple[GateJob, ...]:
     return (*infrastructure, *workloads)
 
 
-def planned_cpu_milliseconds(prior_build: PriorBuildWindow) -> int:
-    """Include the failed native window in the complete experiment reservation."""
+def check_completed_build(completed: CompletedBuild) -> None:
+    for item, name, uid, cpu in (
+        (completed.root, COMPLETED_BUILD_ROOT, COMPLETED_ROOT_UID, 1000),
+        (completed.build, COMPLETED_BUILD_CHILD, COMPLETED_CHILD_UID, 2000),
+    ):
+        if item.job_name != name or len(item.attempts) != 1:
+            raise ValueError("completed build metering differs from the approved failed jobs")
+        attempt = item.attempts[0]
+        if (
+            attempt.job_name != name
+            or attempt.task_name != name + "/0"
+            or attempt.attempt_uid != uid
+            or attempt.cpu_millicores != cpu
+        ):
+            raise ValueError("completed build metering differs from the native attempt identities")
+
+
+def planned_cpu_milliseconds(prior_build: PriorBuildWindow, completed_build: CompletedBuild) -> int:
+    """Include both failed builds in the complete experiment reservation."""
+    check_completed_build(completed_build)
     return (
         PREPARATION_CPU_MILLISECONDS
         + prior_build.cpu_milliseconds_bound
+        + completed_build.allocated_cpu_milliseconds
         + sum(job.reserved_cpu_milliseconds for job in jobs())
     )

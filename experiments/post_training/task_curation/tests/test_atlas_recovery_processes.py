@@ -6,10 +6,12 @@ import subprocess
 import sys
 from datetime import timedelta
 from hashlib import sha256
+from uuid import uuid4
 
 import pytest
 from rigging.filesystem.conditional_object import VersionedBytes
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from experiments.post_training.task_curation.atlas_recovery.control import install_controls
 from experiments.post_training.task_curation.atlas_recovery.dispatch import CAPACITY_EXIT, FAULT_EXIT, DispatchMode
@@ -23,6 +25,58 @@ from experiments.post_training.task_curation.atlas_recovery.runtime_evidence imp
 from experiments.post_training.task_curation.atlas_recovery.subjects import seed_gate
 
 pytestmark = pytest.mark.docker
+
+
+@pytest.mark.parametrize("failure", ["missing_attempts", "undercharged"])
+def test_historical_build_charge_cannot_omit_or_understate_native_attempts(recovery_engine, gate_manifest, failure):
+    with recovery_engine.begin() as connection:
+        install_controls(connection, gate_manifest)
+    with pytest.raises(DBAPIError) as caught:
+        with recovery_engine.begin() as connection:
+            columns = (
+                connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns WHERE table_schema='atlas_recovery' "
+                        "AND table_name='run' AND is_generated='NEVER' ORDER BY ordinal_position"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            values = []
+            for column in columns:
+                if column == "id":
+                    values.append("CAST(:new_id AS uuid)")
+                elif failure == "undercharged" and column in (
+                    "preparation_cpu_milliseconds",
+                    "completed_build_cpu_milliseconds",
+                ):
+                    values.append(column + "-1")
+                else:
+                    values.append(column)
+            parameters = {"new_id": str(uuid4()), "old_id": str(gate_manifest.id)}
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_recovery.run ("
+                    + ",".join(columns)
+                    + ") SELECT "
+                    + ",".join(values)
+                    + " FROM atlas_recovery.run WHERE id=CAST(:old_id AS uuid)"
+                ),
+                parameters,
+            )
+            if failure == "undercharged":
+                connection.execute(
+                    text(
+                        "INSERT INTO atlas_recovery.prior_build_attempt "
+                        "(run_id,kind,job_name,task_name,attempt_uid,cpu_millicores,started_at,finished_at,observed_at) "
+                        "SELECT CAST(:new_id AS uuid),kind,job_name,task_name,attempt_uid,cpu_millicores,"
+                        "started_at,finished_at,observed_at FROM atlas_recovery.prior_build_attempt "
+                        "WHERE run_id=CAST(:old_id AS uuid)"
+                    ),
+                    parameters,
+                )
+    assert caught.value.orig.args[0]["C"] == "23514"
 
 
 @pytest.mark.parametrize(
@@ -158,7 +212,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
         )
 
     receipt = RuntimePublished(
-        contract_version=2,
+        contract_version=3,
         code=gate_manifest.code,
         context=RuntimeContext(
             code_revision=gate_manifest.code.revision,
@@ -177,6 +231,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
         push_metering=metering(build_root + "/fixture-push", 2000, True),
         root_metering=metering(build_root, 1000, False),
         prior_build=gate_manifest.prior_build,
+        completed_build=gate_manifest.completed_build,
     )
     data = receipt.model_dump_json().encode()
     manifest = gate_manifest.model_copy(
@@ -194,7 +249,10 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
         assert connection.exec_driver_sql(
             "SELECT prior_build_metering_state,prior_build_cpu_milliseconds_bound,"
             "preparation_cpu_milliseconds FROM atlas_recovery.run"
-        ).one() == ("unavailable", 60_000, 7_560_000)
+        ).one() == ("unavailable", 60_000, 7_083_000)
+        assert connection.exec_driver_sql(
+            "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.prior_build_attempt ORDER BY kind"
+        ).all() == [("build", 2000), ("root", 1000)]
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.run_usage").scalar_one() == 0
         assert (
             connection.exec_driver_sql("SELECT runtime_build_sha256 FROM atlas_recovery.run").scalar_one()

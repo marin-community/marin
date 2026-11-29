@@ -15,13 +15,46 @@ from sqlalchemy.engine import make_url
 
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
+    COMPLETED_BUILD_CHILD,
+    COMPLETED_BUILD_ROOT,
+    COMPLETED_CHILD_UID,
+    COMPLETED_ROOT_UID,
     PRIOR_BUILD_ATTEMPT_UID,
     PRIOR_BUILD_ROOT,
     GateManifest,
     RuntimeBuildBinding,
     Workspace,
 )
-from experiments.post_training.task_curation.atlas_recovery.metering import PriorBuildWindow
+from experiments.post_training.task_curation.atlas_recovery.metering import (
+    AllocatedAttempt,
+    CompletedBuild,
+    JobMetering,
+    PriorBuildWindow,
+)
+
+
+def completed_build_fixture(now: datetime) -> CompletedBuild:
+    def measured(name: str, uid: str, cpu: int) -> JobMetering:
+        return JobMetering(
+            job_name=name,
+            state="complete",
+            attempts=(
+                AllocatedAttempt(
+                    job_name=name,
+                    task_name=name + "/0",
+                    attempt_uid=uid,
+                    cpu_millicores=cpu,
+                    started_at=now - timedelta(seconds=2),
+                    finished_at=now - timedelta(seconds=1),
+                    observed_at=now,
+                ),
+            ),
+        )
+
+    return CompletedBuild(
+        root=measured(COMPLETED_BUILD_ROOT, COMPLETED_ROOT_UID, 1000),
+        build=measured(COMPLETED_BUILD_CHILD, COMPLETED_CHILD_UID, 2000),
+    )
 
 
 @pytest.fixture
@@ -29,7 +62,7 @@ def gate_manifest():
     now = datetime.now(UTC)
     digest = sha256(b"code fixture").hexdigest()
     return GateManifest(
-        contract_version=2,
+        contract_version=3,
         id=uuid4(),
         code=CodeIdentity(revision="a" * 40, tree_sha256="b" * 64, clean=True),
         runtime_image="example.invalid/runtime@sha256:" + "c" * 64,
@@ -55,6 +88,7 @@ def gate_manifest():
             terminal_reason="Init:Error stage-workdir: synthetic transport fixture, not a provider observation",
             metering_state="unavailable",
         ),
+        completed_build=completed_build_fixture(now),
         database_name="atlas_recovery_r1",
         started_at=now,
         deadline=now + timedelta(seconds=ABSOLUTE_TIMEOUT),

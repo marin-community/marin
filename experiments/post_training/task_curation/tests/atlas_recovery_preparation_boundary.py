@@ -16,6 +16,10 @@ from rigging.timing import Timestamp
 from experiments.post_training.task_curation.atlas_recovery import desktop, launcher
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CLUSTER,
+    COMPLETED_BUILD_CHILD,
+    COMPLETED_BUILD_ROOT,
+    COMPLETED_CHILD_UID,
+    COMPLETED_ROOT_UID,
     PRIOR_BUILD_ATTEMPT_UID,
     PRIOR_BUILD_ROOT,
 )
@@ -41,6 +45,25 @@ class PriorBuildReader:
             terminal_reason="Init:Error stage-workdir: synthetic transport fixture",
         )
         self.tasks = [SimpleNamespace(task_id=job.task(0), state=TaskState.FAILED, attempts=[self.attempt])]
+        self.completed = {}
+        for name, uid, cpu in (
+            (COMPLETED_BUILD_ROOT, COMPLETED_ROOT_UID, 1000),
+            (COMPLETED_BUILD_CHILD, COMPLETED_CHILD_UID, 2000),
+        ):
+            job_id = JobName.from_wire(name)
+            resources = SimpleNamespace(cpu_millicores=cpu)
+            attempt = SimpleNamespace(
+                attempt_uid=uid,
+                state=TaskState.FAILED,
+                started_at=Timestamp.from_ms(1_700_000_000_000),
+                finished_at=Timestamp.from_ms(
+                    1_700_000_000_000 + 1000 * int(os.environ.get("ATLAS_TEST_COMPLETED_BUILD_SECONDS", "1"))
+                ),
+            )
+            self.completed[name] = SimpleNamespace(
+                status=SimpleNamespace(task_id=job_id.task(0), state=TaskState.FAILED, attempts=[attempt]),
+                resources=resources,
+            )
 
     def __enter__(self):
         return self
@@ -55,6 +78,13 @@ class PriorBuildReader:
     def list_tasks(self, job_id):
         assert job_id == self.status.job_id
         return self.tasks
+
+    def list_jobs(self, *, prefix):
+        assert prefix == COMPLETED_BUILD_ROOT
+        return [SimpleNamespace(job_id=JobName.from_wire(name), state=JobState.FAILED) for name in self.completed]
+
+    def describe_task(self, task_id):
+        return self.completed[str(task_id).rsplit("/", 1)[0]]
 
 
 @contextmanager

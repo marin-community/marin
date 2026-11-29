@@ -39,3 +39,23 @@ def test_history_capture_refuses_unproven_prior_allocation(provider, failure):
         provider.attempt.started_at = provider.status.submitted_at
     with pytest.raises(ValueError):
         desktop.prior_build_window()
+
+
+def test_completed_build_capture_charges_both_native_attempts(provider):
+    completed = desktop.completed_build_metering()
+    assert completed.allocated_cpu_milliseconds == 3000
+    assert completed.root.allocated_cpu_milliseconds == 1000
+    assert completed.build.allocated_cpu_milliseconds == 2000
+
+
+@pytest.mark.parametrize("failure", ["unknown_child", "wrong_attempt", "missing_finish"])
+def test_completed_build_capture_refuses_unproven_or_unaccounted_usage(provider, failure):
+    name, description = next(iter(provider.completed.items()))
+    if failure == "unknown_child":
+        provider.completed[name + "/extra"] = description
+    elif failure == "wrong_attempt":
+        description.status.attempts[0].attempt_uid = "unexpected-attempt"
+    else:
+        description.status.attempts[0].finished_at = None
+    with pytest.raises(ValueError):
+        desktop.completed_build_metering()

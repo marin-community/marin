@@ -38,12 +38,13 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "workspace_sha256,workspace_bytes,runtime_build_uri,runtime_build_version,runtime_build_sha256,"
             "payload_root,started_at,deadline,cpu_budget_milliseconds,"
             "max_cpu_millicores,max_memory_bytes,max_workloads,max_concurrent_workloads,preparation_cpu_milliseconds,"
+            "completed_build_cpu_milliseconds,"
             "prior_build_job_name,prior_build_attempt_uid,prior_build_submitted_at,prior_build_terminal_at,"
             "prior_build_observed_at,prior_build_cpu_millicores,prior_build_terminal_reason,prior_build_metering_state) "
             "VALUES (:id,:digest,:code,:tree,:image,:workspace,:version,:sha,:bytes,"
             ":build_uri,:build_version,:build_sha,"
             ":payload,:start,:deadline,"
-            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,"
+            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,:completed,"
             ":prior_job,:prior_uid,:prior_submitted,:prior_terminal,:prior_observed,:prior_cpu,:prior_reason,:prior_metering)"
         ),
         {
@@ -67,7 +68,12 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "memory_max": MAX_MEMORY_BYTES,
             "workloads_max": MAX_WORKLOADS,
             "concurrent_max": MAX_CONCURRENT_WORKLOADS,
-            "preparation": PREPARATION_CPU_MILLISECONDS + manifest.prior_build.cpu_milliseconds_bound,
+            "preparation": (
+                PREPARATION_CPU_MILLISECONDS
+                + manifest.prior_build.cpu_milliseconds_bound
+                + manifest.completed_build.allocated_cpu_milliseconds
+            ),
+            "completed": manifest.completed_build.allocated_cpu_milliseconds,
             "prior_job": manifest.prior_build.job_name,
             "prior_uid": manifest.prior_build.attempt_uid,
             "prior_submitted": manifest.prior_build.submitted_at,
@@ -78,6 +84,26 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "prior_metering": manifest.prior_build.metering_state,
         },
     )
+    for kind, metering in (("root", manifest.completed_build.root), ("build", manifest.completed_build.build)):
+        for attempt in metering.attempts:
+            connection.execute(
+                text(
+                    "INSERT INTO atlas_recovery.prior_build_attempt "
+                    "(run_id,kind,job_name,task_name,attempt_uid,cpu_millicores,started_at,finished_at,observed_at) "
+                    "VALUES (:run,:kind,:job,:task,:uid,:cpu,:start,:finish,:observed)"
+                ),
+                {
+                    "run": str(manifest.id),
+                    "kind": kind,
+                    "job": attempt.job_name,
+                    "task": attempt.task_name,
+                    "uid": attempt.attempt_uid,
+                    "cpu": attempt.cpu_millicores,
+                    "start": attempt.started_at,
+                    "finish": attempt.finished_at,
+                    "observed": attempt.observed_at,
+                },
+            )
     for job in jobs():
         connection.execute(
             text(

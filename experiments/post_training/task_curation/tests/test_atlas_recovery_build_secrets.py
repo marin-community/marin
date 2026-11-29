@@ -40,7 +40,7 @@ def test_versioned_registry_secret_reaches_only_the_isolated_native_mount(secret
     secrets = image_build_secrets()
     assert calls == [REGISTRY_CREDENTIAL_SOURCE.removeprefix("gcp-secret://")]
     spec = ImageBuildSpec(
-        contract_version=2,
+        contract_version=3,
         code=gate_manifest.code,
         context=RuntimeContext(
             code_revision=gate_manifest.code.revision,
@@ -56,6 +56,7 @@ def test_versioned_registry_secret_reaches_only_the_isolated_native_mount(secret
         repository="marin-community/rollout-images",
         deadline=gate_manifest.deadline,
         prior_build=gate_manifest.prior_build,
+        completed_build=gate_manifest.completed_build,
     )
     plan = BuildPlan(
         code=gate_manifest.code,

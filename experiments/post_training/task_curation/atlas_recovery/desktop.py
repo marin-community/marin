@@ -14,10 +14,17 @@ from iris.resources.state import JobState, TaskState
 
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     CLUSTER,
+    COMPLETED_BUILD_CHILD,
+    COMPLETED_BUILD_ROOT,
     PRIOR_BUILD_ATTEMPT_UID,
     PRIOR_BUILD_ROOT,
+    check_completed_build,
 )
-from experiments.post_training.task_curation.atlas_recovery.metering import PriorBuildWindow
+from experiments.post_training.task_curation.atlas_recovery.metering import (
+    CompletedBuild,
+    PriorBuildWindow,
+    read_metering,
+)
 
 
 @contextmanager
@@ -69,3 +76,20 @@ def prior_build_window() -> PriorBuildWindow:
         terminal_reason=attempt.terminal_reason,
         metering_state="unavailable",
     )
+
+
+def completed_build_metering() -> CompletedBuild:
+    """Read the exact two failed R2 jobs, refusing missing or additional allocations."""
+    with controller() as endpoint:
+        with IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials) as client:
+            statuses = client.list_jobs(prefix=COMPLETED_BUILD_ROOT)
+            if {str(job.job_id) for job in statuses} != {COMPLETED_BUILD_ROOT, COMPLETED_BUILD_CHILD} or any(
+                job.state != JobState.FAILED for job in statuses
+            ):
+                raise ValueError("the prior R2 build lacks its exact terminal root and single build child")
+            result = CompletedBuild(
+                root=read_metering(client, job_name=COMPLETED_BUILD_ROOT, cpu_millicores=1000),
+                build=read_metering(client, job_name=COMPLETED_BUILD_CHILD, cpu_millicores=2000),
+            )
+    check_completed_build(result)
+    return result

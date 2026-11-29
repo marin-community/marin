@@ -55,32 +55,37 @@ before using the `--no-sync` commands below:
 uv sync --frozen --all-packages --no-default-groups --extra cpu --extra dedup --group test
 ```
 
-The replacement runtime-build root is
-`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r2`. It uses 1 CPU, 2 GiB RAM,
+The third runtime-build root is
+`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r3`. It uses 1 CPU, 2 GiB RAM,
 zero retries and at most 45 minutes. Its maintained Taskforge build/push children
-run sequentially, each using 2 CPU for at most 20 minutes; the build gets 8 GiB RAM
-and the push uses the maintained 4 GiB allocation. This preparation uses `CLUSTER`
-egress to reach the controller, object store, public dependencies and registries.
+run sequentially, each using 2 CPU for at most 18 minutes; the build gets 8 GiB RAM
+and the push uses 4 GiB. This preparation uses `CLUSTER` egress to reach the controller,
+object store, public dependencies and registries.
 [`INTERNET` blocks private controller access](../../../../lib/iris/docs/container-profiles.md#egress-policy),
-including bundled-workdir staging and publisher child submission. The failed first
-root was `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build`, native attempt
-`4f5bc052f7be907c`. Its records remain intact; the replacement uses a fresh root name.
-The build context uses pinned PostgreSQL 16 and `uv` images; image layers are built
-and pushed in-region.
+including bundled-workdir staging and publisher child submission.
 
-Preparation reserves 7,500,000 allocated CPU-milliseconds (2.083333 CPU-hours).
-Recovery reserves 12,600,000 (3.5 CPU-hours). Their sum, 5.583333 CPU-hours, fits the
-6 CPU-hour budget before adding the failed first build. Preparation automatically
-reads that failed root's native submission and terminal timestamps, checks its
-exact attempt identity, and adds its whole native lifetime as a conservative
-CPU bound. The bound is carried in the version-2 build spec, receipt, recovery
-manifest and typed scratch-database fields. Its metering state stays `unavailable`;
-the bound is never recorded as usage or settled to zero. Preparation and the
-recovery manifest refuse when this history plus planned reservations exceeds
-6 CPU-hours. Observed Iris attempt identities and lifetimes are stored
-separately from reservations. Missing or unfinished lifetimes remain unknown;
-provider prices are never invented. The ledger budget-refusal fixture uses explicitly
-labelled synthetic cost units in its own execution, separate from CPU accounting.
+The Dockerfile has one pinned PostgreSQL 16 base. It installs uv 0.13.5 from the
+publisher's checksum-verified release archive, avoiding the `/uv` image-stage file
+that collided with Iris's `/uv/cache` mount. A fixed, signed Debian snapshot supplies
+the C compiler required by the locked `pycosat` dependency. The build uses its own
+temporary uv cache. Production image construction and publication run in-region;
+a small local validation image must pass the complete Dockerfile and its
+import/PostgreSQL smoke checks before source freeze.
+
+The new build reserves 7,020,000 allocated CPU-milliseconds (1.95 CPU-hours);
+recovery reserves 12,600,000 (3.5 CPU-hours). Preparation also captures both prior
+failed builds from Iris. The original `runtime-build` root's native window
+contributes a conservative bound with metering kept unavailable. The
+`runtime-build-r2` root and its only build child contribute complete native attempt
+lifetimes, checked against their exact job names and attempt identities. Missing
+observations, unexpected children or identity mismatches refuse preparation.
+Version-3 build inputs, receipts and recovery manifests retain both kinds of
+evidence. Typed scratch-database rows preserve the original bound and the two
+completed R2 attempts. Database checks require their calculated CPU allocation to
+equal the historical amount charged to the preparation budget. The six-hour cap
+includes all of these allocations. Unknown usage is never settled to zero, and
+provider prices are never invented. The ledger budget-refusal fixture uses
+explicitly labelled synthetic cost units in its own execution, separate from CPU accounting.
 
 ## Prepare and submit
 

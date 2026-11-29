@@ -28,8 +28,9 @@ CREATE TABLE atlas_recovery.run (
     prior_build_cpu_milliseconds_bound BIGINT GENERATED ALWAYS AS
         (ceil(extract(epoch FROM (prior_build_terminal_at-prior_build_submitted_at))
               *prior_build_cpu_millicores)::bigint) STORED,
+    completed_build_cpu_milliseconds BIGINT NOT NULL CHECK (completed_build_cpu_milliseconds>=0),
     preparation_cpu_milliseconds BIGINT NOT NULL
-        CHECK (preparation_cpu_milliseconds=7500000+prior_build_cpu_milliseconds_bound),
+        CHECK (preparation_cpu_milliseconds=7020000+prior_build_cpu_milliseconds_bound+completed_build_cpu_milliseconds),
     max_cpu_millicores BIGINT NOT NULL CHECK (max_cpu_millicores BETWEEN 1 AND 6000),
     max_memory_bytes BIGINT NOT NULL CHECK (max_memory_bytes BETWEEN 1 AND 10737418240),
     max_workloads INTEGER NOT NULL CHECK (max_workloads BETWEEN 1 AND 5),
@@ -38,6 +39,43 @@ CREATE TABLE atlas_recovery.run (
     CHECK (prior_build_submitted_at<=prior_build_terminal_at AND prior_build_terminal_at<=prior_build_observed_at),
     CHECK (deadline>started_at AND deadline<=started_at+interval '45 minutes')
 );
+CREATE TABLE atlas_recovery.prior_build_attempt (
+    run_id UUID NOT NULL REFERENCES atlas_recovery.run,
+    kind TEXT NOT NULL CHECK (kind IN ('root','build')),
+    job_name TEXT NOT NULL,
+    task_name TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL CHECK (btrim(attempt_uid)<>''),
+    cpu_millicores BIGINT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL,
+    allocated_cpu_milliseconds BIGINT GENERATED ALWAYS AS
+        (ceil(extract(epoch FROM (finished_at-started_at))*cpu_millicores)::bigint) STORED,
+    PRIMARY KEY (run_id,kind),
+    CHECK (cpu_millicores=CASE kind WHEN 'root' THEN 1000 ELSE 2000 END),
+    CHECK (task_name=job_name || '/0'),
+    CHECK (started_at<=finished_at AND finished_at<=observed_at)
+);
+CREATE FUNCTION atlas_recovery.check_prior_build_attempts() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE subject UUID; expected BIGINT; observed BIGINT; attempts BIGINT;
+BEGIN
+    IF TG_TABLE_NAME='run' THEN
+        subject=NEW.id;
+    ELSE
+        subject=NEW.run_id;
+    END IF;
+    SELECT completed_build_cpu_milliseconds INTO STRICT expected FROM atlas_recovery.run WHERE id=subject;
+    SELECT count(*),sum(allocated_cpu_milliseconds) INTO attempts,observed
+        FROM atlas_recovery.prior_build_attempt WHERE run_id=subject;
+    IF attempts<>2 OR observed<>expected THEN
+        RAISE EXCEPTION 'prior R2 native attempts must match the reserved allocation' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER prior_build_complete AFTER INSERT ON atlas_recovery.run
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION atlas_recovery.check_prior_build_attempts();
+CREATE CONSTRAINT TRIGGER prior_build_complete AFTER INSERT ON atlas_recovery.prior_build_attempt
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION atlas_recovery.check_prior_build_attempts();
 CREATE TABLE atlas_recovery.job (
     name TEXT PRIMARY KEY,
     run_id UUID NOT NULL REFERENCES atlas_recovery.run,
