@@ -36,6 +36,8 @@ EXPRESSION_TASKS = frozenset(
 EXPRESSION_TOKEN = re.compile(
     r"\s+|(?P<number>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|[-+*/^(),]"
 )
+# A Python comment ends at the first carriage return or line feed.
+PYTHON_COMMENT = re.compile(r"#[^\r\n]*")
 
 
 def _is_sympy_math(value: object) -> bool:
@@ -192,6 +194,9 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         return float(bool(answer.strip()) and _formula_text(answer) == _formula_text(expected))
     if dataset == "puzzle24":
         return _score_puzzle24(answer, entry)
+    if dataset in EXPRESSION_TASKS:
+        # ``sympy.parse_expr`` skips comments, so the gate and the scorer see the reply without them.
+        answer = PYTHON_COMMENT.sub("", answer)
     if not _evaluates_only_data(dataset, answer):
         # Scored as the empty reply, which none of these scorers parses: 0.0, or the 0.01 that countdown gives any
         # reply it cannot parse.

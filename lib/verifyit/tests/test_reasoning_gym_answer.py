@@ -461,3 +461,31 @@ def test_n_queens_board_written_as_a_python_list_keeps_partial_credit():
     entry = reasoning_gym.create_dataset("n_queens", size=1, seed=7)[0]
     board = [row.split() for row in entry["answer"].split("\n")]
     assert grade_reasoning_gym.score_reasoning_gym_answer("n_queens", entry, repr(board)) == 0.5
+
+
+# The scorers that pass the reply to ``sympy.parse_expr``, with the reward each gives an unparsable reply.
+EXPRESSION_SCORERS = [
+    ("countdown", 0.01),
+    ("intermediate_integration", 0.0),
+    ("polynomial_multiplication", 0.0),
+    ("simple_integration", 0.0),
+]
+
+
+@pytest.mark.parametrize("dataset", [dataset for dataset, _ in EXPRESSION_SCORERS])
+@pytest.mark.parametrize("form", ["## Answer\n{answer}", "# Solution\n\n{answer}", "{answer}  # final answer, step 3"])
+def test_answer_with_a_python_comment_scores_like_the_bare_answer(dataset, form):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    reply = form.format(answer=entry["answer"])
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply) == 1.0
+
+
+@pytest.mark.parametrize(("dataset", "unparsable_reward"), EXPRESSION_SCORERS)
+@pytest.mark.parametrize("line_end", ["\n", "\r", "\r\n"])
+def test_code_on_the_line_after_a_comment_never_runs(dataset, unparsable_reward, line_end, monkeypatch):
+    monkeypatch.setenv("REASONING_GYM_REPLY_RAN", "no")
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    reply = f"{entry['answer']}  # note{line_end}{REPLY_THAT_SETS_AN_ENVIRONMENT_VARIABLE}"
+    reward = grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply)
+    assert os.environ["REASONING_GYM_REPLY_RAN"] == "no"
+    assert reward == unparsable_reward
