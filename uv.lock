@@ -215,7 +215,7 @@ conflicts = [[
 ]]
 
 [options]
-prerelease-mode = "allow"
+prerelease-mode = "explicit"
 fork-strategy = "fewest"
 
 [manifest]
@@ -6070,6 +6070,7 @@ dependencies = [
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "marin-zephyr" },
     { name = "seaborn" },
+    { name = "shortuuid" },
     { name = "sqlalchemy" },
     { name = "tomli" },
     { name = "watchdog" },
@@ -6119,6 +6120,7 @@ requires-dist = [
     { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = ">=2.31.2" },
     { name = "quack-kernels", extras = ["cu13"], marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==0.6.4" },
     { name = "seaborn", specifier = ">=0.13" },
+    { name = "shortuuid" },
     { name = "sqlalchemy", specifier = ">=2" },
     { name = "tomli", specifier = ">=2.0" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==2.11.0+cpu", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "marin-root", extra = "pipeline" } },
@@ -10316,6 +10318,15 @@ wheels = [
 [package.optional-dependencies]
 pypi = [
     { name = "uv" },
+]
+
+[[package]]
+name = "shortuuid"
+version = "1.0.13"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/e2/bcf761f3bff95856203f9559baf3741c416071dd200c0fc19fad7f078f86/shortuuid-1.0.13.tar.gz", hash = "sha256:3bb9cf07f606260584b1df46399c0b87dd84773e7b25912b7e391e30797c5e72", size = 9662, upload-time = "2024-03-11T20:11:06.879Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c0/44/21d6bf170bf40b41396480d8d49ad640bca3f2b02139cd52aa1e272830a5/shortuuid-1.0.13-py3-none-any.whl", hash = "sha256:a482a497300b49b4953e15108a7913244e1bb0d41f9d332f5e9925dba33a3c5a", size = 10529, upload-time = "2024-03-11T20:11:04.807Z" },
 ]
 
 [[package]]

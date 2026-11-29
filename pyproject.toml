@@ -56,6 +56,8 @@ dependencies = [
     "marin-dupekit",
     # The ingest stages' backend controls build declared environments through taskforge.
     "marin-taskforge",
+    # The vendored harbor_config's task-id models (the native-shape census imports them).
+    "shortuuid",
     # StructEval's local grader tests use the parser pinned in its runtime environment.
     "xmltodict==0.14.2",
 ]
