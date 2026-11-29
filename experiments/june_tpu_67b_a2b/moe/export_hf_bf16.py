@@ -3,14 +3,12 @@
 
 """Export a June-family Grug MoE checkpoint (TPU or MI355X Slurm) to HuggingFace BF16 safetensors.
 
-Works with or without an Iris ``.executor_info`` sidecar: callers can supply ``--executor-info``,
-``--model-config-json``, or ``--hidden-dim`` (reconstructed from the May MuonH heuristic for
-Snowball ladder and 67B-A2B runs).
+Works with or without an Iris ``.executor_info`` sidecar: callers supply either ``--executor-info``
+or a standalone ``--model-config-json`` matching the checkpoint's ``GrugModelConfig``.
 """
 
 import argparse
 import dataclasses
-import importlib
 import json
 import logging
 from pathlib import Path
@@ -25,7 +23,7 @@ from haliax.partitioning import set_mesh
 from levanter.checkpoint import load_checkpoint
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import validate_single_name_config
-from levanter.tokenizers import load_tokenizer
+from levanter.tokenizers import MarinTokenizer, load_tokenizer
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 
@@ -35,9 +33,6 @@ from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransf
 from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
-
-_HEURISTIC_MODULE = "experiments.june_tpu_67b_a2b.moe.heuristic_muonh"
-_DEFAULT_MIN_LR_RATIO = 0.05
 
 
 def decode_main_model_config(model_config: dict[str, Any]) -> GrugModelConfig:
@@ -56,6 +51,25 @@ def apply_pending_qb_betas(model: VendoredTransformer, pending_qb_betas: jax.Arr
     router_bias = -pending_qb_betas
     router_bias -= jnp.mean(router_bias, axis=-1, keepdims=True)
     return eqx.tree_at(lambda tree: tree.stacked_blocks.stacked.mlp.router_bias, model, router_bias)
+
+
+def load_june_checkpoint(
+    config: VendoredGrugModelConfig,
+    checkpoint_path: str,
+    mesh: jax.sharding.Mesh,
+) -> tuple[VendoredTransformer, jax.Array]:
+    """Load stacked June ``params`` and ``pending_qb_betas`` from a Levanter checkpoint."""
+    template = eqx.filter_eval_shape(VendoredTransformer.init, config, key=jax.random.PRNGKey(0))
+    checkpoint_state = load_checkpoint(
+        {
+            "params": template,
+            "pending_qb_betas": jax.ShapeDtypeStruct((config.num_layers, config.num_experts), jnp.float32),
+        },
+        checkpoint_path,
+        mesh=mesh,
+    )
+    jax.block_until_ready(checkpoint_state)
+    return checkpoint_state["params"], checkpoint_state["pending_qb_betas"]
 
 
 def to_main_model(params: VendoredTransformer, config: GrugModelConfig) -> Transformer:
@@ -102,7 +116,7 @@ def export_checkpoint_to_hf_bf16(
     checkpoint_path: str,
     output_dir: str,
     vendored_config: VendoredGrugModelConfig,
-    tokenizer: Any = None,
+    tokenizer: MarinTokenizer | None = None,
     save_tokenizer: bool = True,
     max_shard_size: int | None = None,
     mesh: jax.sharding.Mesh | None = None,
@@ -112,21 +126,11 @@ def export_checkpoint_to_hf_bf16(
     export_mesh = mesh if mesh is not None else compact_grug_mesh()
 
     with set_mesh(export_mesh):
-        template = eqx.filter_eval_shape(VendoredTransformer.init, vendored_config, key=jax.random.PRNGKey(0))
-        checkpoint_state = load_checkpoint(
-            {
-                "params": template,
-                "pending_qb_betas": jax.ShapeDtypeStruct(
-                    (vendored_config.num_layers, vendored_config.num_experts), jnp.float32
-                ),
-            },
-            checkpoint_path,
-            mesh=export_mesh,
-        )
-        jax.block_until_ready(checkpoint_state)
-        params = apply_pending_qb_betas(checkpoint_state["params"], checkpoint_state["pending_qb_betas"])
-        del checkpoint_state
+        params, pending_qb_betas = load_june_checkpoint(vendored_config, checkpoint_path, export_mesh)
+        params = apply_pending_qb_betas(params, pending_qb_betas)
+        del pending_qb_betas
 
+        # Avoid keeping the full FP32 checkpoint alongside temporary BF16 export buffers in device memory.
         params = jax.tree.map(
             lambda value: value.astype(jnp.bfloat16) if eqx.is_inexact_array(value) else value,
             params,
@@ -163,19 +167,7 @@ def resolve_vendored_config(args: argparse.Namespace) -> tuple[VendoredGrugModel
         raw = json.loads(StoragePath(args.model_config_json).read_text())
         cfg = draccus.decode(VendoredGrugModelConfig, raw)
         return cfg, args.tokenizer or marin_tokenizer
-    if args.hidden_dim is not None:
-        heuristic_module = importlib.import_module(_HEURISTIC_MODULE)
-        heuristic = heuristic_module.MoeMuonHHeuristic(min_lr_ratio=_DEFAULT_MIN_LR_RATIO)
-        base = heuristic.build_model_config(args.hidden_dim, seq_len=args.seq_len)
-        cfg = dataclasses.replace(
-            base,
-            disable_pko=True,
-            disable_long_rope=True,
-            sliding_window=args.sliding_window,
-            use_array_stacked_blocks=True,
-        )
-        return cfg, args.tokenizer or marin_tokenizer
-    raise ValueError("Specify one of --executor-info, --model-config-json, or --hidden-dim")
+    raise ValueError("Specify one of --executor-info or --model-config-json")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -185,9 +177,6 @@ def build_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--executor-info", default=None, help="Path to Iris .executor_info JSON.")
     source.add_argument("--model-config-json", default=None, help="Path to standalone GrugModelConfig JSON.")
-    source.add_argument("--hidden-dim", type=int, default=None, help="Reconstruct Snowball config via MuonH heuristic.")
-    parser.add_argument("--seq-len", type=int, default=8192, help="Sequence length used with --hidden-dim.")
-    parser.add_argument("--sliding-window", type=int, default=2048, help="Sliding window used with --hidden-dim.")
     parser.add_argument("--tokenizer", default=None, help="HuggingFace tokenizer name or local path.")
     parser.add_argument("--skip-tokenizer", action="store_true", help="Do not load or save tokenizer files.")
     return parser
