@@ -465,6 +465,16 @@ def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monke
     assert published.image.endswith("@sha256:" + "b" * 64)
 
 
+def test_the_build_script_merges_stderr_into_the_captured_log():
+    """kaniko and Go runtime fatals write stderr; the job's diagnostic captures stdout,
+    so the build script must merge the streams for a silent OOM to say so."""
+    assert "exec 2>&1" in BUILD_SCRIPT
+    result = subprocess.run(
+        ["bash", "-c", "set -euo pipefail\nexec 2>&1\necho kaniko-fatal >&2"], capture_output=True, text=True
+    )
+    assert "kaniko-fatal" in result.stdout and result.stderr == ""
+
+
 def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:
     """The cluster constraints the build job for ``name`` was submitted with."""
     recorded: dict[str, dict[str, object]] = getattr(cluster, "kwargs", {})

@@ -132,6 +132,9 @@ REGISTRY_CREDENTIAL_SOURCE = f"gcp-secret://projects/{SECRET_PROJECT}/secrets/{S
 # so it is exec'd last; its exit code is the job's. The EXIT trap marks failures before exec.
 BUILD_SCRIPT = r"""
 set -euo pipefail
+# The job's diagnostic captures stdout only; merge stderr so a kaniko or Go-runtime
+# fatal (a silent OOM exits 2 with its message on stderr) lands in the captured log.
+exec 2>&1
 trap 'exit "$BUILD_SETUP_FAILED_EXIT"' EXIT
 K=/kaniko
 mkdir -p "$K/context" /tmp/kroot "$IRIS_OUTPUT_DIR"
