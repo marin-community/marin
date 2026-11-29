@@ -642,7 +642,7 @@ Use the existing artifact entrypoint with `--arm lr-3e-5-ratio --version 2026.11
 
 Small audit receipts with exact consumed-config URIs and SHA-256s are published under `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-metrics/2026.11.29.0600/`: `ratio-existing-consumed-group-rates.json`, `ratio-planned-native-audit.json` and `seed-consumed-summary.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-metrics%2F2026.11.29.0600%2F)). Only small metadata files were read locally; model weights and checkpoints stayed in-region.
 
-### 2026-11-29 06:18 EST — Typed score backfill and shared-seed interpretation
+### 2026-11-29 06:56 EST — Typed score backfill and shared-seed interpretation
 
 The campaign tracker now enforces integer step/count fields, decimal-only reward/score fields, status enums, and notes of at most300 characters. S targets150 updates; every other row targets50. All83 current rows pass the new schema and target-step check. Future submissions write a compact latest-state note; full receipts remain in issue comments and regional metadata.
 
