@@ -444,7 +444,7 @@ def test_local_selection_targets_ci_tool_dependents(tmp_path: Path) -> None:
     ]
 
 
-def test_skyrl_changes_select_snowball_runner(tmp_path: Path) -> None:
+def test_skyrl_changes_select_rl_launcher_tests(tmp_path: Path) -> None:
     runner = "experiments/post_training/rl_tests/test_rl.py"
     write(tmp_path, runner, "def test_launch(): pass\n")
     native_changes = (
