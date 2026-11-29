@@ -38,7 +38,8 @@ Fetch = Callable[[str], bytes]
 
 
 def public_task_prefix(task_id: str) -> str:
-    return f"{PIN_REPO}/{task_id}"
+    """The task's folder inside the public pin repository."""
+    return task_id
 
 
 def v1_instruction(task: TaskSpec) -> str:

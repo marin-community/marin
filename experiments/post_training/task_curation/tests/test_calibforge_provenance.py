@@ -71,15 +71,10 @@ def _task() -> TaskSpec:
     )
 
 
-PIN = "AweAI-Team/CalibForge"
-
-
 def _pin_fetch(matching: bool):
     task = _task()
     sources = v1_source_files(task)
-    documents = {
-        f"{PIN}/{task.id}/{name}": data if matching else data + b"\n# drifted\n" for name, data in sources.items()
-    }
+    documents = {f"{task.id}/{name}": data if matching else data + b"\n# drifted\n" for name, data in sources.items()}
     return lambda path: documents[path]
 
 
