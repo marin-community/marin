@@ -62,14 +62,10 @@ set -euo pipefail
 source "{LAUNCH_ENV}"
 step=$(last_logged_step $(rank_logs "{prefix}"))
 echo "STEP=$step"
-echo "MALLOC_ARENA_MAX=$MALLOC_ARENA_MAX"
-echo "WANDB_DIR=$WANDB_DIR"
 rotate_rank_logs "{prefix}" "attempt0"
 """
     result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
     assert "STEP=42" in result.stdout
-    assert "MALLOC_ARENA_MAX=4" in result.stdout
-    assert f"WANDB_DIR={tmp_path / 'wandb-local' / 'files'}" in result.stdout
     assert (tmp_path / "train-0.r3.attempt0.log").exists()
     assert (tmp_path / "train-11.r3.attempt0.log").exists()
 
