@@ -125,7 +125,23 @@ def main() -> None:
         required=True,
         help="The maintained push credential's secret source for config.json (e.g. env:GHCR_PUSH_DOCKER_CONFIG).",
     )
+    parser.add_argument(
+        "--repaired-digests",
+        required=True,
+        help="The repair lane's all-repaired-digests.json ledger; every plan context must appear under its slug.",
+    )
     args = parser.parse_args()
+
+    ledger = json.loads(Path(args.repaired_digests).read_text())
+    unlisted = [
+        (entry["slug"], entry["context"][:12])
+        for entry in json.loads(Path(args.plan).read_text())
+        if entry["context"] not in ledger.get(entry["slug"], [])
+    ]
+    if unlisted:
+        raise SystemExit(
+            f"{len(unlisted)} plan context(s) are not in the repaired-digests ledger (failing closed): {unlisted}"
+        )
 
     entries = json.loads(Path(args.plan).read_text())
     chunks = [entries[i :: args.shard_count] for i in range(args.shard_count)]
