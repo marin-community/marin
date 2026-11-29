@@ -137,6 +137,9 @@ def test_metadata_only_retry_preserves_the_exact_archived_exclusion_without_inve
         current_scope_exclusions(plan, rows, archived)
     with pytest.raises(ValueError, match="still-current archived ruling"):
         current_scope_exclusions(plan, rows)
+    # A narrow retry carries the sibling's original result, without asserting a
+    # current census or borrowing its metadata-only disposition as an exemption.
+    assert current_scope_exclusions(plan, rows, source_ids=("Marin:admitted",)) == {}
 
 
 def test_narrow_retry_preserves_unavailable_sibling_without_executing_its_panel(tmp_path):

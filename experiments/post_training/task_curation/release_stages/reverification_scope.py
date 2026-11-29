@@ -80,13 +80,19 @@ def validate_scope_exclusions(plan: ReverificationPlan, records: dict) -> dict[s
 
 
 def current_scope_exclusions(
-    plan: ReverificationPlan, declarations: dict[str, dict], prior_exclusions: dict | None = None
+    plan: ReverificationPlan,
+    declarations: dict[str, dict],
+    prior_exclusions: dict | None = None,
+    *,
+    source_ids: tuple[str, ...] | None = None,
 ) -> dict[str, dict]:
     """Snapshot only canonical Excluded decisions from the landed submission checkout."""
     excluded = {}
     previous = validate_scope_exclusions(plan, prior_exclusions or {})
     for source in plan.sources:
         if source.mode != "controls":
+            continue
+        if source_ids is not None and source.source_id not in source_ids:
             continue
         current = declarations[source.source_id]
         if current["status"] == "Available":

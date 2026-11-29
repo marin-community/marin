@@ -254,7 +254,7 @@ def submit_controls(
         "revision": revision,
         "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
         "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
-        "scope_exclusions": current_scope_exclusions(plan, current, previous_scope),
+        "scope_exclusions": current_scope_exclusions(plan, current, previous_scope, source_ids=source_selection),
         "daytona": endpoint.model_dump(mode="json"),
         "execution_job": job_name,
         "planned_job": plan.controls_job,
