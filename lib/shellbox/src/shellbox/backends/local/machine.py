@@ -167,7 +167,8 @@ class LocalMachineFactory:
             # identity-cached, so per-trial factories re-use the verified pool, and an
             # unsupported image cache fails before any disk allocation or guest creation.
             _verified_local_disk_pool(self.disk_root)
-            require_native_image_cache(self.image_cache)
+            self.image_cache.directory.mkdir(parents=True, exist_ok=True)
+            require_native_image_cache(self.image_cache.directory)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]
