@@ -398,8 +398,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="metadata exclusion",
     ),
     "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator363: SEPARATE lock-only grader lacks a Daytona image/build context; 32 CURRENT pairs ungraded.",
     ),
     "TaskTrove:DCAgent__code-contests-noblock": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",

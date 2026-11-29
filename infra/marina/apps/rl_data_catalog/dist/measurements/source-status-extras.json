@@ -132,6 +132,7 @@
     "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered": "atlas-pending-burndown \u00b7 ses_de7b345a3ffe",
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music": "TaskSpec re-admission \u00b7 ses_df2a1f590ffe",
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": "repair-env-grader-lexical",
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": "requirement-backfill \u00b7 awaits the next preview publication",
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": "requirement-backfill \u00b7 awaits the next preview publication",
     "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": "repair-env-grader-lexical",
