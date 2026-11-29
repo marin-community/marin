@@ -407,7 +407,7 @@ def publication_fingerprint(
         )
         locations = measured.locations.model_copy(update={"prepared": {source_id: prepared}})
     else:
-        reviewed = review_population(job, measured, baseline, locations, prefix_join(root, "retained-overlap"))
+        reviewed = review_population(job.execution, measured, baseline, locations, prefix_join(root, "retained-overlap"))
         survey_ref = reviewed["survey"]
         locations = PopulationLocations.model_validate(read_ref(reviewed["locators"]))
     fingerprint_ref = FingerprintReference(

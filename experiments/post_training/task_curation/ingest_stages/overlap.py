@@ -17,7 +17,7 @@ from taskcompendium.source_fingerprints import DuplicateLabel, SourceIdentitySur
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
-from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.population import (
     PopulationFingerprint,
@@ -72,7 +72,22 @@ def measured_declaration(job: StageJob, census: ActorCensus) -> dict:
 
 def baseline_survey(job: StageJob, declarations: dict) -> tuple[SourceIdentitySurvey, PopulationLocations]:
     """Check the frozen registry against every declaration using CI's input projection."""
-    pointers = RegistryPointers.model_validate(read_ref(job.inputs.artifacts["registry-pointers"]))
+    return baseline_survey_at(
+        RegistryPointers.model_validate(read_ref(job.inputs.artifacts["registry-pointers"])),
+        declarations,
+        job.execution.artifact_root,
+        canonical_sha256(job.execution.identity()),
+    )
+
+
+def baseline_survey_at(
+    pointers: RegistryPointers, declarations: dict, artifact_root: str, snapshot_id: str
+) -> tuple[SourceIdentitySurvey, PopulationLocations]:
+    """Build the baseline survey from explicit registry pointers and declarations.
+
+    The landing race path calls this with the refreshed pointers after a rebase
+    conflict; the stage path passes its frozen execution pointers.
+    """
     fingerprints = dict.fromkeys(declarations)
     documents = {}
     for source_id, reference in read_fingerprints(pointers.fingerprints).items():
@@ -90,8 +105,8 @@ def baseline_survey(job: StageJob, declarations: dict) -> tuple[SourceIdentitySu
             raise ValueError(f"published fingerprint is unassessed: {source_id}")
         fingerprints[source_id] = fingerprint
     survey = SourceIdentitySurvey(
-        catalog_root=job.execution.artifact_root,
-        snapshot_id=canonical_sha256(job.execution.identity()),
+        catalog_root=artifact_root,
+        snapshot_id=snapshot_id,
         generated_at=datetime.now(UTC).isoformat(),
         fingerprints=fingerprints,
         reviews=[],
@@ -119,13 +134,13 @@ def fingerprint_overlap_stage(job: StageJob) -> dict[str, ArtifactRef]:
     )
     declarations = read_ref(job.inputs.artifacts["catalog-declarations"])
     survey, locations = baseline_survey(job, declarations)
-    outputs = review_population(job, measured, survey, locations, job.output_root)
+    outputs = review_population(job.execution, measured, survey, locations, job.output_root)
     outputs["declaration-input"] = seal_manifest(declaration, prefix_join(job.output_root, "declaration-input.json"))
     return outputs
 
 
 def review_population(
-    job: StageJob,
+    execution: IngestExecution,
     measured: PopulationFingerprint,
     survey: SourceIdentitySurvey,
     locations: PopulationLocations,
@@ -143,7 +158,7 @@ def review_population(
             "prepared": {key: value for key, value in locations.prepared.items() if key != source_id},
         }
     )
-    bucket = StoragePath(job.execution.artifact_root).bucket
+    bucket = StoragePath(execution.artifact_root).bucket
     population_preflight(survey, locations, bucket)
     root = prefix_join(output_root, f"attempts/{uuid4().hex}")
     acknowledgements = load_acknowledgements(PACKAGE / "source_duplicate_acknowledgements.json")

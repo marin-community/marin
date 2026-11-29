@@ -13,14 +13,19 @@ from tempfile import TemporaryDirectory
 
 from huggingface_hub import HfApi
 from pydantic import BaseModel, ConfigDict
+from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import (
     REGISTRATION_DIRECTORY,
     IngestAdmission,
     qualified_source,
 )
+from experiments.post_training.task_curation.ingest_stages import resurvey
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.host_inputs import catalog_snapshot
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
     RegistryPointers,
     pointers_at_revision,
@@ -28,11 +33,16 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
     stage_update,
 )
 from experiments.post_training.task_curation.ingest_stages.registry_update import check_landing as check_registry_landing
+from experiments.post_training.task_curation.ingest_stages.resurvey import ResurveyRequest
+from experiments.post_training.task_curation.ingest_stages.submission import (
+    resurvey_report,
+    run_resurvey,
+)
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
 from experiments.post_training.task_curation.reference_data import commit_reference_documents
 from experiments.post_training.task_curation.registry import RegistryReference, archive_registry_documents
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference
+from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
 
 
@@ -60,15 +70,29 @@ def check_landing(checkout: Path, base_ref: str, proposal_path: Path) -> None:
     check_registry_landing(checkout, base_ref, Path(proposal.registry_proposal))
 
 
-def stage_qualification(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> tuple[Path, list[Path]]:
-    """Publish small immutable registry documents and prepare the Git selection."""
+def stage_qualification(
+    execution: IngestExecution,
+    report: ArtifactRef,
+    checkout: Path,
+    *,
+    expected: RegistryPointers | None = None,
+    overrides: dict[str, ArtifactRef] | None = None,
+) -> tuple[Path, list[Path]]:
+    """Publish small immutable registry documents and prepare the Git selection.
+
+    The landing race path passes the refreshed pointers (``expected``) and the
+    resurveyed survey/locators (``overrides``) after a rebase conflict; the first
+    attempt reads both from the execution's frozen stage inputs and sealed report.
+    """
     outputs = {name: ArtifactRef.model_validate(ref) for name, ref in read_ref(report)["outputs"].items()}
+    outputs.update(overrides or {})
     admission = IngestAdmission.model_validate(read_ref(outputs["admission"]))
     if admission.policy != execution.policy:
         raise ValueError("Worker qualification belongs to another source policy")
     if qualified_source(admission).declaration.model_dump(mode="json") != read_ref(outputs["declaration"]):
         raise ValueError("Host code projects a different declaration than the sealed worker")
-    expected = RegistryPointers.model_validate(read_ref(execution.initial_artifacts["registry-pointers"]))
+    if expected is None:
+        expected = RegistryPointers.model_validate(read_ref(execution.initial_artifacts["registry-pointers"]))
     if pointers_at_revision(checkout, "HEAD") != expected:
         raise ValueError("Registry pointers moved; rebase and repeat the overlap survey")
     registration = (
@@ -144,36 +168,107 @@ def stage_qualification(execution: IngestExecution, report: ArtifactRef, checkou
     return proposal_path, changed
 
 
+RACE_ATTEMPTS = 3
+REBASE_CONFLICT_EXIT = 3
+
+
+class LandingRaceExceeded(RuntimeError):
+    """The registry pointers kept moving through every bounded landing attempt."""
+
+
+def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> dict[str, ArtifactRef]:
+    """Re-run the overlap survey at the refreshed pointers from the sealed fingerprint.
+
+    Ruling 2026-11-28: the population is never re-measured — the resurvey reads the
+    sealed fingerprint and sealed prepared-population locators, surveys them against
+    the refreshed registry head in-region, and fails closed exactly as the stage does
+    when the fresh survey finds a new unacknowledged overlap.
+    """
+    subprocess.run(["git", "fetch", "origin", "atlas-env-audit"], cwd=checkout, check=True)
+    pointers = pointers_at_revision(checkout, "origin/atlas-env-audit")
+    outputs = read_ref(report)["outputs"]
+    declaration = read_ref(ArtifactRef.model_validate(outputs["declaration"]))
+    request = ResurveyRequest(
+        execution=execution,
+        fingerprint_reference=ArtifactRef.model_validate(outputs["fingerprint-reference"]),
+        locators=ArtifactRef.model_validate(outputs["locators"]),
+        pointers=pointers,
+        catalog=catalog_snapshot(checkout)["catalog"],
+    )
+    request_path = checkout / resurvey.REQUEST_FILENAME
+    request_path.write_text(request.model_dump_json(indent=2) + "\n")
+    try:
+        run_resurvey(execution, request_path, checkout)
+    finally:
+        request_path.unlink(missing_ok=True)
+    resurveyed = read_ref(
+        ArtifactRef(uri=str(resurvey_report(execution)), sha256=file_sha256(resurvey_report(execution)))
+    )["outputs"]
+    fingerprint = FingerprintReference(
+        uri=resurveyed["survey"]["uri"],
+        sha256=resurveyed["survey"]["sha256"],
+        input_sha256=canonical_sha256(fingerprint_input(declaration).model_dump(mode="json")),
+    )
+    return {
+        "fingerprint-reference": seal_manifest(
+            fingerprint.model_dump(mode="json"), prefix_join(execution.artifact_root, "resurvey-fingerprint.json")
+        ),
+        "locators": ArtifactRef.model_validate(resurveyed["locators"]),
+    }
+
+
+def _discard_landing_commit(checkout: Path, execution: IngestExecution) -> None:
+    """Reset the landing worktree to its base revision and rebase onto the moved tip."""
+    subprocess.run(["git", "reset", "--hard", execution.source_revision], cwd=checkout, check=True)
+    subprocess.run(["git", "rebase", "origin/atlas-env-audit"], cwd=checkout, check=True)
+
+
 def commit_qualification(execution: IngestExecution, report: ArtifactRef, checkout: Path, landing_log: Path) -> str:
-    proposal, changed = stage_qualification(execution, report, checkout)
-    subprocess.run(["./infra/pre-commit.py", "--fix", *map(str, changed)], cwd=checkout, check=True)
-    subprocess.run(["git", "add", "--", *map(str, changed)], cwd=checkout, check=True)
-    subprocess.run(["git", "commit", "-m", "Register a measured Atlas source qualification"], cwd=checkout, check=True)
-    check = (
-        "uv run --no-sync python -m experiments.post_training.task_curation.ingest_stages.landing "
-        f"--check --base-ref origin/atlas-env-audit --proposal {proposal.as_posix()}"
+    expected = None
+    overrides = None
+    for _attempt in range(RACE_ATTEMPTS):
+        proposal, changed = stage_qualification(execution, report, checkout, expected=expected, overrides=overrides)
+        subprocess.run(["./infra/pre-commit.py", "--fix", *map(str, changed)], cwd=checkout, check=True)
+        subprocess.run(["git", "add", "--", *map(str, changed)], cwd=checkout, check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "Register a measured Atlas source qualification"], cwd=checkout, check=True
+        )
+        check = (
+            "uv run --no-sync python -m experiments.post_training.task_curation.ingest_stages.landing "
+            f"--check --base-ref origin/atlas-env-audit --proposal {proposal.as_posix()}"
+        )
+        tests = (
+            "uv run --no-sync pytest -q experiments/post_training/task_curation/tests/test_catalog.py "
+            "experiments/post_training/task_curation/tests/test_catalog_publication.py"
+        )
+        result = subprocess.run(
+            [
+                str(Path.home() / ".local/bin/atlas-push"),
+                "--test",
+                f"{check} && {tests}",
+                "--waivers",
+                "experiments/post_training/task_curation/declaration-projection-waivers.json",
+                "--who",
+                "atlas-ingest",
+                "--what",
+                "Register measured source qualification",
+            ],
+            cwd=checkout,
+            env={**os.environ, "ATLAS_PUSH_LOG": str(landing_log)},
+            check=False,
+        )
+        if result.returncode == 0:
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+        if result.returncode != REBASE_CONFLICT_EXIT:
+            raise SystemExit(result.returncode)
+        # The race path: the pointers moved while the gates ran. Discard the commit,
+        # re-run the overlap survey against the refreshed head, rebuild the proposal.
+        _discard_landing_commit(checkout, execution)
+        overrides = _resurvey_on_race(execution, report, checkout)
+        expected = pointers_at_revision(checkout, "HEAD")
+    raise LandingRaceExceeded(
+        f"the registry pointers moved through {RACE_ATTEMPTS} landing attempts; the landing needs a fresh base"
     )
-    tests = (
-        "uv run --no-sync pytest -q experiments/post_training/task_curation/tests/test_catalog.py "
-        "experiments/post_training/task_curation/tests/test_catalog_publication.py"
-    )
-    subprocess.run(
-        [
-            str(Path.home() / ".local/bin/atlas-push"),
-            "--test",
-            f"{check} && {tests}",
-            "--waivers",
-            "experiments/post_training/task_curation/declaration-projection-waivers.json",
-            "--who",
-            "atlas-ingest",
-            "--what",
-            "Register measured source qualification",
-        ],
-        cwd=checkout,
-        env={**os.environ, "ATLAS_PUSH_LOG": str(landing_log)},
-        check=True,
-    )
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
 
 
 def main() -> None:

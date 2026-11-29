@@ -18,6 +18,7 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
+from experiments.post_training.task_curation.ingest_stages import resurvey
 from experiments.post_training.task_curation.ingest_stages.environment import (
     WORKER_CONTAINER_PROFILE,
     WORKER_EXTRAS,
@@ -91,6 +92,17 @@ def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:
 
 def sample_job_name(execution: IngestExecution) -> str:
     return f"{JOB_PREFIX}-{execution.policy.digest()[:12]}-{execution.source_revision[:12]}-sample"
+
+
+def resurvey_job_name(execution: IngestExecution) -> str:
+    return f"{JOB_PREFIX}-{execution.policy.digest()[:12]}-{execution.source_revision[:12]}-resurvey"
+
+
+RESURVEY_SECRETS = ("CW_KEY_ID", "CW_KEY_SECRET")
+"""The resurvey reads registry and prepared-population bytes in-region; no other credentials."""
+RESURVEY_CPU = 16
+RESURVEY_MEMORY = "64GB"
+RESURVEY_TIMEOUT = 3600
 
 
 def upload_metadata(execution: IngestExecution) -> IngestExecution:
@@ -292,3 +304,78 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         code = completed.returncode
     outcome = sample_outcome(request_ref, job_id, code)
     return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
+
+
+def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
+    """Construct the fixed regional resurvey command without submitting it."""
+    command = [
+        "uv",
+        "run",
+        "--no-sync",
+        "iris",
+        "--cluster=marin",
+        "job",
+        "run",
+        "--target-cluster",
+        execution.policy.cluster,
+        "--job-name",
+        resurvey_job_name(execution),
+        "--user",
+        JOB_OWNER,
+        "--cpu",
+        str(RESURVEY_CPU),
+        "--memory",
+        RESURVEY_MEMORY,
+        "--disk",
+        SOURCE_DISK,
+        "--priority",
+        "interactive",
+        "--timeout",
+        str(RESURVEY_TIMEOUT),
+        "--max-retries",
+        "0",
+        "--no-cancel-on-exit",
+        "--include",
+        resurvey.REQUEST_FILENAME,
+    ]
+    for suffix in sorted(SOURCE_SUFFIXES):
+        command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
+    for name in RESURVEY_SECRETS:
+        command.extend(["--secret", name, f"env:{name}"])
+    return [
+        *command,
+        "--",
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "experiments.post_training.task_curation.ingest_stages.resurvey",
+        "--request",
+        resurvey.REQUEST_FILENAME,
+    ]
+
+
+def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path) -> None:
+    """Submit the regional resurvey once and wait for its sealed report."""
+    job_id = f"/{JOB_OWNER}/{resurvey_job_name(execution)}"
+    if submitted_job(job_id) and not resurvey_report(execution).exists():
+        subprocess.run(
+            ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
+            cwd=checkout,
+            check=False,
+        )
+        if resurvey_report(execution).exists():
+            return
+    subprocess.run(resurvey_command(execution, checkout), cwd=checkout, check=True)
+    subprocess.run(
+        ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
+        cwd=checkout,
+        check=True,
+    )
+    if not resurvey_report(execution).exists():
+        raise ValueError("Completed resurvey has no sealed report")
+
+
+def resurvey_report(execution: IngestExecution) -> StoragePath:
+    return StoragePath(prefix_join(execution.artifact_root, "resurvey-report.json"))
