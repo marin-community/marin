@@ -31,6 +31,7 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, OracleCommand, RawRow
@@ -42,7 +43,8 @@ from zephyr.context import ZephyrContext
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair, terminus_pivot_repair
-from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair, math_repair
+from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair, math_repair, nl2bash_repair
+from experiments.post_training.task_curation.datasets.tasktrove.code import EXECUTABLE_CONTROLS
 from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS
 from experiments.post_training.task_curation.datasets.terminus_pivot import CONTROLS as TERMINUS_CONTROLS
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
@@ -298,11 +300,12 @@ def test_math_repair_declares_the_campaign_controls_and_replays_canonical_rows()
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=ScriptGrader(
-            argv=("bash", "/tests/test.sh"),
-            cwd="/",
+        grader=VerifyitGrader(
+            mode="exact",
+            parameters={"expected": "4"},
             environment=EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="math-verify.lock"
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="/Users/benfeuer/qa-knowledge/grader-artifacts/images/env-278169f50750da36/2026.10.08/requirements.lock",
             ),
         ),
         resources=ResourceGroups(
@@ -320,9 +323,17 @@ def test_math_repair_declares_the_campaign_controls_and_replays_canonical_rows()
             "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
         },
     )
-    converted = math_repair.convert(raw, ConversionContext(inputs={}, grader_environment=None))
-    assert converted.task.grader == task.grader and converted.task.resources == task.resources
+    built = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image="ghcr.io/marin-community/rollout-images@sha256:" + "2" * 64,
+    )
+    converted = math_repair.convert(raw, ConversionContext(inputs={}, grader_environment=built))
+    assert converted.task.grader.environment == built
+    assert converted.task.grader.mode == task.grader.mode
+    assert converted.task.grader.parameters == task.grader.parameters
+    assert converted.task.resources == task.resources
     assert converted.task.id == "repaired"
+    assert {change.field for change in converted.changes} == {"id", "grader.environment"}
     assert math_repair.INGEST_CONVERTER.controls is MATH_CONTROLS
     # The drifted packets failed exactly here: a reply-graded task whose controls carry the
     # campaign's golden oracle command satisfies the oracle delivery contract.
@@ -379,6 +390,58 @@ def test_terminus_repair_rebinds_the_grader_environment_and_keeps_the_campaign_c
     tampered = replace(raw, data={**raw.data, "task_sha256": "0" * 64})
     with pytest.raises(ValueError, match="recorded content hash"):
         terminus_pivot_repair.convert(tampered, ConversionContext(inputs={}, grader_environment=None))
+
+
+def test_nl2bash_repair_rebinds_the_grader_environment_and_keeps_the_campaign_controls():
+    original = TaskSpec(
+        id="tasktrove-nl2bash-072b80c0b785448a1781946be198bd460dadad280c5f12093596d65b0af8f57c",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="List /workspace into the capture file."),)),
+        environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image="ghcr.io/marin-community/atlas-repair-actor-nl2bash-20261118@sha256:" + "3" * 64,
+        ),
+        answer_type=AnswerType.FILE,
+        answer_format=PlainText(),
+        grader=VerifyitGrader(
+            mode="exact",
+            parameters={"expected": "total 0"},
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="s3://fixture/images/env-278169f50750da36/2026.10.08/requirements.lock",
+            ),
+        ),
+        resources=ResourceGroups(
+            oracle=(
+                inline_resource("setup_files/seeds/notes.txt", b"x"),
+                inline_resource("solution/solve.sh", b"#!/bin/bash\nls /workspace > /output/command_capture.txt\n"),
+            ),
+            verifier=(inline_resource("nl2bash_expected.json", b"[]"),),
+        ),
+    )
+    serialized = original.model_dump_json()
+    raw = RawRow(
+        id="repaired",
+        source=original.source,
+        data={
+            "task_id": original.id,
+            "task_spec": serialized,
+            "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+        },
+    )
+    built = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image="ghcr.io/marin-community/rollout-images@sha256:" + "4" * 64,
+    )
+    converted = nl2bash_repair.convert(raw, ConversionContext(inputs={}, grader_environment=built))
+    assert converted.task.grader.environment == built
+    assert converted.task.grader.mode == original.grader.mode
+    assert converted.task.environment_requirements == original.environment_requirements
+    assert converted.task.resources == original.resources
+    assert {change.field for change in converted.changes} == {"id", "grader.environment"}
+    assert nl2bash_repair.INGEST_CONVERTER.controls is EXECUTABLE_CONTROLS
+    golden = nl2bash_repair.INGEST_CONVERTER.controls.golden(converted.task)
+    assert isinstance(golden, OracleCommand) and golden.command == "bash /solution/solve.sh"
 
 
 def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor():

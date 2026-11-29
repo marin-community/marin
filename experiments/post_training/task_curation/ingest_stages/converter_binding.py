@@ -3,16 +3,25 @@
 
 """The reviewed converter module supplies format and grader-environment policy."""
 
+import hashlib
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Protocol, cast
 
 from finestore.rl.curation import TaskFormat
-from taskcompendium.models import TaskSpec
-from taskcompendium.pipeline.inputs import SourceFormat
+from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, NormalizationChange, RawRow
 
 from experiments.post_training.task_curation.environment import Environment
+
+TASK_SPEC_COLUMN = "task_spec"
+TASK_SHA256_COLUMN = "task_sha256"
+
+GRADER_REPAIR_REASON = (
+    "The frozen grader environment carries only a recorded package lock; rebind the campaigns' own "
+    "grader packages as the pipeline's built in-region image"
+)
 
 
 @dataclass(frozen=True)
@@ -53,5 +62,46 @@ def retarget_row_identity(
             ("source", task.source.model_dump_json(), repaired.source.model_dump_json()),
         )
         if before != after
+    )
+    return repaired, changes
+
+
+def repair_canonical_row(
+    row: RawRow,
+    context: ConversionContext,
+    *,
+    grader_type: type[ScriptGrader] | type[VerifyitGrader],
+    locator_column: str = "path",
+) -> tuple[TaskSpec, tuple[NormalizationChange, ...]]:
+    """One canonical task-spec release row for a grader-environment repair.
+
+    The row's serialized TaskSpec verifies against its recorded content hash; the frozen
+    grader environment — a recorded package lock that image backends refuse and that
+    in-region workers often cannot read — rebinds to the pipeline's built grader image
+    (the campaigns' own declared packages), and the derived row identity replaces the
+    release's original task id and source.
+    """
+    serialized = row.data[TASK_SPEC_COLUMN]
+    if not isinstance(serialized, str):
+        raise ValueError(f"repair row {row.data.get(locator_column)!r} carries no serialized TaskSpec")
+    digest = hashlib.sha256(serialized.encode()).hexdigest()
+    recorded = row.data[TASK_SHA256_COLUMN]
+    if digest != recorded:
+        raise ValueError(f"row {row.data[locator_column]!r} differs from its recorded content hash {recorded}")
+    original = TaskSpec.model_validate_json(serialized)
+    grader = original.grader
+    if not isinstance(grader, grader_type) or grader.environment is None:
+        raise ValueError(f"{grader_type.__name__} repair requires the shipped grader and its environment")
+    environment = required_grader_environment(context)
+    repaired_task = original.model_copy(update={"grader": grader.model_copy(update={"environment": environment})})
+    repaired, identity = retarget_row_identity(repaired_task, row)
+    changes = (
+        *identity,
+        NormalizationChange(
+            field="grader.environment",
+            reason=GRADER_REPAIR_REASON,
+            original=grader.environment.model_dump_json(),
+            replacement=environment.model_dump_json(),
+        ),
     )
     return repaired, changes
