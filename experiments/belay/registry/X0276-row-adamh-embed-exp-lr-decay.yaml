@@ -132,6 +132,13 @@ trials:
   commit: a914757435
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.261
+  delta:
+  - -0.0096
+  steps: 20023
+  baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
+  step_time_change: 0%
 potential:
   score: 7
   rationale: −0.0222 at equal time (step time within 1%); ladder and MFU not run → 7
