@@ -112,7 +112,10 @@ IRIS_CONTROL_MACHINE = {
     "gpus": 0,
     "network": "allow",
     "user": None,
-    "startup_timeout": 600,
+    # The child pods pull the multi-GB pinned images cold; 600 s expired
+    # mid-pull in smoke18 (the machine-creation asyncio.timeout at
+    # machines.py:177).
+    "startup_timeout": 3600,
     "cleanup_timeout": 60,
 }
 """The controls' task-machine template: the in-region Iris container machines on the
@@ -126,7 +129,7 @@ DAYTONA_CONTROL_MACHINE = {
     "gpus": 0,
     "network": "allow",
     "user": None,
-    "startup_timeout": 600,
+    "startup_timeout": 3600,
     "cleanup_timeout": 60,
 }
 """The controls' verifier-machine template on the EVAL-declarative Daytona placement."""
