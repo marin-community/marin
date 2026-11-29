@@ -293,6 +293,7 @@ class RetentionCase:
     kept: tuple[int, ...]
     retention: str | None = "best"
     keep_every: int | None = None
+    keep_steps: tuple[int, ...] = ()
     best_format: str | None = "native"
     export_hf: bool = False
     job_state: str = "succeeded"
@@ -306,6 +307,7 @@ class RetentionCase:
 @pytest.mark.parametrize("case", [
     pytest.param(RetentionCase((1,), export_hf=True, expected_marker="1"), id="best-after-export"),
     pytest.param(RetentionCase((1, 2), keep_every=2, expected_marker="2"), id="periodic-newer-than-best"),
+    pytest.param(RetentionCase((1, 2), keep_steps=(2,), expected_marker="2"), id="explicit-comparison-step"),
     pytest.param(RetentionCase((1, 3), keep_every=1, missing_rollout_step=2), id="missing-rollout"),
     pytest.param(RetentionCase((2,), keep_every=2, best_format="hf", expected_marker="2"), id="hf-with-periodic"),
     pytest.param(RetentionCase((3,), best_format=None), id="no-winner"),
@@ -328,7 +330,10 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
     if case.retention is None:
         trainer.pop("checkpoint_retention")
     else:
-        trainer.update(checkpoint_retention=case.retention, checkpoint_keep_every=case.keep_every)
+        trainer.update(
+            checkpoint_retention=case.retention, checkpoint_keep_every=case.keep_every,
+            checkpoint_keep_steps=list(case.keep_steps),
+        )
     if case.export_hf:
         trainer["hf_export_checkpoint"] = "best"
     path.write_text(yaml.safe_dump(config))

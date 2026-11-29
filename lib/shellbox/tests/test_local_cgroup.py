@@ -451,12 +451,13 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
     cache = tmp_path / "cached-inputs"
     cache.mkdir()
     capacity = 4
+    page_size = os.sysconf("SC_PAGE_SIZE")
     maximum_dying = 2 * capacity
     factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,), cgroup_pool_size=capacity)
     try:
         for index in range(32):
             path = cache / f"input-{index}"
-            payload = bytes([index]) * 4096
+            payload = bytes([index]) * page_size
             with path.open("wb") as stream:
                 stream.write(payload)
                 stream.flush()
@@ -467,10 +468,25 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
             try:
                 [boundary] = list(scope.glob("shellbox-*"))
                 assert cgroup_limits_applied(boundary, cpus=1, memory_mb=memory_mb)
-                result = await machine.run(Command(("cat", str(path))))
+                result = await machine.run(
+                    Command(
+                        (
+                            "python3",
+                            "-c",
+                            "import pathlib,sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                            str(path),
+                        )
+                    )
+                )
                 assert (result.exit_code, result.stdout) == (0, payload)
             finally:
                 await machine.close()
+        cache_stats = {
+            key: int(value) for key, value in (line.split() for line in (scope / "memory.stat").read_text().splitlines())
+        }
+        record_property("page_size", page_size)
+        record_property("retained_file_cache_bytes", cache_stats["file"])
+        assert cache_stats["file"] >= page_size, "The fixture did not retain machine-charged file-cache pages"
         # RCU can delay freeing command leaves after process/namespace teardown.
         # Wait for a bounded quiescent count, keeping the file-cache inputs alive.
         stats = {}

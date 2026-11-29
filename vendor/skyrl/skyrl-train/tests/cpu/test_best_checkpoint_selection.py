@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import ray
+import torch
 from omegaconf import OmegaConf
 from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, LATEST_CHECKPOINT_FILE
 
@@ -131,6 +132,27 @@ def test_rolling_cleanup_keeps_best_periodic_and_recent_checkpoints(tmp_path, mo
         "global_step_4",
         "global_step_5",
         "global_step_6",
+    }
+
+
+def test_rolling_cleanup_keeps_comparison_after_best_moves(tmp_path, monkeypatch):
+    for step in (25, 50, 75, 100, 105, 110):
+        checkpoint = tmp_path / f"global_step_{step}"
+        checkpoint.mkdir()
+        (checkpoint / TRAINER_STATE_FILENAME).touch()
+        (checkpoint / ROLLOUT_STATE_FILENAME).touch()
+    (tmp_path / BEST_CHECKPOINT_FILENAME).write_text(json.dumps({"step": 75, "model_format": "native"}))
+    trainer = RayPPOTrainer.__new__(RayPPOTrainer)
+    trainer.cfg = OmegaConf.create({"trainer": {
+        "ckpt_path": str(tmp_path), "max_ckpts_to_keep": 1, "checkpoint_keep_steps": [50],
+    }})
+    trainer._node_ids = ["worker"]
+    monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", lambda *_args: None)
+
+    trainer._cleanup_old_checkpoints(110)
+
+    assert {path.name for path in tmp_path.glob("global_step_*")} == {
+        "global_step_50", "global_step_75", "global_step_110",
     }
 
 
@@ -373,6 +395,7 @@ async def test_periodic_checkpoint_can_be_selected_on_write_once_storage(tmp_pat
                 "max_ckpts_to_keep": -1,
                 "offload_optimizer_during_rollouts": False,
                 "restore_dataloader_state": False,
+                "report_prompt_exposure": False,
                 "callbacks": [
                     {
                         "type": "best_checkpoint",
@@ -563,3 +586,15 @@ async def test_next_admission_and_sync_wait_for_evaluation_publish_and_select_it
     selected = json.loads((tmp_path / "best_checkpoint.json").read_text())
     assert selected["step"] == trainer._last_evaluated_step == 2
     assert not (tmp_path / "global_step_3").exists()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_persists_first_optimizer_exposure(checkpoint_trainer, tmp_path):
+    trainer = checkpoint_trainer
+    trainer.cfg.trainer.report_prompt_exposure = True
+    trainer._trained_prompt_steps = {json.dumps(["fixture", "already-trained"]): 1}
+    await trainer.save_checkpoints()
+    await trainer._drain_checkpoint_upload()
+    state = torch.load(tmp_path / "global_step_2" / TRAINER_STATE_FILENAME, weights_only=False)
+    assert state["global_step"] == 2
+    assert state["trained_prompt_steps"] == trainer._trained_prompt_steps

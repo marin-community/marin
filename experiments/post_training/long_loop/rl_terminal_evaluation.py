@@ -12,14 +12,15 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from marin.execution.artifact import Artifact
+from marin.execution.artifact import Artifact, read_record
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
-from marin.rl.skyrl import ResolvedModelLocator, SkyRLRun, skyrl_cpu_command
-from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, read_skyrl_launch_config
-from rigging.filesystem.storage_path import StoragePath
+from marin.rl.skyrl import ResolvedModelLocator, SkyRLPolicyModel, SkyRLRun, skyrl_cpu_command
+from marin.rl.skyrl_records import read_skyrl_launch_config
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.verified_copy import verified_copy_prefix
 
 from experiments.evaluation.micro210 import Micro210Run, Micro210ServingProfile, micro210_artifact_step, run_micro210
+from experiments.evaluation.micro210_policy import Micro210Record
 from experiments.post_training.long_loop.archive import write_once
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -38,6 +39,14 @@ class FinalExport:
     training: SkyRLRun | None
     training_output: str
     best_evaluation: str
+    output: str
+
+
+@dataclass(frozen=True)
+class CheckpointExport:
+    training: SkyRLRun | None
+    training_output: str
+    step: int
     output: str
 
 
@@ -92,7 +101,7 @@ def run_final_export(config: FinalExport) -> FinalPolicy:
     if not same:
         with tempfile.TemporaryDirectory(prefix="rl-final-export-") as directory:
             launch = Path(directory) / "launch.yaml"
-            launch.write_bytes((StoragePath(config.training_output) / RESOLVED_LAUNCH_FILENAME).read_bytes())
+            launch.write_text(json.dumps(read_skyrl_launch_config(config.training_output)))
             native_command(
                 ["python", "-m", "cloud.iris.export_hf_checkpoint", "--launch-config", str(launch), "--recover-final"]
             )
@@ -120,6 +129,35 @@ def run_final_export(config: FinalExport) -> FinalPolicy:
     return policy
 
 
+def run_checkpoint_export(config: CheckpointExport) -> SkyRLRun:
+    """Export one retained comparison checkpoint without changing best/final selection."""
+    training = config.training
+    if training is None:
+        raise ValueError("Checkpoint export requires a committed RL producer")
+    uri = policy_export_path(str(StoragePath(config.training_output) / "exports"), config.step)
+    if not (StoragePath(uri) / MODEL_MANIFEST_FILENAME).exists():
+        with tempfile.TemporaryDirectory(prefix="rl-checkpoint-export-") as directory:
+            launch = Path(directory) / "launch.yaml"
+            launch.write_text(json.dumps(read_skyrl_launch_config(config.training_output)))
+            native_command(
+                [
+                    "python",
+                    "-m",
+                    "cloud.iris.export_hf_checkpoint",
+                    "--launch-config",
+                    str(launch),
+                    "--recover-step",
+                    str(config.step),
+                ]
+            )
+    (StoragePath(uri) / MODEL_MANIFEST_FILENAME).read_bytes()
+    write_once(
+        str(StoragePath(config.output) / "policy-selection.json"),
+        json.dumps({"step": config.step, "policy_uri": uri, "training_run": training.run_id}).encode(),
+    )
+    return training.model_copy(update={"hf_model_uri": uri, "global_step": config.step})
+
+
 def preserve_evaluation(config: EvaluationPreservation) -> SkyRLRun:
     """Preserve a committed evaluation without rerunning its GPU producer on copy failure."""
     result = config.result
@@ -128,7 +166,8 @@ def preserve_evaluation(config: EvaluationPreservation) -> SkyRLRun:
     reused = StoragePath(config.evaluation_output) / "evaluation-reuse.json"
     if reused.exists():
         source = json.loads(reused.read_bytes())["source"]
-        (StoragePath(source) / "coverage-ready.json").read_bytes()
+        coverage = (StoragePath(source) / "coverage-ready.json").read_bytes()
+        write_once(str(StoragePath(config.evaluation_output) / "coverage-ready.json"), coverage)
         write_once(str(StoragePath(config.output) / "preservation.json"), reused.read_bytes())
         return result
     if result.attempt_id is None:
@@ -180,7 +219,7 @@ def preserve_evaluation(config: EvaluationPreservation) -> SkyRLRun:
     return result
 
 
-def run_distinct_final(config: Micro210Run | ReusedEvaluation) -> SkyRLRun:
+def run_distinct_evaluation(config: Micro210Run | ReusedEvaluation) -> SkyRLRun:
     if isinstance(config, Micro210Run):
         return run_micro210(config)
     write_once(
@@ -210,10 +249,124 @@ def preserved_evaluation(evaluation: ArtifactStep[SkyRLRun]) -> ArtifactStep[Sky
     )
 
 
+@dataclass(frozen=True)
+class ComparisonEvaluation:
+    evaluation: Micro210Run
+    early_output: str
+    output: str
+
+
+def verified_comparison_run(
+    source: str,
+    expected: Micro210Record,
+    serving_profile: Micro210ServingProfile | None,
+    model_manifest_filename: str,
+) -> SkyRLRun:
+    """Load a completed early evaluation only for the same model and frozen protocol."""
+    canonical = json.loads((StoragePath(source) / "canonical-evaluation.json").read_bytes())
+    identity = dataclasses.asdict(expected)
+    for key in ("canonical_spec_sha256", "model", "policy_reference", "route"):
+        if canonical[key] != identity[key]:
+            raise ValueError(f"Early Micro210 {key} differs from the terminal comparison")
+    profile = None if serving_profile is None else json.loads(json.dumps(dataclasses.asdict(serving_profile)))
+    if (
+        canonical.get("serving_profile") != profile
+        or canonical.get("model_manifest_filename") != model_manifest_filename
+    ):
+        raise ValueError("Early Micro210 serving binding differs from the terminal comparison")
+    if canonical.get("selection") is not None:
+        raise ValueError("A subset evaluation cannot supply the full Micro210 comparison")
+    if read_record(source) is None:
+        raise ValueError("Early Micro210 has not committed its artifact result")
+    return SkyRLRun.raw_load(source)
+
+
+def run_comparison_evaluation(config: ComparisonEvaluation) -> SkyRLRun:
+    """Reuse a verified early result or run the terminal comparison when none was started."""
+    source = StoragePath(config.early_output)
+    if not (source / "canonical-evaluation.json").exists() and read_record(config.early_output) is None:
+        return run_micro210(config.evaluation)
+    result = verified_comparison_run(
+        config.early_output,
+        config.evaluation.evaluation.record(),
+        config.evaluation.serving_profile,
+        config.evaluation.model_manifest_filename,
+    )
+    preserve_evaluation(EvaluationPreservation(result, config.early_output, str(source / "preserved")))
+    write_once(
+        str(StoragePath(config.output) / "evaluation-reuse.json"),
+        json.dumps({"source": config.early_output}).encode(),
+    )
+    return result
+
+
 def best_and_final_evaluations(
-    training: ArtifactStep[SkyRLRun], best: ArtifactStep[SkyRLRun], *, serving_profile: Micro210ServingProfile | None
+    training: ArtifactStep[SkyRLRun],
+    best: ArtifactStep[SkyRLRun],
+    *,
+    serving_profile: Micro210ServingProfile | None,
+    comparison_step: int | None = None,
 ) -> ArtifactStep[SkyRLRun]:
-    """Run best first, then evaluate final only when it names a different checkpoint."""
+    """Evaluate a retained comparison, best and final, reusing coincident checkpoints."""
+    if comparison_step is not None:
+
+        def checkpoint_config(context: StepContext) -> CheckpointExport:
+            return CheckpointExport(
+                None if context.is_fingerprint else context.resolved(training),
+                context.artifact_path(training),
+                comparison_step,
+                context.output_path,
+            )
+
+        checkpoint = ArtifactStep(
+            name=f"{training.name}/step-{comparison_step}-policy",
+            version=training.version,
+            artifact_type=SkyRLRun,
+            run=run_checkpoint_export,
+            build_config=checkpoint_config,
+            deps=(training,),
+        )
+        comparison_evaluation = micro210_artifact_step(
+            SkyRLPolicyModel(checkpoint),
+            name=f"{training.name}/micro210-step-{comparison_step}",
+            version=training.version,
+            serving_profile=serving_profile,
+            model_manifest_filename=MODEL_MANIFEST_FILENAME,
+        )
+        comparison_build = comparison_evaluation.build_config
+        early_name = f"{training.name}/micro210-step-{comparison_step}-early"
+
+        def comparison_config(context: StepContext) -> ComparisonEvaluation:
+            return ComparisonEvaluation(
+                comparison_build(context), prefix_join(context.prefix, early_name, training.version), context.output_path
+            )
+
+        comparison_evaluation = dataclasses.replace(
+            comparison_evaluation,
+            run=run_comparison_evaluation,
+            build_config=comparison_config,
+            expected_fingerprint=None,
+        )
+        comparison_evaluation = dataclasses.replace(
+            comparison_evaluation, expected_fingerprint=comparison_evaluation.fingerprint()
+        )
+        comparison = preserved_evaluation(comparison_evaluation)
+        original_best_build = best.build_config
+
+        def best_config(context: StepContext) -> Micro210Run | ReusedEvaluation:
+            if not context.is_fingerprint and context.resolved(training).global_step == comparison_step:
+                return ReusedEvaluation(
+                    context.resolved(comparison), context.artifact_path(comparison_evaluation), context.output_path
+                )
+            return original_best_build(context)
+
+        best = dataclasses.replace(
+            best,
+            run=run_distinct_evaluation,
+            build_config=best_config,
+            deps=(*best.deps, comparison),
+            expected_fingerprint=None,
+        )
     best_archive = preserved_evaluation(best)
 
     def export_config(context: StepContext) -> FinalExport:
@@ -247,6 +400,10 @@ def best_and_final_evaluations(
         return original_build(context)
 
     distinct = dataclasses.replace(
-        final, run=run_distinct_final, build_config=final_config, deps=(*final.deps, best), expected_fingerprint=None
+        final,
+        run=run_distinct_evaluation,
+        build_config=final_config,
+        deps=(*final.deps, best),
+        expected_fingerprint=None,
     )
     return preserved_evaluation(distinct)

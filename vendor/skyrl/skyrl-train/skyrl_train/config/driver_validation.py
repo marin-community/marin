@@ -184,6 +184,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         ("marker-target reasoning penalties", shaping.enabled and shaping.reasoning_span.charges_tokens),
         ("ETP greater than one", moe_etp),
         ("dense batch dumping", cfg.trainer.dump_data_batch),
+        ("prompt exposure reporting", cfg.trainer.report_prompt_exposure),
     ]
     for reason, unsupported in restrictions:
         if unsupported:
@@ -242,6 +243,9 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
         raise ValueError(
             "`max_ckpts_to_keep` must be greater than 0 to keep the last N checkpoints or negative to keep all checkpoints"
         )
+
+    if any(not isinstance(step, int) or step <= 0 for step in cfg.trainer.get("checkpoint_keep_steps", [])):
+        raise ValueError("checkpoint_keep_steps must contain positive integer steps")
 
     available_advantage_estimators = (
         AdvantageEstimatorRegistry.list_available()

@@ -25,7 +25,11 @@ from experiments.post_training.long_loop.archive import assert_best_rl_checkpoin
 from experiments.post_training.long_loop.execution_policy import RL_TRAINING_BUDGET
 from experiments.post_training.long_loop.launch_validation import validate_launch
 from experiments.post_training.long_loop.openresearcher_service import OpenResearcherService, run_with_retrieval
-from experiments.post_training.long_loop.rl_terminal_evaluation import FinalPolicy, ReusedEvaluation, run_distinct_final
+from experiments.post_training.long_loop.rl_terminal_evaluation import (
+    FinalPolicy,
+    ReusedEvaluation,
+    run_distinct_evaluation,
+)
 from experiments.post_training.long_loop.round_runner import (
     DRAFTS,
     adopted_rl_evaluation,
@@ -143,7 +147,7 @@ def test_final_evaluation_reuses_best_job_when_checkpoint_is_identical(local_rou
     context._loaded[id(best)] = result
     config = final.build_config(context)
     assert isinstance(config, ReusedEvaluation)
-    assert run_distinct_final(config) == result
+    assert run_distinct_evaluation(config) == result
     assert json.loads((tmp_path / "final" / "evaluation-reuse.json").read_text())["job_id"] == result.iris_job_id
 
 

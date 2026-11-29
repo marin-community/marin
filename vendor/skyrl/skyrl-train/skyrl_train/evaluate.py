@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from contextlib import asynccontextmanager, nullcontext
 import torch
@@ -6,6 +7,7 @@ from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from math import fsum
 import numpy as np
@@ -13,6 +15,7 @@ import numpy as np
 from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow, write_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity
 from skyrl_train.task_inputs import TrajectoryMetadata
+from skyrl_train.batch_sampling import RowOwnership, filter_trajectory_batch
 from skyrl_train.trajectory_runners.types import TaskRequestBatch
 
 from skyrl_train.telemetry import record_event
@@ -285,6 +288,50 @@ def _calculate_eval_metrics(
     return metrics
 
 
+def prompt_exposure_metrics(
+    batch: TrajectoryBatch,
+    metadata: List[TrajectoryMetadata],
+    trained_prompt_steps: Mapping[str, int],
+    step: int,
+) -> Dict[str, float]:
+    """Report validation reward by completed optimizer exposure at this policy step.
+
+    Source/task IDs survive validation subset reordering. First-training steps
+    fence asynchronous evaluation against later optimizer updates.
+    """
+    groups: dict[str, list[int]] = {"unseen_so_far": [], "already_trained": []}
+    task_ids = batch["task_ids"]
+    for index, task_id in enumerate(task_ids):
+        key = json.dumps([metadata[index].data_source, task_id])
+        group = "already_trained" if trained_prompt_steps.get(key, step + 1) <= step else "unseen_so_far"
+        groups[group].append(index)
+    metrics = {"eval/exposure/history_complete": 1.0}
+    for group, indices in groups.items():
+        prefix = f"eval/exposure/{group}/"
+        uids = [json.dumps([metadata[index].data_source, task_ids[index]]) for index in indices]
+        metrics[prefix + "num_attempted"] = float(len(indices))
+        metrics[prefix + "num_prompts"] = float(len(set(uids)))
+        metrics[prefix + "num_scored"] = 0.0
+        if not indices:
+            continue
+        selected = filter_trajectory_batch(batch, indices, row_ownership=RowOwnership.BORROWED)
+        reward, _ = get_metrics_from_trajectory_batch(selected, uids)
+        if reward is not None:
+            metrics[prefix + "avg_score"] = reward
+        scores = normalized_verifier_scores(selected)
+        if scores is not None:
+            _, average = verifier_score_summary(scores)
+            metrics[prefix + "num_scored"] = float(sum(score is not None for score in scores))
+            if average is not None:
+                metrics[prefix + "avg_verifier_score"] = average
+        record_event("validation_prompt_exposure", {
+            "optimizer_step": step, "exposure": group,
+            "prompts": [{"source": metadata[index].data_source, "task_id": task_ids[index]} for index in indices],
+            "num_attempted": len(indices), "history_complete": True,
+        })
+    return metrics
+
+
 def _evaluation_task_rows(
     rollouts: _EvaluationRollouts,
     *,
@@ -421,6 +468,7 @@ async def evaluate(
     evaluation_pool: EvaluationPool | None = None,
     *,
     records_export_root: str | None = None,
+    trained_prompt_steps: Mapping[str, int] | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories.
 
@@ -466,6 +514,10 @@ async def evaluate(
             rollouts.data_sources,
             cfg.generator.eval_n_samples_per_prompt,
         )
+        if global_step is not None and trained_prompt_steps is not None:
+            eval_metrics.update(prompt_exposure_metrics(
+                concatenated_batch, rollouts.metadata, trained_prompt_steps, global_step
+            ))
         _persist_evaluation(cfg, global_step, val_set_name, rollouts, records_export_root)
         _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
 
@@ -487,6 +539,7 @@ async def evaluate_step_wise(
     evaluation_pool: EvaluationPool | None = None,
     *,
     records_export_root: str | None = None,
+    trained_prompt_steps: Mapping[str, int] | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories for step-wise training.
 
@@ -541,6 +594,10 @@ async def evaluate_step_wise(
     eval_metrics = _calculate_eval_metrics(
         final_rollouts.batch, final_rollouts.uids, final_rollouts.data_sources, cfg.generator.eval_n_samples_per_prompt
     )
+    if global_step is not None and trained_prompt_steps is not None:
+        eval_metrics.update(prompt_exposure_metrics(
+            final_rollouts.batch, final_rollouts.metadata, trained_prompt_steps, global_step
+        ))
     _persist_evaluation(cfg, global_step, val_set_name, final_rollouts, records_export_root)
     _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
 
