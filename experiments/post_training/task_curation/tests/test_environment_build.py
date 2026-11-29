@@ -106,7 +106,7 @@ def _captured_build(monkeypatch, *, image: str = BUILT) -> dict:
         return image
 
     monkeypatch.setattr(
-        "experiments.post_training.task_curation.ingest_stages.environment_build._publish_with_builder",
+        "experiments.post_training.task_curation.ingest_stages.environment_build.publish_with_builder",
         fake_publish,
     )
     return pushed
@@ -192,7 +192,7 @@ def test_rewrite_baked_uses_an_existing_image_without_rebuilding(monkeypatch) ->
         raise AssertionError("a shared environment must not rebuild")
 
     monkeypatch.setattr(
-        "experiments.post_training.task_curation.ingest_stages.environment_build._publish_with_builder", refuse
+        "experiments.post_training.task_curation.ingest_stages.environment_build.publish_with_builder", refuse
     )
     task = rewrite_baked(
         mix_task(setup=("apt-get install -y git",), grader_setup=("true",)), grader=False, reference=shared

@@ -116,7 +116,7 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
     return dockerfile
 
 
-def _publish_with_builder(context: Path, repository: str, *, controller_url: str, credential: RegistryCredential) -> str:
+def publish_with_builder(context: Path, repository: str, *, controller_url: str, credential: RegistryCredential) -> str:
     """Publish a build context through the maintained Iris image builder.
 
     The build and push child jobs inherit the enclosing task's cluster placement
@@ -159,7 +159,7 @@ def environment_image(
     with TemporaryDirectory(prefix="atlas-env-build-") as directory:
         context = Path(directory)
         dockerfile = write_context(environment, files, context)
-        reference = _publish_with_builder(context, repository, controller_url=controller_url, credential=credential)
+        reference = publish_with_builder(context, repository, controller_url=controller_url, credential=credential)
     identity = canonical_sha256({"dockerfile": dockerfile, "files": {path: files[path].hex() for path in sorted(files)}})
     return reference, identity
 

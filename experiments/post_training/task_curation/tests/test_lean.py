@@ -14,6 +14,7 @@ from finestore.rl.curation import SourceUse
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
+from taskforge.sandbox.image_builder import RegistryCredential
 
 from experiments.post_training.task_curation.datasets.lean import numina, numina_ingest, proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import (
@@ -47,6 +48,9 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     passing_proofs,
 )
 from experiments.post_training.task_curation.datasets.lean.numina import proof_key as numina_proof_key
+from experiments.post_training.task_curation.environment import Environment
+from experiments.post_training.task_curation.ingest_stages import conversion
+from experiments.post_training.task_curation.ingest_stages.environment_build import ROLLOUT_REPOSITORY
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 from experiments.post_training.task_curation.tests.lean_rows import (
     FIXTURE_PROVENANCE,
@@ -448,6 +452,35 @@ def test_the_numina_intake_binding_selects_human_proof_rows_only():
     assert not numina_ingest.INGEST_CONVERTER.select(dict(numina_row(author="autoformalizer")), None)
     assert numina_ingest.INGEST_CONVERTER.grader is numina_ingest.LEAN_KERNEL_GRADER_IMAGE
     assert numina_ingest.INGEST_CONVERTER.controls is numina.NUMINA_CONTROLS
+
+
+def test_a_dockerfile_grader_environment_builds_through_the_iris_builder(monkeypatch, tmp_path):
+    fragment = tmp_path / "fragment.Dockerfile"
+    fragment.write_text("RUN echo toolchain\n")
+    environment = Environment(requirements=("openapi-schema-validator==0.6.3",), dockerfile=fragment)
+    captured = {}
+
+    def fake_publish(context, repository, *, controller_url, credential):
+        captured["dockerfile"] = (context / "Dockerfile").read_text()
+        captured["entries"] = sorted(entry.name for entry in context.iterdir())
+        captured["repository"] = repository
+        captured["controller_url"] = controller_url
+        return "envreg.test/marin-community/rollout-images@sha256:" + "7" * 64
+
+    monkeypatch.setattr(conversion, "publish_with_builder", fake_publish)
+    credential = RegistryCredential(registry="envreg.test", user="publisher", password="secret")
+    grader = conversion.built_image_grader(
+        environment, controller_url="https://controller.example", credential=credential
+    )
+    assert grader == EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image="envreg.test/marin-community/rollout-images@sha256:" + "7" * 64,
+    )
+    assert "--from=" not in captured["dockerfile"]
+    assert "COPY verifyit/ /opt/task-curation/runtime/verifyit" in captured["dockerfile"]
+    assert captured["entries"] == sorted({"Dockerfile", "requirements.lock", "verifyit"})
+    assert captured["repository"] == ROLLOUT_REPOSITORY
+    assert captured["controller_url"] == "https://controller.example"
 
 
 @pytest.mark.parametrize(

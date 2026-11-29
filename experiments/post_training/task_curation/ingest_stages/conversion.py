@@ -3,25 +3,36 @@
 
 """Bind sealed upstream files to maintained TaskSpec conversion and its drop evidence."""
 
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from iris.cluster.client.job_info import get_job_info
 from marin.execution.artifact import RECORD_FILENAME
 from marin.execution.lazy import run as run_artifacts
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.secrets import require_secret
 from taskcompendium.evaluation.corpus import file_sha256
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.inputs import SourceFileOverride, SourceFiles
 from taskcompendium.pipeline.models import SourceRecipe
 from taskcompendium.pipeline.source_processing import ConversionResult, SourceProcessingMode, run_source_pipeline
-from taskcompendium.runtime.local import ENVIRONMENT_MANIFEST, FILES_ARCHIVE, LOCK_FILE
+from taskcompendium.runtime.local import ENVIRONMENT_MANIFEST, FILES_ARCHIVE, LOCK_FILE, RUNTIME_PACKAGES
+from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, RegistryCredential
 from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.images.build import environment_artifact
+from experiments.post_training.task_curation.environment import Environment, Placement, placement
+from experiments.post_training.task_curation.images.build import environment_artifact, write_context
 from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding, load_converter
 from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
+from experiments.post_training.task_curation.ingest_stages.environment_build import (
+    ROLLOUT_REPOSITORY,
+    publish_with_builder,
+)
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -68,6 +79,52 @@ def staged_conversion_inputs(job: StageJob) -> dict[str, SourceFileOverride]:
     return {name: SourceFileOverride(path=ref.uri, sha256=ref.sha256) for name, ref in staged.files.items()}
 
 
+def flat_builder_context(environment: Environment, directory: Path) -> None:
+    """The environment's build context with the named runtime packages materialized into it.
+
+    ``dockerfile()`` copies each runtime package from a named build context; the Iris image
+    builder carries one flat context of bytes and modes, so the packages' files land in the
+    context and the named copies become plain ones.
+    """
+    write_context(environment, directory)
+    for package in RUNTIME_PACKAGES:
+        package_directory = directory / package.name
+        package_directory.mkdir()
+        for path in sorted(package.rglob("*")):
+            if path.is_file():
+                target = package_directory / path.relative_to(package)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                copyfile(path, target)
+    dockerfile = directory / "Dockerfile"
+    lines = []
+    for line in dockerfile.read_text().splitlines():
+        for package in RUNTIME_PACKAGES:
+            named = f"COPY --from={package.name} . /opt/task-curation/runtime/{package.name}"
+            if named in line:
+                line = line.replace(named, f"COPY {package.name}/ /opt/task-curation/runtime/{package.name}")
+        lines.append(line)
+    dockerfile.write_text("\n".join(lines) + "\n")
+
+
+def built_image_grader(
+    environment: Environment, *, controller_url: str, credential: "RegistryCredential"
+) -> EnvironmentRequirements:
+    """Build a dockerfile grader environment through the maintained Iris image builder.
+
+    The environment-artifact route builds with a local docker CLI, which an Iris worker
+    does not have; the builder route publishes the flat context through the maintained
+    Iris image builder in-region, and the pushed digest-pinned reference is the grader
+    environment.
+    """
+    with TemporaryDirectory(prefix="grader-image-build-") as directory:
+        context = Path(directory)
+        flat_builder_context(environment, context)
+        reference = publish_with_builder(
+            context, ROLLOUT_REPOSITORY, controller_url=controller_url, credential=credential
+        )
+    return EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=reference)
+
+
 def resolved_grader(
     job: StageJob, binding: RowConverterBinding
 ) -> tuple[EnvironmentRequirements | None, dict[str, ArtifactRef]]:
@@ -77,6 +134,17 @@ def resolved_grader(
         return None, {}
     if environment.image is not None:
         return environment_requirements(environment), {}
+    if placement(environment) == Placement.BUILT_IMAGE:
+        job_info = get_job_info()
+        if job_info is None or job_info.controller_address is None:
+            raise ValueError(
+                "A dockerfile grader environment builds through the Iris image builder; the stage runs outside Iris"
+            )
+        credential = RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV))
+        return (
+            built_image_grader(environment, controller_url=job_info.controller_address, credential=credential),
+            {},
+        )
     prefix = region_deployment(job.execution.policy.cluster).region_prefix
     with artifact_prefix(prefix):
         built = run_artifacts(environment_artifact(environment), max_concurrent=1)[0]
