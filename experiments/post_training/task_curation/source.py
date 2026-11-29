@@ -58,6 +58,7 @@ from finestore.rl.status_taxonomy import (
     ExclusionEvidence,
     ExclusionEvidenceKind,
     ExclusionReason,
+    PendingClaim,
     PendingStage,
     SourceStatus,
 )
@@ -222,6 +223,9 @@ class SourceInfo:
     tags: tuple[str, ...] = ()
     count: int | None = None
     notes: str = ""
+    measured_exclusion_claims: tuple[ExclusionClaim, ...] = ()
+    """Automatic build drift decisions, pinned by the release's build receipt."""
+    measured_pending_claims: tuple[PendingClaim, ...] = ()
     dataset: SourceReference | None = None
     license_receipt: LicenseReceipt | None = None
     independent_qc: IndependentQC | None = None
@@ -661,9 +665,9 @@ class RlDataSource[ConfigT: CatalogConfig]:
         claims: it is Deprecated, and a Deprecated row carries no exclusion
         reason (ruling 2026-11-23).
         """
-        if self.info.replacement_source_id:
+        if self.info.replacement_source_id and not self.info.measured_exclusion_claims:
             return ()
-        return self.admission_claims + manual_exclusion_claims(self.info.id)
+        return self.admission_claims + self.info.measured_exclusion_claims + manual_exclusion_claims(self.info.id)
 
     @property
     def status(self) -> SourceStatus:
@@ -682,6 +686,8 @@ class RlDataSource[ConfigT: CatalogConfig]:
         (user ruling 2026-11-17: lexical-remediation sources are Pending, not
         Excluded); ruled exclusions and zero-task sources stay Excluded.
         """
+        if self.info.measured_exclusion_claims:
+            return SourceStatus.EXCLUDED
         if self.info.replacement_source_id:
             return SourceStatus.DEPRECATED
         claims = self.exclusion_claims
@@ -701,6 +707,8 @@ class RlDataSource[ConfigT: CatalogConfig]:
             return SourceStatus.EXCLUDED
         if "deprecated" in self.info.tags:
             return SourceStatus.DEPRECATED
+        if self.info.measured_pending_claims:
+            return SourceStatus.PENDING
         if approved := self.approved_consumer_status:
             return approved
         return SourceStatus.AVAILABLE
@@ -714,6 +722,8 @@ class RlDataSource[ConfigT: CatalogConfig]:
         """
         if self.status is not SourceStatus.PENDING:
             return None
+        if self.info.measured_pending_claims:
+            return PendingStage.MEASUREMENTS_PENDING
         return PendingStage.LEXICAL_REMEDIATION_QUEUED
 
     @property
@@ -777,6 +787,13 @@ class RlDataSource[ConfigT: CatalogConfig]:
             upstream_dataset=info.upstream_dataset,
             upstream_name=info.upstream_name,
             family=info.family,
+            subset=info.subset,
+            variant=info.variant,
+            intended_use=self.intended_use,
+            data_restriction=info.data_restriction,
+            stage=self.stage,
+            pending_claims=list(info.measured_pending_claims),
+            consumer_findings=list(self.consumer_findings),
             tags=list(tags),
             task_count=None,
             notes=info.notes,
@@ -904,9 +921,10 @@ class RlDataSource[ConfigT: CatalogConfig]:
             data_restriction=info.data_restriction,
             kind="Generator" if "generator" in tags else "Dataset",
             status=self.status,
-            replacement_source_id=info.replacement_source_id,
+            replacement_source_id=info.replacement_source_id if self.status is SourceStatus.DEPRECATED else None,
             stage=self.stage,
             exclusion_claims=list(self.exclusion_claims),
+            pending_claims=list(info.measured_pending_claims),
             pipeline=invocation,
             license_receipt=info.license_receipt,
             independent_qc=info.independent_qc,

@@ -3,13 +3,12 @@
 
 """A reader sees every source's status, reasons and evidence on the status page."""
 
-import json
 import re
 from copy import deepcopy
-from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
+from finestore.rl.status_taxonomy import SourceStatus
 from marina.journeys import Journey
 from playwright.sync_api import expect
 
@@ -18,22 +17,31 @@ from infra.marina.apps.rl_data_catalog.readability import inspect_status_focus
 APP_ROOT = "a/fb11c931-5861-4878-8bb5-a964d652b45f"
 
 
+def status_document(payload: dict) -> dict:
+    return {
+        **payload,
+        "counts": {
+            status.value: sum(row["status"] == status.value for row in payload["sources"]) for status in SourceStatus
+        },
+    }
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("width", [390, 320])
 def test_status_keyboard_keeps_deep_reason_and_evidence_targets_visible(
-    journey: Journey, seeded_extras: dict, theme: str, width: int
+    journey: Journey, seeded_statuses: dict, theme: str, width: int
 ) -> None:
     # The real failing rows had two reasons, with the long grading label first.
     # Include multiple such rows and evidence links to exercise cross-row Tab.
     for index in range(3):
-        row = deepcopy(seeded_extras["metadata_exclusions"][0])
+        row = deepcopy(seeded_statuses["sources"][1])
         row.update(id=f"Fixture:focus-{index}", display_name=f"Fixture focus {index}")
-        evidence = row["reasons"][0]["evidence"]
-        row["reasons"] = [
+        evidence = row["exclusion_claims"][0]["evidence"]
+        row["exclusion_claims"] = [
             {"reason": reason, "evidence": evidence}
             for reason in ["grading-census-incomplete", "lexical-receipt-missing"]
         ]
-        seeded_extras["metadata_exclusions"].append(row)
+        seeded_statuses["sources"].append(row)
     page = journey.page
     page.emulate_media(color_scheme=theme, reduced_motion="reduce")
     page.set_viewport_size({"width": width, "height": 1000})
@@ -89,14 +97,10 @@ def test_all_pages_share_navigation_labels_order_and_current_view(journey: Journ
         ]
 
 
-def extras() -> dict:
-    return json.loads((Path(__file__).parents[1] / "dist/measurements/source-status-extras.json").read_text())
-
-
 @pytest.fixture
-def seeded_extras(journey: Journey):
-    """Serve the real extras plus one fixture pending row and a needs-ruling row."""
-    payload = extras()
+def seeded_statuses(journey: Journey):
+    """Serve a lifecycle API fixture independently of static measurement files."""
+    payload: dict = {}
     payload["pending"] = [
         {
             "id": "Fixture:queued-source",
@@ -177,8 +181,14 @@ def seeded_extras(journey: Journey):
             "reasons": [],
         },
     ]
+    payload = {
+        "sources": [
+            {**row, "intended_use": row.get("use"), "exclusion_claims": row["reasons"]}
+            for row in [*payload["pending"], *payload["metadata_exclusions"]]
+        ]
+    }
     page = journey.page
-    page.route("**/measurements/source-status-extras.json", lambda route: route.fulfill(json=payload))
+    page.route("**/api/source-statuses", lambda route: route.fulfill(json=status_document(payload)))
     return payload
 
 
@@ -186,10 +196,10 @@ def test_default_view_hides_excluded_sources_and_counts_what_is_hidden(journey: 
     page = journey.page
     page.set_viewport_size({"width": 1440, "height": 1000})
     page.goto(f"{journey.origin}/{APP_ROOT}/")
-    expect(page.locator("#rows tr").first).to_be_visible()
     sources = page.evaluate("async () => (await (await fetch('api/sources')).json()).sources")
-    sources = [dict(row, status="Pending" if row["id"] == "Marin:stale-clean" else row["status"]) for row in sources]
-    page.route("**/api/sources*", lambda route: route.fulfill(json={"sources": sources, "synced_at": "2026-11-14"}))
+    sources = [dict(row, quality="SAMPLE", result="GOOD") if row["id"] == "Marin:clean" else row for row in sources]
+    payload = status_document({"sources": sources, "synced_at": "2026-11-14"})
+    page.route("**/api/sources*", lambda route: route.fulfill(json=payload))
     page.reload()
     expect(page.locator("#rows tr").first).to_be_visible()
     excluded_row = page.locator('tr[data-source-id="Marin:filtered-zero"]')
@@ -197,8 +207,7 @@ def test_default_view_hides_excluded_sources_and_counts_what_is_hidden(journey: 
     expect(excluded_row).to_have_count(0)
     expect(pending_row).to_have_count(0)
     footer = page.locator("#visible-count")
-    expect(footer).to_contain_text("excluded sources hidden")
-    expect(footer).to_contain_text("pending sources hidden")
+    expect(page.locator("#lifecycle-counts")).to_contain_text(f"Pending {payload['counts']['Pending']}")
     expect(page.locator("#task-reconciliation")).to_contain_text("hidden (excluded status)")
     expect(page.locator("#task-reconciliation")).to_contain_text("hidden (pending status)")
 
@@ -212,7 +221,31 @@ def test_default_view_hides_excluded_sources_and_counts_what_is_hidden(journey: 
     page.screenshot(path=str(journey.shots / "default-view-excluded-filter.png"))
 
 
-def test_status_table_keeps_human_columns_and_rows(journey: Journey, seeded_extras: dict) -> None:
+def test_status_and_main_counts_ignore_static_lifecycle_poison(journey: Journey) -> None:
+    page = journey.page
+    page.goto(f"{journey.origin}/{APP_ROOT}/")
+    base = page.url.rstrip("/") + "/"
+    authoritative = page.request.get(base + "api/source-statuses").json()
+    side_reads = []
+
+    def poison(route):
+        side_reads.append(route.request.url)
+        route.fulfill(json={"pending": [{"id": "Fixture:static-poison", "status": "Pending"}] * 26})
+
+    page.route("**/measurements/source-status-extras.json", poison)
+    page.goto(base + "status.html")
+    for status, count in authoritative["counts"].items():
+        button = page.locator(f'#status-counts button[data-status="{status}"]')
+        expect(button).to_have_attribute("data-count", str(count))
+        expect(button).to_contain_text(f"{status} {count}")
+    expect(page.locator('tr[data-source-id="Fixture:static-poison"]')).to_have_count(0)
+    page.goto(base)
+    for status, count in authoritative["counts"].items():
+        expect(page.locator("#lifecycle-counts")).to_contain_text(f"{status} {count}")
+    assert side_reads == []
+
+
+def test_status_table_keeps_human_columns_and_rows(journey: Journey, seeded_statuses: dict) -> None:
     """Real rows keep readable columns: sources stay nameable and rows stay scannable.
 
     The reasons cell is a plain container inside its td; a nested td lets the auto
@@ -221,7 +254,6 @@ def test_status_table_keeps_human_columns_and_rows(journey: Journey, seeded_extr
     page = journey.page
     page.set_viewport_size({"width": 1440, "height": 1000})
     page.goto(f"{journey.origin}/{APP_ROOT}/")
-    expect(page.locator("#rows tr").first).to_be_visible()
     base = page.url.rstrip("/") + "/"
     page.goto(base + "status.html")
     expect(page.locator("#rows tr").first).to_be_visible()
@@ -234,17 +266,15 @@ def test_status_table_keeps_human_columns_and_rows(journey: Journey, seeded_extr
     table = page.evaluate("() => Math.round(document.getElementById('status-table').getBoundingClientRect().width)")
     first_row = page.evaluate("() => Math.round(document.querySelector('#rows tr').getBoundingClientRect().height)")
     assert widths[0] >= 200, f"Source column too narrow: {widths}"
-    assert widths[4] >= 60, f"Owner column too narrow: {widths}"
-    assert widths[7] >= 80, f"Last-change column too narrow: {widths}"
+    assert widths[6] >= 60, f"Last-change column too narrow: {widths}"
     assert table <= 1500, f"status table is {table}px wide at a 1440px viewport"
     assert first_row <= 320, f"first status row is {first_row}px tall"
 
 
-def test_status_page_lists_every_status_with_clickable_reasons(journey: Journey, seeded_extras: dict) -> None:
+def test_status_page_lists_every_status_with_clickable_reasons(journey: Journey, seeded_statuses: dict) -> None:
     page = journey.page
     page.set_viewport_size({"width": 1440, "height": 1000})
     page.goto(f"{journey.origin}/{APP_ROOT}/")
-    expect(page.locator("#rows tr").first).to_be_visible()
     base = page.url.rstrip("/") + "/"
     page.goto(base + "status.html")
     expect(page.locator("#rows tr").first).to_be_visible()
@@ -257,9 +287,8 @@ def test_status_page_lists_every_status_with_clickable_reasons(journey: Journey,
     }"""
     )
     assert layout["widths"][0] >= 260, f"Source column starved: {layout}"
-    assert layout["widths"][4] >= 60, f"Owner column starved: {layout}"
-    assert layout["widths"][5] <= 560, f"Reasons column unclamped: {layout}"
-    assert layout["widths"][7] >= 60, f"Last-change column starved: {layout}"
+    assert layout["widths"][4] <= 560, f"Reasons column unclamped: {layout}"
+    assert layout["widths"][6] >= 60, f"Last-change column starved: {layout}"
     assert layout["height"] <= 200, f"First row too tall: {layout}"
 
     counts = page.locator("#status-counts")
@@ -298,7 +327,7 @@ def test_status_page_lists_every_status_with_clickable_reasons(journey: Journey,
     page.screenshot(path=str(journey.shots / "status-page.png"), full_page=True)
 
 
-def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, seeded_extras: dict) -> None:
+def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, seeded_statuses: dict) -> None:
     """The Use, Method and stage columns render from the canonical enums.
 
     Every label comes from the served taxonomy: the queued fixture row shows
@@ -314,12 +343,12 @@ def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, se
     expect(page.locator("#rows tr").first).to_be_visible()
     expect(page.locator("#message")).to_have_text("")
     headers = page.locator("#status-table th").all_text_contents()
-    assert headers == ["Source", "Status", "Use", "Method", "Owner", "Reasons", "Evidence", "Last change"]
+    assert headers == ["Source", "Status", "Use", "Method", "Reasons", "Evidence", "Last change"]
 
     queued = page.locator('tr[data-source-id="Fixture:queued-source"]')
     expect(queued.locator("td").nth(2)).to_have_text("Training")
     expect(queued.locator("td").nth(3)).to_have_text("RL")
-    expect(queued.locator("td").nth(4)).to_have_text("Fixture owner")
+    expect(queued).to_contain_text("Fixture owner")
     # A row without a typed column renders an explicit absence, never free text.
     excluded = page.locator('tr[data-source-id="Fixture:metadata-excluded"]')
     expect(excluded.locator("td").nth(2)).to_have_text("—")
@@ -330,7 +359,7 @@ def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, se
     explanation = queued.locator(".status-explanation")
     expect(explanation).to_be_visible()
     taxonomy = page.request.get(base + "api/taxonomy").json()
-    stage = seeded_extras["pending"][0]["stage"]
+    stage = seeded_statuses["sources"][0]["stage"]
     expect(explanation.locator(".meaning")).to_have_text(taxonomy["stage"][stage]["meaning"])
     expect(explanation).to_contain_text("Advanced by:")
 
@@ -346,7 +375,7 @@ def test_status_page_renders_typed_columns_and_chip_filters(journey: Journey, se
     page.screenshot(path=str(journey.shots / "status-typed-columns.png"), full_page=True)
 
 
-def test_untyped_status_fails_loudly_instead_of_rendering_free_text(journey: Journey, seeded_extras: dict) -> None:
+def test_untyped_status_fails_loudly_instead_of_rendering_free_text(journey: Journey, seeded_statuses: dict) -> None:
     """An out-of-enum status value is served-catalog drift: the page refuses it.
 
     The status page renders Status only from the canonical taxonomy. A row whose
@@ -355,11 +384,10 @@ def test_untyped_status_fails_loudly_instead_of_rendering_free_text(journey: Jou
     """
     page = journey.page
     page.goto(f"{journey.origin}/{APP_ROOT}/")
-    expect(page.locator("#rows tr").first).to_be_visible()
     base = page.url.rstrip("/") + "/"
-    payload = deepcopy(seeded_extras)
-    payload["pending"][0]["status"] = "Not selectable"
-    page.route("**/measurements/source-status-extras.json", lambda route: route.fulfill(json=payload))
+    payload = deepcopy(seeded_statuses)
+    payload["sources"][0]["status"] = "Not selectable"
+    page.route("**/api/source-statuses", lambda route: route.fulfill(json=status_document(payload)))
     page.goto(base + "status.html")
     banner = page.locator("#message")
     expect(banner).to_contain_text("Untyped status value")
@@ -367,7 +395,9 @@ def test_untyped_status_fails_loudly_instead_of_rendering_free_text(journey: Jou
     expect(page.locator("#rows tr")).to_have_count(0)
 
 
-def test_superseded_row_links_its_replacement_with_the_replacement_status(journey: Journey, seeded_extras: dict) -> None:
+def test_superseded_row_links_its_replacement_with_the_replacement_status(
+    journey: Journey, seeded_statuses: dict
+) -> None:
     """A Deprecated superseded row carries its typed replacement link.
 
     The replacement's own status renders beside the link, and the link opens
@@ -375,7 +405,6 @@ def test_superseded_row_links_its_replacement_with_the_replacement_status(journe
     """
     page = journey.page
     page.goto(f"{journey.origin}/{APP_ROOT}/")
-    expect(page.locator("#rows tr").first).to_be_visible()
     base = page.url.rstrip("/") + "/"
     page.goto(base + "status.html")
     row = page.locator('tr[data-source-id="Fixture:superseded"]')

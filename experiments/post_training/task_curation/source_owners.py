@@ -31,6 +31,9 @@ class SourceOwner:
     active: bool = True
 
 
+PENDING_ADMISSION_OWNER = SourceOwner(owner="pending-sweep", note="Typed build admission preparation")
+
+
 SOURCE_OWNERS: dict[str, SourceOwner] = {
     "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": SourceOwner(
         owner="repair-env-grader-lexical",

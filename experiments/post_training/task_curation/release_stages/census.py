@@ -20,7 +20,7 @@ import json
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from multiprocessing import get_context
@@ -52,6 +52,7 @@ from experiments.post_training.task_curation.calibration_inventory import task_b
 from experiments.post_training.task_curation.curriculum_backfill import FrozenCoverageSource, prepare_source
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.sizing import StageResources, census_sizing
 from experiments.post_training.task_curation.sources import all_sources
@@ -87,6 +88,7 @@ class CensusInputs:
     # Explicit per-source worker count, sized by the graph from StageResources.
     workers: int
     slice_output_root: str | None = None
+    drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -368,6 +370,15 @@ class _WorkerRegistry:
         return (_WorkerRegistry, (self._fn,))
 
 
+@dataclass(frozen=True)
+class DriftRegistry:
+    sources_fn: Callable[[], dict]
+    demotions: dict[str, DriftDecision]
+
+    def __call__(self) -> dict:
+        return apply_demotions(self.sources_fn(), self.demotions)
+
+
 def _initialize_census_worker() -> None:
     """One core per census worker: the job's cores are the workers, not their threads."""
     configure_coreweave_s3()
@@ -458,7 +469,7 @@ def run_census(
             inputs.source_revision,
             inputs.region_prefix,
             workers=inputs.workers,
-            sources_fn=sources_fn,
+            sources_fn=DriftRegistry(sources_fn, inputs.drift_demotions),
             inventory_fn=inventory_fn,
         )
         proof: dict[str, Any] = {

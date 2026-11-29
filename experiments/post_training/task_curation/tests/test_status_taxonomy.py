@@ -5,7 +5,6 @@
 
 import ast
 import json
-from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from finestore.rl.status_taxonomy import (
     STATUS_EXPLANATIONS,
     USE_EXPLANATIONS,
     BackendBlockerReason,
+    DataRestriction,
     ExclusionClaim,
     ExclusionEvidence,
     ExclusionEvidenceKind,
@@ -252,31 +252,6 @@ def test_pending_rows_cover_the_intake_queue():
 
 
 @pytest.mark.data_integration
-@pytest.mark.data_integration
-def test_status_page_composition_has_unique_ids():
-    """The served catalog plus the extras compose exactly one row per source ID."""
-    extras = source_status.status_extras()
-    catalog = {source.info.id: source for source in all_sources().values()}
-    queued = [*extras["pending"], *extras["metadata_exclusions"]]
-    by_id = {source_id: source.status.value for source_id, source in catalog.items()}
-    for item in queued:
-        assert item["id"] not in by_id, f"Extras row duplicates a catalog source: {item['id']}"
-        by_id[item["id"]] = item["status"]
-    assert len(by_id) == len(catalog) + len(queued)
-
-    def catalog_count(status: SourceStatus) -> int:
-        return sum(1 for source in catalog.values() if source.status is status)
-
-    statuses = Counter(by_id.values())
-    assert statuses["Available"] == catalog_count(SourceStatus.AVAILABLE)
-    assert statuses["Pending"] == catalog_count(SourceStatus.PENDING) + len(extras["pending"])
-    assert statuses["Excluded"] == catalog_count(SourceStatus.EXCLUDED) + len(extras["metadata_exclusions"])
-    assert "Deprecated" not in statuses or statuses["Deprecated"] == catalog_count(SourceStatus.DEPRECATED)
-    for source_id in extras["stages"]:
-        assert source_id in catalog, f"Stage overlay targets a non-catalog source: {source_id}"
-
-
-@pytest.mark.data_integration
 def test_remediation_rows_are_configured_pending_sources():
     remediation = {row["id"]: row for row in source_status.remediation_rows()}
     intake = {source.info.id for source in pending_measurement_sources()}
@@ -425,10 +400,9 @@ def test_unspecified_legacy_is_gated_to_recorded_rulings():
         for source in all_sources().values()
         if any(claim.reason is ExclusionReason.UNSPECIFIED_LEGACY for claim in source.declaration.exclusion_claims)
     }
-    extras = source_status.status_extras()
     legacy |= {
         row["id"]
-        for row in [*extras["pending"], *extras["metadata_exclusions"]]
+        for row in [*source_status.pending_rows(), *source_status.metadata_rows()]
         if any(claim["reason"] == ExclusionReason.UNSPECIFIED_LEGACY.value for claim in row["reasons"])
     }
     assert legacy == set(NEEDS_RULING_SOURCES), "Record a user ruling and drop the row from NEEDS_RULING_SOURCES"
@@ -475,7 +449,7 @@ def test_metadata_exclusion_pins_match_the_license_check_fixtures():
 
 
 @pytest.mark.data_integration
-def test_metadata_exclusions_never_enter_the_catalog():
+def test_metadata_exclusions_do_not_manufacture_payload_sources():
     catalog_ids = {source.info.id for source in all_sources().values()} | {
         source.info.id for source in configured_sources()
     }
@@ -729,13 +703,19 @@ def test_claim_only_projection_carries_the_typed_claims(tmp_path, monkeypatch):
     monkeypatch.setattr(
         source_module, "manual_exclusion_claims", lambda source_id: (claim,) if source_id == source.info.id else ()
     )
-    source = replace(source, info=replace(source.info, within_source_dedup=None))
+    source = replace(
+        source, info=replace(source.info, within_source_dedup=None, data_restriction=DataRestriction.PRIVATE_ALWAYS)
+    )
     declaration = source.declaration
     assert declaration.status is SourceStatus.EXCLUDED
     assert declaration.task_count is None
     assert [c.reason for c in declaration.exclusion_claims] == [ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE]
 
     served = declaration.model_dump(mode="json")
+    assert declaration.intended_use is SourceUse.TRAIN
+    assert declaration.data_restriction is DataRestriction.PRIVATE_ALWAYS
+    assert tuple(declaration.consumer_findings) == source.consumer_findings
+    assert "actor_census_input" not in served
     policy = IngestConfig(
         source_id=source.info.id,
         upstream=UpstreamPin(

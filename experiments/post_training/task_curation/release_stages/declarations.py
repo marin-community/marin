@@ -15,7 +15,7 @@ import argparse
 import hashlib
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.catalog_identity import canonical_declaration
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
 from experiments.post_training.task_curation.sources import all_sources
@@ -44,6 +45,7 @@ class DeclarationInputs:
     prior_declarations: ArtifactRef
     removed_sources: tuple[str, ...] = ()
     deliberate_exclusions: tuple[str, ...] = ()
+    drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -166,7 +168,7 @@ def run_declarations(
     try:
         inputs.validate()
         verify_repo_state(repo_root, inputs)
-        current = current_declarations(sources_fn)
+        current = current_declarations(lambda: apply_demotions(sources_fn(), inputs.drift_demotions))
         prior = read_prior_declarations(inputs.prior_declarations)
         unknown_targets = [target for target in inputs.targets if target not in prior and target not in current]
         if unknown_targets:

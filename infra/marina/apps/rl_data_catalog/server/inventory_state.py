@@ -28,6 +28,10 @@ SELECT md5(jsonb_build_array(
     (SELECT md5(string_agg(jsonb_build_array(s.id,s.xmin::text)::text,','
         ORDER BY s.id))
         FROM atlas_sources s WHERE s.load_id=:load_id),
+    (SELECT md5(string_agg(jsonb_build_array(s.id,s.xmin::text)::text,',' ORDER BY s.id))
+        FROM atlas_source_lifecycle s WHERE s.load_id=:load_id),
+    (SELECT md5(string_agg(jsonb_build_array(s.id,s.xmin::text)::text,',' ORDER BY s.id))
+        FROM atlas_source_count_evidence s WHERE s.load_id=:load_id),
     (SELECT md5(string_agg(jsonb_build_array(b.source_id,b.xmin::text)::text,','
         ORDER BY b.source_id))
         FROM atlas_backend_sources b WHERE b.load_id=:load_id),

@@ -1,13 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed rows for the Atlas source-status page.
+"""Typed intake and metadata rows imported by the catalog lifecycle writer.
 
-The page composes three kinds of rows: the loaded catalog declarations, the
-pending intake queue, and declaration-only metadata exclusions. Catalog
-declarations arrive from the served API; pending and metadata rows are
-published here as a static extras artifact so neither requires a catalog
-population, conversion pipeline or schema change.
+The maintained loader combines these rows with catalog declarations before
+selecting an immutable DB snapshot. The Status page reads that DB inventory;
+the extras artifact contains only auxiliary evidence and taxonomy explanations.
 """
 
 import argparse
@@ -217,8 +215,7 @@ def require_typed_rows(rows: list[dict[str, Any]]) -> None:
     Every row's Status, PendingStage, ExclusionReason, Use and Method value must
     be a member of its enum, every Pending row carries its computed PendingStage
     and every Excluded row carries at least one typed ExclusionReason; a
-    violation here fails the release build's status-extras generation, not a
-    later page render.
+    violation here refuses the lifecycle import before catalog selection.
     """
 
     def member(enum: type, value: Any, source_id: str, field: str) -> str:
@@ -234,7 +231,7 @@ def require_typed_rows(rows: list[dict[str, Any]]) -> None:
             raise ValueError(f"Pending source carries no PendingStage: {source_id}")
         if row["display_name"] != source_display_name(source_id):
             raise ValueError(f"Row display name differs from the identity-derived display name: {source_id}")
-        if row["status"] in (SourceStatus.PENDING.value, SourceStatus.EXCLUDED.value) and not row.get("owner"):
+        if row["status"] == SourceStatus.PENDING.value and not row.get("owner"):
             raise ValueError(f"Unresolved {row['status']} source carries no owner: {source_id}")
         if row["status"] == SourceStatus.PENDING.value:
             entry = source_owner(source_id)
@@ -278,57 +275,9 @@ def consumer_inputs(sources: Iterable[RlDataSource]) -> dict[str, dict[str, Any]
 
 
 def status_extras() -> dict[str, Any]:
-    """The full static extras artifact for the status page.
-
-    ``pending`` lists only the unconfigured intake queue: configured sources —
-    including the remediation-queued rows — arrive through the served catalog,
-    and the page overlays their stage from ``stages`` so no row is ever
-    composed twice. ``remediation_queue`` is the worker-facing copy of the
-    lexical remediation queue with each row's claims. The canonical taxonomy
-    tables the page renders from are served by the ``/api/taxonomy`` endpoint.
-    """
-    remediation = remediation_rows()
-    pending = pending_rows()
-    metadata = metadata_rows()
-    require_typed_rows([*pending, *remediation, *metadata])
-    served_unresolved = {
-        source.info.id: source_owner(source.info.id).owner if source_owner(source.info.id) else None
-        for source in all_sources().values()
-        if source.status in (SourceStatus.PENDING, SourceStatus.EXCLUDED)
-    }
-    owners = {
-        **{row["id"]: row["owner"] for row in [*pending, *remediation, *metadata]},
-        **served_unresolved,
-    }
-    missing = sorted(source_id for source_id, owner in owners.items() if not owner)
-    if missing:
-        raise ValueError(f"Unresolved sources carry no owner in the registry: {missing[:8]}")
-    # The release-time driver check (user rule 2026-11-26 15:20 EST): a Pending row
-    # whose owner shows no activity since the previous release fails the build.
-    # require_typed_rows covers the built rows; this covers the served catalog's
-    # Pending rows, which arrive through the owners overlay alone.
-    inactive = sorted(
-        source.info.id
-        for source in all_sources().values()
-        if source.status is SourceStatus.PENDING
-        and (entry := source_owner(source.info.id)) is not None
-        and not entry.active
-    )
-    if inactive:
-        raise ValueError(
-            f"Pending sources' owners show no activity since the previous release "
-            f"(user rule 2026-11-26 15:20 EST): {inactive[:8]}"
-        )
+    """Static consumer metadata; lifecycle rows and counts come from the catalog DB."""
     return {
-        "owners": owners,
         "consumer_inputs": consumer_inputs(all_sources().values()),
-        "pending": pending,
-        "stages": {
-            **{row["id"]: row["stage"] for row in remediation if row["stage"]},
-        },
-        "remediation_queue": remediation,
-        "metadata_exclusions": metadata,
-        "grader_drift": grader_drift_rows(),
         "reason_explanations": reason_explanations(),
     }
 

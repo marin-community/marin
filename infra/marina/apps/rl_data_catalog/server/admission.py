@@ -27,6 +27,7 @@ from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
 from finestore.rl.licenses import require_license
+from finestore.rl.status_taxonomy import ExclusionReason
 
 from .consumer_evidence import CONSUMER_RUNTIME_COMMIT
 from .licensing import require_unbanned, source_license_ban
@@ -245,6 +246,11 @@ def require_lexical_qualification(
 
 def require_catalog_declaration(declaration: SourceDeclaration) -> None:
     """Require licenses for metadata and population evidence for Available sources."""
+    if declaration.status == "Excluded" and any(
+        claim.reason in {ExclusionReason.LICENSE_BAN, ExclusionReason.LICENSE_MISSING}
+        for claim in declaration.exclusion_claims
+    ):
+        return
     if (
         source_license_ban(declaration.id, declaration.dataset_id, declaration.license_receipt) is not None
         and declaration.status == "Excluded"

@@ -213,6 +213,7 @@ PRIVATE_DECLARATION_FIELDS = frozenset(
         "lexical_contamination",
         "within_source_dedup",
         "exclusion_claims",
+        "pending_claims",
         "updated_at",
     }
 )
@@ -234,13 +235,14 @@ def private_declaration_projection(declaration: dict[str, Any]) -> dict[str, Any
     }
     projected["data_restriction"] = declaration_restriction(declaration).value
     projected["notes"] = PRIVATE_TEXT_MARKER
-    claims = []
-    for claim in declaration.get("exclusion_claims") or []:
-        claim = dict(claim)
-        evidence = {**claim.get("evidence", {}), "message": PRIVATE_TEXT_MARKER}
-        evidence.pop("expected", None)
-        evidence.pop("quote", None)
-        claim["evidence"] = evidence
-        claims.append(claim)
-    projected["exclusion_claims"] = claims
+    for field in ("exclusion_claims", "pending_claims"):
+        claims = []
+        for claim in declaration.get(field) or []:
+            claim = dict(claim)
+            evidence = {**claim.get("evidence", {}), "message": PRIVATE_TEXT_MARKER}
+            evidence.pop("expected", None)
+            evidence.pop("quote", None)
+            claim["evidence"] = evidence
+            claims.append(claim)
+        projected[field] = claims
     return projected

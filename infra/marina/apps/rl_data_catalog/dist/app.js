@@ -158,15 +158,11 @@ function render() {
   $('empty').hidden = displayed.length > 0;
   AtlasColumns.attach(document.querySelector('.source-table'), columns);
   const hidden = state.sources.filter(row => !eligible(row));
-  const hiddenExcluded = hidden.filter(row => row.status === 'Excluded');
-  const hiddenPending = hidden.filter(row => row.status === 'Pending');
   const hiddenQuality = hidden.filter(row => row.status !== 'Excluded' && row.status !== 'Pending');
   const folded = rows.length - displayed.length;
   $('visible-count').textContent = `${number.format(displayed.length)} displayed sources` +
     (folded ? ` · ${number.format(folded)} duplicate/subset members folded` : '') +
-    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '') +
-    (hiddenExcluded.length ? ` · ${number.format(hiddenExcluded.length)} excluded sources hidden` : '') +
-    (hiddenPending.length ? ` · ${number.format(hiddenPending.length)} pending sources hidden` : '');
+    (hiddenQuality.length ? ` · ${number.format(hiddenQuality.length)} QUICK or BAD hidden` : '');
 }
 function sourceRow(row, others, canonical) {
     const tr = node('tr', undefined, canonical ? 'duplicate-member' : ''); tr.dataset.sourceId = row.id;
@@ -182,7 +178,8 @@ function sourceRow(row, others, canonical) {
       toggle.addEventListener('click', () => { expanded ? expandedGroups.delete(groupId) : expandedGroups.add(groupId); update(); });
       name.prepend(toggle);
     }
-    const examples = node('td', row.filtration.example_count == null ? (row.filtration.state === 'pending_oracle' ? 'Pending oracle filtration' : 'Pending') : number.format(row.filtration.example_count), 'num');
+    const unknownCountLabel = {unmeasured: 'Unmeasured', pending_oracle: 'Pending oracle filtration'}[row.filtration.state] ?? 'Pending';
+    const examples = node('td', row.filtration.example_count == null ? unknownCountLabel : number.format(row.filtration.example_count), 'num');
     examples.title = row.filtration.reason;
     const filtration = node('td', undefined, 'filtration-cell'); filtration.append(filtrationChip(row.filtration));
     const use = node('td', useLabels[value(row, 'use')] ?? '—', 'use-cell');
@@ -332,6 +329,8 @@ async function load() {
   for (const [value, entry] of Object.entries(taxonomy.status)) statusFilter.append(new Option(entry.label, value));
   if (![...statusFilter.options].some(option => option.value === selected)) statusFilter.value = 'all';
   state.sources = data.sources.map(source => ({...source, oracle_inventory: boundOracleInventory(source, inventory)}));
+  const lifecycleCounts = Object.entries(data.counts).map(([status, count]) => `${statusLabels[status].label} ${number.format(count)}`);
+  $('lifecycle-counts').textContent = lifecycleCounts.join(' · ');
   state.syncedAt = data.synced_at;
   state.daytonaLimit = data.daytona_snapshot_limit;
   $('message').hidden = true;

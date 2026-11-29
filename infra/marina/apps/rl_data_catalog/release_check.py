@@ -96,6 +96,7 @@ from .server.curriculum import (
 )
 from .server.derived_contract import PROFILE_FIELDS
 from .server.json_digest import json_sha256
+from .server.lifecycle import LIFECYCLE_SELECT, require_lifecycle_counts
 from .server.source_counts import SourceCounts
 
 LOGGER = logging.getLogger(__name__)
@@ -447,6 +448,7 @@ class SweepFamily(StrEnum):
     """The browser sweep's page families; a post-publish diff re-sweeps a changed family in full."""
 
     SOURCES = "sources"
+    LIFECYCLE = "lifecycle"
     CURRICULUM = "curriculum"
     EVIDENCE = "evidence"
     READABILITY = "readability"
@@ -513,7 +515,9 @@ def sweep_family(key: str) -> SweepFamily:
     path = urlsplit(key).path
     if path.startswith("api/curriculum"):
         return SweepFamily.CURRICULUM
-    if path in ("api/sources", "api/source-statuses", "api/source-labels"):
+    if path == "api/source-statuses":
+        return SweepFamily.LIFECYCLE
+    if path in ("api/sources", "api/source-labels"):
         return SweepFamily.SOURCES
     if path.startswith("api/"):
         return SweepFamily.EVIDENCE
@@ -633,6 +637,7 @@ def browser_checks(
         "seconds": time.monotonic() - started,
         "readability": {"violations": violations, "views": len(readability_views)},
         "source_views": by_family[SweepFamily.SOURCES],
+        "lifecycle_views": by_family[SweepFamily.LIFECYCLE],
         "curriculum_views": by_family[SweepFamily.CURRICULUM],
         "evidence_views": by_family[SweepFamily.EVIDENCE],
         "api_response_sha256": {key: json_sha256(value) for key, value in list(reader.cache.items())},
@@ -667,6 +672,7 @@ def sweep_units(
         }
     )
     cases = evidence_cases(sources, pending)
+    lifecycle_counts = require_lifecycle_counts(reader.get("api/source-statuses"))
     for layout in LAYOUTS:
         layouts = (layout,)
         name = f"{layout[0]}-{layout[1]}"
@@ -675,6 +681,13 @@ def sweep_units(
                 SweepFamily.SOURCES,
                 f"sources {name}",
                 partial(source_sweep, root=root, sources=sources, shots=shots, layouts=layouts),
+            )
+        )
+        units.append(
+            SweepUnit(
+                SweepFamily.LIFECYCLE,
+                f"lifecycle counts {name}",
+                partial(_lifecycle_view, root=root, counts=lifecycle_counts, layout=layout),
             )
         )
         if SweepFamily.CURRICULUM in full:
@@ -727,6 +740,24 @@ def sweep_units(
             )
         )
     return units
+
+
+def _lifecycle_view(page: Page, *, root: str, counts: dict[str, int], layout: tuple) -> list[dict[str, Any]]:
+    """Read the rendered header, including Pending intake with no payload row."""
+    page.set_viewport_size({"width": layout[1], "height": 900})
+    page.emulate_media(color_scheme=layout[0])
+    page.goto(root + "status.html")
+    page.locator("#status-counts button[data-status='Pending']").wait_for()
+    observed = {}
+    for button in page.locator("#status-counts button").all():
+        status = button.get_attribute("data-status")
+        value = int(button.get_attribute("data-count"))
+        if not button.inner_text().endswith(f" {value}"):
+            raise ValueError(f"Rendered lifecycle count differs for {status}")
+        observed[status] = value
+    if observed != counts:
+        raise ValueError(f"Status page lifecycle counts {observed} differ from DB/API {counts}")
+    return [{"view": "lifecycle-counts", "counts": observed}]
 
 
 def _readability_views(sweep: Callable[..., dict[str, Any]], page: Page, **kwargs: Any) -> list[dict[str, Any]]:
@@ -922,6 +953,14 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.expected_sources = expected
         receipt.gate = "curriculum-api-invariants"
         receipt.api_invariants = curriculum_invariants(reader.get, reader.get("api/curriculum/releases")["releases"])
+        lifecycle = reader.get("api/source-statuses")
+        database = query(LIFECYCLE_SELECT, {"load_id": before["selected"]["load_id"]})["rows"][0]
+        if (
+            require_lifecycle_counts(lifecycle) != database["counts"]
+            or reader.get("api/sources")["counts"] != database["counts"]
+        ):
+            raise ValueError("Page inventory API counts differ from the DB lifecycle row count")
+        receipt.api_invariants["lifecycle_counts"] = database["counts"]
         receipt.api_invariants["evidence_browsers"] = browse_invariants(reader.get, expected["sources"])
         if package:
             receipt.gate = "curriculum-latency"

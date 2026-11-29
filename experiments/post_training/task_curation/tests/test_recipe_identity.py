@@ -14,7 +14,7 @@ import pytest
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
 from experiments.post_training.task_curation.release_stages.reverification import FrozenDefinition
 from experiments.post_training.task_curation.release_stages.reverification_evidence import stage_verified
-from experiments.post_training.task_curation.release_stages.reverification_plan import code_archive
+from experiments.post_training.task_curation.release_stages.reverification_plan import code_archive, definition_digest
 from experiments.post_training.task_curation.release_stages.reverification_prepare import RegionalPreparation
 
 MODULE = "experiments.post_training.task_curation.datasets.fixture"
@@ -258,3 +258,51 @@ def test_recipe_change_already_sealed_on_integration_does_not_demote_against_old
     identity = recipe_identity(repo, MODULE, "grade", sealed, old_main)
     assert identity.main_sha256 != identity.sealed_sha256
     assert not identity.drift_definitions
+
+
+def test_qualification_freshness_ignores_runtime_tests_but_detects_runtime_and_dependency_changes(recipe_repo):
+    repo, _ = recipe_repo
+    files = {
+        "experiments/post_training/task_curation/calibration_inventory.py": "def task_blockers(task):\n    return []\n",
+        "experiments/post_training/task_curation/ingest_stages/backend.py": (
+            "def sampled_task_controls(task):\n    return True\n"
+        ),
+        "taskcompendium/pipeline/controls.py": "def run_controls(task):\n    return True\n",
+        "vendor/harbor/src/fixture.py": "def execute():\n    return 1\n",
+        "vendor/harbor/tests/test_fixture.py": "def test_fixture():\n    assert True\n",
+        "vendor/harbor/README.md": "Runtime documentation\n",
+        "uv.lock": "version = 1\n",
+    }
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Seal executable qualification fixture")
+    baseline = git(repo, "rev-parse", "HEAD")
+    legacy = definition_digest(repo, baseline, MODULE, "grade", "controls", qualification=True)
+    executable = definition_digest(
+        repo, baseline, MODULE, "grade", "controls", qualification=True, runtime_code_only=True
+    )
+    (repo / "vendor/harbor/tests/test_fixture.py").write_text("def test_fixture():\n    assert 1 == 1\n")
+    (repo / "vendor/harbor/README.md").write_text("Improved documentation\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Update tests and documentation")
+    current = git(repo, "rev-parse", "HEAD")
+    assert definition_digest(repo, current, MODULE, "grade", "controls", qualification=True) != legacy
+    assert (
+        definition_digest(repo, current, MODULE, "grade", "controls", qualification=True, runtime_code_only=True)
+        == executable
+    )
+    for name, text in [("vendor/harbor/src/fixture.py", "def execute():\n    return 0\n"), ("uv.lock", "version = 2\n")]:
+        before = definition_digest(
+            repo, current, MODULE, "grade", "controls", qualification=True, runtime_code_only=True
+        )
+        (repo / name).write_text(text)
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "Change executable qualification inputs")
+        current = git(repo, "rev-parse", "HEAD")
+        assert (
+            definition_digest(repo, current, MODULE, "grade", "controls", qualification=True, runtime_code_only=True)
+            != before
+        )

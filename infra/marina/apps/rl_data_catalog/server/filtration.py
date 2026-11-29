@@ -7,6 +7,8 @@ from typing import Any
 
 from finestore.rl.curation import (
     DatasetRelease,
+    NoOracleExecutabilityPolicy,
+    NoOracleStaticRetentionEvidence,
     OracleFiltrationEvidence,
     OraclePendingExclusionReason,
     OracleValidation,
@@ -18,13 +20,22 @@ from .admission import (
     require_lexical_qualification,
     require_population_admission,
 )
-from .consumer import consumer_projection
 from .licensing import declaration_license_ban
 from .source_counts import SourceCountEvidence
 
 
 def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None = None) -> dict[str, Any]:
     """Project exact-input private filtration or no-oracle static count evidence."""
+    if declaration.get("within_source_dedup") is None:
+        return {
+            "example_count": None,
+            "state": "unmeasured",
+            "admitted_count": None,
+            "population_count": None,
+            "excluded_count": None,
+            "source_status": declaration["status"],
+            "reason": "No measured population is bound to this catalog metadata row.",
+        }
     if ban := declaration_license_ban(declaration):
         count = declaration["within_source_dedup"]["unique_count"]
         return {
@@ -45,7 +56,7 @@ def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None =
         "source_status": declaration["status"],
         "reason": "Filtration in progress: no complete current-pin admission receipt is recorded.",
     }
-    projected = consumer_projection(declaration)
+    projected = declaration
     if projected.get("consumer_findings") and projected.get("consumer_decision"):
         status = projected["status"]
         if status == "Excluded":
@@ -141,7 +152,8 @@ def counted_population(
     declaration: dict[str, Any], counts: SourceCountEvidence | None, pending: dict[str, Any]
 ) -> dict[str, Any]:
     if counts is None:
-        return pending
+        qualified = declared_static_population(declaration, pending)
+        return qualified if qualified is not None else pending
     if (
         counts.source_id != declaration["id"]
         or counts.input.model_dump(mode="json") != declaration.get("actor_census_input")
@@ -154,7 +166,12 @@ def counted_population(
         or counts.input.measured_tasks != declaration["within_source_dedup"]["unique_count"]
         or counts.intended_use != declaration.get("intended_use")
     ):
-        return {**pending, "reason": "Count evidence does not match the current source input and Use."}
+        qualified = declared_static_population(declaration, pending)
+        return (
+            qualified
+            if qualified is not None
+            else {**pending, "reason": "Count evidence does not match the current source input and Use."}
+        )
     evidence = counts.model_dump(mode="json")
     if counts.oracle_tasks:
         return {**pending, "state": "pending_oracle", "reason": "Pending oracle filtration.", "count_evidence": evidence}
@@ -209,4 +226,53 @@ def counted_population(
             else "Admitted EVAL tasks after static exclusions; excluded from TRAIN selection."
         ),
         "count_evidence": evidence,
+    }
+
+
+def declared_static_population(declaration: dict[str, Any], pending: dict[str, Any]) -> dict[str, Any] | None:
+    """Use an exact-input sealed static qualification before older package counts."""
+    raw = declaration.get("no_oracle_static_retention")
+    raw_policy = declaration.get("no_oracle_executability_policy")
+    if raw is None or raw_policy is None:
+        return None
+    evidence = NoOracleStaticRetentionEvidence.model_validate(raw)
+    policy = NoOracleExecutabilityPolicy.model_validate(raw_policy)
+    if (
+        evidence.source_id != declaration["id"]
+        or evidence.current_input.model_dump(mode="json") != declaration.get("actor_census_input")
+        or evidence.source_release.model_dump(mode="json") != declaration.get("current_release")
+        or evidence.intended_use != declaration.get("intended_use")
+        or evidence.retained_count != declaration["within_source_dedup"]["unique_count"]
+        or evidence.policy_sha256 != policy.sha256
+    ):
+        return None
+    receipt = {"static_retention_receipt": evidence.model_dump(mode="json"), "policy": policy.model_dump(mode="json")}
+    if evidence.oracle_retained_count:
+        return {
+            **pending,
+            **receipt,
+            "state": "pending_oracle",
+            "reason": "The retained population still requires oracle qualification.",
+        }
+    status = declaration["status"]
+    if status != "Available":
+        if status in {"Excluded", "Deprecated"}:
+            return {
+                **pending,
+                **receipt,
+                "state": "excluded",
+                "example_count": 0,
+                "admitted_count": 0,
+                "excluded_count": evidence.retained_count,
+            }
+        return {**pending, **receipt}
+    return {
+        "example_count": evidence.static_retained_count,
+        "state": "static_retained" if evidence.static_retained_count else "static_blocked",
+        "admitted_count": evidence.static_retained_count,
+        "population_count": evidence.retained_count,
+        "excluded_count": sum(evidence.exclusion_counts.values()),
+        "source_status": status,
+        "reason": "No oracle: the current-input static qualification partitions every retained task.",
+        **receipt,
     }

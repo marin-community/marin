@@ -76,6 +76,12 @@ from experiments.post_training.task_curation.release_stages import (
     published_release,
 )
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
+from experiments.post_training.task_curation.release_stages.atlas_drift import apply_demotions
+from experiments.post_training.task_curation.release_stages.build_gate import (
+    BUILD_EVIDENCE_SHA256_ENV,
+    BUILD_EVIDENCE_URI_ENV,
+    build_gate,
+)
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
     REPO_ROOT,
@@ -94,6 +100,7 @@ from experiments.post_training.task_curation.release_stages.guard import (
     attested_revision,
     repo_head,
 )
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_inventory
 from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
 from experiments.post_training.task_curation.release_stages.plan_derivation import (
     derive_release_plan,
@@ -103,7 +110,10 @@ from experiments.post_training.task_curation.release_stages.preflight_slices imp
 from experiments.post_training.task_curation.release_stages.preflight_slices import (
     ensure_preflight as ensure_node_preflight,
 )
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import standing_refresh_rules
 from experiments.post_training.task_curation.release_stages.release_config import load_release_config
+from experiments.post_training.task_curation.source_status import metadata_rows, pending_rows
+from experiments.post_training.task_curation.sources import all_sources
 
 
 def _plan_document(args) -> ReleasePlan:
@@ -273,7 +283,23 @@ def mode_release(args) -> int:
     def query(sql: str, parameters: dict):
         return open_paced_query(ATLAS_SERVICE.service_url, ATLAS_SERVICE.applet_id, RetryControl())(sql, parameters)
 
-    derived = derive_release_plan(config, repo_root=REPO_ROOT, query=query)
+    checks = build_gate(config.release_id, config.drift_evidence, REPO_ROOT, receipt_root=None)
+    demotions = checks.demotions()
+    sources = apply_demotions(all_sources(), demotions)
+    lifecycle = lifecycle_inventory(
+        {source.info.id: source.declaration.model_dump(mode="json") for source in sources.values()},
+        pending_rows(),
+        metadata_rows(),
+    )
+    derived = derive_release_plan(
+        config,
+        repo_root=REPO_ROOT,
+        query=query,
+        sources_fn=lambda: sources,
+        drift_demotions=demotions,
+        lifecycle=lifecycle,
+        refresh_rules=standing_refresh_rules(),
+    )
     measured = derived.receipt["measured"]
     print(
         f"DERIVED {derived.release_id} at freeze {config.freeze_source_revision[:12]}"
@@ -325,6 +351,9 @@ def mode_run(args) -> int:
     plan = _plan_document(args)
     _attest_revision(args, plan)
     assert_submission_allowed(REPO_ROOT)
+    checks = build_gate(plan.release_id, plan.drift_evidence, REPO_ROOT, receipt_root=plan.release_root)
+    if checks.demotions() != plan.drift_demotions:
+        raise ValueError("Admission drift decisions changed; derive a fresh plan before building")
     selection = SliceSelection(source=args.source, max_files=args.max_files)
     policy = PreflightPolicy(ensure=lambda node: ensure_node_preflight(node, plan, selection=selection))
     graph = release_graph(plan, preflight=policy)
@@ -619,8 +648,15 @@ def _submit_root(args) -> int:
         )
     plan = _plan_document(args)
     plan_path = args.plan
+    checks = build_gate(plan.release_id, plan.drift_evidence, REPO_ROOT, receipt_root=plan.release_root)
+    if checks.demotions() != plan.drift_demotions:
+        raise ValueError("Admission drift decisions changed; derive a fresh plan before submission")
     stages = tuple(_selected_nodes(release_graph(plan), args.stage)) if args.stage else ()
     revision = _bundle_revision(plan, plan_path)
+    if revision != guard.repo_head(REPO_ROOT):
+        raise ValueError("Submission checkout must match the selected bundle tip for CURRENT drift checks; rebase first")
+    if checks.build_receipt is None:
+        raise ValueError("Submission requires its sealed CURRENT build assessment")
     relative = _plan_argument(plan_path)
 
     # The submitting checkout has git: verify the plan's freeze is actually landed
@@ -654,7 +690,14 @@ def _submit_root(args) -> int:
                     resources=ResourceSpec(
                         cpu=_ROOT_JOB_CPU, memory=f"{_ROOT_JOB_MEMORY_GB}GB", disk=f"{_ROOT_JOB_DISK_GB}GB"
                     ),
-                    environment=EnvironmentSpec(env_vars=_submit_environment(), secrets=_submit_secrets()),
+                    environment=EnvironmentSpec(
+                        env_vars={
+                            **_submit_environment(),
+                            BUILD_EVIDENCE_URI_ENV: checks.build_receipt.uri,
+                            BUILD_EVIDENCE_SHA256_ENV: checks.build_receipt.sha256,
+                        },
+                        secrets=_submit_secrets(),
+                    ),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
                     timeout=Duration.from_hours(_ROOT_JOB_TIMEOUT_HOURS),

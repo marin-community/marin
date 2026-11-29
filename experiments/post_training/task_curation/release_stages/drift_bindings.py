@@ -1,0 +1,175 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Derive explicit drift bindings from sealed census and retention receipts."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.pipeline.fingerprints import callable_identity
+
+from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
+from experiments.post_training.task_curation.evaluation import EvalDataset
+from experiments.post_training.task_curation.grader_drift import head_revision
+from experiments.post_training.task_curation.lexical_artifacts import population_for_census
+from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftEvidence, RecipeBinding
+from experiments.post_training.task_curation.release_stages.census import declared_binding
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.qualification_freshness import (
+    measure_qualification_freshness,
+    read_qualifications,
+)
+from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
+from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
+from experiments.post_training.task_curation.source import RlDataSource
+from experiments.post_training.task_curation.sources import all_sources, configured_sources
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
+
+
+def callable_recipe(source: RlDataSource) -> tuple[str, str]:
+    """Resolve the maintained converter definition independently of dataset files."""
+    config = source.config
+    if isinstance(config, EvalDataset):
+        function = config.recipe.convert
+    elif isinstance(config, CurationRecipe):
+        function = config.convert
+    else:
+        function = source.pipeline
+    if function is None:
+        raise ValueError(f"No recipe callable is registered: {source.info.id}")
+    identity = callable_identity(function)
+    while "function" in identity:
+        identity = identity["function"]
+    return identity["module"], identity["name"]
+
+
+def derive_drift_bindings(
+    sources: dict[str, RlDataSource],
+    repo_root: Path,
+    *,
+    census_ref: ArtifactRef | None = None,
+    qualification_ref: ArtifactRef | None = None,
+) -> DriftEvidence:
+    """Backfill metadata bindings with exact receipt provenance; read no task payloads."""
+    configured = {source.info.id: source for source in configured_sources()}
+    retained = retained_release_receipts()
+    census = {}
+    cached_evidence = read_ref(census_ref) if census_ref is not None else {}
+    sealed_census = cached_evidence.get("census", {})
+    recipes = {}
+    current_revision = head_revision(repo_root)
+    qualifications = {}
+    pointer = repo_root / "experiments/post_training/task_curation/release_stages/definition_qualifications.ref.json"
+    if qualification_ref is None and pointer.is_file():
+        qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
+    qualified, planned, recipe_names, measured_demotions = {}, {}, {}, {}
+    if qualification_ref is not None:
+        index, plan = read_qualifications(qualification_ref)
+        qualified = index.qualified
+        measured_demotions = index.demotions
+        planned = {source.source_id: source for source in plan.sources}
+        recipe_names = read_ref(plan.bindings)["census"]
+    unavailable = {}
+    reverification_demotions = {}
+    for source in sources.values():
+        if source.status.value not in {"Available", "Deprecated"}:
+            continue
+        source_id = source.info.id
+        try:
+            declaration = source.declaration
+            binding = declared_binding(declaration, source_id)
+            cached = sealed_census.get(source_id)
+            if cached is not None and cached["declaration"] == declaration.model_dump(mode="json"):
+                census[source_id] = dict(cached)
+            else:
+                population = population_for_census(binding.evidence_url, source_id)
+                raw = StoragePath(binding.evidence_url).read_bytes()
+                census[source_id] = {
+                    "declaration": declaration.model_dump(mode="json"),
+                    "inventory": {
+                        "retained_tasks": population.task_count,
+                        "task_specs_sha256": population.task_specs_sha256,
+                    },
+                    "population": population.result_payload(),
+                    "derived_from": {"uri": binding.evidence_url, "sha256": hashlib.sha256(raw).hexdigest()},
+                }
+            if declaration.no_oracle_static_retention is not None:
+                static = declaration.no_oracle_static_retention
+                census[source_id]["static_retention_binding"] = {
+                    "evidence": static.model_dump(mode="json"),
+                    "derived_from": static.oracle_filter.model_dump(mode="json"),
+                }
+            lineage = retained.get(source_id)
+            recipe_revision = binding.converter_revision
+            original = configured.get(source_id, source)
+            if lineage is not None and lineage.actor.input == binding:
+                recipe_revision = lineage.publication.plan.converter_revision
+                census[source_id]["retained_lineage"] = lineage.model_dump(mode="json")
+            module, symbol = callable_recipe(original)
+            if (
+                source_id in measured_demotions
+                and source_id in planned
+                and planned[source_id].current_input == binding.model_dump(mode="json")
+            ):
+                reverification_demotions[source_id] = measured_demotions[source_id]
+            qualification = qualified.get(source_id)
+            if qualification is not None and qualification.current_input == binding:
+                assert qualification_ref is not None
+                qualifications[source_id] = measure_qualification_freshness(
+                    repo_root,
+                    source,
+                    original,
+                    planned[source_id],
+                    recipe_names[source_id]["recipe_definition"],
+                    qualification_ref,
+                    qualification.comparison,
+                    current_revision,
+                )
+                recipe_revision = qualification.definition.revision
+            recipes[source_id] = RecipeBinding(
+                actor_converter_revision=binding.converter_revision,
+                identity=recipe_identity(repo_root, module, symbol, recipe_revision, current_revision),
+            )
+            census[source_id]["recipe_revision"] = recipe_revision
+            census[source_id]["recipe_definition"] = {"module": module, "symbol": symbol}
+        except (ValueError, OSError) as error:
+            unavailable[source_id] = str(error)
+    digest = hashlib.sha256(json.dumps(census, sort_keys=True).encode()).hexdigest()
+    return DriftEvidence(
+        census=census,
+        recipes=recipes,
+        current_revision=current_revision,
+        current_tree_sha=git_value(repo_root, "rev-parse", "HEAD^{tree}"),
+        census_uri="derived-from-sealed-census-receipts",
+        census_sha256=digest,
+        unavailable=unavailable,
+        counts=cached_evidence.get("counts", {}),
+        qualifications=qualifications,
+        qualification_index=qualification_ref,
+        reverification_demotions=reverification_demotions,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--counts", type=Path, required=True, help="Digest-bound published source-counts reference")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--census-ref", type=Path, help="Reuse digest-bound derived census metadata; recipe comparison remains fresh"
+    )
+    args = parser.parse_args()
+    configure_coreweave_s3()
+    counts = SourceCounts.model_validate(read_ref(ArtifactRef.model_validate_json(args.counts.read_text())))
+    census_ref = ArtifactRef.model_validate_json(args.census_ref.read_text()) if args.census_ref else None
+    evidence = derive_drift_bindings(all_sources(), Path(__file__).resolve().parents[4], census_ref=census_ref)
+    evidence = evidence.model_copy(update={"counts": {row.source_id: row for row in counts.sources}})
+    args.output.write_text(evidence.model_dump_json(indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

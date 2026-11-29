@@ -16,6 +16,7 @@ from finestore.rl.curation import (
     consumer_blockers,
     consumer_decision_status,
 )
+from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 from pydantic import TypeAdapter
 
 from .consumer_evidence import CONSUMER_INPUTS, CONSUMER_RUNTIME_COMMIT
@@ -87,3 +88,23 @@ def consumer_projection(declaration: dict[str, Any]) -> dict[str, Any]:
             )
         ),
     }
+
+
+def consumer_lifecycle(declaration: dict[str, Any]) -> dict[str, Any]:
+    """Apply a current consumer ruling only at the maintained lifecycle writer."""
+    projected = consumer_projection(declaration)
+    if projected["status"] == "Excluded" and projected["status"] != declaration["status"]:
+        claim = ExclusionClaim(
+            reason=ExclusionReason.CONSUMER_REJECTED,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.NOTE,
+                message=projected["consumer_decision"]["user_ruling"],
+            ),
+        )
+        projected = {
+            **projected,
+            "stage": None,
+            "replacement_source_id": None,
+            "exclusion_claims": [*(projected.get("exclusion_claims") or []), claim.model_dump(mode="json")],
+        }
+    return projected

@@ -148,6 +148,23 @@ CREATE TABLE IF NOT EXISTS atlas_publication_current (
     applet_id TEXT PRIMARY KEY,
     manifest_sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS atlas_source_count_evidence (
+    load_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    record JSONB NOT NULL,
+    PRIMARY KEY(load_id,id)
+);
+CREATE TABLE IF NOT EXISTS atlas_lifecycle_loads (
+    load_id TEXT PRIMARY KEY,
+    input_sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS atlas_source_lifecycle (
+    load_id TEXT NOT NULL, id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('Available','Pending','Excluded','Deprecated')),
+    stage TEXT, record JSONB NOT NULL,
+    PRIMARY KEY (load_id,id),
+    CHECK ((status='Pending' AND stage IS NOT NULL) OR (status<>'Pending' AND stage IS NULL))
+);
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS backend_verification_pending JSONB;
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS sample_pin_stale JSONB;
 ALTER TABLE atlas_sources ADD COLUMN IF NOT EXISTS method_variants JSONB;

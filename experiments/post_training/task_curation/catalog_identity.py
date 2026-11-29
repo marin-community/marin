@@ -6,7 +6,15 @@
 from collections.abc import Callable
 from copy import deepcopy
 
-from finestore.rl.curation import Assessment, AssessmentAttempt, SnapshotSource, SourceDeclaration, source_identifier
+from finestore.rl.curation import (
+    Assessment,
+    AssessmentAttempt,
+    SnapshotSource,
+    SourceDeclaration,
+    SourceOrigin,
+    source_display_name,
+    source_identifier,
+)
 from taskcompendium.backend_requirements import BackendSurvey
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
@@ -20,7 +28,7 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import (
 def canonical_declaration(declaration: SourceDeclaration) -> SourceDeclaration:
     identifier = canonical_source_id(declaration.id)
     if identifier != source_identifier(
-        declaration.origin, declaration.upstream_dataset, declaration.subset, declaration.variant
+        SourceOrigin(declaration.origin), declaration.upstream_dataset, declaration.subset, declaration.variant
     ):
         raise ValueError("Source ID differs from generated identity")
     receipt = declaration.license_receipt
@@ -34,7 +42,9 @@ def canonical_declaration(declaration: SourceDeclaration) -> SourceDeclaration:
                 ],
             }
         )
-    return declaration.model_copy(update={"id": identifier, "license_receipt": receipt})
+    return declaration.model_copy(
+        update={"id": identifier, "display_name": source_display_name(identifier), "license_receipt": receipt}
+    )
 
 
 def canonical_snapshot_source(source: SnapshotSource) -> SnapshotSource:

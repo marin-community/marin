@@ -8,6 +8,7 @@ from functools import cache
 from typing import Any
 
 from finestore.rl.licenses import LicenseBan, LicenseReceipt
+from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 
 from .license_registry import LICENSE_BANS
 from .publication_scope import PUBLICATION_SCOPE_VERSION, publication_scope_decision
@@ -64,10 +65,36 @@ def declaration_license_ban(declaration: dict[str, Any]) -> LicenseBan | None:
 def license_projection(declaration: dict[str, Any]) -> dict[str, Any]:
     """Project current bans and publication approvals without changing archived declarations."""
     if ban := declaration_license_ban(declaration):
-        return {**declaration, "status": "Excluded", "license_ban": ban.model_dump(mode="json")}
+        return {**declaration, "license_ban": ban.model_dump(mode="json")}
     if decision := publication_scope_decision(declaration):
         return {**declaration, "publication_scope": decision.model_dump(mode="json")}
     return declaration
+
+
+def license_lifecycle(declaration: dict[str, Any]) -> dict[str, Any]:
+    """Record canonical license bans through the sole catalog lifecycle writer."""
+    ban = declaration_license_ban(declaration)
+    if ban is None:
+        return declaration
+    claims = declaration.get("exclusion_claims") or []
+    if not any(claim["reason"] == ExclusionReason.LICENSE_BAN for claim in claims):
+        claim = ExclusionClaim(
+            reason=ExclusionReason.LICENSE_BAN,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.ISSUE_LINK,
+                message=ban.reason,
+                uri=ban.issue_url,
+            ),
+        )
+        claims = [*claims, claim.model_dump(mode="json")]
+    return {
+        **declaration,
+        "status": "Excluded",
+        "stage": None,
+        "replacement_source_id": None,
+        "pending_claims": [],
+        "exclusion_claims": claims,
+    }
 
 
 def license_registry_key() -> str:

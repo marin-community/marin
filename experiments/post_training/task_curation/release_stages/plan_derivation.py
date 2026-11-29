@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from finestore.rl.lifecycle import LifecycleRow
 from marin.execution.artifact import read_record, result_type_name
 from pydantic import BaseModel, Field
 from rigging.filesystem.storage_path import StoragePath
@@ -61,6 +62,7 @@ from experiments.post_training.task_curation.lexical_artifacts import ActorCensu
 from experiments.post_training.task_curation.release_stages import census as census_stage
 from experiments.post_training.task_curation.release_stages import declarations as declarations_stage
 from experiments.post_training.task_curation.release_stages.admission_check import prior_available_sources
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
 from experiments.post_training.task_curation.release_stages.graph import (
     DIFFICULTY_SNAPSHOTS,
     PLAN_KIND,
@@ -71,6 +73,10 @@ from experiments.post_training.task_curation.release_stages.history_staging impo
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.prior_curriculum import prior_curriculum_pins
 from experiments.post_training.task_curation.release_stages.qc_browse import changed_review_sources
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import (
+    SourceRefreshRule,
+    require_refresh_inclusions,
+)
 from experiments.post_training.task_curation.release_stages.release_config import (
     ReleaseConfig,
     config_fingerprint,
@@ -576,6 +582,9 @@ def derive_release_plan(
     prior_catalog_reader: Any = read_prior_catalog_state,
     drift_reference_fn: Any | None = None,
     service: AtlasService | None = None,
+    drift_demotions: dict[str, DriftDecision] | None = None,
+    lifecycle: tuple[LifecycleRow, ...] = (),
+    refresh_rules: tuple[SourceRefreshRule, ...] = (),
 ) -> DerivedRelease:
     """Derive the release plan from the config and authoritative state.
 
@@ -618,6 +627,7 @@ def derive_release_plan(
 
     prior_pins = _verify_prior_pins(config)
     prior_declarations = _verify_prior_pin(prior_pins["declarations"], "prior_release.declarations")
+    inclusion_checks = require_refresh_inclusions(declared_ids, prior_declarations, refresh_rules)
 
     # The authoritative prior is the served catalog state. A fresh cut finds the
     # catalog still serving the config's pinned prior snapshot; a re-cut of this
@@ -789,6 +799,10 @@ def derive_release_plan(
         main_source_sync=config.main_source_sync,
         strict_audit_local=config.strict_audit_local,
         grader_drift_reference=grader_drift_reference,
+        drift_demotions=drift_demotions or {},
+        drift_evidence=config.drift_evidence,
+        lifecycle_inventory=lifecycle,
+        refresh_rules=refresh_rules,
         difficulty_snapshot=difficulty_snapshot,
         validation_grading_environments={},
         validation_integrity_contracts={
@@ -807,6 +821,7 @@ def derive_release_plan(
         "freeze_source_revision": config.freeze_source_revision,
         "deriving_head": head,
         "artifact_version": artifact_version,
+        "refresh_inclusions": [row.model_dump(mode="json") for row in inclusion_checks],
         "measured": {
             "declared_source_count": len(declared_ids),
             "prior_source_count": len(prior.source_ids),

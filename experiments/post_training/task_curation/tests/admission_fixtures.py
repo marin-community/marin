@@ -14,17 +14,22 @@ from finestore.rl.curation import (
     ActorCensusInput,
     ConsumerNeed,
     ConsumerReceipt,
+    ContentEvidenceReference,
+    CurationCatalog,
     DatasetRelease,
     GradingEnvironmentEvidence,
 )
 from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
+from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import TypeAdapter
+from sqlalchemy import text
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation import registry, retirement
+from experiments.post_training.task_curation.catalog_identity import canonical_snapshot_source
 from experiments.post_training.task_curation.consumer_scope import CONSUMER_RUNTIME_COMMIT
 from experiments.post_training.task_curation.datasets.workplace import CONSUMER_RUNTIME
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
@@ -35,6 +40,14 @@ from experiments.post_training.task_curation.source import (
     source_identifier,
 )
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
+from infra.marina.apps.rl_data_catalog.load import load_catalog as load_measured_catalog
+from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
+from infra.marina.apps.rl_data_catalog.server.filtration import filtration
+from infra.marina.apps.rl_data_catalog.server.source_counts import (
+    NO_ORACLE_POLICY_SHA256,
+    SourceCountEvidence,
+    SourceCounts,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -247,3 +260,96 @@ def grading_evidence(count: int) -> GradingEnvironmentEvidence:
         reason_counts={"Typed grader": count},
         evidence_url="https://example.test/grading",
     )
+
+
+def load_fixture_catalog(catalog: CurationCatalog, query, backend_map, identities, **kwargs):
+    """Load synthetic populations with explicit current-pin static census evidence."""
+    sources = catalog.sources(catalog.current().snapshot_id)
+    sources = [canonical_snapshot_source(source) for source in sources]
+    counts = SourceCounts(
+        sources=tuple(
+            SourceCountEvidence(
+                source_id=source.id,
+                input=source.declaration.actor_census_input,
+                intended_use=source.declaration.intended_use,
+                oracle_tasks=0,
+                static_blocked_tasks=0,
+                policy=ContentEvidenceReference(
+                    uri="https://example.test/no-oracle-policy", sha256=NO_ORACLE_POLICY_SHA256
+                ),
+                oracle_inventory=ContentEvidenceReference(uri="https://example.test/oracle-inventory", sha256="c" * 64),
+                static_audit=ContentEvidenceReference(uri="https://example.test/static-audit", sha256="d" * 64),
+            )
+            for source in sources
+            if isinstance(source.declaration, SourceDeclaration)
+            and source.declaration.actor_census_input is not None
+            and source.declaration.intended_use is not None
+        )
+    )
+    counts = kwargs.pop("source_counts", counts)
+    lifecycle = tuple(
+        LifecycleRow(
+            id=source.id,
+            display_name=source.declaration.display_name,
+            status=source.declaration.status,
+            stage=source.declaration.stage,
+            owner="fixture-pending-owner",
+            exclusion_claims=tuple(source.declaration.exclusion_claims),
+        )
+        for source in sources
+    )
+    lifecycle = kwargs.pop("lifecycle", lifecycle)
+    return load_measured_catalog(
+        catalog, query, backend_map, identities, source_counts=counts, lifecycle=lifecycle, **kwargs
+    )
+
+
+def stage_fixture_lifecycle(connection, load_id: str, counts: dict[str, SourceCountEvidence] | None = None) -> None:
+    """Stage explicit lifecycle/count rows beside hand-built SQL history fixtures."""
+    rows = list(
+        connection.execute(
+            text("SELECT id,declaration FROM atlas_sources WHERE load_id=:load"), {"load": load_id}
+        ).mappings()
+    )
+    connection.execute(text("DELETE FROM atlas_source_lifecycle WHERE load_id=:load"), {"load": load_id})
+    connection.execute(text("DELETE FROM atlas_source_count_evidence WHERE load_id=:load"), {"load": load_id})
+    for row in rows:
+        declaration = row["declaration"]
+        count = counts.get(row["id"]) if counts is not None else None
+        if counts is None and declaration.get("actor_census_input") and declaration.get("intended_use"):
+            count = SourceCountEvidence(
+                source_id=row["id"],
+                input=declaration["actor_census_input"],
+                intended_use=declaration["intended_use"],
+                oracle_tasks=0,
+                static_blocked_tasks=0,
+                policy=ContentEvidenceReference(uri="https://example.test/policy", sha256=NO_ORACLE_POLICY_SHA256),
+                oracle_inventory=ContentEvidenceReference(uri="https://example.test/inventory", sha256="c" * 64),
+                static_audit=ContentEvidenceReference(uri="https://example.test/static-audit", sha256="d" * 64),
+            )
+        if count is not None:
+            connection.execute(
+                text("INSERT INTO atlas_source_count_evidence VALUES (:load,:id,CAST(:record AS JSONB))"),
+                {"load": load_id, "id": row["id"], "record": count.model_dump_json()},
+            )
+        declaration = guard_available(declaration, filtration(declaration, count))
+        lifecycle = LifecycleRow(
+            id=row["id"],
+            display_name=declaration["display_name"],
+            status=declaration["status"],
+            stage=declaration.get("stage"),
+            owner="fixture-pending-owner",
+            exclusion_claims=declaration.get("exclusion_claims") or (),
+            pending_claims=declaration.get("pending_claims") or (),
+        )
+        stored = lifecycle.storage_row()
+        connection.execute(
+            text("INSERT INTO atlas_source_lifecycle VALUES (:load,:id,:status,:stage,CAST(:record AS JSONB))"),
+            {
+                "load": load_id,
+                "id": stored["id"],
+                "status": stored["status"],
+                "stage": stored["stage"],
+                "record": json.dumps(stored["record"]),
+            },
+        )

@@ -76,6 +76,7 @@ def definition_digest(
     qualification: bool,
     importer: dict | None = None,
     configuration: dict | None = None,
+    runtime_code_only: bool = False,
 ) -> str:
     """Hash the executable recipe and the actual qualification code, excluding narrative edits."""
     definitions, _ = definition_fingerprints(repo, revision, module, symbol)
@@ -99,8 +100,19 @@ def definition_digest(
             measured, _ = definition_fingerprints(repo, revision, dependency, name)
             definitions.update(measured)
         if mode == "controls":
+            runtime_paths = (
+                (
+                    "vendor/harbor/src",
+                    "vendor/harbor/scripts",
+                    "vendor/harbor/benchmarks",
+                    "vendor/harbor/pyproject.toml",
+                    "vendor/harbor/uv.lock",
+                )
+                if runtime_code_only
+                else ("vendor/harbor",)
+            )
             runtime = subprocess.run(
-                ["git", "ls-tree", "-r", revision, "--", "vendor/harbor"], cwd=repo, check=True, capture_output=True
+                ["git", "ls-tree", "-r", revision, "--", *runtime_paths], cwd=repo, check=True, capture_output=True
             ).stdout
             definitions["runtime:harbor"] = hashlib.sha256(runtime).hexdigest()
         if configuration is not None:

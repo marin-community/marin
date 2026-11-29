@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from finestore.rl.curation import CurationCatalog
+from finestore.rl.lifecycle import LifecycleInventory, LifecycleRow
 from marina.client import AppletQuery
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -51,6 +52,7 @@ from experiments.post_training.task_curation.catalog_identity import (
 from experiments.post_training.task_curation.derived_contract_census import DerivedContractReceipt
 from experiments.post_training.task_curation.difficulty.seal import verify_snapshot
 from experiments.post_training.task_curation.release_stages.admission_check import review_admissions
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.history_staging import (
     DEFAULT_APPLET_ID,
     DEFAULT_SERVICE_URL,
@@ -63,6 +65,7 @@ from experiments.post_training.task_curation.release_stages.manifest import (
     sealed_contract_rows,
 )
 from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
+from experiments.post_training.task_curation.release_stages.package_inputs import derive_package_inputs, ruling_citations
 from experiments.post_training.task_curation.release_stages.qc_browse import pin_currency, selected_uri
 from experiments.post_training.task_curation.release_stages.sizing import catalog_replay_sizing
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
@@ -81,7 +84,9 @@ from infra.marina.apps.rl_data_catalog.load_reviews import (
 from infra.marina.apps.rl_data_catalog.load_reviews import ensure_tables as load_review_ensure_tables
 from infra.marina.apps.rl_data_catalog.parallel_history import retain_prior_assessments_parallel
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
+from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 
 CATALOG_DISPLAY_POLICY = CatalogDisplayPolicy.PREVIEW
 QC_PANEL_RECORDS = 100
@@ -111,6 +116,9 @@ class CatalogLoadInputs:
     measured_revision: str
     measured_sha256: str
     measured_schema_sha256: str
+    census: ArtifactRef
+    prior_source_counts: ArtifactRef
+    lifecycle: tuple[LifecycleRow, ...] = ()
     previously_available: tuple[str, ...] = ()
     migrations: tuple[str, ...] = ()
     service_url: str = DEFAULT_SERVICE_URL
@@ -369,11 +377,16 @@ def _run_write(
     original_retain = load_module.retain_prior_assessments
     load_module.retain_prior_assessments = cast(Any, paced_retain)
     try:
+        counts = derive_package_inputs(
+            read_ref(inputs.census), inputs.expected_source_count, ruling_citations(read_ref(inputs.prior_source_counts))
+        )
         result = load_module.load_catalog(
             catalog,
             query,
             backend,
             identity,
+            source_counts=SourceCounts.model_validate_json(counts.source_counts),
+            lifecycle=inputs.lifecycle,
             display_policy=CATALOG_DISPLAY_POLICY,
             resume_load_id=inputs.target_load_id,
         )
@@ -418,6 +431,20 @@ def _run_write(
         else coverage_publisher(query, inputs.target_load_id)
     )
 
+    lifecycle = query(LIFECYCLE_SELECT, {"load_id": inputs.target_load_id})["rows"][0]
+    lifecycle_input = query(
+        "SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": inputs.target_load_id}
+    )["rows"]
+    if len(lifecycle_input) != 1:
+        raise ValueError("Catalog import has no sealed lifecycle provenance")
+    inventory = LifecycleInventory(
+        load_id=inputs.target_load_id,
+        input_sha256=lifecycle_input[0]["input_sha256"],
+        sources=tuple(LifecycleRow.model_validate(row) for row in lifecycle["sources"]),
+        counts=lifecycle["counts"],
+    )
+    lifecycle_ref = seal(f"{inputs.receipt_root}/catalog-load/lifecycle.json", inventory.model_dump(mode="json"))
+
     proof = {
         "kind": "catalog-load",
         "release_id": inputs.release_id,
@@ -425,6 +452,7 @@ def _run_write(
         "publication": {"uri": inputs.publication.uri, "sha256": inputs.publication.sha256},
         "prior_load_id": inputs.prior_load_id,
         "load_id": inputs.target_load_id,
+        "lifecycle": lifecycle_ref.model_dump(mode="json"),
         "snapshot_id": inputs.snapshot_id,
         "contracts": result_contracts,
         "fresh_qc_results": qc_results,

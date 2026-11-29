@@ -19,7 +19,10 @@ from marina.preview import install_preview_sources
 from marina.server import MarinaConfig
 from sqlalchemy import text
 
-from experiments.post_training.task_curation.tests.admission_fixtures import with_declaration_admission_census
+from experiments.post_training.task_curation.tests.admission_fixtures import (
+    stage_fixture_lifecycle,
+    with_declaration_admission_census,
+)
 from infra.marina.apps.rl_data_catalog.server.app import migrate
 from infra.marina.apps.rl_data_catalog.server.evidence_content import pack_content
 from infra.marina.apps.rl_data_catalog.server.methods import rl_variant
@@ -185,15 +188,8 @@ def marina_kernel(marina_database: DatabaseSpec, tmp_path_factory: pytest.TempPa
     root = tmp_path_factory.mktemp("atlas-browser")
     apps = root / "apps"
     shutil.copytree(Path(__file__).resolve().parents[1], apps / "rl_data_catalog")
-    # The status extras are a build-time output of the applet's build_command; the staged
-    # app is packaged from this copy, so generate the artifact beside the inventory.
-    # Imported here rather than at module level: the marina test environment does not
-    # install the task-curation dependency chain (dupekit) that this import pulls in.
-    from experiments.post_training.task_curation.source_status import status_extras  # noqa: PLC0415
-
     measurements = apps / "rl_data_catalog/dist/measurements"
     measurements.mkdir(parents=True, exist_ok=True)
-    (measurements / "source-status-extras.json").write_text(json.dumps(status_extras(), indent=2) + "\n")
     (apps / "rl_data_catalog/dist/measurements/oracle-inventory.json").write_text(
         json.dumps(
             {
@@ -212,25 +208,6 @@ def marina_kernel(marina_database: DatabaseSpec, tmp_path_factory: pytest.TempPa
             }
         )
     )
-    observations = []
-    for _, declaration in contamination_declarations():
-        if declaration.id.rpartition(":")[2] not in {"clean", "eval", "stale-clean", "required"}:
-            continue
-        declaration = with_declaration_admission_census(declaration)
-        if declaration.id.rpartition(":")[2] == "clean":
-            declaration = QualifiedSourceDeclaration.model_validate(
-                {**declaration.model_dump(mode="json"), "actor_census_input": ACTOR_INPUT}
-            )
-        observation = count_evidence(
-            declaration,
-            1 if declaration.id.rpartition(":")[2] == "required" else 0,
-            None if declaration.id.rpartition(":")[2] == "required" else 1,
-        )
-        if declaration.id.rpartition(":")[2] == "stale-clean":
-            observation = observation.model_copy(update={"input": ActorCensusInput.model_validate(ACTOR_INPUT)})
-        observations.append(observation.model_dump(mode="json"))
-    payload = json.dumps({"version": 1, "sources": observations})
-    (apps / "rl_data_catalog/server/count_evidence.py").write_text(f"SOURCE_COUNTS = {payload!r}\n")
     install_preview_sources(apps, marina_database)
     with running_kernel(MarinaConfig(data_root=str(root), iap_audience=None, database=marina_database)) as kernel:
         yield kernel
@@ -243,6 +220,7 @@ def lexical_catalog(marina_kernel: Kernel, marina_database: DatabaseSpec) -> Ite
         with engine.begin() as connection:
             migrate(connection)
             connection.execute(text("INSERT INTO atlas_loads VALUES ('lexical','fixture','lexical',NOW(),NOW())"))
+            observations = {}
             for _, declaration in [
                 *contamination_declarations(),
                 *review_declarations(),
@@ -287,6 +265,16 @@ def lexical_catalog(marina_kernel: Kernel, marina_database: DatabaseSpec) -> Ite
                             "actor_census_input": {**ACTOR_INPUT, "dataset_revision": declaration.dataset_revision},
                         }
                     )
+                suffix = declaration.id.rpartition(":")[2]
+                if suffix in {"clean", "eval", "stale-clean", "required"}:
+                    observation = count_evidence(
+                        declaration, 1 if suffix == "required" else 0, None if suffix == "required" else 1
+                    )
+                    if suffix == "stale-clean":
+                        observation = observation.model_copy(
+                            update={"input": ActorCensusInput.model_validate(ACTOR_INPUT)}
+                        )
+                    observations[declaration.id] = observation
                 connection.execute(
                     text(
                         "INSERT INTO atlas_sources (load_id,id,declaration,latest_attempt_status,"
@@ -349,6 +337,7 @@ def lexical_catalog(marina_kernel: Kernel, marina_database: DatabaseSpec) -> Ite
                     )
                 },
             )
+            stage_fixture_lifecycle(connection, "lexical", observations)
             connection.execute(text("UPDATE atlas_current SET load_id='lexical' WHERE name='latest'"))
             for payload in connection.execute(
                 text(

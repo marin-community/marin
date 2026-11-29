@@ -36,22 +36,6 @@ def test_every_unresolved_row_carries_an_owner():
 
 
 @pytest.mark.data_integration
-def test_extras_owners_overlay_covers_every_unresolved_source():
-    extras = source_status.status_extras()
-    owners = extras["owners"]
-    queued_ids = {
-        row["id"] for row in [*extras["pending"], *extras["metadata_exclusions"], *extras["remediation_queue"]]
-    }
-    served_ids = {
-        source.info.id
-        for source in source_status.all_sources().values()
-        if source.status in (SourceStatus.PENDING, SourceStatus.EXCLUDED)
-    }
-    assert set(owners) == queued_ids | served_ids
-    assert all(owners.values())
-
-
-@pytest.mark.data_integration
 def test_require_typed_rows_rejects_an_ownerless_pending_row():
     row = source_status.pending_rows()[0]
     ownerless = {**row, "owner": None}

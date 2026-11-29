@@ -19,12 +19,23 @@ from experiments.post_training.task_curation.release_stages import __main__ as e
 from experiments.post_training.task_curation.release_stages import graph as release_graph_module
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
 from experiments.post_training.task_curation.release_stages import preflight_slices
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftReport
 from experiments.post_training.task_curation.release_stages.graph import write_plan
 from experiments.post_training.task_curation.release_stages.plan_derivation import DerivedRelease
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
 
-EXPECTED_NODE_COUNT = 33
+EXPECTED_NODE_COUNT = 34
+
+
+@pytest.fixture(autouse=True)
+def fixture_admission(monkeypatch):
+    monkeypatch.setattr(
+        entry_point, "build_gate", lambda *args, **kwargs: DriftReport(checks=(), admitted_source_ids=())
+    )
+    monkeypatch.setattr(entry_point, "all_sources", lambda: {})
+    monkeypatch.setattr(entry_point, "pending_rows", lambda: [])
+    monkeypatch.setattr(entry_point, "metadata_rows", lambda: [])
 
 
 @pytest.fixture
@@ -348,7 +359,7 @@ def test_status_mode_reports_missing_state(tmp_path, plan_document, capsys):
     document = json.loads(output)
     assert document["release_id"] == "testrelease"
     nodes = {row["node"]: row for row in document["nodes"]}
-    assert len(nodes) == 32
+    assert len(nodes) == EXPECTED_NODE_COUNT - 1
     assert nodes["main_source_sync"]["preflight"] == "missing"
     assert nodes["census"]["preflight"] == "missing"
     assert nodes["census"]["artifact"] in ("absent", "unknown-prefix")

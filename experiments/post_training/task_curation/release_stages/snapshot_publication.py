@@ -15,7 +15,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,9 +30,14 @@ from experiments.post_training.task_curation.catalog_snapshot import (
     PublicationSource,
     publish_assembly_snapshot,
 )
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
 from experiments.post_training.task_curation.release_stages.manifest import (
     ArtifactRef,
     sealed_contract_rows,
+)
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import (
+    SourceRefreshRule,
+    require_refresh_inclusions,
 )
 from experiments.post_training.task_curation.source import SourceInfo
 from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
@@ -61,6 +66,8 @@ class SnapshotPublicationInputs:
     backend_receipt: ArtifactRef
     contracts: ArtifactRef
     deliberate_exclusions: tuple[str, ...] = ()
+    drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
+    refresh_rules: tuple[SourceRefreshRule, ...] = ()
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -145,7 +152,7 @@ class _CarriedDeclarationSource:
 
 def verify_current_declarations(inputs: SnapshotPublicationInputs) -> dict[str, dict]:
     """Current declarations must cover exactly the release population with no drift."""
-    sources = all_sources()
+    sources = apply_demotions(all_sources(), inputs.drift_demotions)
     current = {
         canonical_source_id(source.info.id): canonical_declaration(source.declaration).model_dump(mode="json")
         for source in sources.values()
@@ -188,6 +195,7 @@ def verify_no_prior_drift(
     """
     prior = json.loads(StoragePath(prior_declarations_uri).read_text())
     still_declared = sorted(set(inputs.removed_sources) & set(current))
+    require_refresh_inclusions(current, prior, inputs.refresh_rules)
     if still_declared:
         raise ValueError(f"planned removals are still declared: {still_declared[:4]}")
     drift = []
@@ -344,8 +352,8 @@ def main() -> None:
     parser.add_argument("--mode", choices=("check-only", "write"), default="check-only")
     args = parser.parse_args()
     document = json.loads(args.inputs.read_text(encoding="utf-8"))
-    for field in ("census_receipt", "identity_receipt", "backend_receipt", "contracts"):
-        document[field] = ArtifactRef(**document[field])
+    for name in ("census_receipt", "identity_receipt", "backend_receipt", "contracts"):
+        document[name] = ArtifactRef(**document[name])
     inputs = SnapshotPublicationInputs(**document)
     configure_coreweave_s3()
     proof = run_snapshot_publication(

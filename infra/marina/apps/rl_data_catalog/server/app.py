@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, Confidence, Defect, ReferenceStatus, Verdict
+from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import taxonomy_tables
 from marina.applets import AppletServices
 from shellbox.requirements import Requirement
@@ -17,9 +18,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from taskcompendium.source_fingerprints import DuplicateReview
 
+from .admission_projection import available_filtration
 from .audit import register_audit_routes
 from .cohort_summaries import COHORT_SUMMARY_VERSION, materialize_cohort_summaries
-from .consumer import consumer_projection
 from .contamination import contamination
 from .content_access import (
     backend_metadata,
@@ -30,7 +31,6 @@ from .content_access import (
     withheld_declaration_projection,
 )
 from .contract_selection import contract_registry_key
-from .count_evidence import SOURCE_COUNTS
 from .curriculum import register_curriculum_routes, source_coverage
 from .daytona import daytona
 from .derived_contract import contract_projection, contract_records
@@ -44,10 +44,10 @@ from .duplicate_folding import (
     partial_overlap_notes,
 )
 from .evidence_content import unpack_content
-from .filtration import filtration
 from .identity_measurements import IDENTITY_REVIEWS_SQL, IDENTITY_SURVEY_SQL
 from .inventory_state import CachedInventory, inventory_input_key
 from .licensing import license_projection, license_registry_key
+from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection
 from .methods import variant_projection
 from .quality import intended_use, issue_rate, quality_display, result, review_coverage
 from .quality_evidence import full_review_records, quality_explanation
@@ -65,7 +65,7 @@ from .rollouts import register_rollout_routes
 from .schema import SCHEMA_SQL
 from .sealed_difficulty import sealed_difficulty_records, sealed_difficulty_summary
 from .source_areas import materialize_source_areas
-from .source_counts import SourceCounts
+from .source_counts import SourceCountEvidence
 from .source_identity import canonical_source_id, original_source_id
 from .typed_status import require_typed_served_declaration
 
@@ -261,6 +261,7 @@ def duplicate_projection(
             quality=quality_display(row["declaration"], row["curation"], row["assessment_key"]).quality,
         )
         for row in sources
+        if row["declaration"].get("within_source_dedup") is not None
     }
     reviews = [row for row in reviews if row.similarity.left in standings and row.similarity.right in standings]
     groups = fold_groups(reviews, standings)
@@ -295,6 +296,13 @@ def canonical_source_record(row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def selected_count_evidence(connection: Connection, load_id: str) -> dict[str, SourceCountEvidence]:
+    rows = connection.execute(
+        text("SELECT id,record FROM atlas_source_count_evidence WHERE load_id=:load_id"), {"load_id": load_id}
+    ).mappings()
+    return {row["id"]: SourceCountEvidence.model_validate(row["record"]) for row in rows}
+
+
 def source_record(connection: Connection, source_id: str) -> dict[str, Any]:
     row = (
         connection.execute(
@@ -312,6 +320,14 @@ def source_record(connection: Connection, source_id: str) -> dict[str, Any]:
     if row is None:
         raise HTTPException(404, "Source not found")
     result = canonical_source_record(dict(row))
+    lifecycle = connection.execute(
+        text(
+            "SELECT record || jsonb_build_object('status',status,'stage',stage) "
+            "FROM atlas_source_lifecycle WHERE load_id=:load AND id=:source"
+        ),
+        {"load": result["load_id"], "source": result["id"]},
+    ).scalar_one()
+    result["declaration"] = lifecycle_projection(result["declaration"], lifecycle)
     review_panel = (
         connection.execute(
             text("SELECT pipeline_key,receipt FROM atlas_review_current WHERE load_id=:load AND source_id=:source"),
@@ -445,7 +461,6 @@ def assessment_item_filters(
 def create_api(services: AppletServices) -> FastAPI:
     api = FastAPI()
     engine = services.engine()
-    counts = {item.source_id: item for item in SourceCounts.model_validate_json(SOURCE_COUNTS).sources}
     inventory_responses: dict[SourceProjection, CachedInventory] = {}
     register_curriculum_routes(api, engine)
     register_audit_routes(api, engine)
@@ -487,69 +502,26 @@ def create_api(services: AppletServices) -> FastAPI:
 
     @api.get("/source-statuses")
     def source_statuses() -> dict[str, Any]:
-        """Serve status-page fields without loading review, backend or difficulty evidence."""
+        """Read every lifecycle row and all status counts from the same DB query."""
         with engine.connect() as connection:
             metadata = loaded_catalog(connection)
-            rows = connection.execute(
-                text(
-                    """
-                    SELECT id,method_variants,jsonb_build_object(
-                        'id',id,'display_name',declaration->'display_name',
-                        'status',declaration->'status','stage',declaration->'stage',
-                        'exclusion_claims',declaration->'exclusion_claims','notes',declaration->'notes',
-                        'replacement_source_id',declaration->'replacement_source_id',
-                        'dataset_id',declaration->'dataset_id','license_receipt',declaration->'license_receipt',
-                        'within_source_dedup',declaration->'within_source_dedup',
-                        'actor_census_input',declaration->'actor_census_input',
-                        'intended_use',declaration->'intended_use',
-                        'consumer_receipt',declaration->'consumer_receipt',
-                        'consumer_decision',declaration->'consumer_decision',
-                        'consumer_findings',declaration->'consumer_findings',
-                        'consumer_requirements',declaration->'consumer_requirements'
-                    ) || CASE WHEN declaration ? 'consumer_runtime_commit'
-                        THEN jsonb_build_object('consumer_runtime_commit',declaration->'consumer_runtime_commit')
-                        ELSE '{}'::jsonb END
-                    || CASE WHEN declaration ? 'data_restriction'
-                        THEN jsonb_build_object('data_restriction',declaration->'data_restriction')
-                        ELSE '{}'::jsonb END AS declaration
-                    FROM atlas_sources WHERE load_id=:load_id ORDER BY id
-                    """
-                ),
-                {"load_id": metadata["load_id"]},
-            ).mappings()
-            sources = []
-            for row in rows:
-                record = canonical_source_record(dict(row))
-                declaration = consumer_projection(license_projection(record["declaration"]))
-                if content_is_withheld(declaration):
-                    declaration = withheld_declaration_projection(declaration)
-                else:
-                    declaration = restriction_projection(declaration)
-                method_tags = variant_projection(declaration, record.get("method_variants"))["method_tags"]
-                sources.append(
-                    require_typed_served_declaration(
-                        {
-                            key: declaration.get(key)
-                            for key in (
-                                "id",
-                                "display_name",
-                                "status",
-                                "stage",
-                                "replacement_source_id",
-                                "exclusion_claims",
-                                "notes",
-                                "consumer_findings",
-                                "intended_use",
-                            )
-                        }
-                        | {
-                            "data_restriction": declaration.get("data_restriction"),
-                            "method_tags": method_tags,
-                            "updated_at": effective_synced_at(metadata),
-                        }
-                    )
-                )
-        return {"sources": sources, "snapshot_id": metadata["snapshot_id"], "synced_at": effective_synced_at(metadata)}
+            inventory = connection.execute(text(LIFECYCLE_SELECT), {"load_id": metadata["load_id"]}).mappings().one()
+            records = []
+            for row in inventory["sources"]:
+                record = LifecycleRow.model_validate(row).model_dump(mode="json")
+                if record["content_withheld"] or content_is_withheld(record):
+                    projected = withheld_declaration_projection(record)
+                    record = {
+                        **record,
+                        **{key: projected[key] for key in ("notes", "exclusion_claims", "pending_claims")},
+                    }
+                records.append(record)
+        return {
+            "sources": records,
+            "counts": inventory["counts"],
+            "snapshot_id": metadata["snapshot_id"],
+            "synced_at": effective_synced_at(metadata),
+        }
 
     @api.get("/sources")
     def sources(projection: SourceProjection = SourceProjection.COMPLETE) -> dict[str, Any]:
@@ -559,6 +531,9 @@ def create_api(services: AppletServices) -> FastAPI:
             cached = inventory_responses.get(projection)
             if cached is not None and cached.input_key == input_key:
                 return cached.payload
+            lifecycle = connection.execute(text(LIFECYCLE_SELECT), {"load_id": metadata["load_id"]}).mappings().one()
+            lifecycle_rows = {row["id"]: LifecycleRow.model_validate(row) for row in lifecycle["sources"]}
+            counts = selected_count_evidence(connection, metadata["load_id"])
             measurements = difficulty_records(connection)
             sealed_measurements = sealed_difficulty_records(connection, metadata["load_id"])
             contracts = contract_records(connection)
@@ -606,10 +581,12 @@ def create_api(services: AppletServices) -> FastAPI:
             inventory = []
             for retained_row in rows:
                 row = canonical_source_record(dict(retained_row))
+                decision = lifecycle_rows[row["id"]]
+                row["declaration"] = lifecycle_projection(row["declaration"], decision.model_dump(mode="json"))
                 withheld = content_is_withheld(row["declaration"])
                 restriction = declaration_restriction(row["declaration"])
-                row["declaration"] = consumer_projection(
-                    license_projection(contract_projection(row["declaration"], contracts.get(row["id"], [])))
+                row["declaration"] = license_projection(
+                    contract_projection(row["declaration"], contracts.get(row["id"], []))
                 )
                 served_declaration = (
                     withheld_declaration_projection(row["declaration"]) if withheld else row["declaration"]
@@ -633,7 +610,7 @@ def create_api(services: AppletServices) -> FastAPI:
                         ),
                         "review_scope": display.quality.value,
                         "review_coverage": review_coverage(row["declaration"], row["review_completeness"]),
-                        "filtration": filtration(row["declaration"], counts.get(row["id"])),
+                        "filtration": available_filtration(row["declaration"], counts.get(row["id"])),
                         "review_completeness": row["review_completeness"],
                         "result_provisional": (row["review_completeness"] or {}).get("provisional"),
                         "contamination_status": contamination(row["declaration"]),
@@ -687,6 +664,7 @@ def create_api(services: AppletServices) -> FastAPI:
             "created_at": metadata["created_at"],
             "synced_at": effective_synced_at(metadata),
             "daytona_snapshot_limit": DAYTONA_SAFE_SNAPSHOT_LIMIT,
+            "counts": lifecycle["counts"],
         }
         # A concurrent input change must not leave a cached mixture of versions.
         # Store at most one payload per projection; HTTP headers are never cached.
@@ -1027,6 +1005,7 @@ def create_api(services: AppletServices) -> FastAPI:
         """Every quality-evidence pointer the catalog holds for one source."""
         with engine.connect() as connection:
             source = source_record(connection, source_id)
+            counts = selected_count_evidence(connection, source["load_id"])
             withheld = content_is_withheld(source["declaration"])
             assessment = None
             summaries: dict[str, Any] = {}
@@ -1095,7 +1074,7 @@ def create_api(services: AppletServices) -> FastAPI:
             quality_display(source["declaration"], source["curation"], source["assessment_key"]).quality,
             full_reviews.get(canonical_source_id(source_id), []),
         )
-        declaration = consumer_projection(license_projection(source["declaration"]))
+        declaration = license_projection(source["declaration"])
         declaration = restriction_projection(declaration)
         if withheld:
             declaration = withheld_declaration_projection(declaration)
@@ -1109,7 +1088,7 @@ def create_api(services: AppletServices) -> FastAPI:
             "method_tags": source["method_tags"],
             "method_variants": source["method_variants"],
             "contamination_status": contamination(declaration),
-            "filtration": filtration(source["declaration"], counts.get(declaration["id"])),
+            "filtration": available_filtration(source["declaration"], counts.get(declaration["id"])),
             "curation": None if withheld else source["curation"],
             "diagnostics": [] if withheld else source["diagnostics"],
             "backend_capabilities": backend_metadata(capabilities) if withheld else capabilities,

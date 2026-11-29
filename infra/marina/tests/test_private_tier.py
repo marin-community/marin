@@ -59,8 +59,10 @@ from taskcompendium.backend_requirements import (
 )
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
+from experiments.post_training.task_curation.tests.admission_fixtures import (
+    load_fixture_catalog as load_surveyed_catalog,
+)
 from infra.marina.apps.rl_data_catalog.load import insert_rows
-from infra.marina.apps.rl_data_catalog.load import load_catalog as load_surveyed_catalog
 from infra.marina.apps.rl_data_catalog.load_curriculum import (
     atlas_source_restrictions,
     load_curriculum,
@@ -817,6 +819,28 @@ def test_license_ban_redacts_existing_content_and_invalidates_inventory_cache(
         }
         monkeypatch.setattr(licensing, "LICENSE_BANS", json.dumps({"version": "license-ban-test-v1", "bans": [ban]}))
         licensing.license_bans.cache_clear()
+        assert canary not in client.get("/source-fingerprint", params={"source_id": OPEN_SOURCE_ID}).text
+        load_tier_catalog(CurationCatalog(root), catalog_query)
+        with catalog_database.begin() as connection:
+            # Keep the same deliberately sensitive metadata in the new fixture
+            # load, so the test still exercises redaction after the writer records
+            # the ban instead of passing because the metadata disappeared.
+            connection.execute(
+                text(
+                    "UPDATE atlas_sources n SET source_fingerprint=o.source_fingerprint FROM atlas_sources o "
+                    "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
+                    "AND o.load_id=:old AND n.id=o.id"
+                ),
+                {"old": load_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE atlas_backend_sources n SET capabilities=o.capabilities FROM atlas_backend_sources o "
+                    "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
+                    "AND o.load_id=:old AND n.source_id=o.source_id"
+                ),
+                {"old": load_id},
+            )
         try:
             for endpoint, parameters in [
                 ("/sources", {}),

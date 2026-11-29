@@ -1165,6 +1165,16 @@ class SourceDeclaration(CatalogRecord):
     id: str
     display_name: str
     origin: str
+    subset: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    variant: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    intended_use: SourceUse | None = Field(default=None, exclude_if=lambda value: value is None)
+    data_restriction: DataRestriction = Field(
+        default=DataRestriction.OPEN, exclude_if=lambda value: value is DataRestriction.OPEN
+    )
+    stage: PendingStage | None = Field(default=None, exclude_if=lambda value: value is None)
+    pending_claims: list[PendingClaim] = Field(default_factory=list, exclude_if=lambda value: not value)
+    consumer_findings: list[ConsumerReason] = Field(default_factory=list, exclude_if=lambda value: not value)
+    replacement_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     build_path: str = "unmeasured"
     upstream_dataset: str = "unmeasured"
     upstream_name: str = "unmeasured"

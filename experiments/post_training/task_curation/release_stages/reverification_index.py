@@ -45,7 +45,7 @@ from experiments.post_training.task_curation.release_stages.reverification_scope
     ControlScopeExclusion,
     validate_scope_exclusions,
 )
-from experiments.post_training.task_curation.release_stages.reverification_static_route import (
+from experiments.post_training.task_curation.release_stages.reverification_static_evidence import (
     StaticRouteRequest,
     qualification_route,
 )

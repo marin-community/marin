@@ -361,7 +361,7 @@ function backendDetails(source) {
   table.append(body); wrap.append(table); return wrap;
 }
 function filtrationChip(filtration) {
-  const label = {excluded: 'EXCLUDED', pending: 'IN PROGRESS', pending_oracle: 'PENDING ORACLE', pending_static: 'PENDING STATIC', static_retained: 'NO ORACLE', static_blocked: 'STATIC BLOCKED', complete: 'COMPLETE'}[filtration.state];
+  const label = {unmeasured: 'UNMEASURED', excluded: 'EXCLUDED', pending: 'IN PROGRESS', pending_oracle: 'PENDING ORACLE', pending_static: 'PENDING STATIC', static_retained: 'NO ORACLE', static_blocked: 'STATIC BLOCKED', complete: 'COMPLETE'}[filtration.state];
   const chip = node('span', label, `chip quality-${['complete', 'static_retained'].includes(filtration.state) ? 'good' : 'unassessed'}`);
   chip.title = `${filtration.reason} Current source state: ${filtration.source_status}.`;
   return chip;

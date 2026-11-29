@@ -67,6 +67,10 @@ from experiments.post_training.task_curation.release_stages.preflight_slices imp
     slice_inputs,
     slice_runner,
 )
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import (
+    InclusionObligation,
+    SourceRefreshRule,
+)
 from experiments.post_training.task_curation.release_stages.release_config import (
     ExcludedSource,
     PriorRelease,
@@ -403,12 +407,14 @@ def _derive(
     available: list[str],
     catalog_source_ids: tuple[str, ...] = (RETAINED_ID,),
     contract_tasks: dict[str, int] | None = None,
+    refresh_rules: tuple[SourceRefreshRule, ...] = (),
 ) -> plan_derivation.DerivedRelease:
     """Run the real derivation over the fixture layer with injected boundaries."""
     receipts = contract_tasks if contract_tasks is not None else {TARGET_ID: 2}
     monkeypatch.setattr(plan_derivation, "derived_contract_receipts", _contract_receipts_factory(receipts))
     return derive_release_plan(
         config,
+        refresh_rules=refresh_rules,
         repo_root=REPO_ROOT,
         query=_applet_query(PRIOR_LOAD_ID, PRIOR_CURRICULUM_LOAD_ID, panels, available),
         sources_fn=lambda: layer,
@@ -617,6 +623,39 @@ def test_derive_release_plan_from_fixture_state(tmp_path, frozen_layer, deployme
     assert plan.measured.sha256 == hashlib.sha256(module.read_bytes()).hexdigest()
     assert plan.measured.revision == FREEZE_REVISION
     assert plan.validation_integrity_contracts == {}
+
+
+def test_release_derivation_freezes_explicit_inclusion_rulings_and_refuses_omissions(
+    tmp_path, frozen_layer, deployment, monkeypatch
+):
+    layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
+    prior = _prior_pins(tmp_path, _declaration_dump(layer))
+    rule = SourceRefreshRule(
+        source_id=LATE_ID, inclusion_obligation=InclusionObligation(ruling="Explicit next-refresh ruling")
+    )
+    with pytest.raises(ValueError, match="inclusion obligations are missing"):
+        _derive(
+            tmp_path,
+            layer,
+            _config(prior),
+            monkeypatch,
+            panels=[RETAINED_ID],
+            available=[RETAINED_ID],
+            refresh_rules=(rule,),
+        )
+    included = rule.model_copy(update={"source_id": TARGET_ID})
+    derived = _derive(
+        tmp_path,
+        layer,
+        _config(prior),
+        monkeypatch,
+        panels=[RETAINED_ID],
+        available=[RETAINED_ID],
+        refresh_rules=(included,),
+    )
+    plan = ReleasePlan.model_validate(derived.plan_document)
+    assert plan.refresh_rules == (included,)
+    assert derived.receipt["refresh_inclusions"][0]["source_id"] == TARGET_ID
 
 
 def test_contract_total_uses_the_frozen_population_instead_of_an_old_receipt(

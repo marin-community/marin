@@ -65,11 +65,12 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 
+from finestore.rl.lifecycle import LifecycleRow
 from fray.types import GpuConfig, ResourceConfig
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
-from pydantic import BaseModel, model_serializer
+from pydantic import BaseModel, Field, model_serializer
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import secret_path
 
@@ -152,6 +153,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     text_scans as text_scans_stage,
 )
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
 from experiments.post_training.task_curation.release_stages.manifest import (
     ArtifactRef,
     PriorPin,
@@ -163,6 +165,7 @@ from experiments.post_training.task_curation.release_stages.paced_query import (
     open_paced_query,
 )
 from experiments.post_training.task_curation.release_stages.prior_curriculum import prior_curriculum_pins
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import SourceRefreshRule
 from experiments.post_training.task_curation.release_stages.sizing import (
     StageResources,
     census_sizing,
@@ -301,6 +304,10 @@ class ReleasePlan(BaseModel):
     validation_grading_environments: dict[str, dict]
     validation_integrity_contracts: dict[str, dict]
     validation_runtime_defaults: dict[str, dict]
+    drift_demotions: dict[str, DriftDecision] = Field(default_factory=dict)
+    drift_evidence: ArtifactRef | None = None
+    lifecycle_inventory: tuple[LifecycleRow, ...] = ()
+    refresh_rules: tuple[SourceRefreshRule, ...] = ()
 
     def validate_shape(self) -> None:
         """Refuse a plan that cannot drive the graph."""
@@ -361,6 +368,14 @@ def _plan_document_data(plan: ReleasePlan) -> dict:
     the model never moves a sealed plan or any fingerprint that binds it.
     """
     data = plan.model_dump(mode="json")
+    if not plan.lifecycle_inventory:
+        data.pop("lifecycle_inventory", None)
+    if not plan.refresh_rules:
+        data.pop("refresh_rules", None)
+    if not plan.drift_demotions:
+        data.pop("drift_demotions", None)
+    if plan.drift_evidence is None:
+        data.pop("drift_evidence", None)
     if plan.main_source_sync is None:
         data.pop("main_source_sync", None)
     if plan.grader_drift_reference is None:
@@ -488,14 +503,14 @@ def _coerce_ref(value: Any, hint: Any) -> Any:
         value_hint = args[1] if len(args) == 2 else None
         if value_hint is ArtifactRef:
             return {key: ArtifactRef(**item) for key, item in value.items()}
-        if value_hint is not None and value_hint is not dict and get_origin(value_hint) is None:
+        if value_hint is not None and value_hint is not dict:
             # Plain typed values stay as-is; the JSON config already carries them.
             return {key: _coerce_ref(item, value_hint) for key, item in value.items()}
         return value
     if origin is not None:
         args = [arg for arg in get_args(hint) if arg is not type(None)]
         if origin is tuple:
-            return tuple(value)
+            return tuple(_coerce_ref(item, args[0]) for item in value)
         if len(args) == 1:
             return _coerce_ref(value, args[0])
         raise ValueError(f"unsupported typed-input hint {hint!r}")
@@ -513,7 +528,9 @@ def typed_inputs(inputs_type: type, config: dict) -> Any:
     hints = typing.get_type_hints(inputs_type)
     kwargs = {}
     for field in dataclasses.fields(inputs_type):
-        if field.name not in config and field.default is not dataclasses.MISSING:
+        if field.name not in config and (
+            field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+        ):
             # A phase-specific optional input the stage's config omits keeps its default.
             continue
         kwargs[field.name] = _coerce_ref(config[field.name], hints[field.name])
@@ -1155,7 +1172,9 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         ("declarations", "snapshot_publication", "history_staging", "qc_browse"),
         False,
     ),
-    "catalog_load": StageSpec("catalog_load", "catalog_load", catalog_load_stage.__name__, ("catalog_stage",), True),
+    "catalog_load": StageSpec(
+        "catalog_load", "catalog_load", catalog_load_stage.__name__, ("catalog_stage", "publication_census"), True
+    ),
     "curriculum_load": StageSpec(
         "curriculum_load",
         "curriculum_load",
@@ -1350,6 +1369,10 @@ def _identity_fields(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
 
     def identity() -> dict:
         fields: dict[str, Any] = {"release_root": plan.release_root}
+        if plan.drift_demotions:
+            fields["drift_demotions"] = plan.model_dump(mode="json")["drift_demotions"]
+        if plan.refresh_rules:
+            fields["refresh_rules"] = plan.model_dump(mode="json")["refresh_rules"]
         for name in names:
             value = getattr(plan, name)
             if isinstance(value, ArtifactRef):
@@ -1467,6 +1490,7 @@ def _declarations_step(plan: ReleasePlan, plan_handle: ArtifactStep) -> Artifact
             "expected_source_count": plan.expected_source_count,
             "targets": plan.targets,
             "prior_declarations": _ref_dict(plan.pins.prior_declarations),
+            "drift_demotions": plan.drift_demotions,
             "removed_sources": plan.removed_sources,
             "deliberate_exclusions": plan.deliberate_exclusions,
         }
@@ -1537,6 +1561,7 @@ def _census_step(plan: ReleasePlan, census_inputs: ArtifactStep) -> ArtifactStep
             # The per-source fan-out rides the job's measured core count.
             "workers": census_sizing(plan.expected_population_tasks).cpu,
             "slice_output_root": plan.slice_output_root or None,
+            "drift_demotions": plan.drift_demotions,
         }
 
     return _stage_step(
@@ -1966,6 +1991,8 @@ def _snapshot_publication_step(
             "identity_receipt": documents["identity_survey"],
             "backend_receipt": documents["backend_map"],
             "prior_declarations_uri": plan.pins.prior_declarations.uri,
+            "drift_demotions": plan.drift_demotions,
+            "refresh_rules": plan.refresh_rules,
         }
 
     return _stage_step(
@@ -2106,7 +2133,9 @@ def measured_module_path(module: str) -> str:
     return spec.origin
 
 
-def _catalog_load_step(plan: ReleasePlan, catalog_stage: ArtifactStep) -> ArtifactStep[StageReceipt]:
+def _catalog_load_step(
+    plan: ReleasePlan, catalog_stage: ArtifactStep, census: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["catalog_load"]
     identity = _identity_fields(
         plan,
@@ -2155,13 +2184,16 @@ def _catalog_load_step(plan: ReleasePlan, catalog_stage: ArtifactStep) -> Artifa
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
             "difficulty_snapshot": _ref_dict(plan.difficulty_snapshot),
+            "census": _resolved_receipt(ctx, census),
+            "prior_source_counts": _ref_dict(plan.pins.source_counts),
+            "lifecycle": plan.lifecycle_inventory,
         }
 
     return _stage_step(
         plan,
         "catalog_load",
         spec,
-        (catalog_stage,),
+        (catalog_stage, census),
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=catalog_load_stage.CatalogLoadInputs,
@@ -2704,7 +2736,7 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     catalog_stage = stage(
         "catalog_stage", _catalog_stage_step(plan, declarations, snapshot, history, qc_browse, fresh_qc_index)
     )
-    catalog_load = stage("catalog_load", _catalog_load_step(plan, catalog_stage))
+    catalog_load = stage("catalog_load", _catalog_load_step(plan, catalog_stage, publication_census))
     curriculum_load = stage("curriculum_load", _curriculum_load_step(plan, compose, text_scans))
     audit_before = stage(
         "strict_audit_before",

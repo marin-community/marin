@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import Any, TypeVar
 
 from finestore.rl.curation import SourceUse
-from finestore.rl.status_taxonomy import ExclusionReason, PendingStage, SourceMethod, SourceStatus
+from finestore.rl.status_taxonomy import ExclusionReason, PendingReason, PendingStage, SourceMethod, SourceStatus
 
 EnumT = TypeVar("EnumT", bound=StrEnum)
 
@@ -48,4 +48,12 @@ def require_typed_served_declaration(declaration: dict[str, Any]) -> dict[str, A
         {**claim, "reason": _enum_value(ExclusionReason, claim.get("reason"), "reason", source_id)}
         for claim in result.get("exclusion_claims") or []
     ]
+    pending = [
+        {**claim, "reason": _enum_value(PendingReason, claim.get("reason"), "pending reason", source_id)}
+        for claim in result.get("pending_claims") or []
+    ]
+    if pending:
+        result["pending_claims"] = pending
+    else:
+        result.pop("pending_claims", None)
     return result

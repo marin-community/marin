@@ -106,6 +106,7 @@ class ReleaseConfig(BaseModel):
     rebound_tasks: int = 0
     strict_audit_local: bool = False
     package_output_root: str = ""
+    drift_evidence: ArtifactRef | None = None
 
     def validate_shape(self) -> None:
         """Refuse a config that cannot drive the derivation."""

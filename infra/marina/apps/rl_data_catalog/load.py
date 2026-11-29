@@ -29,7 +29,8 @@ from finestore.rl.curation import (
     require_typed_status_fields,
     validate_items,
 )
-from finestore.rl.status_taxonomy import PendingStage, SourceStatus
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import REASON_ROUTES, PendingStage, SourceStatus
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -52,10 +53,12 @@ from experiments.post_training.task_curation.full_content_results import FullCon
 from experiments.post_training.task_curation.method_variants import source_variants
 from experiments.post_training.task_curation.retirement import retired_admission_source_ids
 from experiments.post_training.task_curation.review_quality import quality_result as recompute_review_result
+from experiments.post_training.task_curation.source_owners import PENDING_ADMISSION_OWNER
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
 from infra.marina.apps.rl_data_catalog.historical_assessments import retain_prior_assessments
 from infra.marina.apps.rl_data_catalog.load_counts import staged_row_count
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID
+from infra.marina.apps.rl_data_catalog.server import consumer as consumer_policy
 from infra.marina.apps.rl_data_catalog.server.admission import (
     backend_verification_evidence,
     has_runnable_production_support,
@@ -63,11 +66,18 @@ from infra.marina.apps.rl_data_catalog.server.admission import (
     require_content_result,
     require_declaration_admission,
 )
+from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
 from infra.marina.apps.rl_data_catalog.server.cohort_summaries import materialize_cohort_summaries
+from infra.marina.apps.rl_data_catalog.server.consumer import consumer_lifecycle
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
+from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle, license_registry_key
+from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
+from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
 from infra.marina.apps.rl_data_catalog.server.quality import Quality, quality_display, review_completeness
+from infra.marina.apps.rl_data_catalog.server.restrictions import declaration_restriction
 from infra.marina.apps.rl_data_catalog.server.schema import CURRICULUM_ANALYZE_SETTINGS, SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 
 MAX_BATCH_BYTES = 1_000_000
 STAGING_TABLE_PREFIX = "atlas_"
@@ -180,6 +190,9 @@ def served_declaration_projection(declaration: dict[str, Any]) -> dict[str, Any]
 # Additive tables every catalog load ensures: the served app reads them for every
 # load, including the difficulty-seal tables when the load seals no difficulty.
 LOAD_ENSURED_TABLES = (
+    "atlas_source_lifecycle",
+    "atlas_lifecycle_loads",
+    "atlas_source_count_evidence",
     "atlas_cohort_summaries",
     "atlas_difficulty_seals",
     "atlas_difficulty_seal_cells",
@@ -414,6 +427,8 @@ def load_catalog(
     backend_map: BackendSurvey,
     identities: SourceIdentitySurvey,
     *,
+    source_counts: SourceCounts,
+    lifecycle: tuple[LifecycleRow, ...],
     display_policy: CatalogDisplayPolicy = CatalogDisplayPolicy.STRICT,
     full_reviews: dict[str, FullContentResultBinding] | None = None,
     resume_load_id: str | None = None,
@@ -437,14 +452,27 @@ def load_catalog(
         raise ValueError("Source identity map belongs to another catalog snapshot")
     identity_id = canonical_sha256(identity_survey_payload(identities))
     survey_id = canonical_sha256(backend_survey_payload(backend_map))
+    lifecycle_ids = {row.id for row in lifecycle}
+    if len(lifecycle_ids) != len(lifecycle):
+        raise ValueError("Complete lifecycle inventory contains duplicate source IDs")
     ensure_tables(query, LOAD_ENSURED_TABLES)
+    lifecycle_input_sha256 = canonical_sha256(
+        {
+            "schema_version": 1,
+            "license_registry": license_registry_key(),
+            "consumer_inputs": consumer_policy.packaged_consumer_inputs(),
+            "source_counts": source_counts.model_dump(mode="json"),
+            "lifecycle": [row.model_dump(mode="json") for row in sorted(lifecycle, key=lambda row: row.id)],
+        }
+    )
     current = query(
         """
         SELECT c.load_id, l.catalog_root, l.snapshot_id, l.review_completeness_version, l.display_policy,
-            b.survey_id, i.survey_id AS identity_id FROM atlas_current c
+            b.survey_id, i.survey_id AS identity_id, ll.input_sha256 AS lifecycle_input_sha256 FROM atlas_current c
         JOIN atlas_loads l USING (load_id)
         LEFT JOIN atlas_backend_surveys b USING (load_id)
-        LEFT JOIN atlas_identity_surveys i USING (load_id) WHERE c.name = 'latest'
+        LEFT JOIN atlas_identity_surveys i USING (load_id)
+        LEFT JOIN atlas_lifecycle_loads ll USING (load_id) WHERE c.name = 'latest'
     """,
         {},
     )["rows"]
@@ -455,6 +483,7 @@ def load_catalog(
         current[0]["identity_id"],
         current[0]["review_completeness_version"],
         current[0]["display_policy"],
+        current[0]["lifecycle_input_sha256"],
     ) == (
         catalog.root,
         snapshot.snapshot_id,
@@ -462,11 +491,18 @@ def load_catalog(
         identity_id,
         REVIEW_COMPLETENESS_VERSION,
         display_policy,
+        lifecycle_input_sha256,
     ):
         materialize_cohort_summaries(lambda sql, parameters: query(sql, parameters)["rows"], current[0]["load_id"])
         return {"changed": False, "snapshot_id": snapshot.snapshot_id}
     expected_load_id = current[0]["load_id"] if current else None
     load_id = resume_load_id or uuid.uuid4().hex
+    if resume_load_id is not None:
+        sealed = query("SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": load_id})[
+            "rows"
+        ]
+        if load_id == expected_load_id or sealed:
+            raise ValueError("A selected or lifecycle-sealed catalog load is immutable; use a new load ID")
     requests = 2
 
     def execute(sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -529,6 +565,9 @@ def load_catalog(
             },
         )
     sources = [canonical_snapshot_source(source) for source in served_snapshot_sources(catalog, snapshot.snapshot_id)]
+    missing_lifecycle = {source.id for source in sources} - lifecycle_ids
+    if missing_lifecycle:
+        raise ValueError(f"Complete lifecycle inventory omits catalog sources: {sorted(missing_lifecycle)}")
     if len(sources) != snapshot.source_count:
         raise ValueError("Catalog inventory does not cover its declared source count")
     verify_population_coverage(
@@ -554,6 +593,15 @@ def load_catalog(
     sample_pin_stale: dict[str, bool] = {}
     downgraded: dict[str, tuple[PendingStage, str]] = {}
     backend_rows = {row.source_id: row for row in backend_map.sources}
+    current_counts = {row.source_id: row for row in source_counts.sources}
+    for index, source in enumerate(sources):
+        declared = license_lifecycle(consumer_lifecycle(source.declaration.model_dump(mode="json")))
+        projected = filtration(declared, current_counts.get(source.id))
+        guarded = guard_available(declared, projected)
+        if guarded["status"] == "Available":
+            require_declaration_admission(type(source.declaration).model_validate(guarded))
+        if guarded != source.declaration.model_dump(mode="json"):
+            sources[index] = source.model_copy(update={"declaration": type(source.declaration).model_validate(guarded)})
     for source in sources:
         backend_row = backend_rows[source.id]
         verdicts = {name: fit.support.value for name, fit in backend_row.backends.items()}
@@ -602,8 +650,7 @@ def load_catalog(
     grading_evidence_rebound = []
     rebound_sources = []
     for source in backend_map.sources:
-        evidence = source_declarations[source.source_id].grading_environment
-        expected = evidence.model_dump(mode="json") if evidence is not None else None
+        expected = source_declarations[source.source_id].model_dump(mode="json").get("grading_environment")
         if source.grading_environment != expected:
             grading_evidence_rebound.append(source.source_id)
         rebound_sources.append(source.model_copy(update={"grading_environment": expected}))
@@ -763,6 +810,71 @@ def load_catalog(
         for table, copied in retain_prior_assessments(execute, TABLE_COLUMNS, expected_load_id, load_id).items():
             counts[table] += copied
     materialize_cohort_summaries(lambda sql, parameters: execute(sql, parameters)["rows"], load_id)
+    lifecycle_rows = {row.id: row for row in lifecycle}
+    for source in sources:
+        declared = source.declaration.model_dump(mode="json")
+        previous = lifecycle_rows[source.id]
+        owner = previous.owner
+        if declared.get("pending_claims"):
+            owner = PENDING_ADMISSION_OWNER.owner
+        if declared["status"] == "Excluded":
+            owner = min(
+                (REASON_ROUTES[claim.reason] for claim in source.declaration.exclusion_claims),
+                key=lambda route: route.pipeline_order,
+            ).owner.value
+        lifecycle_rows[source.id] = LifecycleRow(
+            id=source.id,
+            display_name=declared["display_name"],
+            status=declared["status"],
+            stage=declared.get("stage"),
+            owner=owner,
+            exclusion_claims=declared.get("exclusion_claims") or (),
+            pending_claims=declared.get("pending_claims") or (),
+            consumer_findings=declared.get("consumer_findings") or (),
+            intended_use=declared.get("intended_use"),
+            data_restriction=declaration_restriction(declared),
+            content_withheld=content_is_withheld(declared),
+            method_tags=variant_projection(declared, source_variants(declared))["method_tags"],
+            replacement_source_id=declared.get("replacement_source_id"),
+            notes=declared.get("notes") or "",
+        )
+    insert_rows(
+        execute,
+        "atlas_source_lifecycle",
+        "id TEXT,status TEXT,stage TEXT,record JSONB",
+        load_id,
+        [row.storage_row() for row in lifecycle_rows.values()],
+        conflict_nothing=True,
+    )
+    insert_rows(
+        execute,
+        "atlas_source_count_evidence",
+        "id TEXT,record JSONB",
+        load_id,
+        [{"id": row.source_id, "record": row.model_dump(mode="json")} for row in source_counts.sources],
+        conflict_nothing=True,
+    )
+    stored_counts = execute(
+        "SELECT record FROM atlas_source_count_evidence WHERE load_id=:load_id ORDER BY id", {"load_id": load_id}
+    )["rows"]
+    if [row["record"] for row in stored_counts] != [
+        row.model_dump(mode="json") for row in sorted(source_counts.sources, key=lambda row: row.source_id)
+    ]:
+        raise ValueError("Stored current-pin count evidence differs from its sealed input")
+    lifecycle_readback = execute(LIFECYCLE_SELECT, {"load_id": load_id})["rows"][0]
+    observed = {row["id"]: LifecycleRow.model_validate(row) for row in lifecycle_readback["sources"]}
+    if observed != lifecycle_rows:
+        raise ValueError("Catalog lifecycle readback differs from the complete typed inventory")
+    execute(
+        "INSERT INTO atlas_lifecycle_loads(load_id,input_sha256) VALUES (:load_id,:input_sha256) "
+        "ON CONFLICT (load_id) DO NOTHING",
+        {"load_id": load_id, "input_sha256": lifecycle_input_sha256},
+    )
+    sealed = execute("SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": load_id})[
+        "rows"
+    ][0]
+    if sealed["input_sha256"] != lifecycle_input_sha256:
+        raise ValueError("Resumed catalog load has different lifecycle inputs")
     packet_sizes = execute(
         """
         SELECT COALESCE(SUM(octet_length(packet)), 0) AS packet_bytes,
@@ -786,6 +898,7 @@ def load_catalog(
         "load_id": load_id,
         "snapshot_id": snapshot.snapshot_id,
         "counts": counts,
+        "lifecycle_counts": lifecycle_readback["counts"],
         "full_reviews": full_counts,
         "grading_evidence_rebound": sorted(grading_evidence_rebound),
         **packet_sizes,
@@ -795,6 +908,8 @@ def load_catalog(
 
 
 @click.command(help=__doc__)
+@click.option("--source-counts", type=click.Path(exists=True, path_type=Path), required=True)
+@click.option("--lifecycle", type=click.Path(exists=True, path_type=Path), required=True)
 @click.option(
     "--catalog-root", default=DEFAULT_CATALOG_ROOT, show_default=True, help="Published FineStore catalog to import."
 )
@@ -823,6 +938,8 @@ def main(
     source_identities: Path,
     full_content_reviews: Path | None,
     resume_load_id: str | None,
+    source_counts: Path,
+    lifecycle: Path,
 ) -> None:
     configure_coreweave_s3()
     survey = canonical_backend_survey(json.loads(backend_map.read_text()))
@@ -842,6 +959,8 @@ def main(
                 applet_query(service_url, applet_id),
                 survey,
                 identities,
+                source_counts=SourceCounts.model_validate_json(source_counts.read_bytes()),
+                lifecycle=tuple(LifecycleRow.model_validate(row) for row in json.loads(lifecycle.read_bytes())),
                 display_policy=(
                     CatalogDisplayPolicy.PREVIEW if applet_id == PREVIEW_APP_ID else CatalogDisplayPolicy.STRICT
                 ),

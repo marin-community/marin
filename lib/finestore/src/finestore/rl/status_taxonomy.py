@@ -402,8 +402,8 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
     ),
     ExclusionReason.RECIPE_DRIFT: ReasonExplanation(
         label="Grader recipe drift",
-        meaning="The sealed recipe or its grader dependencies differ from current main.",
-        clears="A re-sealed population using the current recipe and a passing census.",
+        meaning="Current-definition re-verification failed or changed the sealed graded outcome.",
+        clears="Passing controls or static audit under the current recipe, followed by the normal re-admission chain.",
     ),
     ExclusionReason.GRADER_DEFECT: ReasonExplanation(
         label="Grader defect",

@@ -7,6 +7,7 @@
 // the guide.
 const state = {
   rows: [],
+  counts: {},
   taxonomy: {},
   search: '',
   status: 'all',
@@ -67,15 +68,15 @@ function replacementLink(item) {
   return holder;
 }
 
-function reasonCell(claim) {
+function reasonCell(claim, kind = 'reason') {
   // A plain div: the reasons cell is already a td, and nesting a td inside it makes the
   // auto table layout explode (1724px reason column, 50px source column).
   const holder = node('div', undefined, 'status-reasons');
   const details = node('details');
-  const summary = node('summary', label('reason', claim.reason), 'chip');
+  const summary = node('summary', label(kind, claim.reason), 'chip');
   summary.title = 'Open this reason for what it means and what clears it';
   const body = node('div', undefined, 'status-explanation');
-  const item = entry('reason', claim.reason) || {};
+  const item = entry(kind, claim.reason) || {};
   body.append(
     node('p', item.meaning || '', 'meaning'),
     node('p', item.clears ? `Cleared by: ${item.clears}` : '')
@@ -102,7 +103,7 @@ function evidenceCell(claims) {
     return cell;
   }
   for (const [uri, reason] of links) {
-    const link = node('a', label('reason', reason));
+    const link = node('a', label(entry('reason', reason) ? 'reason' : 'pending-reason', reason));
     link.href = uri;
     link.rel = 'noopener';
     cell.append(link);
@@ -143,6 +144,7 @@ function requireTypedRows(rows) {
     if (row.use !== undefined && row.use !== null && !entry('use', row.use)) fail(row, 'use', row.use);
     for (const tag of row.method_tags || []) if (!entry('method', tag)) fail(row, 'method', tag);
     for (const claim of row.reasons || []) if (!entry('reason', claim.reason)) fail(row, 'reason', claim.reason);
+    for (const claim of row.pending_reasons || []) if (!entry('pending-reason', claim.reason)) fail(row, 'pending reason', claim.reason);
   }
 }
 
@@ -171,10 +173,13 @@ function row(item) {
   }
   if (item.stage) status.append(chipRow(item.stage, 'stage'));
   if (item.replacement_source_id) status.append(replacementLink(item));
+  if (item.status === 'Excluded') {
+    const routes = (item.reasons || []).map(claim => entry('reason', claim.reason)).sort((a, b) => a.pipeline_order - b.pipeline_order);
+    if (routes.length) status.append(node('div', `Remediation: ${routes[0].owner}`, 'muted'));
+  } else if (item.status === 'Pending') {
+    status.append(node('div', `Pending owner: ${item.owner || 'UNOWNED'}`, 'muted'));
+  }
   tr.append(status, columnCell(item.use, 'use'), columnCell(item.method_tags, 'method'));
-  const owner = node('td', item.owner || '—');
-  if (item.owner) owner.title = `Owning lane: ${item.owner}`;
-  tr.append(owner);
   const claims = item.reasons || [];
   const reasons = node('td');
   if (claims.length) {
@@ -182,13 +187,14 @@ function row(item) {
   } else {
     reasons.append(node('span', '—'));
   }
-  tr.append(reasons, evidenceCell(claims), node('td', lastChange(item)));
+  for (const claim of item.pending_reasons || []) reasons.append(reasonCell(claim, 'pending-reason'));
+  tr.append(reasons, evidenceCell([...claims, ...(item.pending_reasons || [])]), node('td', lastChange(item)));
   return tr;
 }
 
 function matches(item) {
   if (state.status !== 'all' && item.status !== state.status) return false;
-  if (state.reason !== 'all' && !(item.reasons || []).some(claim => claim.reason === state.reason)) return false;
+  if (state.reason !== 'all' && ![...(item.reasons || []), ...(item.pending_reasons || [])].some(claim => claim.reason === state.reason)) return false;
   for (const [key, , field] of CHIP_FILTERS) {
     if (state[key] === 'all') continue;
     const value = item[field];
@@ -246,8 +252,11 @@ function counts() {
   const holder = $('status-counts');
   holder.replaceChildren();
   for (const status of Object.keys(state.taxonomy.status || {})) {
-    const count = state.rows.filter(item => item.status === status).length;
+    const count = state.counts[status];
+    if (!Number.isInteger(count)) throw new Error(`Missing DB count for ${status}`);
     const button = node('button', `${label('status', status)} ${count}`, 'chip');
+    button.dataset.status = status;
+    button.dataset.count = count;
     button.type = 'button';
     button.setAttribute('aria-pressed', String(state.status === status));
     button.addEventListener('click', () => {
@@ -271,36 +280,15 @@ function needsRuling(rows) {
   }
 }
 
-// The advisory re-seal queue (ruling 2026-11-26): train publications whose
-// stored graders predate main's recipe fixes, with the main commits and PRs
-// that touch the changed files. Never gates anything; the queue drives re-seal.
-function graderDrift(extras) {
-  const rows = extras.grader_drift || [];
-  if (!rows.length) return;
-  const section = $('grader-drift');
-  section.hidden = false;
-  const list = $('grader-drift-list');
-  for (const item of rows) {
-    const entry = node('li');
-    const fixes = (item.fix_commits || [])
-      .map(commit => commit.pr ? `#${commit.pr}` : commit.sha.slice(0, 7))
-      .join(', ');
-    entry.append(node('strong', item.display_name || item.id), node('span', ` — ${item.id}`));
-    if (fixes) entry.append(node('span', ` · main fixes: ${fixes}`));
-    list.append(entry);
-  }
-}
-
 async function load() {
-  const [catalog, extras, taxonomy] = await Promise.all([
+  const [catalog, taxonomy] = await Promise.all([
     json('api/source-statuses'),
-    json('measurements/source-status-extras.json'),
     loadTaxonomy(),
   ]);
   state.taxonomy = taxonomy;
   const reasonFilter = $('reason-filter');
   reasonFilter.replaceChildren(new Option('All reasons', 'all'));
-  for (const [value, item] of Object.entries(taxonomy.reason || {})) {
+  for (const [value, item] of Object.entries({...taxonomy.reason, ...taxonomy['pending-reason']})) {
     reasonFilter.append(new Option(item.label, value));
   }
   const statusFilter = $('status-filter');
@@ -308,53 +296,31 @@ async function load() {
   for (const [value, item] of Object.entries(taxonomy.status || {})) {
     statusFilter.append(new Option(item.label, value));
   }
-  const stages = extras.stages || {};
-  const main = (catalog.sources || []).map(declaration => ({
+  state.counts = catalog.counts;
+  state.rows = (catalog.sources || []).map(declaration => ({
     id: declaration.id,
     display_name: declaration.display_name,
     status: declaration.status,
-    stage: stages[declaration.id] || declaration.stage || null,
+    stage: declaration.stage || null,
+    replacement_source_id: declaration.replacement_source_id,
+    owner: declaration.owner,
     use: declaration.intended_use,
     method_tags: declaration.method_tags || [],
     reasons: declaration.exclusion_claims || [],
+    pending_reasons: declaration.pending_claims || [],
     notes: declaration.notes,
     consumer_findings: declaration.consumer_findings,
     receipt: catalog.snapshot_id ? `catalog snapshot ${catalog.snapshot_id}` : null,
     generated_at: declaration.updated_at,
   }));
-  const queued = [...(extras.pending || []), ...(extras.metadata_exclusions || [])];
-  // Every source ID appears exactly once: the served catalog row wins, and an
-  // extras row for the same ID only donates its stage.
-  const byId = new Map(main.map(item => [item.id, item]));
-  for (const item of queued) {
-    const known = byId.get(item.id);
-    if (known) {
-      known.stage = known.stage || item.stage || null;
-      continue;
-    }
-    byId.set(item.id, item);
-  }
-  state.rows = [...byId.values()];
-  // The owners overlay (atlas-2026.11.27): every unresolved row renders its owning
-  // lane. Queued extras rows carry owner on the row; served catalog rows take it
-  // from the extras' owners map.
-  const owners = extras.owners || {};
-  for (const item of state.rows) {
-    if (!item.owner) item.owner = owners[item.id] || null;
-  }
   requireTypedRows(state.rows);
-  const generated = Math.max(
-    0,
-    ...state.rows.map(item => (item.generated_at ? Date.parse(item.generated_at) : 0))
-  );
-  $('metric-date').textContent = generated ? new Date(generated).toISOString().slice(0, 10) : '—';
+  $('metric-date').textContent = catalog.synced_at ? new Date(catalog.synced_at).toISOString().slice(0, 10) : '—';
   if (catalog.snapshot_id) {
     $('snapshot-info').textContent = `Catalog snapshot ${catalog.snapshot_id} · loaded ${catalog.synced_at || ''}`;
   }
   counts();
   render();
   needsRuling(state.rows);
-  graderDrift(extras);
   $('message').textContent = '';
 }
 window.addEventListener('DOMContentLoaded', () => {
