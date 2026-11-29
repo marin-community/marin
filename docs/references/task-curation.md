@@ -401,6 +401,21 @@ until its current-pin admission receipt exists.
   agrees with its sealed conversion input and the selected release equals its
   output. The old receipts remain archived lineage; unrelated pins still fail.
   Uncommitted qualification pointers cannot establish this relation.
+  When an older full retained receipt and a repair share the exact sealed input,
+  record their common-input supersession before landing:
+
+  ```bash
+  uv run python -m experiments.post_training.task_curation.record_family_supersession \
+    --source-id SOURCE_ID --ruling-message-id RULING_MESSAGE_ID
+  ```
+
+  The command verifies the committed pointers to the old retained receipt and
+  the repair admission, and checks that the canonical source selects the repair
+  output. It then appends a content-addressed decision under
+  `datasets/family_supersessions/`. The audit revalidates the full receipts and
+  accepts only the exact family pins named by a committed decision. Receipt
+  shards stay byte-for-byte intact. A different source, input, selected output
+  or receipt-family row pin still fails.
   The audit runs as an atlas-push gate
   for every task-curation landing and as `python -m
   experiments.post_training.task_curation.declaration_audit`.

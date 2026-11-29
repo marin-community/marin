@@ -33,6 +33,7 @@ from experiments.post_training.task_curation.ensure_current_projections import (
     record_projection_refresh_seal,
 )
 from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
+from experiments.post_training.task_curation.family_supersession import FamilySupersession, committed_supersessions
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.published_projection_audit import (
@@ -140,9 +141,33 @@ class CanonicalLayer:
     superseded_by_filtration: frozenset[str] = frozenset()
     admitted_census_converters: dict[str, str] = field(default_factory=dict)
     repair_admissions: dict[str, RepairAdmissionLineage] = field(default_factory=dict)
+    family_supersessions: tuple[FamilySupersession, ...] = ()
 
     def acknowledges(self, source_id: str) -> bool:
         return source_id in self.source_ids or source_id in self.retired
+
+
+def common_input_supersession(
+    layer: CanonicalLayer, source_id: str, family: str, release: ReleasePin, converter: str | None
+) -> str | None:
+    repair = layer.repair_admissions.get(source_id)
+    if repair is None or repair.output != layer.selected.get(source_id):
+        return None
+    for record in layer.family_supersessions:
+        if (
+            record.source_id == source_id
+            and (record.predecessor_repository, record.predecessor_revision)
+            == (repair.predecessor.repo, repair.predecessor.revision)
+            and (record.repair_output_repository, record.repair_output_revision)
+            == (repair.output.repo, repair.output.revision)
+            and any(
+                (pin.family, pin.dataset_id, pin.dataset_revision, pin.converter_version)
+                == (family, release.repo, release.revision, converter)
+                for pin in record.archived_pins
+            )
+        ):
+            return record.digest
+    return None
 
 
 def audit_families(
@@ -174,6 +199,18 @@ def audit_families(
                 )
                 continue
             if source_id in layer.retired:
+                continue
+            supersession = (
+                common_input_supersession(
+                    layer, source_id, family, ReleasePin(pin.dataset_id, pin.dataset_revision), pin.converter_version
+                )
+                if pin.dataset_id is not None and pin.dataset_revision is not None
+                else None
+            )
+            if supersession is not None:
+                notes.append(
+                    f"{family}: {source_id} superseded-by-repair-admission (family-supersession {supersession})"
+                )
                 continue
             repair = layer.repair_admissions.get(source_id)
             # The validated retained qualification supplies a new actor census,
@@ -258,6 +295,13 @@ def audit_families(
             repair = layer.repair_admissions.get(source_id)
             if repair is not None and repair.supersedes(release, selected_release):
                 notes.append(f"retained release receipts: {source_id} superseded-by-repair-admission")
+                continue
+            supersession = common_input_supersession(layer, source_id, "retained release receipts", release, None)
+            if supersession is not None:
+                notes.append(
+                    f"retained release receipts: {source_id} superseded-by-repair-admission "
+                    f"(family-supersession {supersession})"
+                )
                 continue
             if source_id in layer.pending:
                 notes.append(
@@ -442,6 +486,7 @@ def canonical_layer() -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]]
         superseded_by_filtration=superseded_by_filtration,
         admitted_census_converters=admitted_census_converters,
         repair_admissions=committed_repair_admissions(Path(__file__).resolve().parents[3]),
+        family_supersessions=committed_supersessions(Path(__file__).resolve().parents[3]),
     )
     families = {
         "census receipts": census_rows,
