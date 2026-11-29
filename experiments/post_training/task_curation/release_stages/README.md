@@ -593,3 +593,10 @@ the published cut always fails. The sole catalog loader retains lifecycle writer
 authority. The explicit refresh-seal command requires the selected load to have
 completed publication; it cannot seal an in-flight load using another cut's proof.
 Waiver expiry ends an exception; inclusion obligations remain separate rulings.
+A static-route correction uses `reverification_static_route check|submit|run`.
+Its request binds the original frozen plan, preparation, source ID and a hashed
+producer summary. The summary must bind that source's exact actor input, cohort,
+policy and qualification filter. The worker reuses the identical panel and old
+sealed baseline, executes the frozen current tree with the qualified route, and
+seals an append-only correction. It does not rewrite the original comparison or
+change other sources' routes. Submit only under a separately registered job name.

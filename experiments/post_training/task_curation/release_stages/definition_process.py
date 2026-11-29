@@ -157,7 +157,13 @@ def run_probe(request):
 
         if has_oracle_solution(task):
             raise ValueError("No-oracle sample unexpectedly contains an oracle")
-        blockers = sorted(task_blockers(task) - {CALIBRATION_SOLUTION_BLOCKER})
+        if request.get("docker_build_execution") is None:
+            measured = task_blockers(task)
+        else:
+            from taskcompendium.models import DockerBuildExecution  # noqa: PLC0415
+
+            measured = task_blockers(task, docker_build=DockerBuildExecution(request["docker_build_execution"]))
+        blockers = sorted(measured - {CALIBRATION_SOLUTION_BLOCKER})
         return {
             "task_id": original.id,
             "state": "passed",

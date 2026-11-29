@@ -246,7 +246,7 @@ class RegionalPreparation:
             raise ValueError("The current source reader cannot recover every frozen raw-row locator")
         return inputs, freeze_value(files.decode)
 
-    def static_probe(self, source, sample_ref, records, inputs, decode, *, baseline):
+    def static_probe(self, source, sample_ref, records, inputs, decode, *, baseline, docker_build_execution=None):
         definition = source.old_definition if baseline else source.current_definition
         root = self.environment(definition)
         folder = self.scratch / "probes" / canonical_sha256(source.source_id) / ("old" if baseline else "current")
@@ -263,20 +263,28 @@ class RegionalPreparation:
             "grader_environment": source.recipe["grader_environment"],
             "controls": source.recipe["controls"],
         }
+        if docker_build_execution is not None:
+            request["docker_build_execution"] = docker_build_execution
         incoming, outgoing = folder / "request.json", folder / "result.json"
         incoming.write_text(json.dumps(request))
         script = Path(__file__).with_name("definition_process.py")
         environment = definition_environment(root)
         with (folder / "process.log").open("w") as log:
-            subprocess.run(
+            process = subprocess.run(
                 [str(root / ".venv/bin/python"), str(script), "--request", str(incoming), "--output", str(outgoing)],
                 cwd=root,
                 env=environment,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                check=True,
+                check=False,
                 timeout=3600,
             )
+        if process.returncode:
+            diagnostic = seal(
+                f"{self.output_root}/diagnostics/{canonical_sha256(str(folder))}.json",
+                {"returncode": process.returncode, "output": (folder / "process.log").read_text()},
+            )
+            raise RuntimeError(f"Static probe failed; private diagnostic {diagnostic.uri} sha256={diagnostic.sha256}")
         result = json.loads(outgoing.read_text())
         return DefinitionProbe(
             source_id=source.source_id,
