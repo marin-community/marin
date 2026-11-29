@@ -118,6 +118,10 @@ def test_convert_wires_the_source_own_verifier_as_the_grader():
     assert grader.timeout == 750.0
     # the root-delivery contract delivers the agent's mutable workspace
     assert repaired.integrity_contract.dependency_state is SharedDependencyState.AGENT_MUTABLE
+    # the setup files ride the worker resources: the agent machine's solve.sh
+    # runs them at /setup_files/ (the oracle control's reference path)
+    worker_paths = {resource.path for resource in repaired.resources.worker}
+    assert "setup_files/setup.sh" in worker_paths
     delivered = {file.name for file in repaired.integrity_contract.verifier_files}
     assert {
         "task.toml",

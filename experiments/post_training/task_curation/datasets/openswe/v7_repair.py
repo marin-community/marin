@@ -125,7 +125,9 @@ def wire_grader(task: TaskSpec) -> TaskSpec:
         update={
             "grader": grader,
             "integrity_contract": contract,
-            "worker": tuple(dict.fromkeys((*task.resources.worker, *agent_setup))),
+            "resources": task.resources.model_copy(
+                update={"worker": tuple(dict.fromkeys((*task.resources.worker, *agent_setup)))}
+            ),
             "tags": tuple(dict.fromkeys((*task.tags, "root-delivery"))),
         }
     )
