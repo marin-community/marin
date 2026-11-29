@@ -302,6 +302,24 @@ CONTROL_FAILED = "control_failed"
 """The exclusion-counts key the rows with failing fresh controls are accounted under."""
 
 
+class BuildResolution(CatalogRecord):
+    """The sealed artifacts resolving changed build contexts to their built images.
+
+    A row whose only delta from the canonical bytes is the inline Dockerfile
+    build resolved to its digest-pinned registry image keeps the canonical
+    oracle outcome when the sealed artifacts prove, row by row: the substitution
+    is the ONLY delta, the pinned context equals the canonical build context,
+    and the sealed build-job receipt binds exactly that context to exactly that
+    image digest (the 2026-12-01 repaired-pin ruling, option alpha)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inventory: ContentEvidenceReference
+    """The per-row ledger: task id -> {context_sha256, image} per role."""
+    bindings: ContentEvidenceReference
+    """The sealed build-job receipt binding each context digest to its built image digest."""
+
+
 class NoOracleExecutabilityPolicy(CatalogRecord):
     """Versioned ruling that records static retention without an execution claim."""
 
@@ -358,6 +376,8 @@ class OracleFiltrationEvidence(CatalogRecord):
         default_factory=list, exclude_if=lambda value: not value
     )
     """Fresh oracle/noop control pairs at changed rows' current bytes."""
+    build_resolutions: BuildResolution | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The sealed build-resolution artifacts for the substitution-only rows."""
 
     @model_validator(mode="after")
     def _population_partition(self) -> "OracleFiltrationEvidence":

@@ -22,13 +22,23 @@ from finestore.rl.curation import (
 from pydantic import TypeAdapter
 from taskcompendium.identity import canonical_sha256, task_identity, task_spec_json, task_spec_sha256
 from taskcompendium.integrity import SharedDependencyState, SharedIntegrityContract, SourceSharedRunner
-from taskcompendium.models import ExecutionRequirements, ResourceGroups, TaskSpec
+from taskcompendium.models import (
+    CommandSemantics,
+    ConversationInput,
+    DockerBuildContext,
+    EnvironmentRequirements,
+    ExecutionRequirements,
+    ResourceGroups,
+    TaskSpec,
+    TextMessage,
+)
 from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.oracle_filter import MechanicalOracleTaskReceipt, OracleExclusionReason, OracleFilterReceipt
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.oracle_release import (
     OracleFilteredReleaseReceipt,
+    _context_digest,
     bind_oracle_filtered_release,
     verify_oracle_release,
 )
@@ -382,6 +392,158 @@ def test_changed_bytes_require_a_fresh_control(tmp_path, zero_release):
     )
     with pytest.raises(ValueError, match="verifies other bytes"):
         verify_oracle_release(wrong_bytes, original, filtered, output)
+
+
+def _resolution_rows(tmp_path, zero_release):
+    """A canonical receipt whose row A carries an inline build, published resolved."""
+
+    _, record = zero_release
+    base_grader = TaskSpec.model_validate(json.loads(prebuilt_task("passed")["lowered_task_spec"])["task"]).grader
+    build = DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM scratch\nCOPY . /app\n"),))
+    base = TaskSpec.model_validate(json.loads(prebuilt_task("passed")["lowered_task_spec"])["task"]).model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_build=build,
+                working_directory="/app",
+                setup_commands=("true",),
+            ),
+            "grader": base_grader.model_copy(
+                update={
+                    "environment": EnvironmentRequirements(
+                        command_semantics=CommandSemantics.LINUX_PROCESS,
+                        docker_build=build,
+                        working_directory="/app",
+                        setup_commands=("true",),
+                    )
+                }
+            ),
+            "execution_requirements": ExecutionRequirements(
+                cpus=1, memory_mb=2048, storage_mb=2048, agent_timeout_sec=60, verifier_timeout_sec=60
+            ),
+        }
+    )
+    resolved_image = f"ghcr.io/test/image@sha256:{'1' * 64}"
+    published = base.model_copy(
+        update={
+            "environment_requirements": base.environment_requirements.model_copy(
+                update={"docker_build": None, "docker_image": resolved_image}
+            ),
+            "grader": base.grader.model_copy(
+                update={
+                    "environment": base.grader.environment.model_copy(
+                        update={"docker_build": None, "docker_image": resolved_image}
+                    )
+                }
+            ),
+        }
+    )
+    unchanged = base.model_copy(update={"id": "second"})
+    return record, base, published, unchanged, resolved_image
+
+
+def test_build_resolution_admits_the_substitution_only_row(tmp_path, zero_release):
+    """Ruling 2026-12-01 (alpha): a row whose ONLY delta is the docker_build ->
+    pinned-image substitution keeps its canonical oracle outcome when the sealed
+    artifacts prove the substitution, the context, and the binding, row by row."""
+
+    record, base, published, unchanged, resolved_image = _resolution_rows(tmp_path, zero_release)
+    context = base.environment_requirements.docker_build
+    context_sha = _context_digest(context.model_dump(mode="json"))
+    inventory = tmp_path / "inventory.jsonl"
+    inventory.write_text(
+        json.dumps(
+            {
+                "id": base.id,
+                "heredoc_repaired": False,
+                "images": {
+                    "actor": {"context_sha256": context_sha, "image": resolved_image},
+                    "grader": {"context_sha256": context_sha, "image": resolved_image},
+                },
+                "outcome": "bound",
+                "slug": "rst",
+            }
+        )
+        + "\n"
+    )
+    original_inventory_bytes = inventory.read_bytes()
+    bindings = tmp_path / "bindings.json"
+    bindings.write_text(json.dumps({"bindings": {context_sha: resolved_image}}) + "\n")
+
+    def reference(path):
+        return ContentEvidenceReference(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def evidence_for() -> OracleFiltrationEvidence:
+        return OracleFiltrationEvidence.model_validate(
+            {
+                **record.filtration.model_dump(),
+                "original_count": 2,
+                "admitted_count": 2,
+                "oracle_filter_version": canonical.version,
+                "exclusion_counts": {},
+                "original_cohort": reference(original),
+                "oracle_filter": reference(filtered),
+                "tasks_parquet": reference(output),
+                "build_resolutions": {"inventory": reference(inventory), "bindings": reference(bindings)},
+            }
+        )
+
+    rows = [
+        {"id": base.id, "task_spec": published.model_dump_json(), "runtime": None},
+        {"id": unchanged.id, "task_spec": unchanged.model_dump_json(), "runtime": None},
+    ]
+    canonical_rows = [
+        {"id": base.id, "task_spec": base.model_dump_json(), "runtime": None},
+        {"id": unchanged.id, "task_spec": unchanged.model_dump_json(), "runtime": None},
+    ]
+    original, output, filtered = (tmp_path / name for name in ("original.parquet", "tasks.parquet", "oracle.json"))
+    pq.write_table(pa.Table.from_pylist(canonical_rows), original)
+    pq.write_table(pa.Table.from_pylist(rows), output)
+    canonical = oracle_receipt([base, unchanged]).model_copy(
+        update={"input_cohort_sha256": hashlib.sha256(original.read_bytes()).hexdigest(), "input_rows": 2}
+    )
+    filtered.write_text(canonical.model_dump_json())
+    evidence = evidence_for()
+    observed = verify_oracle_release(evidence, original, filtered, output)
+    assert {tid for tid, entry in observed.tasks.items() if entry.passed} == {base.id, unchanged.id}
+
+    # Refusal 1: the row changes more than its build substitution.
+    drifted = published.model_copy(
+        update={"context": ConversationInput(events=(TextMessage(role="user", content="Changed."),))}
+    )
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "task_spec": drifted.model_dump_json()}, rows[1]]), output)
+    with pytest.raises(ValueError, match="changes more than its build substitution"):
+        verify_oracle_release(evidence_for(), original, filtered, output)
+
+    # Refusal 2: the pinned context differs from the canonical build context.
+    pq.write_table(pa.Table.from_pylist(rows), output)
+    refreshed = evidence_for()
+    wrong_context = json.loads(inventory.read_text())
+    wrong_context["images"]["actor"]["context_sha256"] = "2" * 64
+    inventory.write_text(json.dumps(wrong_context, sort_keys=True) + "\n")
+    with pytest.raises(ValueError, match="Resolution inventory bytes changed"):
+        verify_oracle_release(refreshed, original, filtered, output)
+    fresh_inventory = tmp_path / "inventory-wrong-context.jsonl"
+    fresh_inventory.write_text(json.dumps(wrong_context, sort_keys=True) + "\n")
+    stale_evidence = refreshed.model_copy(
+        update={
+            "build_resolutions": refreshed.build_resolutions.model_copy(update={"inventory": reference(fresh_inventory)})
+        }
+    )
+    with pytest.raises(ValueError, match="differs from its canonical build context"):
+        verify_oracle_release(stale_evidence, original, filtered, output)
+
+    # Refusal 3: the sealed build-job receipt does not bind the context to the image.
+    inventory.write_bytes(original_inventory_bytes)
+    wrong_bindings = tmp_path / "bindings-wrong.json"
+    wrong_bindings.write_text(json.dumps({"bindings": {context_sha: f"ghcr.io/test/other@sha256:{'3' * 64}"}}) + "\n")
+    bound_evidence = refreshed.model_copy(
+        update={
+            "build_resolutions": refreshed.build_resolutions.model_copy(update={"bindings": reference(wrong_bindings)})
+        }
+    )
+    with pytest.raises(ValueError, match="does not bind"):
+        verify_oracle_release(bound_evidence, original, filtered, output)
 
 
 def test_changed_bytes_with_a_passing_control_are_admitted_and_failures_excluded(tmp_path, zero_release):
