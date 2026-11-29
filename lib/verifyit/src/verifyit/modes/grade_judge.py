@@ -120,6 +120,8 @@ SCORE: <0|1>
 """
 
 PAIRWISE_METRIC = "win_rate"
+_LABEL_SCAN_JSON = "json"
+_LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 
@@ -315,7 +317,7 @@ def _judge_labels(
     messages = _judge_messages(spec, fields)
     labels = _case_normalized(spec, spec.label_scores)
     label_metrics = _case_normalized(spec, spec.label_metrics)
-    parse_history = []
+    parse_history: list[dict[str, int | str]] = []
     for parse_attempt in range(1, spec.parse_attempts + 1):
         answer, detail = _judged_answer(
             spec,
@@ -330,28 +332,7 @@ def _judge_labels(
             break
         parse_history.append({"attempt": parse_attempt, "completion": detail["completion"]})
     else:
-        # Responses without a system prompt sends the content of the sole user message.
-        correction = _label_format_correction(spec)
-        user_message: ChatCompletionMessageParam = {
-            "role": "user",
-            "content": f"{messages[-1]['content']}\n\n{correction}",
-        }
-        attempt_detail = {
-            "parse_attempt": spec.parse_attempts + 1,
-            "previous_parse_attempts": parse_history,
-            "strict_format_retry": True,
-        }
-        try:
-            answer, detail = _judged_answer(
-                replace(spec, incomplete_retry_tokens=0),
-                client,
-                model,
-                [*messages[:-1], user_message],
-                attempt_detail=attempt_detail,
-                temperature=spec.sampling.temperature,
-            )
-        except GradingInfraError as error:
-            raise GradingInfraError(str(error), **(attempt_detail | error.detail)) from error
+        answer, detail = _strict_label_answer(spec, client, model, messages, parse_history)
         final = _reply_label(spec, answer, labels)
         if final is None:
             raise GradingInfraError("judge returned malformed or contradictory verdict labels", **detail)
@@ -361,13 +342,44 @@ def _judge_labels(
     return scored(float(labels[final]), **detail)
 
 
+def _strict_label_answer(
+    spec: JudgeSpec,
+    client: openai.OpenAI,
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    parse_history: list[dict[str, int | str]],
+) -> tuple[str, dict[str, Any]]:
+    # Responses without a system prompt sends the content of the sole user message.
+    correction = _label_format_correction(spec)
+    user_message: ChatCompletionMessageParam = {
+        "role": "user",
+        "content": f"{messages[-1]['content']}\n\n{correction}",
+    }
+    attempt_detail = {
+        "parse_attempt": spec.parse_attempts + 1,
+        "previous_parse_attempts": parse_history,
+        "strict_format_retry": True,
+    }
+    try:
+        return _judged_answer(
+            replace(spec, incomplete_retry_tokens=0),
+            client,
+            model,
+            [*messages[:-1], user_message],
+            attempt_detail=attempt_detail,
+            temperature=spec.sampling.temperature,
+        )
+    except GradingInfraError as error:
+        raise GradingInfraError(str(error), **(attempt_detail | error.detail)) from error
+
+
 def _label_format_correction(spec: JudgeSpec) -> str:
     labels = ", ".join(spec.label_scores)
     prefix = "Your previous reply did not contain a valid verdict."
-    if spec.label_scan == "json":
+    if spec.label_scan == _LABEL_SCAN_JSON:
         field = json.dumps(spec.label_field)
         return f"{prefix} Return only a JSON object in the requested format with one of {labels} in the {field} field."
-    if spec.label_scan == "pattern":
+    if spec.label_scan == _LABEL_SCAN_PATTERN:
         return f"{prefix} Use the requested verdict format and report exactly one of these labels: {labels}."
     return f"{prefix} Return exactly one of these labels on a single line, with no explanation: {labels}."
 
@@ -428,14 +440,14 @@ def _judged_answer(
 
 
 def _reply_label(spec: JudgeSpec, answer: str, labels: dict[str, float]) -> str | None:
-    if spec.label_scan == "json":
+    if spec.label_scan == _LABEL_SCAN_JSON:
         member = _json_member(answer, spec.label_field)
         if member is None:
             return None
         final = _label_cased(spec, member)
         return final if final in labels else None
     answer = _label_cased(spec, answer)
-    if spec.label_scan == "pattern":
+    if spec.label_scan == _LABEL_SCAN_PATTERN:
         # The judge's explanation may name other labels; its last verdict match decides.
         final = _last_verdict(answer, spec.verdict_patterns)
         return final if final in labels else None
