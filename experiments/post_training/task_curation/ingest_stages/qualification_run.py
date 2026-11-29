@@ -13,7 +13,10 @@ from taskcompendium.identity import canonical_sha256
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.landing import commit_qualification
+from experiments.post_training.task_curation.ingest_stages.landing import (
+    commit_qualification,
+    prepare_landing_environment,
+)
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
@@ -57,7 +60,7 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         subprocess.run(
             ["git", "worktree", "add", "-b", branch, str(target), execution.source_revision], cwd=checkout, check=True
         )
-        (target / ".venv").symlink_to(checkout / ".venv", target_is_directory=True)
+        prepare_landing_environment(target)
         revision = commit_qualification(execution, report, target, landing_log)
         subprocess.run(["git", "worktree", "remove", str(target)], cwd=checkout, check=True)
     seal_manifest({"revision": revision, "report": report.model_dump(mode="json")}, str(path))

@@ -46,6 +46,22 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
 
+# The canonical CI environment (pyproject.toml documents the marin-lint job syncing
+# exactly this shape); ephemeral ingest worktrees sync it themselves at their heads.
+LANDING_ENVIRONMENT_SYNC = ("uv", "sync", "--all-packages", "--extra=cpu", "--no-default-groups")
+
+
+def prepare_landing_environment(target: Path) -> None:
+    """Build an ephemeral ingest worktree's own uv environment at its head.
+
+    The worktree no longer symlinks the host checkout's .venv: the shared editable
+    install resolved imports through the HOST's revision, so any library change
+    another lane landed between the host's rebase and this worktree's gates broke
+    them (the ExclusionReason.DELIVERY_CONTRACT_MISSING AttributeError). The
+    worktree's own environment always matches the code the gates validate.
+    """
+    subprocess.run(LANDING_ENVIRONMENT_SYNC, cwd=target, check=True)
+
 
 class LandingProposal(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -227,7 +243,7 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
     report_ref = ArtifactRef(uri=prefix_join(output_root, "resurvey-report.json"), sha256="")
     subprocess.run(["git", "worktree", "add", "--detach", str(bundle), sealed_head], cwd=checkout, check=True)
     try:
-        (bundle / ".venv").symlink_to(Path(checkout).resolve() / ".venv", target_is_directory=True)
+        prepare_landing_environment(bundle)
         bundle_request = bundle / resurvey.REQUEST_FILENAME
         bundle_request.write_text(request.model_dump_json(indent=2) + "\n")
         run_resurvey(execution, bundle_request, bundle, report_ref)
