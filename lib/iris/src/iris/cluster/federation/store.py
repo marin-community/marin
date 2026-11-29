@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum, auto
 from typing import Protocol
 
+from iris.cluster.submission import SubmissionIdentity
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2
 
@@ -73,6 +74,8 @@ class HandoffSpec:
     # submission reusing the id. "" only at admission time, before the store
     # mints one; every delivered spec carries the persisted handle's nonce.
     handoff_nonce: str = ""
+    submission: SubmissionIdentity | None = None
+    submission_scope: str = ""
 
 
 @dataclass(frozen=True)

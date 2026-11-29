@@ -49,6 +49,7 @@ from iris.cluster.federation.store import (
     FederationStore,
     HandoffSpec,
 )
+from iris.cluster.submission import SubmissionIdentity
 from iris.cluster.types import JobName
 from iris.managed_thread import ManagedThread, ThreadContainer
 from iris.rpc import controller_pb2
@@ -238,6 +239,7 @@ class FederationManager:
         pinned_peer_id: str,
         owner_principal: str,
         submitting_user: str,
+        submission: SubmissionIdentity | None = None,
     ) -> None:
         """Admit a job to the federation queue (``QUEUED_HANDOFF``), choosing no peer.
 
@@ -263,6 +265,7 @@ class FederationManager:
                 owner_principal=owner_principal,
                 submitting_user=submitting_user,
                 request=request,
+                submission=submission,
             )
         )
 
@@ -541,6 +544,7 @@ class FederationManager:
                 owner_principal=spec.owner_principal,
                 submitting_user=spec.submitting_user,
                 handoff_nonce=spec.handoff_nonce,
+                submission_scope=spec.submission_scope,
             )
         )
         self._inline_blobs(handoff)

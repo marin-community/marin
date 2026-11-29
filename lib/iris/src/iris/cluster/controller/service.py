@@ -117,6 +117,13 @@ class ControllerServiceImpl:
     ) -> controller_pb2.Controller.LaunchJobResponse:
         return jobs.launch_job(self._jobs, request, ctx)
 
+    def submit_job(
+        self,
+        request: controller_pb2.Controller.LaunchJobRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        return jobs.submit_job(self._jobs, request, ctx)
+
     def get_job_status(
         self,
         request: controller_pb2.Controller.GetJobStatusRequest,

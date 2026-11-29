@@ -5,7 +5,7 @@
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Protocol
 
@@ -26,7 +26,7 @@ from iris.cluster.constraints import (
     merge_constraints,
     validate_tpu_request,
 )
-from iris.cluster.controller import ops, reads, writes
+from iris.cluster.controller import ops, reads, submissions, writes
 from iris.cluster.controller.auth import ADMIN_ROLE, TASK_ROLE, ControllerAuth, authorize_owner_if_configured
 from iris.cluster.controller.autoscaler.status import PendingHint
 from iris.cluster.controller.backend import (
@@ -50,6 +50,7 @@ from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, Su
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
+from iris.cluster.submission import SubmissionIdentity
 from iris.cluster.types import (
     LOCAL_ADMIN_SUBMITTER,
     TERMINAL_JOB_STATES,
@@ -463,6 +464,7 @@ def _queue_federated_job(
     request: controller_pb2.Controller.LaunchJobRequest,
     pinned_peer_id: str,
     submitting_user: str,
+    submission: SubmissionIdentity | None,
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Queue a root job for federation and return its stable job ID."""
     assert job_id.is_root, f"only whole root jobs may be federated to a peer; got {job_id}"
@@ -472,6 +474,7 @@ def _queue_federated_job(
         pinned_peer_id=pinned_peer_id,
         owner_principal=job_id.user,
         submitting_user=submitting_user,
+        submission=submission,
     )
     return controller_pb2.Controller.LaunchJobResponse(job_id=job_id.to_wire())
 
@@ -482,6 +485,7 @@ class LaunchIdentity:
     received_handoff: bool
     submitting_user: str
     budget_user: str
+    submission: SubmissionIdentity | None = None
 
 
 def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest) -> JobName:
@@ -809,10 +813,14 @@ def _prepare_job_slot(
     needs_drain = False
     record_tombstone = not launch.received_handoff
     with dependencies.db.transaction() as cur:
+        if launch.submission is not None:
+            receipt = submissions.find_receipt(cur, launch.submission)
+            if receipt is not None:
+                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
         existing_state = reads.get_job_state(cur, launch.job_id)
         if existing_state is None:
             return None
-        if launch.received_handoff:
+        if launch.received_handoff and launch.submission is None:
             replay = _admit_federated_resubmit(cur, launch.job_id, request)
             if replay is not None:
                 return replay
@@ -959,8 +967,12 @@ def _insert_local_job(
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
+        if launch.submission is not None:
+            receipt = submissions.find_receipt(cur, launch.submission)
+            if receipt is not None:
+                return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
         if reads.get_job_state(cur, launch.job_id) is not None:
-            if launch.received_handoff:
+            if launch.received_handoff and launch.submission is None:
                 replay = _admit_federated_resubmit(cur, launch.job_id, request)
                 if replay is not None:
                     return replay
@@ -981,6 +993,7 @@ def _insert_local_job(
             ts=Timestamp.now(),
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
+            submission=launch.submission,
         )
     dependencies.runtime.wake()
 
@@ -995,13 +1008,49 @@ def launch_job(
     request: controller_pb2.Controller.LaunchJobRequest,
     ctx: RequestContext | None,
 ) -> controller_pb2.Controller.LaunchJobResponse:
+    """Submit using the existing name-based admission policy."""
+    if request.submission_id:
+        raise ConnectError(Code.INVALID_ARGUMENT, "submission_id requires SubmitJob")
+    return _launch_job(dependencies, request, ctx, None)
+
+
+def submit_job(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    ctx: RequestContext | None,
+) -> controller_pb2.Controller.SubmissionReceipt:
+    """Admit once and return the original caller-scoped receipt on retries."""
+    submission = submissions.prepare_submission(request)
+    _launch_job(dependencies, request, ctx, submission)
+    with dependencies.db.read_snapshot() as snapshot:
+        receipt = submissions.find_receipt(snapshot, submission)
+    if receipt is None:
+        raise ConnectError(Code.INTERNAL, "Admission completed without a submission receipt")
+    return submissions.receipt_proto(receipt)
+
+
+def _launch_job(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    ctx: RequestContext | None,
+    submission: SubmissionIdentity | None,
+) -> controller_pb2.Controller.LaunchJobResponse:
     """Submit a new job to the controller.
 
     The job is expanded into tasks based on the replicas field
     (defaulting to 1). Each task has ID "/job/.../index".
     """
+    copied = controller_pb2.Controller.LaunchJobRequest()
+    copied.CopyFrom(request)
+    request = copied
     requested_job_id = _validate_launch_request(request)
     launch = _launch_identity(dependencies, request, ctx, requested_job_id)
+    launch = replace(launch, submission=submission)
+    if submission is not None:
+        with dependencies.db.read_snapshot() as snapshot:
+            receipt = submissions.find_receipt(snapshot, submission)
+        if receipt is not None:
+            return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
     band = _resolve_launch_priority(dependencies, request, launch)
     _validate_launch_profile(dependencies, request, launch)
     _validate_launch_capacity(dependencies, request, launch)
@@ -1031,6 +1080,7 @@ def launch_job(
             request,
             plan.pinned_peer_id,
             launch.submitting_user,
+            submission,
         )
     return _insert_local_job(dependencies, request, launch, band)
 

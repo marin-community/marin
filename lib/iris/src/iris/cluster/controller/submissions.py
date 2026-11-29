@@ -3,18 +3,58 @@
 
 """Durable admission receipts, independent of job-history retention."""
 
+import json
 import uuid
 from dataclasses import dataclass
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from rigging.server_auth import ANONYMOUS_ADMIN, get_verified_identity
 from rigging.timing import Timestamp
 from sqlalchemy import insert, select
 
 from iris.cluster.controller.db import Tx
 from iris.cluster.controller.schema import submission_receipts_table
-from iris.cluster.submission import SubmissionIdentity
+from iris.cluster.submission import SubmissionIdentity, request_sha256
 from iris.cluster.types import JobName
+from iris.rpc import controller_pb2, job_pb2
+
+
+def prepare_submission(request: controller_pb2.Controller.LaunchJobRequest) -> SubmissionIdentity:
+    """Hash the submitted spec before admission resolves runtime defaults."""
+    try:
+        request_id = uuid.UUID(request.submission_id).hex
+    except ValueError as exc:
+        raise ConnectError(Code.INVALID_ARGUMENT, "submission_id must be a UUID") from exc
+    if request.existing_job_policy != job_pb2.EXISTING_JOB_POLICY_ERROR:
+        raise ConnectError(Code.INVALID_ARGUMENT, "SubmitJob requires existing_job_policy ERROR")
+    identity = get_verified_identity() or ANONYMOUS_ADMIN
+    # Permission changes do not create a new principal. Native jobs are separate
+    # callers, while their retries/restarts keep the same job-scoped identity.
+    scope = ["principal", identity.user_id, identity.job_id]
+    if request.HasField("federation"):
+        if not request.federation.submission_scope:
+            raise ConnectError(Code.INVALID_ARGUMENT, "Durable handoff requires the original caller scope")
+        scope = ["peer", identity.user_id, request.federation.submitting_user, request.federation.submission_scope]
+    try:
+        digest = request_sha256(request)
+    except ValueError as exc:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(exc)) from exc
+    return SubmissionIdentity(
+        caller_scope=json.dumps(scope, separators=(",", ":")),
+        request_id=request_id,
+        request_sha256=digest,
+    )
+
+
+def receipt_proto(receipt: "SubmissionReceipt") -> controller_pb2.Controller.SubmissionReceipt:
+    return controller_pb2.Controller.SubmissionReceipt(
+        request_id=receipt.request_id,
+        request_sha256=receipt.request_sha256,
+        admission_id=receipt.admission_id,
+        job_id=receipt.job_id,
+        submitted_at_ms=receipt.submitted_at_ms,
+    )
 
 
 @dataclass(frozen=True)

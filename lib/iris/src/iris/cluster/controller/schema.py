@@ -299,6 +299,8 @@ job_config_table = Table(
     "job_config",
     metadata,
     Column("job_id", JobNameType, ForeignKey("jobs.job_id", ondelete="CASCADE"), primary_key=True),
+    Column("submission_id", String, nullable=False, server_default=""),
+    Column("submission_scope", String, nullable=False, server_default=""),
     Column("name", String, nullable=False, server_default=""),
     Column("res_cpu_millicores", Integer, nullable=False, server_default="0"),
     Column("res_memory_bytes", Integer, nullable=False, server_default="0"),

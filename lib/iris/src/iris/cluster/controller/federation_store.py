@@ -13,6 +13,8 @@ on the ``FederationStore`` protocol.
 import logging
 import uuid
 
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from rigging.timing import Duration, Timestamp
 
 from iris.cluster.constraints import (
@@ -21,7 +23,7 @@ from iris.cluster.constraints import (
     routing_constraints,
     strip_cluster_constraints,
 )
-from iris.cluster.controller import ops, reads, writes
+from iris.cluster.controller import ops, reads, submissions, writes
 from iris.cluster.controller.budget import compute_effective_band
 from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.db import ControllerDB, Tx
@@ -136,7 +138,11 @@ class ControllerFederationStore:
     def admit_and_persist_queued(self, spec: HandoffSpec) -> HandoffAdmission:
         now = Timestamp.now()
         with self._db.transaction() as cur:
+            if spec.submission is not None and submissions.find_receipt(cur, spec.submission) is not None:
+                return HandoffAdmission.ADMITTED
             if reads.get_job_state(cur, spec.local_job_id) is not None:
+                if spec.submission is not None:
+                    raise ConnectError(Code.ALREADY_EXISTS, f"Job {spec.local_job_id} already exists")
                 return HandoffAdmission.ALREADY_EXISTS
 
             # A pinned candidate names its peer as the cluster coordinate up front (so
@@ -152,6 +158,7 @@ class ControllerFederationStore:
                 priority_band=int(spec.request.priority_band),
                 cluster=spec.peer_id,
                 submitting_user=spec.submitting_user,
+                submission=spec.submission,
             )
             writes.insert_federated_handle(
                 cur,
@@ -197,6 +204,7 @@ class ControllerFederationStore:
                             job, workdir_files=reads.get_workdir_files(tx, handle.job_id)
                         ),
                         handoff_nonce=handle.handoff_nonce,
+                        submission_scope=job.submission_scope,
                     )
                 )
         return pending

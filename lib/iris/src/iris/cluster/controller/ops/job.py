@@ -30,7 +30,9 @@ from iris.cluster.controller.schema import (
     job_workdir_files_table,
     jobs_table,
 )
+from iris.cluster.controller.submissions import record_receipt
 from iris.cluster.egress import format_egress_rule
+from iris.cluster.submission import SubmissionIdentity
 from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, TERMINAL_JOB_STATES, JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import duration_from_proto
@@ -119,6 +121,7 @@ def submit(
     ts: Timestamp,
     priority_band: int,
     submitting_user: str | None = None,
+    submission: SubmissionIdentity | None = None,
 ) -> None:
     """Insert the job row and expand its tasks. Caller owns the transaction.
 
@@ -133,6 +136,7 @@ def submit(
         ts=ts,
         priority_band=priority_band,
         submitting_user=submitting_user,
+        submission=submission,
     )
     if inserted.validation_error is None:
         _materialize_tasks(
@@ -164,6 +168,7 @@ def insert_job_and_config(
     priority_band: int,
     cluster: str = LOCAL_CLUSTER,
     submitting_user: str | None = None,
+    submission: SubmissionIdentity | None = None,
 ) -> JobInsertResult:
     """Insert the ``jobs`` + ``job_config`` (+ workdir file) rows for one job.
 
@@ -300,7 +305,11 @@ def insert_job_and_config(
         egress_allow_json=[format_egress_rule(rule) for rule in request.egress_allow],
         submit_argv_json=list(request.submit_argv),
         fail_if_exists=bool(request.fail_if_exists),
+        submission_id=request.submission_id,
+        submission_scope=submission.caller_scope if submission is not None else "",
     )
+    if submission is not None:
+        record_receipt(cur, submission, job_id, Timestamp.from_ms(effective_submission_ms))
     observability_rows.record_job_submit(cur, job_id)
 
     workdir_files = dict(request.entrypoint.workdir_files)

@@ -34,6 +34,7 @@ def _fully_populated_request(job_id: JobName) -> controller_pb2.Controller.Launc
     """A LaunchJobRequest with every field set to a non-default value."""
     request = controller_pb2.Controller.LaunchJobRequest(
         name=job_id.to_wire(),
+        submission_id="7a99f65032994547b201d1a42f5d898f",
         resources=job_pb2.ResourceSpecProto(
             cpu_millicores=2000, memory_bytes=8 * 1024**3, disk_bytes=64 * 1024**3, device=tpu_device("v6e-8")
         ),

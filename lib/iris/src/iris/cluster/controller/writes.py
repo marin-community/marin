@@ -290,11 +290,15 @@ def insert_job_config(
     submit_argv_json: list | None = None,
     fail_if_exists: bool = False,
     coscheduling_group_sizes: Sequence[int] = (),
+    submission_id: str = "",
+    submission_scope: str = "",
 ) -> None:
     """Insert one row into ``job_config``."""
     tx.execute(
         insert(job_config_table).values(
             job_id=job_id,
+            submission_id=submission_id,
+            submission_scope=submission_scope,
             name=name,
             res_cpu_millicores=res_cpu_millicores,
             res_memory_bytes=res_memory_bytes,
