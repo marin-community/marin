@@ -228,6 +228,12 @@ LR1E4_STEP30 = _rl_ckpt(
     30,
     "LR-study 1e-4 arm; 5-step save cadence (keep-2), transient",
 )
+LR1E4_STEP35 = _rl_ckpt(
+    "lr-1e-4-step35",
+    f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_35/policy",
+    35,
+    "LR-study 1e-4 arm; 5-step save cadence (keep-2), transient",
+)
 LR1E4_STEP50 = _rl_ckpt(
     "lr-1e-4-final",
     f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
@@ -281,6 +287,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LR1E4_STEP50,
         LR1E4_STEP5,
         LR1E4_STEP30,
+        LR1E4_STEP35,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -378,6 +385,17 @@ PAIRS: list[Pair] = [
         "native-native 5-update window at 1e-4, steps 25->30; like-for-like with the "
         "campaign baseline rl-717-25to30 (same update range, both native), separating "
         "phase from any LR coupling in the Adam groups",
+    ),
+    Pair(
+        "lr-1e-4-30to35",
+        LR1E4_STEP30.id,
+        LR1E4_STEP35.id,
+        5,
+        "rl",
+        CONFIG_LRS_1E4,
+        "native-native 5-update window at 1e-4, steps 30->35; replacement for the lost "
+        "25->30 window (step 25 was pruned by keep-2 mid-measurement), same like-for-like "
+        "with rl-717-25to30 one phase-step later",
     ),
     Pair(
         "lr-1e-4-0to50",
