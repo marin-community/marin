@@ -394,7 +394,14 @@ until its current-pin admission receipt exists.
   or retained-release receipt names a source or pin that layer does not carry.
   A retained release whose source then went through oracle filtration is the
   filtration input, and a remediated release staged for a pending source's
-  intake adoption is reported, not failed. The audit runs as an atlas-push gate
+  intake adoption is reported, not failed. A committed repair qualification may
+  supersede receipts at exactly its predecessor pin with its own sealed actor,
+  dedup, grading, lexical and retained-release families. The audit records
+  `superseded-by-repair-admission` only when the qualification's declared input
+  agrees with its sealed conversion input and the selected release equals its
+  output. The old receipts remain archived lineage; unrelated pins still fail.
+  Uncommitted qualification pointers cannot establish this relation.
+  The audit runs as an atlas-push gate
   for every task-curation landing and as `python -m
   experiments.post_training.task_curation.declaration_audit`.
 

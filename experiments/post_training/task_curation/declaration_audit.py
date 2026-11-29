@@ -17,6 +17,7 @@ receipts are the drift this gate exists to stop.
 import argparse
 import json
 import logging
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,7 +37,14 @@ from experiments.post_training.task_curation.ensure_current_projections import (
     served_declaration_pins,
     served_pin_map,
 )
-from experiments.post_training.task_curation.registry import read_registry_json
+from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
+from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
+from experiments.post_training.task_curation.registry import (
+    RegistryReference,
+    read_registry_document,
+    read_registry_json,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -67,6 +75,52 @@ class ReleasePin:
 
 
 @dataclass(frozen=True)
+class RepairAdmissionLineage:
+    predecessor: ReleasePin
+    output: ReleasePin
+
+    def supersedes(self, release: ReleasePin, selected: ReleasePin | None) -> bool:
+        return self.predecessor == release and self.output == selected
+
+
+def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLineage]:
+    """Read repair lineage only from checksum-verified pointers in the audited Git commit.
+
+    During atlas-push, HEAD is the committed landing candidate. Untracked or edited
+    admission pointers cannot establish a relation for that candidate.
+    """
+    directory = REGISTRATION_DIRECTORY.relative_to(Path(__file__).resolve().parents[3])
+    paths = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD", "--", directory.as_posix()], cwd=checkout, text=True
+    ).splitlines()
+    documents = {}
+    for path in paths:
+        if not path.endswith(".json"):
+            continue
+        pointer = subprocess.check_output(["git", "show", f"HEAD:{path}"], cwd=checkout)
+        documents[path] = read_registry_document(RegistryReference.model_validate_json(pointer))
+    records = receipts_from_documents(documents, IngestAdmission, "committed ingest admission")
+    result = {}
+    for source_id, record in records.items():
+        if record.policy.mode is not IngestMode.REPAIR:
+            continue
+        publication = record.retained.publication
+        upstream = record.policy.upstream
+        if record.policy.source_id != source_id or record.retained.source_id != source_id:
+            raise ValueError(f"Repair admission contains another source identity: {source_id}")
+        if (publication.plan.source_dataset_id, publication.plan.source_revision) != (
+            upstream.repository,
+            upstream.revision,
+        ):
+            raise ValueError(f"Repair admission predecessor differs from its sealed conversion input: {source_id}")
+        result[source_id] = RepairAdmissionLineage(
+            predecessor=ReleasePin(upstream.repository, upstream.revision),
+            output=ReleasePin(publication.repo, publication.revision),
+        )
+    return result
+
+
+@dataclass(frozen=True)
 class CanonicalLayer:
     """The declaration layer an audit measures receipts against."""
 
@@ -78,6 +132,7 @@ class CanonicalLayer:
     pending: frozenset[str] = frozenset()
     superseded_by_filtration: frozenset[str] = frozenset()
     admitted_census_converters: dict[str, str] = field(default_factory=dict)
+    repair_admissions: dict[str, RepairAdmissionLineage] = field(default_factory=dict)
 
     def acknowledges(self, source_id: str) -> bool:
         return source_id in self.source_ids or source_id in self.retired
@@ -113,6 +168,18 @@ def audit_families(
                 continue
             if source_id in layer.retired:
                 continue
+            repair = layer.repair_admissions.get(source_id)
+            # The validated retained qualification supplies a new actor census,
+            # dedup, grading census and lexical binding for its own output. Rows
+            # at exactly its measured predecessor remain archived lineage.
+            if family in {"census receipts", "within-source dedup", "lexical receipts", "grading census receipts"}:
+                if (
+                    repair is not None
+                    and (pin.dataset_id, pin.dataset_revision) == (repair.predecessor.repo, repair.predecessor.revision)
+                    and repair.output == layer.selected.get(source_id)
+                ):
+                    notes.append(f"{family}: {source_id} superseded-by-repair-admission")
+                    continue
             if family in {"census receipts", "within-source dedup"}:
                 expected = layer.declared.get(source_id)
                 selected = layer.selected.get(source_id)
@@ -180,6 +247,10 @@ def audit_families(
                 release.revision,
             )
             if matches or archived or source_id in layer.superseded_by_filtration:
+                continue
+            repair = layer.repair_admissions.get(source_id)
+            if repair is not None and repair.supersedes(release, selected_release):
+                notes.append(f"retained release receipts: {source_id} superseded-by-repair-admission")
                 continue
             if source_id in layer.pending:
                 notes.append(
@@ -363,6 +434,7 @@ def canonical_layer() -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]]
         pending=frozenset(pending_ids),
         superseded_by_filtration=superseded_by_filtration,
         admitted_census_converters=admitted_census_converters,
+        repair_admissions=committed_repair_admissions(Path(__file__).resolve().parents[3]),
     )
     families = {
         "census receipts": census_rows,
