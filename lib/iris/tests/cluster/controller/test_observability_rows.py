@@ -552,6 +552,9 @@ _COLUMNS: dict[str, _Classified] = {
             "bundle_id": "user-text",
             "ports_json": "user-text",
             "egress_allow_json": "user-text",
+            "submission_id": "durable-submission-key",
+            "submission_scope": "authenticated-caller-scope",
+            "admission_id": "durable-admission-identity",
         },
         _JOB_KEY
         | {"accelerator_kind", "accelerator_type", "accelerators_per_task"}
