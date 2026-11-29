@@ -28,6 +28,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import (
+    ImportFailureKind,
     ImportRejection,
     NormalizedTask,
     RawRow,
@@ -134,6 +135,8 @@ def test_convert_refuses_a_gate_excluded_row_with_the_gate_reason(monkeypatch):
     )
     result = ingest_convert.convert(raw_row(task), ConversionContext({}, None))
     assert isinstance(result, ImportRejection)
+    # the gate's verdicts are demonstrated source defects, not unsupported contracts
+    assert result.kind == ImportFailureKind.SOURCE_DEFECT
     assert result.reason == "fidelity_gate_build_failed"
 
 
@@ -142,6 +145,7 @@ def test_convert_fails_closed_on_an_unsampled_row(monkeypatch):
     patch_gate(monkeypatch, gate_with(frozenset({"acme__other-9"}), {}))
     result = ingest_convert.convert(raw_row(task), ConversionContext({}, None))
     assert isinstance(result, ImportRejection)
+    assert result.kind == ImportFailureKind.SOURCE_DEFECT
     assert result.reason == "fidelity_gate_unsampled"
 
 

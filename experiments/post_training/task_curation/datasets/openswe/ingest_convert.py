@@ -53,7 +53,9 @@ def instance_id(row: RawRow, original: TaskSpec) -> str:
 
 
 def _rejection(reason: str, detail: str) -> ImportRejection:
-    return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=reason, detail=detail)
+    # The gate's verdicts are demonstrated source defects: the row's environment
+    # failed to build or its grader failed its own oracle under measurement.
+    return ImportRejection(kind=ImportFailureKind.SOURCE_DEFECT, reason=reason, detail=detail)
 
 
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
