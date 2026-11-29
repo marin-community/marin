@@ -100,6 +100,7 @@ def fake_iris(monkeypatch):
         return remote
 
     monkeypatch.setattr(iris_local_machine, "connect_controller", lambda **_: FakeEndpoint())
+
     class FakeIrisClient:
         @staticmethod
         def remote(*args, **kwargs):
