@@ -45,9 +45,15 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
     revision = already_landed(execution, report, checkout)
     if revision is None:
         target = checkout.parent / f"atlas-ingest-landing-{execution.policy.digest()[:16]}"
-        if target.exists():
-            raise ValueError(f"An interrupted landing needs inspection in {target}; preserve its changes before retry")
         branch = f"benfeuer/atlas-ingest-landing-{execution.policy.digest()[:16]}"
+        exists = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", branch], cwd=checkout, check=False
+        ).returncode
+        if target.exists() or exists == 0:
+            raise ValueError(
+                f"An interrupted landing needs inspection: worktree {target}, branch {branch}; "
+                "preserve its changes before retry"
+            )
         subprocess.run(
             ["git", "worktree", "add", "-b", branch, str(target), execution.source_revision], cwd=checkout, check=True
         )

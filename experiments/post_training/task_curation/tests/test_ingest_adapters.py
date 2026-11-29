@@ -43,7 +43,7 @@ from experiments.post_training.task_curation.backend_census_manifest import seal
 from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
-from experiments.post_training.task_curation.ingest_stages import lexical, qc, submission
+from experiments.post_training.task_curation.ingest_stages import lexical, qc, qualification_run, submission
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.overlap import review_population
@@ -54,6 +54,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     prepare_sample,
     sample_qc_stage,
 )
+from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
 from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt, seal_receipt
 from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
@@ -63,7 +64,7 @@ from experiments.post_training.task_curation.lexical_artifacts import (
 )
 from experiments.post_training.task_curation.lexical_scan import NGRAM, WORKER_RESOURCES
 from experiments.post_training.task_curation.local import local_client
-from experiments.post_training.task_curation.release_stages.manifest import read_ref
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source_fingerprints import fingerprint_source
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
@@ -448,3 +449,31 @@ def test_worker_report_waits_on_a_live_worker_before_resubmitting(tmp_path, monk
     monkeypatch.setattr(submission.subprocess, "run", lambda *args, **kwargs: waited.append(args[0]))
     assert submission.worker_report(_report_execution(tmp_path), WorkerPhase.PREPARE, tmp_path) is None
     assert waited and waited[0][6] == "wait"
+
+
+def test_land_qualification_refuses_an_existing_landing_branch(tmp_path, monkeypatch):
+    monkeypatch.setattr(qualification_run, "already_landed", lambda *args, **kwargs: None)
+
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+    (checkout / "marker.txt").write_text("seed\n")
+    subprocess.run(["git", "-C", str(checkout), "add", "marker.txt"], check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@x", "-c", "user.name=t", "-C", str(checkout), "commit", "--quiet", "-m", "seed"],
+        check=True,
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.qualification_run.REGISTRATION_DIRECTORY",
+        tmp_path / "registration",
+    )
+    # The branch the landing would create already exists: refuse loudly instead of
+    # letting `git worktree add -b` fail with an opaque exit code.
+    subprocess.run(["git", "-C", str(checkout), "branch", "benfeuer/atlas-ingest-landing-70c462c15e2ae02e"], check=True)
+    execution = _report_execution(tmp_path)
+    with pytest.raises(ValueError, match="interrupted landing needs inspection"):
+        land_qualification(
+            execution,
+            ArtifactRef(uri="s3://fixture/complete-report.json", sha256="0" * 64),
+            checkout,
+            tmp_path / "landings.jsonl",
+        )
