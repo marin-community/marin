@@ -1,0 +1,12 @@
+{
+  "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+  "upstream": {
+    "repository": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
+    "revision": "749601f48a75f03d4068e5d2106ffed706f5fec7",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.terminus_pivot_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

@@ -41,9 +41,10 @@ from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair
+from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair, terminus_pivot_repair
 from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair, math_repair
 from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS
+from experiments.post_training.task_curation.datasets.terminus_pivot import CONTROLS as TERMINUS_CONTROLS
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, qualification_run, submission
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
@@ -326,6 +327,58 @@ def test_math_repair_declares_the_campaign_controls_and_replays_canonical_rows()
     # The drifted packets failed exactly here: a reply-graded task whose controls carry the
     # campaign's golden oracle command satisfies the oracle delivery contract.
     assert isinstance(math_repair.INGEST_CONVERTER.controls.golden(converted.task), OracleCommand)
+
+
+def test_terminus_repair_rebinds_the_grader_environment_and_keeps_the_campaign_controls():
+    frozen = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        packages_lock="s3://fixture/images/env-905681748bd9e3db/2026.10.08/requirements.lock",
+    )
+    built = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image="ghcr.io/marin-community/rollout-images@sha256:" + "1" * 64,
+    )
+    original = TaskSpec(
+        id="nemotron-terminal-pivot-00085dc4",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="State the next terminal action."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("python3", "/tests/grade.py"),
+            cwd="/app",
+            answer_path="/app/answer.txt",
+            environment=frozen,
+        ),
+        resources=ResourceGroups(
+            oracle=(inline_resource("solution/reference.json", b'{"action": "ls"}'),),
+            verifier=(inline_resource("grade.py", b"print('ok')"),),
+        ),
+    )
+    serialized = original.model_dump_json()
+    raw = RawRow(
+        id="repaired",
+        source=original.source,
+        data={
+            "path": original.id,
+            "task_spec": serialized,
+            "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+        },
+    )
+    context = ConversionContext(inputs={}, grader_environment=built)
+    converted = terminus_pivot_repair.convert(raw, context)
+    assert converted.task.grader.environment == built
+    assert converted.task.grader.argv == original.grader.argv
+    assert converted.task.environment_requirements == EnvironmentRequirements()
+    assert converted.task.resources == original.resources
+    assert {change.field for change in converted.changes} == {"id", "grader.environment"}
+    assert terminus_pivot_repair.INGEST_CONVERTER.controls is TERMINUS_CONTROLS
+    golden = terminus_pivot_repair.INGEST_CONVERTER.controls.golden(converted.task)
+    assert isinstance(golden, OracleCommand) and golden.answer_file == "/app/answer.txt"
+    tampered = replace(raw, data={**raw.data, "task_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="recorded content hash"):
+        terminus_pivot_repair.convert(tampered, ConversionContext(inputs={}, grader_environment=None))
 
 
 def test_sample_root_follows_the_pinned_profiles_storage_region_and_gpu_flavor():
