@@ -4,13 +4,11 @@
 """Explicit desktop preparation/submission; every live root requires prior exact-job approval."""
 
 import argparse
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
 from finestore.atlas.types import CodeIdentity
-from iris.cli.connect import connect_controller
 from iris.client import IrisClient
 from iris.client.client import get_iris_ctx
 from iris.cluster.runtime.entrypoint import build_runtime_entrypoint
@@ -28,10 +26,10 @@ from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, REGISTRY_CR
 
 from experiments.post_training.task_curation.atlas_recovery.bootstrap import bootstrap_request
 from experiments.post_training.task_curation.atlas_recovery.credentials import generate_credentials
-from experiments.post_training.task_curation.atlas_recovery.image_build import BUILD_ROOT
+from experiments.post_training.task_curation.atlas_recovery.desktop import controller
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
-    CLUSTER,
+    BUILD_ROOT,
     GateManifest,
     JobKind,
     RuntimeBuildBinding,
@@ -48,16 +46,6 @@ from experiments.post_training.task_curation.atlas_recovery.preparation import (
 )
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimePublished
 from experiments.post_training.task_curation.atlas_recovery.sealed_objects import read_versioned
-
-
-@contextmanager
-def controller():
-    if get_iris_ctx() is not None:
-        raise ValueError("the empty-parent bootstrap cannot run inside an existing Iris context")
-    with connect_controller(cluster_name=CLUSTER) as endpoint:
-        if endpoint.config is None or endpoint.config.name != CLUSTER or endpoint.credentials is None:
-            raise ValueError("bootstrap requires the authenticated direct 02a controller")
-        yield endpoint
 
 
 def _same_code(repository: Path, expected: CodeIdentity) -> None:
@@ -120,7 +108,7 @@ def build_request(
         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
         task_image=BUILD_IMAGE,
         container_profile=job_pb2.CONTAINER_PROFILE_DEFAULT,
-        egress_policy=job_pb2.EGRESS_POLICY_INTERNET,
+        egress_policy=job_pb2.EGRESS_POLICY_CLUSTER,
         client_revision_date=client_revision_date(),
         bundle_blob=bundle,
     )

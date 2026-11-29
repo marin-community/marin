@@ -5,19 +5,45 @@
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from finestore.atlas.types import Record
 from iris.client import IrisClient
 from iris.client.workload import TaskDescription
 from iris.cluster.types import JobName
 from iris.resources.state import TERMINAL_TASK_STATES
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field, model_validator
 
 
 class MeteringState(StrEnum):
     COMPLETE = "complete"
     PARTIAL = "partial"
     UNAVAILABLE = "unavailable"
+
+
+class PriorBuildWindow(Record):
+    """A terminal native job window bounds allocation; it is not metered usage."""
+
+    job_name: str
+    attempt_uid: str = Field(min_length=1)
+    submitted_at: AwareDatetime
+    terminal_at: AwareDatetime
+    observed_at: AwareDatetime
+    cpu_millicores: int = Field(gt=0)
+    terminal_reason: str = Field(min_length=1)
+    metering_state: Literal["unavailable"]
+
+    @model_validator(mode="after")
+    def check_window(self) -> "PriorBuildWindow":
+        if not self.submitted_at <= self.terminal_at <= self.observed_at:
+            raise ValueError("the prior native terminal window is inconsistent")
+        return self
+
+    @property
+    def cpu_milliseconds_bound(self) -> int:
+        elapsed = self.terminal_at - self.submitted_at
+        microseconds = (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+        return (self.cpu_millicores * microseconds + 999_999) // 1_000_000
 
 
 class AllocatedAttempt(Record):

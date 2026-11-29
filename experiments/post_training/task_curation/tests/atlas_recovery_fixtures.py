@@ -15,10 +15,13 @@ from sqlalchemy.engine import make_url
 
 from experiments.post_training.task_curation.atlas_recovery.manifest import (
     ABSOLUTE_TIMEOUT,
+    PRIOR_BUILD_ATTEMPT_UID,
+    PRIOR_BUILD_ROOT,
     GateManifest,
     RuntimeBuildBinding,
     Workspace,
 )
+from experiments.post_training.task_curation.atlas_recovery.metering import PriorBuildWindow
 
 
 @pytest.fixture
@@ -26,7 +29,7 @@ def gate_manifest():
     now = datetime.now(UTC)
     digest = sha256(b"code fixture").hexdigest()
     return GateManifest(
-        contract_version=1,
+        contract_version=2,
         id=uuid4(),
         code=CodeIdentity(revision="a" * 40, tree_sha256="b" * 64, clean=True),
         runtime_image="example.invalid/runtime@sha256:" + "c" * 64,
@@ -41,6 +44,16 @@ def gate_manifest():
             uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/runtime-build-receipt",
             object_version="fixture",
             sha256="d" * 64,
+        ),
+        prior_build=PriorBuildWindow(
+            job_name=PRIOR_BUILD_ROOT,
+            attempt_uid=PRIOR_BUILD_ATTEMPT_UID,
+            submitted_at=now - timedelta(minutes=2),
+            terminal_at=now - timedelta(minutes=1),
+            observed_at=now,
+            cpu_millicores=1000,
+            terminal_reason="Init:Error stage-workdir: synthetic transport fixture, not a provider observation",
+            metering_state="unavailable",
         ),
         database_name="atlas_recovery_r1",
         started_at=now,

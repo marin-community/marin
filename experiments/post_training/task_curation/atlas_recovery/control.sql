@@ -17,12 +17,25 @@ CREATE TABLE atlas_recovery.run (
     started_at TIMESTAMPTZ NOT NULL,
     deadline TIMESTAMPTZ NOT NULL,
     cpu_budget_milliseconds BIGINT NOT NULL CHECK (cpu_budget_milliseconds BETWEEN 1 AND 21600000),
-    preparation_cpu_milliseconds BIGINT NOT NULL CHECK (preparation_cpu_milliseconds=7500000),
+    prior_build_job_name TEXT NOT NULL,
+    prior_build_attempt_uid TEXT NOT NULL CHECK (btrim(prior_build_attempt_uid)<>''),
+    prior_build_submitted_at TIMESTAMPTZ NOT NULL,
+    prior_build_terminal_at TIMESTAMPTZ NOT NULL,
+    prior_build_observed_at TIMESTAMPTZ NOT NULL,
+    prior_build_cpu_millicores BIGINT NOT NULL CHECK (prior_build_cpu_millicores=1000),
+    prior_build_terminal_reason TEXT NOT NULL CHECK (btrim(prior_build_terminal_reason)<>''),
+    prior_build_metering_state TEXT NOT NULL CHECK (prior_build_metering_state='unavailable'),
+    prior_build_cpu_milliseconds_bound BIGINT GENERATED ALWAYS AS
+        (ceil(extract(epoch FROM (prior_build_terminal_at-prior_build_submitted_at))
+              *prior_build_cpu_millicores)::bigint) STORED,
+    preparation_cpu_milliseconds BIGINT NOT NULL
+        CHECK (preparation_cpu_milliseconds=7500000+prior_build_cpu_milliseconds_bound),
     max_cpu_millicores BIGINT NOT NULL CHECK (max_cpu_millicores BETWEEN 1 AND 6000),
     max_memory_bytes BIGINT NOT NULL CHECK (max_memory_bytes BETWEEN 1 AND 10737418240),
     max_workloads INTEGER NOT NULL CHECK (max_workloads BETWEEN 1 AND 5),
     max_concurrent_workloads INTEGER NOT NULL CHECK (max_concurrent_workloads BETWEEN 1 AND 2),
     UNIQUE (id,code_revision,code_tree_sha256,runtime_image),
+    CHECK (prior_build_submitted_at<=prior_build_terminal_at AND prior_build_terminal_at<=prior_build_observed_at),
     CHECK (deadline>started_at AND deadline<=started_at+interval '45 minutes')
 );
 CREATE TABLE atlas_recovery.job (

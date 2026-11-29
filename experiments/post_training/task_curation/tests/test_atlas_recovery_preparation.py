@@ -84,7 +84,10 @@ def test_reviewed_workspace_links_require_an_included_target(tmp_path, monkeypat
         assert archive.read("entry.sh") == payload
 
 
-def test_prepare_build_cli_uses_named_coreweave_credentials(tmp_path):
+@pytest.mark.parametrize("prior_window_seconds", [60, 1800])
+def test_prepare_build_cli_uses_named_coreweave_credentials_and_refuses_exhausted_history(
+    tmp_path, prior_window_seconds
+):
     repository = tmp_path / "repository"
     iris = repository / "lib" / "iris"
     iris.mkdir(parents=True)
@@ -137,6 +140,7 @@ def test_prepare_build_cli_uses_named_coreweave_credentials(tmp_path):
         CW_KEY_ID="fixture-cw-key",
         CW_KEY_SECRET="fixture-cw-secret",
         AWS_EC2_METADATA_DISABLED="true",
+        ATLAS_TEST_HISTORY_WINDOW_SECONDS=str(prior_window_seconds),
         RIGGING_SECRETS_DIR=str(tmp_path / "empty-secrets"),
         ATLAS_PUSH_LOG=str(landing_log),
         PYTHONPATH=str(Path(__file__).resolve().parents[4]),
@@ -151,7 +155,7 @@ def test_prepare_build_cli_uses_named_coreweave_credentials(tmp_path):
                 [
                     sys.executable,
                     "-m",
-                    "experiments.post_training.task_curation.atlas_recovery.launcher",
+                    "experiments.post_training.task_curation.tests.atlas_recovery_preparation_boundary",
                     "prepare-build",
                     "--repository",
                     str(repository),
@@ -167,6 +171,11 @@ def test_prepare_build_cli_uses_named_coreweave_credentials(tmp_path):
         finally:
             server.shutdown()
             thread.join()
+    if prior_window_seconds == 1800:
+        assert result.returncode != 0
+        assert not objects
+        assert not output.exists()
+        return
     assert result.returncode == 0, result.stderr
     plan = json.loads((output / "build-plan.json").read_bytes())
     assert plan["code"]["revision"] == revision
@@ -174,3 +183,6 @@ def test_prepare_build_cli_uses_named_coreweave_credentials(tmp_path):
     assert all("Credential=fixture-cw-key/" in value for value in authorizations)
     assert all("/marin-us-east-02a/atlas-db-recovery/" in path for path in objects)
     assert all(b"fixture-cw-secret" not in data for data in objects.values())
+    spec = json.loads(next(data for path, data in objects.items() if "/runtime-build/spec/" in path))
+    assert spec["prior_build"]["metering_state"] == "unavailable"
+    assert spec["prior_build"]["submitted_at"] != spec["prior_build"]["terminal_at"]

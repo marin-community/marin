@@ -13,7 +13,7 @@ from sqlalchemy import text
 
 from experiments.post_training.task_curation.atlas_recovery.control import install_controls
 from experiments.post_training.task_curation.atlas_recovery.dispatch import CAPACITY_EXIT, FAULT_EXIT, DispatchMode
-from experiments.post_training.task_curation.atlas_recovery.manifest import PREFIX, Case, intent_id
+from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, Case, intent_id
 from experiments.post_training.task_curation.atlas_recovery.metering import AllocatedAttempt, JobMetering, MeteringState
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimeContext, RuntimePublished
 from experiments.post_training.task_curation.atlas_recovery.runtime_evidence import (
@@ -137,7 +137,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
 ):
     # Synthetic provider observations exercise storage semantics only. They are
     # never reported as an actual image build or real Iris gate evidence.
-    build_root = f"{PREFIX}-runtime-build"
+    build_root = BUILD_ROOT
     start = gate_manifest.started_at
 
     def metering(name, cpu, finished):
@@ -158,7 +158,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
         )
 
     receipt = RuntimePublished(
-        contract_version=1,
+        contract_version=2,
         code=gate_manifest.code,
         context=RuntimeContext(
             code_revision=gate_manifest.code.revision,
@@ -176,6 +176,7 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
         build_metering=metering(build_root + "/fixture-build", 2000, True),
         push_metering=metering(build_root + "/fixture-push", 2000, True),
         root_metering=metering(build_root, 1000, False),
+        prior_build=gate_manifest.prior_build,
     )
     data = receipt.model_dump_json().encode()
     manifest = gate_manifest.model_copy(
@@ -190,6 +191,11 @@ def test_runtime_provenance_keeps_partial_cpu_usage_unknown_in_typed_database_ro
             "SELECT kind,allocated_cpu_milliseconds FROM atlas_recovery.runtime_metering " "ORDER BY kind"
         ).all() == [("build", 2000), ("push", 2000), ("root", None)]
         assert connection.exec_driver_sql("SELECT count(*) FROM atlas_recovery.runtime_attempt").scalar_one() == 3
+        assert connection.exec_driver_sql(
+            "SELECT prior_build_metering_state,prior_build_cpu_milliseconds_bound,"
+            "preparation_cpu_milliseconds FROM atlas_recovery.run"
+        ).one() == ("unavailable", 60_000, 7_560_000)
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.run_usage").scalar_one() == 0
         assert (
             connection.exec_driver_sql("SELECT runtime_build_sha256 FROM atlas_recovery.run").scalar_one()
             == sha256(data).hexdigest()

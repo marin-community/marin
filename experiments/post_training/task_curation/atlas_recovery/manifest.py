@@ -10,9 +10,14 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from finestore.atlas.types import CodeIdentity, Record, Sha256
 from pydantic import AwareDatetime, Field, model_validator
 
+from experiments.post_training.task_curation.atlas_recovery.metering import PriorBuildWindow
+
 CLUSTER = "cw-us-east-02a"
 REGION = "US-EAST-02A"
 PREFIX = "/benfeuer/atlas-db-recovery-dba5aaeb0d-r1"
+BUILD_ROOT = f"{PREFIX}-runtime-build-r2"
+PRIOR_BUILD_ROOT = f"{PREFIX}-runtime-build"
+PRIOR_BUILD_ATTEMPT_UID = "4f5bc052f7be907c"
 CPU_HOUR_MILLISECONDS = 3_600_000
 CPU_BUDGET_MILLISECONDS = 6 * CPU_HOUR_MILLISECONDS
 PREPARATION_CPU_MILLISECONDS = 7_500_000
@@ -69,12 +74,13 @@ class RuntimeBuildBinding(Record):
 
 
 class GateManifest(Record):
-    contract_version: Literal[1]
+    contract_version: Literal[2]
     id: UUID
     code: CodeIdentity
     runtime_image: str = Field(pattern=r"^[^@\s]+@sha256:[0-9a-f]{64}$")
     workspace: Workspace
     runtime_build: RuntimeBuildBinding
+    prior_build: PriorBuildWindow
     payload_root: str
     database_name: Literal["atlas_recovery_r1"]
     started_at: AwareDatetime
@@ -86,6 +92,12 @@ class GateManifest(Record):
     def check_scope(self) -> "GateManifest":
         if not self.code.clean:
             raise ValueError("gate code must be a clean reviewed revision")
+        if (
+            self.prior_build.job_name != PRIOR_BUILD_ROOT
+            or self.prior_build.attempt_uid != PRIOR_BUILD_ATTEMPT_UID
+            or self.prior_build.cpu_millicores != 1000
+        ):
+            raise ValueError("the prior bound does not identify the approved failed build attempt")
         if not 0 < (self.deadline - self.started_at).total_seconds() <= ABSOLUTE_TIMEOUT:
             raise ValueError("the absolute deadline must bound every retry to 45 minutes")
         root = "s3://marin-us-east-02a/atlas-db-recovery/"
@@ -93,6 +105,8 @@ class GateManifest(Record):
             raise ValueError("gate payloads and code must stay in the dedicated regional prefix")
         if self.workspace.uri.rsplit("/", 1)[-1] != self.workspace.sha256:
             raise ValueError("workspace bytes must have a digest-addressed URI")
+        if planned_cpu_milliseconds(self.prior_build) > CPU_BUDGET_MILLISECONDS:
+            raise ValueError("prior native allocation bounds and this gate exceed the CPU-hour cap")
         return self
 
 
@@ -141,3 +155,12 @@ def jobs() -> tuple[GateJob, ...]:
         for case in Case
     )
     return (*infrastructure, *workloads)
+
+
+def planned_cpu_milliseconds(prior_build: PriorBuildWindow) -> int:
+    """Include the failed native window in the complete experiment reservation."""
+    return (
+        PREPARATION_CPU_MILLISECONDS
+        + prior_build.cpu_milliseconds_bound
+        + sum(job.reserved_cpu_milliseconds for job in jobs())
+    )

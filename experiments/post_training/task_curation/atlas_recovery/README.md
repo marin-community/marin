@@ -9,6 +9,14 @@ Code review and exact-job approval are required before either submission verb.
 The image build and recovery experiment have separate approvals. Preparing small
 code/context objects does not submit a job. The launcher requires a clean commit
 landed through [`atlas-push`](../../../../infra/ci/atlas-push) and refuses an existing Iris parent context.
+The experiment owner assigns an approving coordinator and a read-only auditor.
+Record their identities and approval decision references in `review.json` beside
+the prepared `build-plan.json`. The build's executable freeze is that plan, its
+referenced spec, the landed code and the exact job names and resource bounds below.
+For recovery, add the prepared manifest reference and pinned runtime image receipt.
+Send this review packet and validation evidence to both reviewers; obtain the
+coordinator's exact-job approval after independent review before submission.
+Changed inputs or an expired deadline require a new packet and approval.
 
 ## Bounds and identities
 
@@ -47,17 +55,29 @@ before using the `--no-sync` commands below:
 uv sync --frozen --all-packages --no-default-groups --extra cpu --extra dedup --group test
 ```
 
-The separately approved runtime-build root is
-`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build`. It uses 1 CPU, 2 GiB RAM,
+The replacement runtime-build root is
+`/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build-r2`. It uses 1 CPU, 2 GiB RAM,
 zero retries and at most 45 minutes. Its maintained Taskforge build/push children
 run sequentially, each using 2 CPU for at most 20 minutes; the build gets 8 GiB RAM
-and the push uses the maintained 4 GiB allocation. This preparation needs internet
-egress for locked dependencies and registries. The build context uses pinned
-PostgreSQL 16 and `uv` images; image layers are built and pushed in-region.
+and the push uses the maintained 4 GiB allocation. This preparation uses `CLUSTER`
+egress to reach the controller, object store, public dependencies and registries.
+[`INTERNET` blocks private controller access](../../../../lib/iris/docs/container-profiles.md#egress-policy),
+including bundled-workdir staging and publisher child submission. The failed first
+root was `/benfeuer/atlas-db-recovery-dba5aaeb0d-r1-runtime-build`, native attempt
+`4f5bc052f7be907c`. Its records remain intact; the replacement uses a fresh root name.
+The build context uses pinned PostgreSQL 16 and `uv` images; image layers are built
+and pushed in-region.
 
 Preparation reserves 7,500,000 allocated CPU-milliseconds (2.083333 CPU-hours).
 Recovery reserves 12,600,000 (3.5 CPU-hours). Their sum, 5.583333 CPU-hours, fits the
-6 CPU-hour budget. Observed Iris attempt identities and lifetimes are stored
+6 CPU-hour budget before adding the failed first build. Preparation automatically
+reads that failed root's native submission and terminal timestamps, checks its
+exact attempt identity, and adds its whole native lifetime as a conservative
+CPU bound. The bound is carried in the version-2 build spec, receipt, recovery
+manifest and typed scratch-database fields. Its metering state stays `unavailable`;
+the bound is never recorded as usage or settled to zero. Preparation and the
+recovery manifest refuse when this history plus planned reservations exceeds
+6 CPU-hours. Observed Iris attempt identities and lifetimes are stored
 separately from reservations. Missing or unfinished lifetimes remain unknown;
 provider prices are never invented. The ledger budget-refusal fixture uses explicitly
 labelled synthetic cost units in its own execution, separate from CPU accounting.
@@ -114,6 +134,11 @@ ambiguous submission. Preserve all attempt files. A missing job lookup does not
 prove permission to submit again.
 
 ## Faults and evidence
+
+An intent is the durable job request, committed before launch preparation.
+The later dispatch marker records the single RPC attempt immediately before the
+scheduler call. The intent fixture kills its caller before that marker; the
+marker-to-RPC interval remains unpassed.
 
 The experiment kills fresh caller processes after intent commit and after native
 scheduler acceptance. The acceptance fault is checked before any `accepted`,

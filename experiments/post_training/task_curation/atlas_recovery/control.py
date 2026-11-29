@@ -37,11 +37,14 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "(id,manifest_sha256,code_revision,code_tree_sha256,runtime_image,workspace_uri,workspace_version,"
             "workspace_sha256,workspace_bytes,runtime_build_uri,runtime_build_version,runtime_build_sha256,"
             "payload_root,started_at,deadline,cpu_budget_milliseconds,"
-            "max_cpu_millicores,max_memory_bytes,max_workloads,max_concurrent_workloads,preparation_cpu_milliseconds) "
+            "max_cpu_millicores,max_memory_bytes,max_workloads,max_concurrent_workloads,preparation_cpu_milliseconds,"
+            "prior_build_job_name,prior_build_attempt_uid,prior_build_submitted_at,prior_build_terminal_at,"
+            "prior_build_observed_at,prior_build_cpu_millicores,prior_build_terminal_reason,prior_build_metering_state) "
             "VALUES (:id,:digest,:code,:tree,:image,:workspace,:version,:sha,:bytes,"
             ":build_uri,:build_version,:build_sha,"
             ":payload,:start,:deadline,"
-            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation)"
+            ":cpu_budget,:cpu_max,:memory_max,:workloads_max,:concurrent_max,:preparation,"
+            ":prior_job,:prior_uid,:prior_submitted,:prior_terminal,:prior_observed,:prior_cpu,:prior_reason,:prior_metering)"
         ),
         {
             "id": str(manifest.id),
@@ -64,7 +67,15 @@ def install_controls(connection: Connection, manifest: GateManifest) -> None:
             "memory_max": MAX_MEMORY_BYTES,
             "workloads_max": MAX_WORKLOADS,
             "concurrent_max": MAX_CONCURRENT_WORKLOADS,
-            "preparation": PREPARATION_CPU_MILLISECONDS,
+            "preparation": PREPARATION_CPU_MILLISECONDS + manifest.prior_build.cpu_milliseconds_bound,
+            "prior_job": manifest.prior_build.job_name,
+            "prior_uid": manifest.prior_build.attempt_uid,
+            "prior_submitted": manifest.prior_build.submitted_at,
+            "prior_terminal": manifest.prior_build.terminal_at,
+            "prior_observed": manifest.prior_build.observed_at,
+            "prior_cpu": manifest.prior_build.cpu_millicores,
+            "prior_reason": manifest.prior_build.terminal_reason,
+            "prior_metering": manifest.prior_build.metering_state,
         },
     )
     for job in jobs():

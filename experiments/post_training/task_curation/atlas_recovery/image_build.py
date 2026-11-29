@@ -28,11 +28,10 @@ from taskforge.sandbox.images import BUILD_LIMITS, build_digest, docker_build_fr
 
 from experiments.post_training.task_curation.atlas_recovery.bindings import iris_client
 from experiments.post_training.task_curation.atlas_recovery.deadline import absolute_deadline
-from experiments.post_training.task_curation.atlas_recovery.manifest import PREFIX, REGION
+from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, REGION
 from experiments.post_training.task_curation.atlas_recovery.metering import read_metering
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import ImageBuildSpec, RuntimePublished
 
-BUILD_ROOT = f"{PREFIX}-runtime-build"
 BUILD_TIMEOUT = 20 * 60
 BUILD_MEMORY_BYTES = 8 * 1024**3
 BUILD_DISK_BYTES = 40 * 1024**3
@@ -109,7 +108,7 @@ def _publish_runtime(spec: ImageBuildSpec) -> None:
         push_metering = read_metering(client, job_name=published.push_job_id, cpu_millicores=2000)
         root_metering = read_metering(client, job_name=BUILD_ROOT, cpu_millicores=1000)
     receipt = RuntimePublished(
-        contract_version=1,
+        contract_version=2,
         code=spec.code,
         context=spec.context,
         image=published.image,
@@ -120,6 +119,7 @@ def _publish_runtime(spec: ImageBuildSpec) -> None:
         build_metering=build_metering,
         push_metering=push_metering,
         root_metering=root_metering,
+        prior_build=spec.prior_build,
     )
     conditional_object(spec.receipt_uri).write(json_bytes(receipt.model_dump(mode="json")), expected_version=None)
 

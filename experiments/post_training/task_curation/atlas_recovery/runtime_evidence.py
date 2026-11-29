@@ -9,10 +9,8 @@ from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.conditional_object import VersionedBytes, conditional_object
 from sqlalchemy import Connection, text
 
-from experiments.post_training.task_curation.atlas_recovery.manifest import PREFIX, GateManifest
+from experiments.post_training.task_curation.atlas_recovery.manifest import BUILD_ROOT, GateManifest
 from experiments.post_training.task_curation.atlas_recovery.runtime_contract import RuntimePublished
-
-BUILD_ROOT = f"{PREFIX}-runtime-build"
 
 
 def read_build_evidence(manifest: GateManifest) -> RuntimePublished:
@@ -41,6 +39,8 @@ def verify_build_evidence(manifest: GateManifest, value: VersionedBytes) -> Runt
         raise ValueError("runtime build does not belong to this reviewed code identity")
     if receipt.image != manifest.runtime_image:
         raise ValueError("runtime image differs from its sealed build provenance")
+    if receipt.prior_build != manifest.prior_build:
+        raise ValueError("runtime provenance differs from the reserved prior-build window")
     if receipt.build_job_id == receipt.push_job_id or any(
         not name.startswith(BUILD_ROOT + "/") for name in (receipt.build_job_id, receipt.push_job_id)
     ):

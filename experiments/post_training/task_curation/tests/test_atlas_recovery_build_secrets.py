@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from google.api_core.exceptions import PermissionDenied
 from google.cloud import secretmanager
+from iris.rpc import job_pb2
 from rigging.secrets import SecretResolutionError
 from taskforge.sandbox.image_builder import REGISTRY_CREDENTIAL_ENV, REGISTRY_CREDENTIAL_SOURCE
 
@@ -39,7 +40,7 @@ def test_versioned_registry_secret_reaches_only_the_isolated_native_mount(secret
     secrets = image_build_secrets()
     assert calls == [REGISTRY_CREDENTIAL_SOURCE.removeprefix("gcp-secret://")]
     spec = ImageBuildSpec(
-        contract_version=1,
+        contract_version=2,
         code=gate_manifest.code,
         context=RuntimeContext(
             code_revision=gate_manifest.code.revision,
@@ -54,6 +55,7 @@ def test_versioned_registry_secret_reaches_only_the_isolated_native_mount(secret
         receipt_uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/receipt",
         repository="marin-community/rollout-images",
         deadline=gate_manifest.deadline,
+        prior_build=gate_manifest.prior_build,
     )
     plan = BuildPlan(
         code=gate_manifest.code,
@@ -63,6 +65,8 @@ def test_versioned_registry_secret_reaches_only_the_isolated_native_mount(secret
         deadline=spec.deadline,
     )
     request = build_request(plan, spec, b"code fixture", secrets)
+    # Bundle staging and the publisher's child RPCs need the private controller route.
+    assert request.egress_policy == job_pb2.EGRESS_POLICY_CLUSTER
     assert dict(request.environment.secrets) == {
         "CW_KEY_ID": "fixture-storage-id",
         "CW_KEY_SECRET": "fixture-storage-secret",
