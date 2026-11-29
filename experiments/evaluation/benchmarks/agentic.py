@@ -660,7 +660,13 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
         ),
-        harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
+        # tmux in the image because DS-1000's agent machine is offline.
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            job=replace(CAMPAIGN_JOB, agent_install=TMUX_INSTALL),
+        ),
         # Pi beside Terminus 2 at the context Terminus 2 gets, with BixBench's profile for that context, under the
         # packages' own timeouts.
         harbor_source(
@@ -690,7 +696,11 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=pi_install(CAMPAIGN_PI)),
         ),
         harbor_source(
-            DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, protocol=PACKAGE_TIMEOUTS_PROTOCOL
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
         ),
         harbor_source(
             BFCL_PARITY_PI,
