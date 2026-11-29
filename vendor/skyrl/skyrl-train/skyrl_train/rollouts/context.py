@@ -367,6 +367,9 @@ class TrainingContext:
         self._request_spec = request_spec
         self._workers = workers
         self._rollout_spans = rollout_spans
+        self._trace_seeded_family_passes = (
+            rollout_spans and bool(config.groups_per_family) and isinstance(loader.order, SeededPasses)
+        )
         self._grader_report = grader_report
         self.mode = TrainingType.SYNC if config.max_staleness_steps == 0 else TrainingType.ASYNC
         self._policy_step = 0
@@ -568,7 +571,7 @@ class TrainingContext:
         unobserved_token_limit = 0
         sampling_dispositions: list[GroupDisposition] = []
         phase = self.loader.order.feedback_phase
-        sampling_receipts_enabled = phase is not SamplingFeedbackPhase.NONE
+        sampling_receipts_enabled = self._trace_seeded_family_passes or phase is not SamplingFeedbackPhase.NONE
         tracks_prompt_feedback = phase is SamplingFeedbackPhase.OPTIMIZER
         deadline = loop.time() + stall_timeout
         while True:
@@ -615,10 +618,13 @@ class TrainingContext:
     def finish_sampling_step(
         self, batch: RolloutBatchMetadata, counts: collections.Counter[str] | None
     ) -> dict[str, float]:
-        """Update the prompt policy only once optimizer participation is known."""
+        """Record optimizer participation and pass it to prompt policies that learn from it."""
         if counts is not None:
             record_sampling_training(batch, counts)
-        if self.loader.order.feedback_phase is not SamplingFeedbackPhase.OPTIMIZER:
+        phase = self.loader.order.feedback_phase
+        if phase is not SamplingFeedbackPhase.OPTIMIZER:
+            if phase is SamplingFeedbackPhase.NONE and batch.sampling_receipts_enabled:
+                _record_sampling_feedback(batch.batch_id)
             return {}
         feedback = []
         for outcome in batch.sampling_dispositions:
@@ -735,9 +741,14 @@ class TrainingContext:
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
                 request = self._request_spec.request(prompt, lease.policy_step)
+                prediction = None
                 if (source := self.loader.order.assign(prompt["uid"])) is not None:
+                    prediction = self.loader.order.dispatch_prediction(prompt["uid"])
+                elif self._trace_seeded_family_passes:
+                    source = prompt["input"].metadata.data_source or lease.family
+                if source is not None:
                     prompt = {**prompt, SAMPLING_SOURCE: source}
-                    record_sampling_assignment(lease, prompt, self.loader.order.dispatch_prediction(prompt["uid"]))
+                    record_sampling_assignment(lease, prompt, prediction)
                 task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))

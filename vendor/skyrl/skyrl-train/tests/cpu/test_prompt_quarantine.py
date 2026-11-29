@@ -3,12 +3,15 @@
 import asyncio
 from collections import Counter
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch
 from loguru import logger
+from rolloutengine.models import GROSS_ROLLOUT_TOKENS_METRIC
 
 from skyrl_train.adaptive_sampling import AdaptiveSourceOrder
+from skyrl_train.batch_metrics import nonzero_advantage_tokens_by_group
 from skyrl_train.config.rollout_validation import minimum_family_pool_sizes
 from skyrlrecipe.declared import PromptAcquisition
 from skyrl_train.config.utils import get_default_config
@@ -25,6 +28,7 @@ from skyrl_train.rollouts.buffer import (
     RolloutVerdict,
 )
 from skyrl_train.rollouts.context import TrainingContext
+from skyrl_train.rollouts.payloads import MemoryPayloads
 from skyrl_train.rollouts.loader import (
     QUARANTINE_STEPS,
     QUARANTINED_PROMPTS_METRIC,
@@ -34,6 +38,7 @@ from skyrl_train.rollouts.loader import (
     SeededPasses,
 )
 from skyrl_train.telemetry import GeneratedWork
+from skyrl_train.training_batch import TrainingInputBatch
 
 UNUSABLE = AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE.value
 
@@ -67,6 +72,143 @@ def loader(num_rows: int, batch_size: int, max_unusable_groups: int = 2, *, open
         max_stale_retries=1,
         max_unusable_groups=max_unusable_groups,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trace", [False, True])
+async def test_seeded_family_pass_traces_paid_groups_without_updating_order(monkeypatch, trace):
+    quotas = {"left": 1, "right": 1}
+    config = RolloutBufferConfig(
+        batch_size=2,
+        max_in_flight=2,
+        max_staleness_steps=0,
+        batch_policy=BatchPolicy.FULL_BATCH,
+        dynamic_sampling=None,
+        max_candidate_groups=None,
+        groups_per_family=quotas,
+    )
+    buffer = RolloutBuffer(config)
+    handle = SimpleNamespace(
+        **{name: SimpleNamespace(remote=getattr(buffer, name)) for name in ("acquire_lease", "publish", "admit")}
+    )
+    dataset = Prompts(6)
+
+    def collate(items):
+        return [
+            {
+                "uid": str(index),
+                "input": SimpleNamespace(
+                    metadata=SimpleNamespace(
+                        task_id=f"task-{index}",
+                        evaluation_identity=None,
+                        data_source="training" if index < 3 else None,
+                    )
+                ),
+            }
+            for index in items
+        ]
+
+    monkeypatch.setattr(dataset, "collate_fn", collate)
+    order = SeededPasses(6, seed=0, shuffle=False)
+    prompts = PromptLoader(
+        dataset,
+        order,
+        batch_size=2,
+        minimum_pool_size=3,
+        max_stale_retries=1,
+        max_unusable_groups=1,
+        families={str(index): "left" if index < 3 else "right" for index in range(6)},
+    )
+
+    def no_feedback(*_args):
+        pytest.fail("Fixed order must never finish an optimizer feedback step")
+
+    monkeypatch.setattr(order, "finish_step", no_feedback)
+    monkeypatch.setattr("skyrl_train.rollouts.context.ray.kill", lambda _: None)
+    events = []
+    monkeypatch.setattr("skyrl_train.rollouts.context.record_event", lambda name, body: events.append((name, body)))
+
+    async def run(task, _writer):
+        uid = task.prompt["uid"]
+        verdict = RolloutVerdict(
+            uid,
+            (),
+            GroupSelectionResult.KEEP,
+            GroupRewards((0.0, 1.0), (0.0, 1.0), True, (0.0, 1.0)),
+            GeneratedWork(2, 2, 12),
+        )
+        await buffer.commit(task.lease.lease_id, task.prompt, verdict, PayloadReference(uid))
+        return 12
+
+    context = TrainingContext(
+        prompts,
+        config,
+        handle,
+        None,
+        SimpleNamespace(request=lambda *_: None),
+        SimpleNamespace(run_task=run),
+        MemoryPayloads(),
+        rollout_spans=trace,
+    )
+    context.start()
+    try:
+        await context.publish(1)
+        batch = await context.next_batch_metadata(stall_timeout=5)
+        assert [group.uid for group in batch.groups] == ["0", "3"]
+        assert batch.sampling_receipts_enabled is trace
+        assert batch.sampling_dispositions == ()
+        assert batch.metrics[GROSS_ROLLOUT_TOKENS_METRIC] == 24
+        before_optimizer = prompts.state_dict()
+        if batch.sampling_receipts_enabled:
+            inputs = TrainingInputBatch(
+                advantages=torch.tensor([[2, 0, 3], [1, 4, 0], [0, 0, 0], [5, 5, 5]]),
+                loss_mask=torch.tensor([[1, 1, 0], [1, 1, 1], [1, 1, 1], [0, 0, 0]]),
+            )
+            counts = nonzero_advantage_tokens_by_group(inputs, ["0", "0", "3", "3"])
+            assert context.finish_sampling_step(batch, counts) == {}
+        assert prompts.state_dict() == before_optimizer
+
+        await context.publish(2)
+        skipped = await context.next_batch_metadata(stall_timeout=5)
+        assert [group.uid for group in skipped.groups] == ["1", "4"]
+        assert skipped.metrics[GROSS_ROLLOUT_TOKENS_METRIC] == 24
+        before_optimizer = prompts.state_dict()
+        if skipped.sampling_receipts_enabled:
+            assert context.finish_sampling_step(skipped, None) == {}
+        assert prompts.state_dict() == before_optimizer
+    finally:
+        await context.close()
+
+    if not trace:
+        assert events == []
+        return
+    grouped = {name: [body for event, body in events if event == name] for name, _ in events}
+    assert {key: len(values) for key, values in grouped.items()} == {
+        "sampling_group_assigned": 4,
+        "sampling_group_result": 4,
+        "sampling_group_trained": 2,
+        "sampling_feedback_observed": 2,
+    }
+    assigned = grouped["sampling_group_assigned"]
+    results = grouped["sampling_group_result"]
+    assert [(item["group_uid"], item["family"], item["source"]) for item in assigned] == [
+        ("0", "left", "training"),
+        ("3", "right", "right"),
+        ("1", "left", "training"),
+        ("4", "right", "right"),
+    ]
+    assert {row["lease_id"] for row in assigned} == {row["lease_id"] for row in results}
+    assert all(
+        row["disposition"] == "consumed"
+        and row["generated_tokens"] == 12
+        and row["verified_one"] == row["verified_zero"] == 1
+        for row in results
+    )
+    assert grouped["sampling_group_trained"] == [
+        {"group_uid": "0", "training_step": 1, "nonzero_advantage_tokens": 3},
+        {"group_uid": "3", "training_step": 1, "nonzero_advantage_tokens": 0},
+    ]
+    assert [row["feedback_batch"] for row in grouped["sampling_feedback_observed"]] == [1, 2]
 
 
 def offered(prompts: PromptLoader, count: int) -> list[str]:
