@@ -352,7 +352,8 @@ def build_sft_run(
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
-    ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
+    ``checkpoint_root`` overrides the permanent checkpoint root. Rolling checkpoints use two-day scratch.
+    Retries also search the older ``resume/`` directory under the override.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
     the trainer's first-step eval never fires on a restored run. ``capacity_factor`` replaces the hero's routed
@@ -618,7 +619,7 @@ def _grad_norm(value: str) -> float | None:
 @click.option(
     "--checkpoint-root",
     default=None,
-    help="Put all checkpoints below this prefix, e.g. a tmp/ttl=3d path for a smoke test.",
+    help="Override the permanent checkpoint root. Rolling checkpoints use two-day scratch.",
 )
 @click.option(
     "--expert-placement",

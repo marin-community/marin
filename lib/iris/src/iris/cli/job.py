@@ -58,6 +58,7 @@ from iris.cluster.types import (
     gpu_device,
     tpu_device,
 )
+from iris.preemption import MAX_RPC_TERMINATION_GRACE, MAX_TERMINATION_GRACE
 from iris.resources.state import TERMINAL_TASK_STATES, JobState
 from iris.rpc import job_pb2
 from iris.rpc.errors import format_connect_error
@@ -950,7 +951,10 @@ Examples:
     "--termination-grace",
     type=int,
     default=None,
-    help="Graceful SIGTERM shutdown budget in seconds (1-110; default: controller setting).",
+    help=(
+        f"Graceful SIGTERM shutdown budget in seconds (Kubernetes: 1-{MAX_TERMINATION_GRACE.to_seconds():g}, "
+        f"RPC workers: 1-{MAX_RPC_TERMINATION_GRACE.to_seconds():g}; default: controller setting)."
+    ),
 )
 @click.option("--region", multiple=True, help="Restrict to region(s) (e.g., --region us-central2). Can be repeated.")
 @click.option("--zone", type=str, help="Restrict to zone (e.g., --zone us-central2-b).")
