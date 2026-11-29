@@ -62,7 +62,7 @@ Retries keep the same run ID, so these windows can include samples from multiple
 
 ## Tuning
 
-The windows, the sigma factor, the absolute floor, and the sample minimums are constants in the
-bridge. Changing one takes a redeploy of the Grafana service. [Loss-spike implementation](https://github.com/marin-community/marin/blob/main/infra/grafana/src/loss_spikes.py)
+Changing an alert threshold or window takes a redeploy of the Grafana service. The windows, sigma
+factor, absolute floor, and sample minimums are [constants at the top of `loss_spikes.py`](https://github.com/marin-community/marin/blob/main/infra/grafana/src/loss_spikes.py).
 
 A benign firing that repeats across runs, rather than at one run's stage boundary, is the case for changing a constant. One run's boundary is a case for silencing that run.
