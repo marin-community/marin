@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
@@ -34,6 +35,8 @@ from rigging.secrets import get_secret
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _machine_spec, _prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
+from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL, DaytonaConnection
+from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Machine, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import Outcome
@@ -43,6 +46,8 @@ from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.toolchain_binding import resolved_toolchain_image
+
+EVAL_KEY_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest"
 
 LOGGER = logging.getLogger(__name__)
 
@@ -273,6 +278,33 @@ class TaskMachineUnavailable(RuntimeError):
 DEFAULT_CLEANUP_TIMEOUT = 120.0
 
 
+def eval_task_machine_factory() -> "DaytonaMachineFactory":
+    """The controls' task-machine factory: the EVAL account, declarative builds.
+
+    Coordinator ruling 2026-11-29: the controls' task machines run on the
+    Daytona EVAL account with DECLARATIVE image builds — no named snapshots, so
+    the RL account's snapshot quota and cross-lane contention disappear. The
+    eval key resolves from the worker's forwarded secret or GSM, exactly as the
+    OpenSWE fidelity gate resolves it. Declarative builds create no snapshot,
+    so the factory's snapshot-prepare path is never used on this mode.
+    """
+    api_key = get_secret("DAYTONA_EVAL_API_KEY")
+    if not api_key:
+        from rigging.secrets import resolve_secret_spec  # noqa: PLC0415
+
+        api_key = resolve_secret_spec(EVAL_KEY_SPEC).value
+    if not api_key:
+        raise TaskMachineUnavailable(
+            "the DAYTONA_EVAL_API_KEY secret is not provisioned; the Daytona task machine cannot start"
+        )
+    connection = DaytonaConnection(
+        api_key=api_key,
+        api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
+        target=os.environ.get("DAYTONA_TARGET", "us"),
+    )
+    return DaytonaMachineFactory(client_factory=connection.client_factory(), image_build=DaytonaImageBuild.DECLARATIVE)
+
+
 @asynccontextmanager
 async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) -> AsyncIterator[TaskMachineControls]:
     """The maintained acceptance-controls Daytona task machine for one task.
@@ -280,31 +312,11 @@ async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) ->
     Builds the task's own environment (declared image or materialized build
     context), runs its setup commands, and keeps the sandbox's activity renewed
     while the caller's grading machine builds. Fails closed: a machine that
-    does not start raises. The Daytona credentials come from the operating
-    environment (``DAYTONA_API_KEY``).
+    does not start raises. The machine runs on the Daytona EVAL account with a
+    declarative image build (no named snapshots).
     """
-    import os  # noqa: PLC0415
 
-    from shellbox.backends.daytona.connection import (  # noqa: PLC0415
-        DEFAULT_DAYTONA_API_URL,
-        DaytonaConnection,
-    )
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
-
-    # The key rides as a forwarded worker secret (mounted file) or in the
-    # operating environment; get_secret covers both delivery paths and the
-    # failure is typed so the stage refuses instead of surfacing a KeyError.
-    api_key = get_secret("DAYTONA_API_KEY")
-    if not api_key:
-        raise TaskMachineUnavailable(
-            "the DAYTONA_API_KEY secret is not provisioned; the Daytona task machine cannot start"
-        )
-    connection = DaytonaConnection(
-        api_key=api_key,
-        api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
-        target=os.environ.get("DAYTONA_TARGET", "us"),
-    )
-    factory = DaytonaMachineFactory(client_factory=connection.client_factory())
+    factory = eval_task_machine_factory()
     runtime = control_runtime(task, allow_network=allow_network)
     with TemporaryDirectory(prefix="acceptance-") as directory:
         build_source = control_build_source(task, Path(directory))
