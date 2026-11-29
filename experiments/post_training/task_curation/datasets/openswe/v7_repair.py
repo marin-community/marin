@@ -117,10 +117,15 @@ def wire_grader(task: TaskSpec) -> TaskSpec:
         undeclared_deadline=False,
         verifier_files=_delivered_files(task),
     )
+    # The setup_files are agent-side: the source's solve.sh runs them at
+    # /setup_files/ on the agent machine (the oracle control's reference path),
+    # while the verifier's test.sh runs its copy under /tests/ on the grader.
+    agent_setup = tuple(resource for resource in private if resource.path.startswith("setup_files/"))
     return task.model_copy(
         update={
             "grader": grader,
             "integrity_contract": contract,
+            "worker": tuple(dict.fromkeys((*task.resources.worker, *agent_setup))),
             "tags": tuple(dict.fromkeys((*task.tags, "root-delivery"))),
         }
     )
