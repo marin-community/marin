@@ -92,5 +92,20 @@ def test_a_missing_credential_fails_closed(monkeypatch) -> None:
         served_judge([judged_task()])
 
 
+def test_a_forwarded_secret_bundle_binds_the_route(monkeypatch, tmp_path) -> None:
+    """The prepare worker receives the credential through the mounted bundle, not the env.
+
+    The first backend-oracle run failed in-region because the lookup read only
+    ``os.environ`` while iris forwards the secret as a mounted file bundle; the
+    resolution reads the bundle first and falls back to the environment.
+    """
+    monkeypatch.delenv(TOGETHER_API_KEY_ENV, raising=False)
+    monkeypatch.setattr("rigging.secrets.secret_path", lambda name, directory=None: tmp_path / name)
+    (tmp_path / TOGETHER_API_KEY_ENV).write_text("credential\n")
+    judge = served_judge([judged_task()])
+    assert judge is not None
+    assert judge.base_url == TOGETHER_BASE_URL
+
+
 def test_worker_jobs_receive_the_judge_credential() -> None:
     assert "TOGETHER_API_KEY" in WORKER_SECRETS

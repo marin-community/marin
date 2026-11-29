@@ -6,7 +6,6 @@
 import asyncio
 import hashlib
 import json
-import os
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -14,7 +13,7 @@ from uuid import uuid4
 
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rigging.secrets import require_secret
+from rigging.secrets import get_secret, require_secret
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import Command, Machine, NetworkPolicy
 from shellbox.survey import production_checkers
@@ -135,7 +134,7 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     """
     if not any(grades_with_judge(task.grader) for task in tasks):
         return None
-    key = os.environ.get(TOGETHER_API_KEY_ENV)
+    key = get_secret(TOGETHER_API_KEY_ENV)
     if not key:
         raise ValueError(f"missing {TOGETHER_API_KEY_ENV}: source secrets.env before a judge-graded repair")
     return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
