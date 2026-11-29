@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.release_stages.reverification_plan 
     SourceReverification,
     code_archive,
     definition_digest,
+    qualification_population,
 )
 from experiments.post_training.task_curation.release_stages.reverification_prepare import RegionalPreparation
 
@@ -426,3 +427,29 @@ def test_qualification_hashes_are_independent_of_other_sources_and_replay_histor
     foreign_file.write_text(foreign_plan.model_dump_json())
     foreign_ref = ArtifactRef(uri=str(foreign_file), sha256=hashlib.sha256(foreign_file.read_bytes()).hexdigest())
     assert "Fixture:2" not in replay_frozen_digests(tmp_path, foreign_ref, foreign_plan, recipe_names, importers)
+
+
+def test_current_static_binding_outweighs_stale_cached_counts_without_accepting_foreign_pins():
+    actor = {"dataset_id": "fixture/current", "dataset_revision": "new-pin", "task_specs_sha256": "a" * 64}
+    declaration = {
+        "actor_census_input": actor,
+        "no_oracle_static_retention": {"current_input": dict(actor), "retained_count": 32, "static_retained_count": 32},
+    }
+    stale = {"input": {**actor, "dataset_revision": "old-pin"}, "oracle_tasks": 32, "static_audit": None}
+    selected = qualification_population(declaration, stale)
+    assert selected.mode == "static" and selected.current_input == actor and selected.static_audit is None
+    assert stale["input"]["dataset_revision"] == "old-pin"
+    audit = {"uri": "https://example.test/current-static-audit", "sha256": "b" * 64}
+    current = {**stale, "input": dict(actor), "oracle_tasks": 0, "static_audit": audit}
+    assert qualification_population(declaration, current).static_audit == ArtifactRef.model_validate(audit)
+    mixed = {
+        **declaration,
+        "no_oracle_static_retention": {"current_input": dict(actor), "retained_count": 32, "static_retained_count": 16},
+    }
+    assert qualification_population(mixed, None).mode == "controls"
+    foreign = {
+        **declaration,
+        "no_oracle_static_retention": {"current_input": stale["input"], "oracle_retained_count": 0},
+    }
+    with pytest.raises(ValueError, match="current-input counts"):
+        qualification_population(foreign, stale)

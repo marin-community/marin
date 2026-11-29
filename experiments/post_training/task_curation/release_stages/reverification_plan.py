@@ -8,6 +8,7 @@ import json
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -230,6 +231,31 @@ def frozen_source_recipe(source, original_config) -> dict:
     return frozen
 
 
+@dataclass(frozen=True)
+class QualificationPopulation:
+    mode: Literal["static", "controls"]
+    current_input: dict
+    static_audit: ArtifactRef | None
+
+
+def qualification_population(declaration: dict, counts: dict | None) -> QualificationPopulation:
+    """Select count evidence only at the declaration's exact current actor input."""
+    current = declaration["actor_census_input"]
+    if counts is not None and counts["input"] == current:
+        audit = counts.get("static_audit")
+        return QualificationPopulation(
+            "controls" if counts["oracle_tasks"] else "static",
+            current,
+            ArtifactRef.model_validate(audit) if audit is not None else None,
+        )
+    static = declaration.get("no_oracle_static_retention")
+    if static is not None and static["current_input"] == current:
+        return QualificationPopulation(
+            "controls" if static["retained_count"] - static["static_retained_count"] else "static", current, None
+        )
+    raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
+
+
 def prepare_plan(
     repo: Path,
     *,
@@ -315,18 +341,8 @@ def prepare_plan(
             for key in ("dataset_id", "dataset_revision", "pipeline", "actor_census_input"):
                 if declaration.get(key) != facts["declaration"].get(key):
                     raise ValueError("Current declaration moved since the exact sealed-input binding")
-            counts = evidence["counts"].get(source_id)
-            static = declaration.get("no_oracle_static_retention")
-            if counts is not None:
-                if counts["input"] != declaration["actor_census_input"]:
-                    raise ValueError("Qualification counts bind another actor input")
-                mode = "controls" if counts["oracle_tasks"] else "static"
-                current_input, static_audit = counts["input"], counts.get("static_audit")
-            elif static is not None and static["current_input"] == declaration["actor_census_input"]:
-                mode = "controls" if static.get("oracle_retained_count", 0) else "static"
-                current_input, static_audit = static["current_input"], None
-            else:
-                raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
+            population = qualification_population(declaration, evidence["counts"].get(source_id))
+            mode, current_input, static_audit = population.mode, population.current_input, population.static_audit
             frozen = frozen_source_recipe(source, original.get(source_id, source).config)
             recipe_name = facts["recipe_definition"]
             importer = callable_identity(source.pipeline)

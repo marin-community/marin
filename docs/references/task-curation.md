@@ -3591,6 +3591,9 @@ payloads. A main-branch difference triggers re-verification; the executable
 definition is the exact landed integration commit and Git tree recorded in the
 plan. Compare with the recipe revision in the source's sealed census binding.
 A definition change alone does not establish a failed source.
+The planner selects only exact-current count evidence. A sealed static-retention
+binding at the current input can supersede a count snapshot from an older pin;
+if neither binds the current input, planning remains unavailable.
 
 Supply digest-bound `ArtifactRef` JSON files (`uri` and `sha256`) for the selected
 drift report and its derived exact-input census bindings. The initial pass uses
