@@ -97,7 +97,11 @@ async def physical_controls(request: dict) -> dict:
     )
     task_config = TaskConfig(
         path=Path(request["packet"]),
-        verifier_execution_requirements=source.verifier_execution_requirements,
+        verifier_execution_requirements=(
+            source.verifier_execution_requirements.model_dump(mode="json")
+            if source.verifier_execution_requirements is not None
+            else None
+        ),
     )
     root = Path(request["control_root"])
     oracle = await Trial.create(
