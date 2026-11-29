@@ -13,6 +13,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import RUBRIC_CHECKLIST
 
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove import multiturn_repair
 from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import (
     CONVERSATION_CONTEXT,
@@ -258,3 +259,13 @@ def test_binding_refuses_a_row_that_differs_from_its_content_hash():
     row = RawRow(row.id, row.source, {**row.data, "task_sha256": "f" * 64})
     with pytest.raises(ValueError, match="recorded content hash"):
         multiturn_repair.convert(row, ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT))
+
+
+def test_binding_declares_the_grader_image_policy():
+    """The re-declared graders are sandboxed verifyit machines.
+
+    The first prepare run failed in-region with 'A sandboxed grader requires the
+    source to name a grader image' because the binding carried no grader policy;
+    the judged-family environment is what the pipeline builds and names.
+    """
+    assert multiturn_repair.INGEST_CONVERTER.grader is GRADER_PACKAGES

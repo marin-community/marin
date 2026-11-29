@@ -21,6 +21,7 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, NormalizedTask, RawRow
 
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import multiturn_checklist_task
 from experiments.post_training.task_curation.ingest_stages.converter_binding import (
     TASK_SHA256_COLUMN,
@@ -53,6 +54,8 @@ INGEST_CONVERTER = RowConverterBinding(
     convert=convert,
     source_format=SourceFormat.PARQUET,
     task_format=TaskFormat.TASKSPEC,
-    grader=None,
+    # The re-declared graders are sandboxed verifyit machines: the pipeline builds the
+    # grader packages' image and the placement requires the source to name it.
+    grader=GRADER_PACKAGES,
     controls=Controls(),
 )
