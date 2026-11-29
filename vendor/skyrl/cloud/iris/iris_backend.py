@@ -59,6 +59,7 @@ from cloud.iris.runtime_environment import (
     IRIS_TASK_IMAGE,
     MARINSKYRL_TASK_ROOT,
     RuntimeProfile,
+    local_sandbox_preflight_script,
     task_setup_command,
 )
 
@@ -808,7 +809,20 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             environment=EnvironmentSpec(
                 env_vars=env_vars,
                 extras=["gpu"],
-                setup_scripts=[task_setup_command(args.runtime_profile)],
+                setup_scripts=[
+                    task_setup_command(args.runtime_profile),
+                    # Require the pinned image's LOCAL sandbox toolchain (bwrap,
+                    # skopeo, umoci) before any Ray worker starts. The .715
+                    # campaign masked every math_tir rollout on
+                    # TaskMachineError(FileNotFoundError: skopeo): the September
+                    # image predates the LOCAL toolchain. Marin#12489.
+                    *(
+                        (local_sandbox_preflight_script(),)
+                        if OmegaConf.select(args.config, "skyrl.environment.task_sessions.local") is not None
+                        and not _is_checkpoint_export(args)
+                        else ()
+                    ),
+                ],
             ),
             constraints=constraints or None,
             coscheduling=coscheduling,
