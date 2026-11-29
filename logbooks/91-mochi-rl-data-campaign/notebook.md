@@ -743,7 +743,7 @@ The full native250 dry run caught an incorrect three-argument `prefix_join` call
 
 The ARM retained-cache soak remains in progress. At46.16 post-warmup minutes/67,112 machine lifetimes, dying memory groups remain0, total dying groups range14–16, per-CPU charge is22,729,280→22,726,944 bytes, every sampled retained file charge is positive, and no guest PIDs/zombies remain. The required66-minute observation is not complete. All new training stays held; no data pools or protected checkpoints were changed.
 
-### 2026-11-29 12:12 EST — retained-cache ARM qualification and native250 validation passed
+### 2026-11-29 12:06 EST — retained-cache ARM qualification and native250 validation passed
 
 The corrected ARM soak `/benfeuer/mochi-cgroup-arm64-soak-v2-20261129` succeeded on aarch64 kernel `6.17.13-155-gdec5393c-coreweave-arm64`, running the landed `7e8f6a9b85` implementation. It completed94,296 machine lifetimes over72 minutes, with3973.004 seconds after warmup. All67 post-warmup samples were reviewed: dying memory cgroups stayed0, total dying descendants stayed14–16, online descendants stayed8, and no live guest PIDs or zombies remained. Retained file cache was126,025,728–467,468,288 bytes and per-CPU charge stayed22,726,944–22,801,696 bytes. These bounded counters satisfy the approved one-hour live qualification on the affected kernel. The earlier fixture with zero retained charge remains an invalid cache qualification, as recorded above.
 
