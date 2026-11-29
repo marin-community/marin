@@ -27,7 +27,7 @@ _FINAL_CLAIM = re.compile(
 )
 _CLAIM_EXPLANATION = re.compile(r"\s+(?:because|since)\b|,\s*which\b|\.(?=\s+(?:this|that|it|the|we)\s)", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
-_BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*")
+_BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*(?:\s*\.)?")
 
 ANSWER_HEADING = re.compile(r"(?im)^#{1,6}\s*answer\s*$")
 NEXT_SECTION = re.compile(r"(?m)^(?:#{1,6}\s|---\s*$|```)")
@@ -100,7 +100,7 @@ def _outside_braces(text: str) -> str:
 
 
 def final_math_claim(line: str) -> str:
-    """Read a complete math claim from the final unboxed line."""
+    """Extract a supported claim or return the line for whole-expression parsing."""
     outside = _outside_braces(line)
     if claim := _FINAL_CLAIM.search(outside):
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
@@ -109,10 +109,10 @@ def final_math_claim(line: str) -> str:
     elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
         line = line[counting.start(1) : counting.end(1)]
 
-    answer = line.strip().removesuffix(".").rstrip()
+    answer = line.strip()
     if bold := _BOLD_ANSWER.fullmatch(answer):
-        answer = bold[1].strip().removesuffix(".").rstrip()
-    return answer
+        answer = bold[1]
+    return answer.strip().removesuffix(".").rstrip()
 
 
 def collapse_whitespace(text: str) -> str:

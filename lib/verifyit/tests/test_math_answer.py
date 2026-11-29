@@ -447,12 +447,12 @@ def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, op
     if operation == "parse":
         original_parse = latex2sympy2_extended.latex2sympy
 
-        def candidate_deadline(text, **kwargs):
+        def parse_with_candidate_timeout(text, **kwargs):
             if text == "1+1":
                 raise TimeoutException("candidate deadline exhausted")
             return original_parse(text, **kwargs)
 
-        monkeypatch.setattr(latex2sympy2_extended, "latex2sympy", candidate_deadline)
+        monkeypatch.setattr(latex2sympy2_extended, "latex2sympy", parse_with_candidate_timeout)
     else:
         monkeypatch.setattr(math_verify, "verify", expired)
     result = run(spec_path, tmp_path)
