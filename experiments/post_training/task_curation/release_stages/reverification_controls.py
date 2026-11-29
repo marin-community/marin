@@ -48,6 +48,7 @@ from experiments.post_training.task_curation.release_stages.reverification_evide
     selected_filter_evidence,
     stage_verified,
 )
+from experiments.post_training.task_curation.release_stages.reverification_index import checked_retry_probes
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     SourceReverification,
@@ -399,8 +400,11 @@ class PhysicalPass:
             else None
         )
         old_ref = None
+        previous = ArtifactRef.model_validate(self.driver["retry_of"]) if self.driver.get("retry_of") else None
+        retry = checked_retry_probes(self.plan, source, sample_ref, previous) if previous else None
+        if old is None and retry is not None:
+            old, old_ref = retry.old, retry.old_ref
         if old is None:
-            previous = ArtifactRef.model_validate(self.driver["retry_of"]) if self.driver.get("retry_of") else None
             cached = unreplayable_baseline(self.plan, source, sample, sample_ref, previous)
             if cached is not None:
                 old, old_ref = cached.probe, cached.reference
@@ -416,7 +420,12 @@ class PhysicalPass:
             document = json.loads(records[candidate.task_id]["task_spec"])
             if document["id"] != candidate.task_id or canonical_sha256(document) != candidate.task_sha256:
                 raise ValueError("A prepared task differs from its frozen sample identity")
-        old_tasks, current_tasks = [], []
+        reused_tasks = (
+            {task.task_id: task for task in retry.current.tasks if task.state is not ProbeState.UNAVAILABLE}
+            if retry is not None
+            else {}
+        )
+        old_tasks, current_tasks = [], list(reused_tasks.values())
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=min(16, self.plan.controls_concurrency)) as workers:
             assignments = {}
@@ -432,6 +441,8 @@ class PhysicalPass:
                             baseline=True,
                         )
                     ] = (True, candidate.task_id)
+                if candidate.task_id in reused_tasks:
+                    continue
                 assignments[
                     workers.submit(
                         self.task,
@@ -499,6 +510,12 @@ class PhysicalPass:
             "current_input": source.current_input,
             "driver": self.driver,
         }
+        if reused_tasks:
+            result["reused_current"] = {
+                "controls": previous.model_dump(mode="json"),
+                "probe": retry.current_ref.model_dump(mode="json"),
+                "task_ids": sorted(reused_tasks),
+            }
         return seal(str(output / "comparison.json"), result), comparison.state.value
 
 

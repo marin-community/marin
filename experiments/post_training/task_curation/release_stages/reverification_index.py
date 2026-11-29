@@ -27,6 +27,7 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     DefinitionProbe,
     DeterministicSample,
     FrozenDefinition,
+    ProbeState,
     compare_definitions,
     qualify_current_definition,
 )
@@ -91,6 +92,49 @@ class UnavailableSource:
     detail: str
 
 
+@dataclass(frozen=True)
+class RetryProbes:
+    old: DefinitionProbe
+    old_ref: ArtifactRef
+    current: DefinitionProbe
+    current_ref: ArtifactRef
+
+
+def checked_retry_probes(
+    plan: ReverificationPlan,
+    source: SourceReverification,
+    sample_ref: ArtifactRef,
+    prior_ref: ArtifactRef,
+    reader: Reader = read_ref,
+) -> RetryProbes | None:
+    """Reuse graded outcomes only at the identical input, definition and full panel."""
+    prior = reader(prior_ref)
+    if prior["kind"] != "atlas-definition-physical-controls-v1" or (prior["revision"], prior["tree_sha"]) != (
+        plan.current_revision,
+        plan.current_tree_sha,
+    ):
+        raise ValueError("Cached controls belong to another frozen execution tree")
+    if prior["admission_blocked"] is not None:
+        return None
+    rows = [row for row in prior["results"] if row["source_id"] == source.source_id]
+    if len(rows) > 1:
+        raise ValueError("Cached controls repeat a source")
+    if not rows or "comparison" not in rows[0]:
+        return None
+    reference = ArtifactRef.model_validate(rows[0]["comparison"])
+    comparison = checked_comparison(source, reference, reader)
+    if comparison.sample != sample_ref or rows[0]["state"] != comparison.state.value:
+        raise ValueError("Cached controls differ from the exact sampled panel or paired result")
+    document = reader(reference)
+    old_ref = ArtifactRef.model_validate(document["old"])
+    current_ref = ArtifactRef.model_validate(document["current"])
+    old = DefinitionProbe.model_validate(reader(old_ref))
+    current = DefinitionProbe.model_validate(reader(current_ref))
+    if current.execution != "executed":
+        raise ValueError("Cached CURRENT controls must be executed outcomes")
+    return RetryProbes(old, old_ref, current, current_ref)
+
+
 def checked_comparison(source: SourceReverification, reference: ArtifactRef, reader: Reader) -> DefinitionComparison:
     """Reconstruct the decision from the complete same-ID probe pair."""
     document = reader(reference)
@@ -108,6 +152,45 @@ def checked_comparison(source: SourceReverification, reference: ArtifactRef, rea
     old_key, current_key = ("baseline_probe", "current_probe") if source.mode == "static" else ("old", "current")
     old = DefinitionProbe.model_validate(reader(ArtifactRef.model_validate(document[old_key])))
     current = DefinitionProbe.model_validate(reader(ArtifactRef.model_validate(document[current_key])))
+    reused = document.get("reused_current")
+    if reused is not None:
+        if source.mode != "controls":
+            raise ValueError("Static comparisons cannot borrow physical control probes")
+        # A reused task remains bound to its original executed probe and exact
+        # source panel; a retry cannot turn an unavailable or failed task into a pass.
+        prior_ref = ArtifactRef.model_validate(reused["controls"])
+        prior = reader(prior_ref)
+        if (
+            prior["admission_blocked"] is not None
+            or prior["kind"] != "atlas-definition-physical-controls-v1"
+            or (prior["revision"], prior["tree_sha"])
+            != (source.current_definition.revision, source.current_definition.tree_sha)
+            or document["driver"]["retry_of"] != prior_ref.model_dump(mode="json")
+        ):
+            raise ValueError("Reused controls lack resolved ownership or exact frozen retry lineage")
+        prior_rows = [row for row in prior["results"] if row["source_id"] == source.source_id]
+        if len(prior_rows) != 1 or "comparison" not in prior_rows[0]:
+            raise ValueError("Reused controls need one original paired comparison")
+        prior_comparison = ArtifactRef.model_validate(prior_rows[0]["comparison"])
+        original = reader(prior_comparison)
+        checked = checked_comparison(source, prior_comparison, reader)
+        original_ref = ArtifactRef.model_validate(original["current"])
+        original_probe = DefinitionProbe.model_validate(reader(original_ref))
+        if (
+            checked.sample != comparison.sample
+            or original_ref != ArtifactRef.model_validate(reused["probe"])
+            or original_probe.execution != "executed"
+        ):
+            raise ValueError("Reused controls name another sampled panel or original probe")
+        task_ids = reused["task_ids"]
+        originals = {task.task_id: task for task in original_probe.tasks}
+        actual = {task.task_id: task for task in current.tasks}
+        if not task_ids or len(set(task_ids)) != len(task_ids):
+            raise ValueError("Reused controls must name distinct original task IDs")
+        for task_id in task_ids:
+            task = originals.get(task_id)
+            if task is None or task.state is ProbeState.UNAVAILABLE or actual.get(task_id) != task:
+                raise ValueError("Reused control differs from its conclusive original outcome")
     provenance = comparison.baseline_unreplayable
     if provenance is None:
         recomputed = compare_definitions(sample, comparison.sample, old, current)

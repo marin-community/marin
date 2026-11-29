@@ -3,12 +3,17 @@
 
 """Qualification seals require recomputed complete, conclusive paired outcomes."""
 
+import json
+
 import pytest
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification import (
     DefinitionProbe,
+    DeterministicSample,
     FrozenDefinition,
     SampleCandidate,
     TaskProbe,
@@ -16,7 +21,13 @@ from experiments.post_training.task_curation.release_stages.reverification impor
     qualify_current_definition,
     stratified_sample,
 )
-from experiments.post_training.task_curation.release_stages.reverification_index import collect_index, publish_index
+from experiments.post_training.task_curation.release_stages.reverification_controls import PhysicalPass
+from experiments.post_training.task_curation.release_stages.reverification_index import (
+    checked_comparison,
+    checked_retry_probes,
+    collect_index,
+    publish_index,
+)
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     SourceReverification,
@@ -216,3 +227,160 @@ def test_fresh_current_seals_preserve_the_unreplayable_baseline_provenance(tmp_p
         assert not index.qualified
     else:
         assert index.blocked and not index.qualified
+
+
+def retry_panel(tmp_path):
+    plan_ref, _, controls_ref = pass_evidence(tmp_path, "passed")
+    plan = ReverificationPlan.model_validate(read_ref(plan_ref))
+    source = plan.sources[0]
+    source = source.model_copy(update={"current_input": {**source.current_input, "measured_tasks": 3}})
+    documents = {task_id: {"id": task_id} for task_id in ("passed", "failed", "missing")}
+    sample = stratified_sample(
+        source.source_id,
+        [
+            SampleCandidate(
+                task_id=task_id,
+                task_sha256=canonical_sha256(document),
+                shard_uri="s3://fixture/tasks",
+                row_index=index,
+                grader="script",
+                backend="daytona",
+                blocker_contract="separate",
+            )
+            for index, (task_id, document) in enumerate(documents.items())
+        ],
+    )
+    sample_ref = seal(str(tmp_path / "retry-sample.json"), sample.model_dump(mode="json"))
+    old = DefinitionProbe(
+        source_id=source.source_id,
+        definition=source.old_definition,
+        sample=sample_ref,
+        elapsed_seconds=1,
+        tasks=tuple(
+            TaskProbe(task_id=task_id, state="passed", outcome={"oracle": {"reward": 1}, "noop": {"reward": 0}})
+            for task_id in documents
+        ),
+    )
+    current = old.model_copy(
+        update={
+            "tasks": (
+                old.tasks[0],
+                TaskProbe(task_id="failed", state="failed", outcome={"oracle": {"reward": 0}, "noop": {"reward": 0}}),
+                TaskProbe(task_id="missing", state="unavailable", outcome=None),
+            )
+        }
+    )
+    old_ref = seal(str(tmp_path / "retry-old.json"), old.model_dump(mode="json"))
+    current_ref = seal(str(tmp_path / "retry-current.json"), current.model_dump(mode="json"))
+    comparison = compare_definitions(sample, sample_ref, old, current)
+    comparison_ref = seal(
+        str(tmp_path / "retry-comparison.json"),
+        {
+            "comparison": comparison.model_dump(mode="json"),
+            "current_input": source.current_input,
+            "old": old_ref.model_dump(mode="json"),
+            "current": current_ref.model_dump(mode="json"),
+        },
+    )
+    report = read_ref(controls_ref)
+    report.update(
+        kind="atlas-definition-physical-controls-v1",
+        results=[
+            {
+                "source_id": source.source_id,
+                "state": comparison.state.value,
+                "comparison": comparison_ref.model_dump(mode="json"),
+            }
+        ],
+    )
+    prior = seal(str(tmp_path / "retry-controls.json"), report)
+    prepared = seal(
+        str(tmp_path / "retry-prepared.json"),
+        {
+            "source": source.model_dump(mode="json"),
+            "sample": sample_ref.model_dump(mode="json"),
+            "baseline": old_ref.model_dump(mode="json"),
+            "records": {task_id: {"task_spec": json.dumps(document)} for task_id, document in documents.items()},
+        },
+    )
+    return plan.model_copy(update={"sources": (source,)}), source, sample_ref, prior, prepared
+
+
+def test_retry_executes_only_unavailable_pair_and_preserves_measured_failure(tmp_path, monkeypatch):
+    plan, source, sample, prior, prepared = retry_panel(tmp_path)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "DAYTONA_EVAL_API_KEY").write_text("fixture-key")
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets))
+    driver = {
+        "daytona": {"api_url": "https://fixture.invalid/api", "target": "us", "account": "eval", "cpu_budget": 256},
+        "retry_of": prior.model_dump(mode="json"),
+    }
+    worker = PhysicalPass(plan, tmp_path, StoragePath(str(tmp_path / "output")), driver)
+    executions = []
+
+    def execute(source, prepared, record, qualification, *, baseline):
+        task_id = json.loads(record["task_spec"])["id"]
+        executions.append((task_id, baseline))
+        return TaskProbe(task_id=task_id, state="passed", outcome={"oracle": {"reward": 1}, "noop": {"reward": 0}})
+
+    monkeypatch.setattr(worker, "task", execute)
+    reference, state = worker.source(prepared)
+    assert executions == [("missing", False)]
+    assert state == "RECIPE_DRIFT"
+    comparison = checked_comparison(source, reference, read_ref)
+    assert comparison.changed_tasks == ("failed",)
+    document = read_ref(reference)
+    assert document["reused_current"]["task_ids"] == ["failed", "passed"]
+    assert checked_retry_probes(plan, source, sample, prior).current.sample == sample
+    actual = DefinitionProbe.model_validate(read_ref(ArtifactRef.model_validate(document["current"])))
+    forged = actual.model_copy(
+        update={
+            "tasks": tuple(
+                (
+                    task.model_copy(
+                        update={"state": "passed", "outcome": {"oracle": {"reward": 1}, "noop": {"reward": 0}}}
+                    )
+                    if task.task_id == "failed"
+                    else task
+                )
+                for task in actual.tasks
+            )
+        }
+    )
+    old_ref = ArtifactRef.model_validate(document["old"])
+    old = DefinitionProbe.model_validate(read_ref(old_ref))
+    panel = read_ref(sample)
+    forged_comparison = compare_definitions(DeterministicSample.model_validate(panel), sample, old, forged)
+    document["comparison"] = forged_comparison.model_dump(mode="json")
+    document["current"] = seal(str(tmp_path / "forged-current.json"), forged.model_dump(mode="json")).model_dump(
+        mode="json"
+    )
+    forged_ref = seal(str(tmp_path / "forged-comparison.json"), document)
+    with pytest.raises(ValueError, match="conclusive original outcome"):
+        checked_comparison(source, forged_ref, read_ref)
+
+
+@pytest.mark.parametrize("change", ["population", "definition", "sample", "summary", "ownership"])
+def test_retry_rejects_foreign_or_unresolved_evidence(tmp_path, change):
+    plan, source, sample, prior, _ = retry_panel(tmp_path)
+    if change == "population":
+        source = source.model_copy(update={"current_input": {**source.current_input, "measured_tasks": 4}})
+    elif change == "definition":
+        source = source.model_copy(
+            update={"current_definition": source.current_definition.model_copy(update={"definition_sha256": "f" * 64})}
+        )
+    elif change == "sample":
+        sample = seal(str(tmp_path / "different-panel.json"), {})
+    elif change in {"summary", "ownership"}:
+        report = read_ref(prior)
+        if change == "summary":
+            report["results"][0]["state"] = "MATCHED"
+        else:
+            report["admission_blocked"] = "unresolved request"
+        prior = seal(str(tmp_path / "changed-prior.json"), report)
+    if change == "ownership":
+        assert checked_retry_probes(plan, source, sample, prior) is None
+    else:
+        with pytest.raises(ValueError):
+            checked_retry_probes(plan, source, sample, prior)
