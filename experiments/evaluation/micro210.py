@@ -479,6 +479,7 @@ def micro210_artifact_step(
     execution = replace(
         execution,
         coordinator_secret_sources=((JUDGE_API_KEY, judge.credential), ("HF_TOKEN", "env:HF_TOKEN")),
+        required_env_vars=tuple(sorted(set(execution.required_env_vars) | {JUDGE_API_KEY})),
     )
     config = judge_runtime_config(config, judge)
     if isinstance(roles, SkyRLRolePlan):

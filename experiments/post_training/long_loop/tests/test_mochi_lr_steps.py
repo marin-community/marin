@@ -113,12 +113,13 @@ def test_public_cli_accepts_documented_arm_value(tmp_path):
         assert context.params["arm"] == "lr-s-150"
 
 
-def test_training_and_best_final_evaluations_share_one_named_coordinator(tmp_path):
-    spec = arm_round(Arm.STEPS, "2026.11.28.731", "/fixture/pool")
+@pytest.mark.parametrize("arm", [Arm.STEPS, Arm.LR3_RATIO])
+def test_training_and_best_final_evaluations_share_one_named_coordinator(tmp_path, arm):
+    spec = arm_round(arm, "2026.11.28.731", "/fixture/pool")
     training = ArtifactStep.adopt(spec.name, spec.version, str(tmp_path), kind=SkyRLRun)
     training = dataclasses.replace(training, runtime_args={"skyrl_execution": runtime_execution(spec.rl.execution)})
     terminal = arm_evaluation(spec, training)
     route = _submission_route(_skyrl_executions([terminal]))
-    assert route.coordinator_name == "mochi-lr-s-150-2026.11.28.731"
+    assert route.coordinator_name == f"mochi-{arm.value}-2026.11.28.731"
     assert route.priority == "production"
     assert route.target_cluster == "cw-us-east-08a"

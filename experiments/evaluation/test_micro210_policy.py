@@ -191,6 +191,20 @@ def test_serving_profile_delivers_hf_secret_to_the_actual_coordinator(
     assert request.environment.secrets["HF_TOKEN"] == "fixture-hf-token"
     assert "HF_TOKEN" not in request.environment.env_vars
     assert request.environment.secrets["JUDGE_API_KEY"] == "fixture-judge-key"
+    # Externally supplied coordinators must bind the alias themselves. Reject
+    # the missing alias before constructing their Iris submission request.
+    external = replace(
+        step,
+        runtime_args={
+            **step.runtime_args,
+            "skyrl_execution": replace(execution, coordinator_secret_sources=()),
+        },
+    )
+    required.pop("JUDGE_API_KEY", None)
+    monkeypatch.setattr("marin.rl.cli.get_secret", lambda _name: None)
+    monkeypatch.setattr("marin.rl.cli.list_secret_names", lambda: ())
+    with pytest.raises(ValueError, match="JUDGE_API_KEY"):
+        _coordinator_request([external], "experiments.evaluation.micro210", (), tmp_path, required)
 
 
 def test_snowball_8gpu_serving_profile_differs_only_in_engine_geometry():
