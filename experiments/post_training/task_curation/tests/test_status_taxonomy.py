@@ -38,11 +38,18 @@ from finestore.rl.status_taxonomy import (
     SourceStatus,
 )
 
+from experiments.post_training.task_curation import source as source_module
 from experiments.post_training.task_curation import source_status
 from experiments.post_training.task_curation.exclusion_registry import (
     MANUAL_EXCLUSION_CLAIMS,
     NEEDS_RULING_SOURCES,
     manual_exclusion_claims,
+)
+from experiments.post_training.task_curation.ingest_stages.eligibility import eligible_source
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    IngestConfig,
+    IngestMode,
+    UpstreamPin,
 )
 from experiments.post_training.task_curation.metadata_exclusions import metadata_exclusions
 from experiments.post_training.task_curation.source import (
@@ -52,6 +59,7 @@ from experiments.post_training.task_curation.source import (
 )
 from experiments.post_training.task_curation.source_policy import CROSSCODE_EVAL_SOURCE_IDS
 from experiments.post_training.task_curation.sources import all_sources, configured_sources, pending_measurement_sources
+from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
 from infra.marina.apps.rl_data_catalog.server.licensing import source_license_ban
 
 APP_DIST = Path("infra/marina/apps/rl_data_catalog/dist")
@@ -697,6 +705,76 @@ def test_eval_only_benchmarks_carry_only_their_defect_claims():
         reasons = {claim.reason for claim in source.declaration.exclusion_claims}
         assert source.declaration.intended_use is SourceUse.EVAL, source_id
         assert reasons <= {ExclusionReason.GRADER_DEFECT, ExclusionReason.CONTAMINATION_RISK}, source_id
+
+
+def test_claim_only_projection_carries_the_typed_claims(tmp_path, monkeypatch):
+    """The claim-only declaration carries its typed Reasons on the declaration itself.
+
+    An unmeasured claim-carrying row projects the BASE declaration; the base
+    model must carry exclusion_claims so the served Reasons exist and
+    atlas-repair eligibility (ingest_stages.eligibility) — which re-validates
+    the served declaration through ExcludedSource (exclusion_claims
+    min_length=1) — sees them. Dropping the claims strands the row Excluded
+    without Reasons and blocks its repair (the 2026-12-01 claims-DTO fix).
+    """
+    source = number_source(tmp_path / "claim-only-input", name="claim-only-fixture")
+    claim = ExclusionClaim(
+        reason=ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE,
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+            message="The measurement receipt chain does not exist at its declared release pin.",
+            expected="the sealed measurement chain at the declared pin",
+        ),
+    )
+    monkeypatch.setattr(
+        source_module, "manual_exclusion_claims", lambda source_id: (claim,) if source_id == source.info.id else ()
+    )
+    source = replace(source, info=replace(source.info, within_source_dedup=None))
+    declaration = source.declaration
+    assert declaration.status is SourceStatus.EXCLUDED
+    assert declaration.task_count is None
+    assert [c.reason for c in declaration.exclusion_claims] == [ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE]
+
+    served = declaration.model_dump(mode="json")
+    policy = IngestConfig(
+        source_id=source.info.id,
+        upstream=UpstreamPin(
+            repository=served["dataset_id"],
+            revision=served["dataset_revision"],
+            path="numbers.txt",
+        ),
+        intended_use=(source.config.intended_use,),
+        converter_module="experiments.post_training.task_curation.datasets.numbers_pipeline",
+        cluster="marin",
+        mode=IngestMode.REPAIR,
+    )
+    starting = eligible_source(policy, {source.info.id: served})
+    assert [c.reason for c in starting.exclusion_claims] == [ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE]
+
+
+@pytest.mark.data_integration
+def test_excluded_declarations_carry_their_typed_reasons():
+    """Every served Excluded declaration carries its Reasons — the live sweep.
+
+    The claim-only projections (unmeasured rows whose claims-registry exclusion
+    is their status) serve the base declaration; the base model's
+    exclusion_claims field must carry the registry claims, and nothing else may
+    serve Excluded without Reasons (the 2026-12-01 claims-DTO fix).
+    """
+    excluded = [source for source in all_sources().values() if source.declaration.status is SourceStatus.EXCLUDED]
+    assert excluded
+    for source in excluded:
+        claims = source.declaration.exclusion_claims
+        assert claims, f"{source.info.id} serves Excluded without Reasons"
+        for claim in claims:
+            assert claim.reason is not None, source.info.id
+            assert claim.evidence is not None, source.info.id
+    claim_only = [source for source in excluded if source.declaration.task_count is None]
+    assert claim_only, "the claims-path projection must have unmeasured rows to test"
+    for source in claim_only:
+        registry = {claim.model_dump(mode="json") for claim in manual_exclusion_claims(source.info.id)}
+        served = {claim.model_dump(mode="json") for claim in source.declaration.exclusion_claims}
+        assert served == registry, source.info.id
 
 
 @pytest.mark.data_integration

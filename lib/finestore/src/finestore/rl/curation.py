@@ -1122,6 +1122,10 @@ class SourceDeclaration(CatalogRecord):
     oversight_evidence: OversightEvidence | None = None
     # The Atlas admission flow binds license evidence on the declaration itself.
     license_receipt: LicenseReceipt | None = None
+    # Typed exclusion reasons with evidence; an Excluded source carries at least one.
+    # The base carries the field so a claim-only projection (an unmeasured row whose
+    # claims registry exclusion is its status) serves its Reasons.
+    exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
 
 
 class QualifiedSourceDeclaration(SourceDeclaration):
@@ -1236,7 +1240,6 @@ class QualifiedSourceDeclaration(SourceDeclaration):
     quality_result_waiver: ContentEvidenceReference | None = None
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
     pending_claims: list[PendingClaim] = Field(default_factory=list, exclude_if=lambda value: not value)
-    """Typed exclusion reasons with evidence; an Excluded source carries at least one."""
 
     replacement_source_id: str | None = None
     """The typed link to the replacement source of a superseded population.

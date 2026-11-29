@@ -754,12 +754,13 @@ class RlDataSource[ConfigT: CatalogConfig]:
     def _claim_only_declaration(self, claims: tuple) -> CatalogSourceDeclaration:
         """The base declaration for a claim-carrying source with no measured population.
 
-        The claim is the status: Excluded with its typed Reasons and evidence (the
-        status module reads the claims registry directly, so the Reasons stay
-        visible). The population fields stay unmeasured (task_count None) — the
-        catalog's Examples count reflects the admitted population, which is zero
-        for an unmeasured row. atlas-repair re-seals the measurement chain at the
-        declared pin and the row re-qualifies through the strict projection.
+        The claim is the status: Excluded with its typed Reasons carried on the
+        declaration itself (the status module also reads the claims registry, so
+        the Reasons stay visible on the base-model projections). The population
+        fields stay unmeasured (task_count None) — the catalog's Examples count
+        reflects the admitted population, which is zero for an unmeasured row.
+        atlas-repair re-seals the measurement chain at the declared pin and the
+        row re-qualifies through the strict projection.
         """
         info = self.info
         dataset = self.dataset
@@ -799,6 +800,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             is_benchmark="benchmark" in tags,
             kind="Generator" if "generator" in tags else "Dataset",
             status=self.status,
+            exclusion_claims=list(claims),
             pipeline=self.pipeline_reference,
             license_receipt=info.license_receipt,
             daytona_safety=DaytonaSafety.UNASSESSED,
