@@ -105,11 +105,13 @@ def build(destination: str, context_file: Path, work: Path) -> tuple[Path, str]:
     crane.chmod(0o700)
 
     kaniko_root = work / "kaniko"
-    kaniko_root.mkdir()
     kaniko_archive = work / "kaniko.tar"
     with kaniko_archive.open("wb") as out:
         subprocess.run((str(crane), "export", os.environ[KANIKO_IMAGE_ENV], "-"), check=True, stdout=out)
-    extract_prefix(kaniko_archive, "kaniko", kaniko_root)
+    # The rootfs members carry the kaniko/ prefix themselves: extracting into the work
+    # root lands the executor at work/kaniko/executor (the bash original copied
+    # /tmp/kroot/kaniko/. into /kaniko the same way).
+    extract_prefix(kaniko_archive, "kaniko", work)
     (kaniko_root / "ssl" / "certs").mkdir(parents=True, exist_ok=True)
     shutil.copy("/etc/ssl/certs/ca-certificates.crt", kaniko_root / "ssl" / "certs/")
 
