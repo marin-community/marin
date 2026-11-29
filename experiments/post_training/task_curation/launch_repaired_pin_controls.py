@@ -20,6 +20,7 @@ import subprocess
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_repaired_pin_controls.sh"
@@ -102,6 +103,7 @@ def main() -> None:
     parser.add_argument("--shards", type=int, default=SHARDS)
     args = parser.parse_args()
 
+    configure_coreweave_s3()
     script_uri = RAW_SCRIPT.format(revision=args.revision)
     log_root = Path("build") / "repaired-pin-controls"
     log_root.mkdir(parents=True, exist_ok=True)
