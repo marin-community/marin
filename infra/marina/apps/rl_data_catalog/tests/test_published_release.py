@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from marina.applets import validate_query
 from shellbox.machine import Backend
 from shellbox.requirements import Requirement, Support
 from shellbox.survey import CapabilityCell
@@ -202,6 +203,7 @@ def publication_query(database_url, publication):
         connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
 
     def query(sql, parameters):
+        validate_query(sql)
         with engine.begin() as connection:
             connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
             result = connection.execute(text(sql), parameters)

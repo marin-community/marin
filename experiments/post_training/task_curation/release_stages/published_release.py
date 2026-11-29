@@ -379,16 +379,20 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
     )["rows"]
     if stored != [{"manifest_ref": reference.model_dump(mode="json")}]:
         raise ValueError("The immutable applet revision already has another publication manifest")
-    selected = query(
+    query(
         "INSERT INTO atlas_publication_current(applet_id,manifest_sha256) VALUES (:applet,:sha) "
         "ON CONFLICT (applet_id) DO UPDATE SET manifest_sha256=EXCLUDED.manifest_sha256 "
         "WHERE atlas_publication_current.manifest_sha256 IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
-        "OR atlas_publication_current.manifest_sha256=EXCLUDED.manifest_sha256 RETURNING manifest_sha256",
+        "OR atlas_publication_current.manifest_sha256=EXCLUDED.manifest_sha256",
         {
             "applet": published.public.location.applet_id,
             "sha": reference.sha256,
             "prior": inputs.prior_published.sha256 if inputs.prior_published else None,
         },
+    )
+    selected = query(
+        "SELECT manifest_sha256 FROM atlas_publication_current WHERE applet_id=:applet",
+        {"applet": published.public.location.applet_id},
     )["rows"]
     if selected != [{"manifest_sha256": reference.sha256}]:
         raise ValueError("Published release selection moved; refuse to replace another publication")
