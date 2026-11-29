@@ -3759,12 +3759,13 @@ A mixed pass can publish a conclusive selection with
 `reverification_index --write-conclusive-selection`. This appends the unchanged
 full index as observation evidence and selects every conclusive source decision,
 including measured demotions. It cannot select an unavailable source, omit a
-measured failure, or bypass an admission or ownership blocker. Append the returned
-selection reference through the same catalog command. The catalog retains every
+measured failure, or bypass an admission or ownership blocker. Pass the returned
+selection reference to `qualification_catalog --addition-ref`. The catalog retains every
 unavailable check as a build blocker for Available sources, even if an older seal
-still exists. A later conclusive decision for that source clears the residual;
-other sources keep their actual executed definition hashes. Publishing a
-selection leaves the command's blocked exit status intact.
+still exists. A later validated catalog decision for that source supersedes its
+earlier unavailable report. Freshness checks still require the current input and
+executable definition. Other sources keep their actual executed definition hashes.
+Publishing a selection leaves `reverification_index`'s blocked exit status intact.
 
 A staged pass uses `reverification_jobs plan --deferral-ref` with a pinned
 request naming the exact current census input, existing ruled task exclusions,
