@@ -25,3 +25,5 @@ serve:
 agent:
   agent_kwargs:
     thinking_format: chat-template
+    # Terminus otherwise drops reasoning from history, and Glimmer reasons on fewer turns as an episode goes on.
+    interleaved_thinking: true
