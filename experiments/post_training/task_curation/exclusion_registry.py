@@ -984,16 +984,6 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success": (
-        ExclusionClaim(
-            reason=ExclusionReason.GRADER_DEFECT,
-            evidence=_note(
-                "No FAIL_TO_PASS ids: the v7 verifier scores whichever tests its custom pytest "
-                "guard plugin saw execute, and the repository is cloned by a root-level setup "
-                "script at agent time. Needs its own converter."
-            ),
-        ),
-    ),
     "TaskTrove:laion__toolscale-v4": (
         ExclusionClaim(
             reason=ExclusionReason.GRADER_DEFECT,
