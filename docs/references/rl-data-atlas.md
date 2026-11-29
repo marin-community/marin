@@ -256,6 +256,13 @@ with reasons. The QC defect types page defines the six typed defect categories
 and links each to its reviews.
 
 The default view hides QUICK, BAD, Excluded and Pending entries and folds measured duplicate/subset groups. Source cells contain only the source name and optional fold toggle. Origin/build information, dataset links and qualified overlap notes belong in Evidence/detail views.
+Pair reviews apply to the exact two input populations they measured. Identity
+composition selects records for the selected release before checking for conflicts. A current
+review can supersede an archived review of older inputs; the composition receipt
+retains the archived review's original document reference and review digest, plus
+a typed archival reason.
+Contradictory reviews of the same current inputs still fail publication.
+
 Expand a group to inspect matching members, or enable **Show QUICK-quality,
 BAD-result, Pending and Excluded sources**. Search and filters apply before grouping; a hidden canonical
 member cannot reappear through a group. Search names, datasets or tags, select a

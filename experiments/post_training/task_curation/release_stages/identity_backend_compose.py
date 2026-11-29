@@ -27,10 +27,11 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.backend_requirements import (
@@ -171,31 +172,127 @@ def compose_backend_survey(
     return project_backend_blocker_reasons(BackendSurvey.model_validate(composed))
 
 
+class PairReviewArchiveReason(StrEnum):
+    OUTSIDE_PAYLOAD = "outside-payload"
+    SUPERSEDED_INPUTS = "superseded-population-inputs"
+
+
+@dataclass(frozen=True)
+class PairReviewCandidate:
+    registry_source: str
+    registry_reference: RegistryReference | ArtifactRef
+    original_review_sha256: str
+    review: DuplicateReview
+
+
+class ArchivedPairReview(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pair: tuple[str, str]
+    reason: PairReviewArchiveReason
+    registry_source: str
+    registry_reference: RegistryReference | ArtifactRef
+    registry_document_sha256: str
+    original_review_sha256: str
+    measured_inputs: dict[str, str | None]
+    selected_inputs: dict[str, str | None]
+
+
 @dataclass(frozen=True)
 class TargetIdentities:
     fingerprints: dict[str, SourceFingerprint]
     reviews: tuple[DuplicateReview, ...]
+    archived_reviews: tuple[ArchivedPairReview, ...] = ()
 
 
-def fetch_target_identities(index: dict[str, Any], targets: tuple[str, ...], reader: RegistryReader) -> TargetIdentities:
-    """Fetch targets' fingerprints and pair reviews from their pinned registry documents.
+def _review_candidates(
+    document: dict, target: str, reference: RegistryReference | ArtifactRef
+) -> list[PairReviewCandidate]:
+    candidates = []
+    for payload in document.get("reviews", []):
+        review = DuplicateReview.model_validate(payload)
+        pair = review.similarity.model_copy(
+            update={
+                "left": canonical_source_id(review.similarity.left),
+                "right": canonical_source_id(review.similarity.right),
+            }
+        )
+        if target in {pair.left, pair.right}:
+            candidates.append(
+                PairReviewCandidate(
+                    target, reference, canonical_sha256(payload), review.model_copy(update={"similarity": pair})
+                )
+            )
+    return candidates
 
-    Two registry-entry generations exist: the pinned Hugging Face reference
-    (``{repo, revision, path, sha256}``) and the digest-bound storage reference
-    (``{uri, sha256}``) the current registry shards stage. Both are accepted —
-    each pins the identity document's bytes against the entry's digest.
-    """
+
+def _select_pair_reviews(
+    candidates: list[PairReviewCandidate], fingerprints: dict[str, SourceFingerprint | None]
+) -> tuple[tuple[DuplicateReview, ...], tuple[ArchivedPairReview, ...]]:
+    """Resolve applicability before conflicts; never serve a stale population measurement."""
+    selected: dict[tuple[str, str], DuplicateReview] = {}
+    archived = []
+    stale_pairs = set()
+    for candidate in candidates:
+        review = candidate.review
+        pair = review.similarity
+        key = (pair.left, pair.right) if pair.left < pair.right else (pair.right, pair.left)
+        measurement = review.measurement
+        measured = {
+            pair.left: measurement.left_inputs_sha256 if measurement else None,
+            pair.right: measurement.right_inputs_sha256 if measurement else None,
+        }
+        expected = {}
+        for side in key:
+            fingerprint = fingerprints.get(side)
+            expected[side] = canonical_sha256(fingerprint.inputs) if fingerprint is not None else None
+        reason = None
+        if any(side not in fingerprints for side in key):
+            reason = PairReviewArchiveReason.OUTSIDE_PAYLOAD
+        elif measurement is not None and (None in expected.values() or measured != expected):
+            reason = PairReviewArchiveReason.SUPERSEDED_INPUTS
+            stale_pairs.add(key)
+        if reason is not None:
+            archived.append(
+                ArchivedPairReview(
+                    pair=key,
+                    reason=reason,
+                    registry_source=candidate.registry_source,
+                    registry_reference=candidate.registry_reference,
+                    registry_document_sha256=candidate.registry_reference.sha256,
+                    original_review_sha256=candidate.original_review_sha256,
+                    measured_inputs=measured,
+                    selected_inputs=expected,
+                )
+            )
+            continue
+        if key in selected and selected[key] != review:
+            raise ValueError(f"conflicting fresh pair reviews for {pair.left}/{pair.right}")
+        selected[key] = review
+    missing = sorted(stale_pairs - selected.keys())
+    if missing:
+        raise ValueError(f"fresh review measurement inputs disagree: no current review for {missing}")
+    return tuple(selected.values()), tuple(archived)
+
+
+def fetch_target_identities(
+    index: dict[str, Any],
+    targets: tuple[str, ...],
+    reader: RegistryReader,
+    *,
+    retained_fingerprints: dict[str, SourceFingerprint | None] | None = None,
+) -> TargetIdentities:
+    """Read pinned target fingerprints and select reviews for the composed populations."""
     sources = index.get("sources")
     if not isinstance(sources, dict):
         raise ValueError("registry index carries no sources mapping")
     fingerprints: dict[str, SourceFingerprint] = {}
-    reviews: dict[tuple[str, ...], DuplicateReview] = {}
+    candidates = []
     for target in targets:
         entry = sources.get(target)
         if not isinstance(entry, dict):
             raise ValueError(f"registry index holds no entry for target {target!r}")
         document = _registry_document(entry, reader)
-        # Registry entries point at full identity surveys; a bare fingerprint map is also accepted.
         rows = document["fingerprints"] if "fingerprints" in document else document
         if not isinstance(rows, dict):
             raise ValueError(f"registry identity document for {target!r} carries no fingerprint mapping")
@@ -209,28 +306,14 @@ def fetch_target_identities(index: dict[str, Any], targets: tuple[str, ...], rea
                 " targets must carry measured populations"
             )
         fingerprints[target] = fingerprint
-        for payload in document.get("reviews", []):
-            review = DuplicateReview.model_validate(payload)
-            pair = review.similarity.model_copy(
-                update={
-                    "left": canonical_source_id(review.similarity.left),
-                    "right": canonical_source_id(review.similarity.right),
-                }
-            )
-            if target not in {pair.left, pair.right}:
-                continue
-            review = review.model_copy(update={"similarity": pair})
-            key = tuple(sorted((pair.left, pair.right)))
-            if key in reviews and reviews[key] != review:
-                raise ValueError(f"conflicting fresh pair reviews for {pair.left}/{pair.right}")
-            reviews[key] = review
-    return TargetIdentities(fingerprints, tuple(reviews.values()))
+        candidates.extend(_review_candidates(document, target, _registry_reference(entry)))
+    reviews, archived = _select_pair_reviews(candidates, {**(retained_fingerprints or {}), **fingerprints})
+    return TargetIdentities(fingerprints, reviews, archived)
 
 
-def _registry_document(entry: dict[str, Any], reader: RegistryReader) -> dict[str, Any]:
-    """Read one registry entry's identity document, digest-verified against the entry."""
+def _registry_reference(entry: dict[str, Any]) -> RegistryReference | ArtifactRef:
     try:
-        return reader(RegistryReference.model_validate(entry))
+        return RegistryReference.model_validate(entry)
     except ValidationError:
         pass
     uri = entry.get("uri")
@@ -239,9 +322,17 @@ def _registry_document(entry: dict[str, Any], reader: RegistryReader) -> dict[st
         raise ValueError(
             f"registry entry is neither a pinned reference nor a digest-bound storage reference: {sorted(entry)}"
         )
-    payload = StoragePath(uri).read_bytes()
-    if hashlib.sha256(payload).hexdigest() != sha256:
-        raise ValueError(f"registry identity document digest mismatch: {uri}")
+    return ArtifactRef(uri=uri, sha256=sha256)
+
+
+def _registry_document(entry: dict[str, Any], reader: RegistryReader) -> dict[str, Any]:
+    """Read one registry entry's identity document, digest-verified against the entry."""
+    reference = _registry_reference(entry)
+    if isinstance(reference, RegistryReference):
+        return reader(reference)
+    payload = StoragePath(reference.uri).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != reference.sha256:
+        raise ValueError(f"registry identity document digest mismatch: {reference.uri}")
     return json.loads(payload)
 
 
@@ -343,8 +434,15 @@ def _compose(
     registry_revision = index.get("revision")
     if not isinstance(registry_revision, str) or not registry_revision:
         raise ValueError("registry index carries no revision")
-    fresh_identities = fetch_target_identities(index, targets, registry_reader)
     prior_identity = canonical_identity_survey(read_ref(inputs.prior_identity))
+    retained_fingerprints = {
+        source_id: fingerprint
+        for source_id, fingerprint in prior_identity.fingerprints.items()
+        if source_id not in set(inputs.removed_sources) | set(targets)
+    }
+    fresh_identities = fetch_target_identities(
+        index, targets, registry_reader, retained_fingerprints=retained_fingerprints
+    )
     identity_survey = compose_identity_survey(
         prior_identity, targets, inputs.removed_sources, fresh_identities, inputs.snapshot_id
     )
@@ -371,6 +469,7 @@ def _compose(
         "fingerprint_count": len(identity_survey.fingerprints),
         "retained_review_count": len(identity_survey.reviews) - len(fresh_identities.reviews),
         "pair_reviews_touching_targets": len(fresh_identities.reviews),
+        "archived_pair_reviews": [review.model_dump(mode="json") for review in fresh_identities.archived_reviews],
     }
     replaced = set(targets) & set(prior_identity.fingerprints)
     if replaced:

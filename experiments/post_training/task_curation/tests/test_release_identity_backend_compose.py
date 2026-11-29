@@ -744,3 +744,62 @@ def test_a_fresh_review_without_a_measured_overlap_composes(tmp_path):
     composed = [DuplicateReview.model_validate(row) for row in identity["reviews"]]
     assert unmeasured in composed
     assert all(row.measurement is not None for row in composed if row != unmeasured)
+
+
+@pytest.mark.parametrize("current_first", [False, True])
+def test_current_pair_review_supersedes_a_stale_copy_without_rewriting_either_document(tmp_path, current_first):
+    inputs, _ = _build(tmp_path)
+    current = _review(TARGETS[0], TARGETS[1], _fingerprint(TARGETS[0]), _fingerprint(TARGETS[1]))
+    stale_fingerprint = _fingerprint(TARGETS[0]).model_copy(update={"inputs": {"old-tasks": "9" * 64}})
+    stale = _review(TARGETS[0], TARGETS[1], stale_fingerprint, _fingerprint(TARGETS[1]))
+    reviews = (current, stale) if current_first else (stale, current)
+    sources = {}
+    original_bytes = {}
+    for source_id, review in zip(TARGETS, reviews, strict=True):
+        reference = _write_json(
+            tmp_path,
+            f"{source_id}.json",
+            {
+                "fingerprints": {source_id: _fingerprint(source_id).model_dump(mode="json")},
+                "reviews": [review.model_dump(mode="json")],
+            },
+        )
+        sources[source_id] = reference.model_dump(mode="json")
+        original_bytes[reference.uri] = Path(reference.uri).read_bytes()
+    inputs = dataclasses.replace(
+        inputs,
+        registry_index=_write_json(
+            tmp_path, "mixed-generations.json", {"revision": REGISTRY_REVISION, "sources": sources}
+        ),
+    )
+    proof = compose_stage.run_identity_backend_compose(inputs, dry_run=False, feeds=_feeds(tmp_path))
+    identity = json.loads(Path(proof["documents"]["identity_survey"]["uri"]).read_text())
+    pair_reviews = [row for row in identity["reviews"] if row["similarity"]["left"] in TARGETS]
+    assert pair_reviews == [current.model_dump(mode="json")]
+    archived = proof["identity"]["archived_pair_reviews"]
+    assert len(archived) == 1 and archived[0]["reason"] == "superseded-population-inputs"
+    assert archived[0]["original_review_sha256"] == canonical_sha256(stale.model_dump(mode="json"))
+    stale_owner = TARGETS[1] if current_first else TARGETS[0]
+    assert archived[0]["registry_document_sha256"] == sources[stale_owner]["sha256"]
+    assert archived[0]["registry_reference"] == sources[stale_owner]
+    assert all(Path(path).read_bytes() == before for path, before in original_bytes.items())
+
+
+def test_pair_review_for_withdrawn_source_is_archived_without_a_served_duplicate_group(tmp_path):
+    review = _review(
+        TARGETS[0], PRIOR_IDS[0], _fingerprint(TARGETS[0]), _fingerprint(PRIOR_IDS[0]), label=DuplicateLabel.DUPLICATE
+    )
+    inputs, reader = _build(tmp_path, registry_reviews=[review])
+    inputs = dataclasses.replace(inputs, removed_sources=(PRIOR_IDS[0],))
+    proof = compose_stage.run_identity_backend_compose(
+        inputs, dry_run=False, registry_reader=reader, feeds=_feeds(tmp_path)
+    )
+    identity = json.loads(Path(proof["documents"]["identity_survey"]["uri"]).read_text())
+    assert PRIOR_IDS[0] not in identity["fingerprints"]
+    assert not any(
+        PRIOR_IDS[0] in {row["similarity"]["left"], row["similarity"]["right"]} for row in identity["reviews"]
+    )
+    assert not identity["groups"]
+    archived = proof["identity"]["archived_pair_reviews"]
+    assert len(archived) == 1 and archived[0]["reason"] == "outside-payload"
+    assert archived[0]["original_review_sha256"] == canonical_sha256(review.model_dump(mode="json"))
