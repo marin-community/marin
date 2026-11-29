@@ -19,7 +19,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | Skill | Owns | Boundary |
 |---|---|---|
 | `manage-pr` | Author-side validation, commit checkpoints, PR publication, feedback, and monitoring | Domain skills own implementation; an assigned issue uses its issue-fixes reference |
-| `review-pr` | Independent correctness and design assessment | Read-only except requested comments; correctness and holistic automation keep separate reporting contracts |
+| `review-pr` | Independent correctness and design assessment | Read-only except requested comments. Holistic review runs automatically. Standalone correctness review is available on request. |
 | `simplify-code` | Explicitly requested cleanup of a branch or diff | Review findings alone do not authorize edits; publication belongs to `manage-pr` |
 | `file-issue` | Deduplicating and filing an issue | Implementing an assigned issue belongs to `manage-pr` |
 | `use-echo` | Searching prior work and maintaining shared knowledge or incident records | Repository procedures belong in `OPS.md` or `docs/`; search alone does not require a write |

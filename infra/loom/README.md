@@ -113,9 +113,8 @@ Repository-owned task procedures live in `procedures/`:
   execution requires a Loom watch that names the procedure path. They retain
   the harness result footer but register no schedule.
 
-The `pr-review` and `pr-holistic-review` profiles both use `review-pr`, selecting
-its correctness and holistic reporting contracts respectively. Profile
-permissions and automation behavior remain specific to each pass.
+The `pr-holistic-review` profile uses the holistic reporting contract of
+`review-pr`. The `agentic-lint` profile applies Marin's lint catalog.
 
 Runtime profiles and workload federation mappings live in
 `Pulumi.marin-loom.yaml` and are applied through Loom's deployment API during
@@ -159,15 +158,13 @@ and pull-request write access. The App key remains in `LOOM_DOTENV`; the profile
 does not store a GitHub token or grant Actions access. The GitHub Pulumi stack
 reads the mapping's profile from this stack's `githubFederationProfiles` output
 and publishes it as the workflow's `LOOM_FORK_FERRY_PROFILE` repository variable.
-The `agentic-lint` mapping authorizes the dedicated PR lint profile, and the
-`agent-prose-cleanup` mapping authorizes the low-effort `prose-cleanup` profile
+The `agent-prose-cleanup` mapping authorizes the low-effort `prose-cleanup` profile
 with a 16-session concurrency cap and a 40-turn budget, so description rewrites never
 consume the shared automation pool. The remaining GitHub agent workflows have
 individual federation mappings to the `github-automation` profile. Each mapping binds an exact workflow path on
 `main`; the shared profile does not make other workflows eligible. Deploy the
 Loom stack before the GitHub Pulumi stack so the latter can publish
-`LOOM_AGENTIC_LINT_PROFILE`, `LOOM_GITHUB_AUTOMATION_PROFILE`,
-`LOOM_PR_HOLISTIC_REVIEW_PROFILE`, and `LOOM_PROSE_CLEANUP_PROFILE`. Apply the
+`LOOM_GITHUB_AUTOMATION_PROFILE` and `LOOM_PROSE_CLEANUP_PROFILE`. Apply the
 Loom stack before the GitHub Pulumi stack whenever these federations or profile
 variables change.
 
@@ -180,12 +177,6 @@ runtime, and the effective text remains inspectable in Settings. The production
 ordinary sessions use the deployment-managed `default` profile, while workload
 and future GitHub Actions callers select the automation profile authorized by
 their federation mapping.
-
-The PR review workflow launches on open, ready-for-review, and reopen events.
-Reopen a PR to retry its latest head if a push invalidates an in-progress review.
-The `pr-holistic-review` mapping authorizes the whole-change review profile,
-which also launches on pushes. Each PR has a stable channel, and each
-new head has a distinct run key.
 
 The `remoteMcps` declaration registers Marina's authenticated Streamable HTTP
 endpoints as the full `/marina/api` capability and the read-only
@@ -214,9 +205,9 @@ is missing, and removing the last reference leaves the secret in place. The VM
 account's project-level `roles/secretmanager.secretAccessor` grant in
 `infra/pulumi/src/iac/gcp/loom.py` covers every reference. Profile
 environment is applied after `envClear`, so strict automation profiles receive
-it too. All profiles set `IRIS_USER=loom`, which makes Iris jobs submitted from
-a session land under `/loom/<job>` instead of inheriting the session container's
-`app` OS account.
+it too. Profiles that submit Iris jobs set `IRIS_USER=loom` so those jobs land
+under `/loom/<job>` instead of inheriting the session container's `app` OS
+account.
 
 The `belay` profile runs approved Marin Belay ideas through
 `experiments/belay/RUNBOOK.md` on the `marin_belay_v1_recipe` branch, one
@@ -297,6 +288,32 @@ but it does not reserve capacity for either channel. The `marin-grafana` service
 account already exists in the production Grafana stack. In a new environment,
 deploy Grafana once with `marin-grafana:loom_alerts` set to `false`, deploy Loom
 to bind the new service account, then enable Loom alerts and redeploy Grafana.
+
+## Pull request webhook rules
+
+`githubPullRequestRules` in [Pulumi.marin-loom.yaml](Pulumi.marin-loom.yaml)
+declares which GitHub pull request events start Loom runs. A rollout reconciles
+these rules with the launch profiles and federations. Each rule lists its
+repository ID, actions, optional label filters, bot allowlist, and launch
+templates. A new rule can target a Loom profile directly. Loom checks that
+the current PR is open, ready for review, and from the same repository.
+Human authors need write access. The two review rules reuse the identities
+of the retired workflows so earlier runs and the holistic review conversation
+remain addressable.
+
+The GitHub App must subscribe to **Pull request** events. After a
+[rollout](#deploy), check the App's recent deliveries for an eligible event
+with HTTP 202 and verify that Loom links the run to the PR at its current
+head. Each holistic review follows the PR's stable channel. Removing the
+lint label can request lint at a head that has no existing lint run.
+
+Review profiles expose the Loom channel MCP group for reporting results.
+`github.pull_request_token_profiles` limits their GitHub App tokens to
+repository contents read and pull request write permissions in Marin.
+
+When retiring an automation profile, stop its launchers and let active
+sessions finish before rolling out the removal. Update any consuming stack
+before its referenced federation disappears from Loom's outputs.
 
 ## VM permissions
 
