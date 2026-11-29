@@ -177,7 +177,13 @@ def declares_storage(entry: dict) -> bool:
     return (runtime.get("task_machine") or {}).get("storage_mb") is not None
 
 
-DELIVERED_SECRET_NAMES = ("GHCR_AUTH", "HF_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET")
+DELIVERED_SECRET_NAMES = (
+    "DAYTONA_EVAL_API_KEY",
+    "GHCR_AUTH",
+    "HF_TOKEN",
+    "CW_KEY_ID",
+    "CW_KEY_SECRET",
+)
 """The secret names the job request carries; the launcher's SECRET_REFERENCE_NAMES mirrors it."""
 
 
@@ -216,15 +222,16 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
     # disappear. The factory is inlined rather than imported because that module
     # pulls the marin execution stack, whose jax dependency the vendor
     # environment does not carry (the 2026-12-01 smoke10 finding).
-    from rigging.secrets import get_secret, resolve_secret_spec  # noqa: PLC0415
+    from rigging.secrets import get_secret  # noqa: PLC0415
 
+    # The eval key resolves on the SUBMITTER side and arrives in the delivered
+    # bundle; the pod has no ADC, so nothing here may call the secret managers
+    # (the smoke11 finding: the in-task GSM fallback died at DefaultCredentialsError).
     eval_key = get_secret("DAYTONA_EVAL_API_KEY")
     if not eval_key:
-        eval_key = resolve_secret_spec(
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest"
-        ).value
-    if not eval_key:
-        raise RuntimeError("the DAYTONA_EVAL_API_KEY secret is not provisioned; the Daytona verifier cannot start")
+        raise RuntimeError(
+            "the delivered bundle lacks DAYTONA_EVAL_API_KEY; the launcher must resolve it per submission"
+        )
     from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL, DaytonaConnection  # noqa: PLC0415
     from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
 
