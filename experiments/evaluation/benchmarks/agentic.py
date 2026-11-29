@@ -264,6 +264,8 @@ DS_1000_MINI_200_PACKAGES = frozenset(
 )
 """Registry ds-1000@mini-200: a seeded random 200 of DS-1000's 1,000 problems."""
 DS_1000_INSTRUCTION_END = "- Hidden tests evaluate the submitted file after the agent exits.\n"
+DS_1000_AGENT_LIMIT = "[agent]\ntimeout_sec = 900\n"
+"""The packages' last table; none declares an ``[environment]``."""
 DS_1000_RUN_NOTE = (
     "Your file is run after the setup code shown above, with that code's variables already set to the test inputs;"
     " do not redefine them. Write only the code that follows `BEGIN SOLUTION`; where the prompt gives a function"
@@ -280,7 +282,7 @@ DS_1000_EDITS = (
     ),
     # DS-1000 grades on the agent's machine and needs no network; offline, the agent cannot fetch the benchmark's
     # reference solutions, which the image's `datasets` library could otherwise download from the Hub.
-    PackageEdit("task.toml", "[environment]\n", "[environment]\nallow_internet = false\n"),
+    PackageEdit("task.toml", DS_1000_AGENT_LIMIT, f"{DS_1000_AGENT_LIMIT}\n[environment]\nallow_internet = false\n"),
 )
 DS_1000_MINI_200 = HarborDataset(
     recipe="ds-1000-mini-200",
@@ -293,7 +295,7 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.29.1",
+    version="2026.11.29.2",
     count=200,
     edits=DS_1000_EDITS,
 )
