@@ -438,22 +438,18 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     )
     judge = served_judge(sampled)
     outcomes = []
+    refused = []
     for task in sampled:
         oracle_bearing, checks = sampled_task_controls(task, controls, machines, judge)
-        outcomes.append(
-            {
-                "task_id": task.id,
-                "oracle_solution": oracle_bearing,
-                "checks": [check.model_dump(mode="json") for check in checks],
-            }
-        )
+        dumped = [check.model_dump(mode="json") for check in checks]
+        outcome = {"task_id": task.id, "oracle_solution": oracle_bearing, "checks": dumped}
+        outcomes.append(outcome)
+        if any(check.status is not CheckStatus.PASS for check in checks):
+            refused.append(outcome)
     # Every sampled task runs in one pass: the full outcome report seals whether or not
     # admission proceeds, so one pass reports the whole defect rate (coordinator ruling
     # 2026-11-29). Admission still fails closed on any failing check.
     seal_manifest({"outcomes": outcomes}, prefix_join(root, "control-outcomes.json"))
-    refused = [
-        outcome for outcome in outcomes if any(check["status"] != CheckStatus.PASS.value for check in outcome["checks"])
-    ]
     if refused:
         seal_manifest({"outcomes": refused}, prefix_join(root, "refused-controls.json"))
         raise ValueError("reference or noop grading control failed; source cannot be admitted")
