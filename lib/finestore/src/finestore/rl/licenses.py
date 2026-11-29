@@ -100,6 +100,7 @@ def _one_license_verdict(card_id: str) -> LicenseVerdict:
 
 LICENSE_RESOLVER_VERSION = "atlas-license-v2"
 LICENSE_REGISTRY_ISSUE = "https://github.com/marin-community/marin/issues/11497"
+DATASET_CARD_KIND = "dataset_card"
 
 
 class LicenseClass(StrEnum):
@@ -284,7 +285,7 @@ def require_license(
 ) -> None:
     """Fail closed on a source's licence record: missing evidence, bans, scope, verdict.
 
-    A licence is ingest-time provenance (user ruling 2026-11-27): the record binds the
+    A licence is ingest-time provenance: the record binds the
     source_id once at ingest and every revision of that source inherits it, so this
     check evaluates the record itself and never compares pins. A new upstream dataset
     is a new source and is licensed at its own ingest. ``ban`` is the source's registry
@@ -361,7 +362,7 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
         None,
     )
     terms = next((item for item in evidence if item.unidentified_third_party_terms), None)
-    card = next((item for item in evidence if item.kind == "dataset_card"), None)
+    card = next((item for item in evidence if item.kind == DATASET_CARD_KIND), None)
     signals = [item for item in evidence if set(item.license_ids) - {MISSING_LICENSE_ID}]
     permissive = [item for item in signals if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED]
     unknown = [item for item in signals if license_verdict(tuple(item.license_ids)) is not LicenseVerdict.ALLOWED]
@@ -378,7 +379,6 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
     elif not signals:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, evidence[0]
     elif unknown:
-        # An unknown licence id fails closed: the licence table does not recognize it.
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, unknown[0]
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]

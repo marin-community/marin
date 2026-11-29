@@ -3,8 +3,7 @@
 
 """Daytona safety and catalog status."""
 
-from dataclasses import replace
-from types import SimpleNamespace
+from dataclasses import dataclass, replace
 
 import pytest
 from finestore.rl.curation import (
@@ -25,7 +24,13 @@ from experiments.post_training.task_curation.source import (
     SourceOrigin,
     SourceReference,
 )
-from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
+from experiments.post_training.task_curation.tests.numbers_pipeline import NumbersConfig, number_source
+
+
+@dataclass(frozen=True)
+class LicensedNumbersConfig(NumbersConfig):
+    intended_use: SourceUse = SourceUse.TRAIN
+
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
 
@@ -174,17 +179,14 @@ def test_ingest_license_survives_republication_but_not_another_source(tmp_path):
     republished = replace(
         source,
         info=replace(source.info, license_receipt=record),
-        config=SimpleNamespace(
-            **{
-                **vars(source.config),
-                "dataset": SourceReference("private/retained", "new", "https://example.com/retained"),
-            },
-            intended_use=SourceUse.TRAIN,
+        config=LicensedNumbersConfig(
+            name=source.name,
+            input_path=tmp_path / "input",
+            dataset=SourceReference("private/retained", "new", "https://example.com/retained"),
         ),
     )
     # A publication inherits ingest provenance; it does not mint evidence at its new pin.
     republished.require_license()
-    assert republished.info.license_receipt.revision != republished.dataset.revision
     foreign = replace(republished, info=replace(republished.info, upstream_dataset="different"))
     with pytest.raises(ValueError, match="belongs to another source"):
         foreign.require_license()

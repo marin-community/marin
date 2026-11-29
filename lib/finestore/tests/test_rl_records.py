@@ -16,6 +16,7 @@ from finestore.rl.curation import (
     register_catalog,
 )
 from finestore.rl.licenses import (
+    DATASET_CARD_KIND,
     LICENSE_RESOLVER_VERSION,
     LicenseBan,
     LicenseBanException,
@@ -35,7 +36,7 @@ ISSUE_URL = "https://github.com/marin-community/marin/issues/11497"
 def evidence(license_ids: tuple[str, ...], **overrides) -> LicenseEvidence:
     fields = {
         "url": "https://example.com/license",
-        "kind": "dataset_card",
+        "kind": DATASET_CARD_KIND,
         "sha256": "a" * 64,
         "license_ids": list(license_ids),
         "quoted_lines": ["SPDX-License-Identifier: MIT"],
@@ -286,7 +287,7 @@ def test_approved_exception_does_not_admit_unreviewed_license(license_id):
         require_license(record, record.source_id, "ingest", ban=None)
 
 
-def test_missing_card_is_not_rescued_by_permissive_readme():
+def test_card_without_license_is_not_rescued_by_permissive_readme():
     record = receipt([evidence(("missing",)), evidence(("apache-2.0",), kind="readme_license")])
     check = check_license(record)
     assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
