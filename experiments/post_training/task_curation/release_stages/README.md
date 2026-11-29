@@ -600,3 +600,10 @@ policy and qualification filter. The worker reuses the identical panel and old
 sealed baseline, executes the frozen current tree with the qualified route, and
 seals an append-only correction. It does not rewrite the original comparison or
 change other sources' routes. Submit only under a separately registered job name.
+
+Physical re-verification submissions require an explicit `--daytona-target` (for
+example `us`) and may set `--daytona-api-url`. The driver seals this endpoint and
+passes it to both shared-budget admission and the frozen physical worker.
+Ambient provider routing cannot select another account or target. Each retry
+uses a separately registered root and its prior sealed receipt; driver artifacts
+are keyed by their full content, so retry lineage cannot overwrite another run.

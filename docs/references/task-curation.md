@@ -3629,6 +3629,7 @@ printed after `PREPARE_RECEIPT` as `prepare-ref.json`, then submit that worker:
 ```bash
 uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
   submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json \
+  --daytona-target us \
   --job-name REGISTERED_CONTROL_ROOT
 ```
 

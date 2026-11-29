@@ -20,6 +20,8 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rigging.timing import Duration
+from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL
+from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.release_stages import guard
@@ -31,6 +33,7 @@ from experiments.post_training.task_curation.release_stages.__main__ import (
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification import DaytonaControlEndpoint
 from experiments.post_training.task_curation.release_stages.reverification_plan import (
     ReverificationPlan,
     code_archive,
@@ -167,6 +170,7 @@ def submit_controls(
     preparation_ref: ArtifactRef,
     job_name: str,
     prior_controls: ArtifactRef | None,
+    endpoint: DaytonaControlEndpoint,
 ) -> str:
     """Submit the registered physical worker against an immutable prepared panel."""
     revision = require_clean_landed_checkout()
@@ -180,11 +184,12 @@ def submit_controls(
         "revision": revision,
         "tree_sha": git_value(REPO_ROOT, "rev-parse", "HEAD^{tree}"),
         "code": code_archive(REPO_ROOT, revision, plan.artifact_root, write=True).model_dump(mode="json"),
+        "daytona": endpoint.model_dump(mode="json"),
         "execution_job": job_name,
         "planned_job": plan.controls_job,
         "retry_of": prior_controls.model_dump(mode="json") if prior_controls else None,
     }
-    driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{revision}.json"), driver)
+    driver_ref = seal(str(StoragePath(plan.artifact_root) / "drivers" / f"{canonical_sha256(driver)}.json"), driver)
     return submit_worker(
         plan,
         WorkerSubmission(
@@ -239,6 +244,10 @@ def main() -> None:
         if name == "submit-controls":
             command.add_argument("--job-name", required=True, help="The exact root registered before submission")
             command.add_argument("--prior-controls-ref", type=Path, help="Previous sealed receipt for a new retry root")
+            command.add_argument(
+                "--daytona-target", required=True, help="Explicit RL provider target, sealed in the driver"
+            )
+            command.add_argument("--daytona-api-url", default=DEFAULT_DAYTONA_API_URL)
         if name == "controls":
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
@@ -285,7 +294,8 @@ def main() -> None:
     if args.mode == "submit-controls":
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
         prior = ArtifactRef.model_validate_json(args.prior_controls_ref.read_text()) if args.prior_controls_ref else None
-        print("SUBMITTED " + submit_controls(frozen, reference, preparation, args.job_name, prior))
+        endpoint = DaytonaControlEndpoint(api_url=args.daytona_api_url, target=args.daytona_target)
+        print("SUBMITTED " + submit_controls(frozen, reference, preparation, args.job_name, prior, endpoint))
         return
     guard.assert_submission_allowed(REPO_ROOT)
     for key in UV_DRIVER_ENVIRONMENT_KEYS:
@@ -299,6 +309,7 @@ def main() -> None:
         driver = read_ref(ArtifactRef.model_validate_json(args.driver_ref.read_text()))
         if driver["revision"] != guard.attested_revision():
             raise ValueError("The physical controller differs from its landed driver attestation")
+        DaytonaControlEndpoint.model_validate(driver.get("daytona"))
         os.environ["DAYTONA_RL_API_KEY"] = require_secret("DAYTONA_RL_API_KEY")
         preparation = ArtifactRef.model_validate_json(args.preparation_ref.read_text())
         prior = ArtifactRef.model_validate(driver["retry_of"]) if driver["retry_of"] else None

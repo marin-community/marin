@@ -205,7 +205,12 @@ def test_original_docker_context_is_preserved_for_declarative_controls(tmp_path)
 
 def test_failed_packet_process_keeps_its_diagnostic_after_scratch_cleanup(tmp_path, monkeypatch):
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "fixture-key")
-    worker = PhysicalPass(control_plan(), tmp_path / "scratch", StoragePath(str(tmp_path / "evidence")), {})
+    worker = PhysicalPass(
+        control_plan(),
+        tmp_path / "scratch",
+        StoragePath(str(tmp_path / "evidence")),
+        {"daytona": {"api_url": "https://app.daytona.io/api", "target": "us"}},
+    )
     task, _ = native_control_task()
     folder = tmp_path / "sample"
     folder.mkdir()

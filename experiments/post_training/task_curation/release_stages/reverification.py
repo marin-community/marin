@@ -206,3 +206,12 @@ def admitted_control_concurrency(usage: dict, *, unobserved_reserved_sandboxes: 
         available = min(capacity["quota"] / 3, capacity["available"])
         limits.append(max(0, math.floor(available / request) - unobserved_reserved_sandboxes))
     return min(limits) // 2
+
+
+class DaytonaControlEndpoint(BaseModel):
+    """One explicit nonsecret provider route shared by admission and physical trials."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    api_url: str = Field(pattern=r"^https://[^/]+(?:/.*)?$")
+    target: str = Field(min_length=1, pattern=r"^\S+$")

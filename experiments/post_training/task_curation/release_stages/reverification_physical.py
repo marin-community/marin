@@ -31,6 +31,19 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec
 
 
+def control_host_environment(request: dict, environment: dict[str, str], key: str) -> dict[str, str]:
+    """Use the same explicit provider endpoint as the controller's budget admission."""
+    endpoint = request.get("daytona") or {}
+    if not endpoint.get("api_url") or not endpoint.get("target"):
+        raise ValueError("Physical controls require their sealed Daytona endpoint")
+    return {
+        **environment,
+        "DAYTONA_API_KEY": key,
+        "DAYTONA_API_URL": endpoint["api_url"],
+        "DAYTONA_TARGET": endpoint["target"],
+    }
+
+
 def control_environment(packet: Task) -> EnvironmentConfig:
     """Select the maintained TaskSpec factory while preserving native package execution."""
     return EnvironmentConfig(
@@ -65,7 +78,9 @@ async def physical_controls(request: dict) -> dict:
     key = os.environ.get("DAYTONA_RL_API_KEY")
     if not key:
         raise ValueError("Physical controls require the dedicated RL credential")
-    authority = host_capabilities_from_environment({**os.environ, "DAYTONA_API_KEY": key}, model_authentication={})
+    authority = host_capabilities_from_environment(
+        control_host_environment(request, dict(os.environ), key), model_authentication={}
+    )
     packet = Task(Path(request["packet"]))
     original = Task(Path(request["source_packet"]))
     if packet.has_steps:

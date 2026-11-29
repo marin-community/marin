@@ -20,7 +20,7 @@ from uuid import uuid4
 from finestore.rl.curation import ContentEvidenceReference
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
-from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL, DaytonaConnection
+from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.ownership import lifecycle_ownership, resolve_ownership
 from shellbox.backends.daytona.usage import account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS, PER_SANDBOX_MAXIMUM, Account
@@ -33,6 +33,7 @@ from experiments.post_training.task_curation.ingest_stages.placement import regi
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification import (
+    DaytonaControlEndpoint,
     DefinitionProbe,
     DeterministicSample,
     TaskProbe,
@@ -107,11 +108,9 @@ class PhysicalPass:
         self.plan, self.scratch, self.output = plan, scratch, output
         self.driver = driver
         self.preparation = RegionalPreparation(plan, scratch, str(output))
-        self.connection = DaytonaConnection(
-            api_key=require_secret("DAYTONA_RL_API_KEY"),
-            api_url=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL),
-            target=os.environ.get("DAYTONA_TARGET"),
-        )
+        self.endpoint = DaytonaControlEndpoint.model_validate(driver.get("daytona"))
+        self.connection = DaytonaConnection(api_key=require_secret("DAYTONA_RL_API_KEY"), **self.endpoint.model_dump())
+        self.connection.client_factory()  # Validate before any source panel or provider admission.
         self.admission = ControlAdmission(self.connection, output / "capacity", plan.controls_concurrency)
 
     def process(self, root: Path, script: str, request: dict, folder: Path, name: str):
@@ -226,6 +225,7 @@ class PhysicalPass:
                 {
                     **packet,
                     "code_root": str(root),
+                    "daytona": self.endpoint.model_dump(mode="json"),
                     "lifecycle_log": str(lifecycle),
                     "control_root": str(folder / "physical"),
                 },
