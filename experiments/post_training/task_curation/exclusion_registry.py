@@ -893,35 +893,6 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    # The 2026-11-28 user ruling (admitted sources are served unless broken; repair or
-    # exclude): the served Calibforge rebuild failed verification in RL rollouts — its
-    # grader cannot run in the rollout grading machine — so it returns to repair.
-    "TaskTrove:smartie-calibforge-rebuilt-v1": (
-        ExclusionClaim(
-            reason=ExclusionReason.GRADER_DEFECT,
-            evidence=ExclusionEvidence(
-                kind=ExclusionEvidenceKind.RECEIPT,
-                message=(
-                    "Demoted from Available by the user ruling 2026-11-28 (repair or exclude): in "
-                    "Mochi RL run .728 (root /benfeuer/mochi-campaign-v2-mix-017-2026.11.28.728 on "
-                    "cw-us-east-08a), the run's 10% retention sample held 787 Calibforge trajectories "
-                    "and 742 of them (94%) failed with VerifierRuntimeError 'Grader did not write a "
-                    "reward file', stderr 'bash: /tests/test.sh: No such file or directory', exit 127 "
-                    "— the rollout grading machine never received the verifier script. The archive "
-                    "audit re-read all 816 immutable archives and reproduced the 787 sampled Calibforge "
-                    "trajectories and all 742 failures exactly. Retention is 10% sampling, not a "
-                    "population rate; original 09:00-16:25 EST group fates: 783 = 65 consumed + 638 "
-                    "fully masked + 80 below minimum. Incident https://marina.oa.dev/echo/wiki/1115. "
-                    "Clears when the repair requalifies the rollout grading path with fresh controls."
-                ),
-                uri=(
-                    "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/calibforge-audit/"
-                    "2026.11.28.165245/original-742-of-787-archive-receipt.json"
-                ),
-                sha256="4847d2520d4f18429a2fc4cd919f4239cd22cc91ba21a55598f80184f6001323",
-            ),
-        ),
-    ),
     # The 2026-11-28 user ruling: an Admitted source's filtration must be No Oracle or
     # Complete, and these Available populations' sealed no-oracle static audits block
     # every task, so the retained count is zero. Evidence pins each source's sealed
