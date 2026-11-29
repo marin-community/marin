@@ -148,7 +148,12 @@ def rollout_spec(row: dict) -> TaskRolloutSpec:
     # images; the vendor default's 300 s verifier deadline expired there
     # (the next unexercised step after smoke19's scheduling fix).
     settings["session"]["verifier_timeout"] = 3600
-    settings["session"]["attempt_timeout"] = 3600
+    # The 2026-12-02 scheduling ruling: the Kueue wait must not consume the
+    # attempt budget. The attempt covers the scheduling wait AND the execution,
+    # so it carries the generous bound (hours); the scheduling wait is bounded
+    # separately on the factory (also hours), and the graded execution gets
+    # whatever remains of the attempt after the wait.
+    settings["session"]["attempt_timeout"] = 21600
     dataset = json.loads(row["task_spec"])["source"]["dataset"]
     settings["task_machine_by_dataset"] = {dataset: dict(IRIS_CONTROL_MACHINE)}
     settings["verifier_machine_by_dataset"] = {dataset: dict(DAYTONA_CONTROL_MACHINE)}
@@ -257,13 +262,11 @@ async def build_factories(rows: list[dict]) -> dict[str, MachineFactory]:
         IrisMachineFactory(
             controller_url=job.controller_address,
             job_ttl=IMAGE_BACKEND_JOB_TTL,
-            # The child pods pull the multi-GB pinned images inside their own
-            # start wait; the factory's default 600 s scheduling deadline expired
-            # mid-pull in smoke19 (its own loop, separate from the engine's
-            # asyncio.timeout that smoke18 exhausted).
-            scheduling_timeout=3600,
+            # The scheduling wait (the Kueue admission + the image pull) is
+            # bounded separately from the attempt's execution budget: hours,
+            # per the 2026-12-02 scheduling ruling.
+            scheduling_timeout=7200,
             secret_env=None,
-            pool="gb200",
         )
         if job is not None and job.controller_address is not None
         else None
@@ -313,13 +316,24 @@ async def run_control(factories, spec_obj: TaskRolloutSpec, task: dict) -> dict:
     return outcomes
 
 
-async def control_row(entry: dict, output_root: Path, factories: dict) -> dict:
+async def control_row(entry: dict, output_root: Path, factories: dict, amd64_twins: dict) -> dict:
     """Run one row's fresh control pair and seal its receipt."""
     row = load_row_task(entry["repo"], entry["revision"], entry["task_id"])
     task = json.loads(row["task_spec"])
     for env in (task["environment_requirements"], task["grader"]["environment"]):
         if env.get("docker_image") != entry["image"]:
             raise ValueError(f"Row {task['id']} serves another image than its manifest entry")
+    # The 2026-12-02 scheduling ruling: the children schedule on the x86 CPU
+    # nodes, so each child runs the amd64 twin of its row's arm64 image. The
+    # mapping comes from the launcher's twin build; a row whose image lacks an
+    # amd64 manifest fails closed.
+    twin = amd64_twins.get(entry["image"])
+    if twin is None:
+        raise RuntimeError(
+            f"Row {task['id']}'s image has no amd64 manifest; the child cannot schedule on the x86 CPU nodes"
+        )
+    for env in (task["environment_requirements"], task["grader"]["environment"]):
+        env["docker_image"] = twin
     spec_obj = rollout_spec(row)
     outcomes = await run_control(factories, spec_obj, task)
     runtime = row.get("runtime")
@@ -342,12 +356,13 @@ async def control_row(entry: dict, output_root: Path, factories: dict) -> dict:
     return receipt
 
 
-async def run_shard(rows: list[dict], output_root: Path, shard: int) -> dict:
+async def run_shard(rows: list[dict], output_root: Path, shard: int, twins_uri: str) -> dict:
     """Run every manifest row in this shard; seal each receipt, then the summary."""
     factories = await build_factories(rows)
+    amd64_twins = json.loads(StoragePath(twins_uri).read_text()) if twins_uri else {}
     passed, failed = 0, 0
     for entry in rows:
-        receipt = await control_row(entry, output_root, factories)
+        receipt = await control_row(entry, output_root, factories, amd64_twins)
         if receipt["oracle_reward"] == ORACLE_REWARD and receipt["noop_reward"] == NOOP_REWARD:
             passed += 1
         else:
@@ -371,6 +386,7 @@ def main() -> None:
     parser.add_argument("--output-root", required=True, help="Where the per-row control receipts seal.")
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument("--amd64-twins", default="", help="The arm64->amd64 twin mapping URI.")
     args = parser.parse_args()
 
     if args.manifest.startswith("s3://"):
@@ -381,7 +397,7 @@ def main() -> None:
     output_root = Path(args.output_root)
     output_root.mkdir(parents=True, exist_ok=True)
 
-    summary = asyncio.run(run_shard(shard_rows, output_root, args.shard))
+    summary = asyncio.run(run_shard(shard_rows, output_root, args.shard, args.amd64_twins))
     if summary["failed"]:
         raise SystemExit(f"shard {args.shard}: {summary['failed']} row(s) failed their fresh controls")
 

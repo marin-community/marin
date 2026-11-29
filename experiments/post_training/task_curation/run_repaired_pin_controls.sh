@@ -22,6 +22,7 @@ MANIFEST_URI="${2:?control rows manifest}"
 OUTPUT_ROOT="${3:?output root}"
 SHARD="${4:-0}"
 SHARD_COUNT="${5:-1}"
+AMD64_TWINS_URI="${6:-}"
 WORKDIR="${WORKDIR:-/workspace}"
 
 mkdir -p "$WORKDIR"
@@ -50,7 +51,8 @@ uv tool run --from uv==0.13.5 --python-preference system --python '==3.12.*' --n
   uv run --project "$TREE/vendor/skyrl" --python-preference system --python '==3.12.*' --no-python-downloads \
   --frozen --extra cpu --no-group dev --group harbor-test \
   python -m experiments.post_training.task_curation.repaired_pin_controls \
-  --manifest "$MANIFEST_URI" --output-root "$LOCAL_ROOT" --shard "$SHARD" --shard-count "$SHARD_COUNT"
+  --manifest "$MANIFEST_URI" --output-root "$LOCAL_ROOT" --shard "$SHARD" --shard-count "$SHARD_COUNT" \
+  --amd64-twins "$AMD64_TWINS_URI"
 
 # Publish the receipts and the summary to the output root (the pod's runtime
 # config provides the S3 credentials rigging uses).

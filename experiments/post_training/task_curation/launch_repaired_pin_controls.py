@@ -218,6 +218,11 @@ def main() -> None:
     parser.add_argument("--rst-root", required=True, help="The RST admission root the receipts seal under.")
     parser.add_argument("--lego-root", required=True, help="The Lego-X admission root the receipts seal under.")
     parser.add_argument("--manifest-root", required=True, help="The object-storage root the manifests stage under.")
+    parser.add_argument(
+        "--amd64-twins",
+        required=True,
+        help="The arm64->amd64 twin mapping document (the control children's x86 images).",
+    )
     parser.add_argument("--job-stamp", required=True, help="The registered job-name stamp, e.g. 20261201a.")
     parser.add_argument("--shards", type=int, default=SHARDS)
     parser.add_argument(
@@ -269,7 +274,8 @@ def main() -> None:
                 "mkdir -p /workspace && "
                 f"curl -fsSL {script_uri} -o /workspace/run_repaired_pin_controls.sh && "
                 "bash /workspace/run_repaired_pin_controls.sh "
-                f"{args.revision} {manifest} {output_root} {shard} {args.shards}"
+                f"{args.revision} {manifest} {output_root} {shard} {args.shards} "
+                f"{args.amd64_twins}"
             )
             submit(name, command, secret_values=secret_sources, revision=args.revision)
 
