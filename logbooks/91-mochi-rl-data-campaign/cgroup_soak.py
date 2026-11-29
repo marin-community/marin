@@ -1,9 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Copyright The Marin Authors
-# SPDX-License-Identifier: Apache-2.0
-
 """Exercise LOCAL cgroup reuse on the affected ARM kernel without training."""
 
 import argparse
@@ -31,7 +28,7 @@ def counters(path: Path) -> dict[str, int]:
 
 
 def write_fixture(path: Path, index: int) -> bytes:
-    payload = bytes([index % 256]) * 4096
+    payload = bytes([index % 256]) * os.sysconf("SC_PAGE_SIZE")
     with path.open("wb") as stream:
         stream.write(payload)
         stream.flush()
@@ -45,7 +42,17 @@ async def exercise(factory: LocalMachineFactory, cache: Path, index: int) -> Non
     payload = write_fixture(path, index)
     machine = await factory.create(MachineSpec(HostImage(), cpus=1, memory_mb=128 if index % 2 else 256))
     try:
-        result = await machine.run(Command(("cat", str(path)), timeout=30))
+        result = await machine.run(
+            Command(
+                (
+                    "python3",
+                    "-c",
+                    "import pathlib,sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                    str(path),
+                ),
+                timeout=30,
+            )
+        )
         if result.exit_code != 0 or result.stdout != payload:
             raise RuntimeError(f"Fixture read failed for machine {index}: exit={result.exit_code}")
     finally:
@@ -73,6 +80,7 @@ async def soak(minutes: int, expected_kernel: str, implementation_sha: str) -> N
         "source": os.environ["GIT_COMMIT"],
         "implementation_sha": implementation_sha,
         "pool_capacity": POOL_CAPACITY,
+        "page_size": os.sysconf("SC_PAGE_SIZE"),
         "concurrent_machines": CONCURRENT_MACHINES,
         "requested_post_warmup_minutes": minutes,
         "planned_wall_minutes": minutes + (WARMUP + SAMPLE_INTERVAL) / 60,
@@ -123,6 +131,8 @@ async def soak(minutes: int, expected_kernel: str, implementation_sha: str) -> N
                 journal.flush()
                 print(json.dumps(sample), flush=True)
                 if elapsed >= WARMUP:
+                    if sample["scope_memory"]["file"] < identity["page_size"]:
+                        raise RuntimeError("The fixture did not retain machine-charged file-cache pages")
                     if sample["scope"]["nr_dying_subsys_memory"] > POOL_CAPACITY:
                         raise RuntimeError("Dying memory groups exceeded the bounded pool")
                     if sample["scope"]["nr_dying_descendants"] > 2 * POOL_CAPACITY:
