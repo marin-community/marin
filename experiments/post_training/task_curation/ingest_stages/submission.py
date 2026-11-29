@@ -214,14 +214,20 @@ def worker_command(
 
 
 def submit_worker(
-    execution: IngestExecution, witness: SourceWitness, phase: WorkerPhase, repo_root: Path, landing_log: Path
+    execution: IngestExecution,
+    witness: SourceWitness,
+    phase: WorkerPhase,
+    repo_root: Path,
+    landing_log: Path,
+    *,
+    require_landed: bool = True,
 ) -> ArtifactRef:
     """Bundle a clean landed revision; runtime documents never enter the checkout."""
-    assert_checkout_allowed(repo_root, execution.policy, witness, landing_log)
+    assert_checkout_allowed(repo_root, execution.policy, witness, landing_log, require_landed=require_landed)
     existing = worker_report(execution, phase, repo_root)
     if existing is not None:
         return existing
-    request = WorkerRequest(phase=phase, execution=execution, witness=witness)
+    request = WorkerRequest(phase=phase, execution=execution, witness=witness, measurement=not require_landed)
     with TemporaryDirectory(prefix=".atlas-ingest-bundle-", dir=repo_root.parent) as temporary:
         bundle = Path(temporary) / "checkout"
         subprocess.run(

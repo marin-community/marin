@@ -170,8 +170,15 @@ def verify_source_witness(repo_root: Path, policy: IngestConfig, witness: Source
     assert_stage_sources_clean(repo_root)
 
 
-def assert_checkout_allowed(repo_root: Path, policy: IngestConfig, witness: SourceWitness, landing_log: Path) -> None:
-    """Require clean source at the attested landed revision before submission."""
+def assert_checkout_allowed(
+    repo_root: Path, policy: IngestConfig, witness: SourceWitness, landing_log: Path, *, require_landed: bool = True
+) -> None:
+    """Require clean source at the attested revision before submission.
+
+    The attested revision must have landed through atlas-push, except for the held
+    pending source's sanctioned measurement mode, which runs from a frozen non-tip
+    worktree and never reaches declare or landing.
+    """
     dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo_root)
     if dirty:
         raise ValueError("ingest submission requires a clean committed checkout")
@@ -179,14 +186,22 @@ def assert_checkout_allowed(repo_root: Path, policy: IngestConfig, witness: Sour
     if head != witness.source_revision:
         raise ValueError("checkout revision differs from the worker source witness")
     verify_source_witness(repo_root, policy, witness)
+    if not require_landed:
+        return
     if sha_in_landing_log(head, landing_log):
         return
     if not sha_is_ancestor(head, atlas_landed_tip(repo_root), repo_root):
         raise ValueError("ingest source must land through atlas-push before submission")
 
 
-def assert_bundle_allowed(repo_root: Path, policy: IngestConfig, witness: SourceWitness, landing_log: Path) -> None:
-    """Verify a copied worker bundle using the explicit landing-log receipt."""
-    if not sha_in_landing_log(witness.source_revision, landing_log):
+def assert_bundle_allowed(
+    repo_root: Path, policy: IngestConfig, witness: SourceWitness, landing_log: Path, *, require_landed: bool = True
+) -> None:
+    """Verify a copied worker bundle using the explicit landing-log receipt.
+
+    The held pending source's sanctioned measurement mode bundles an unlanded frozen
+    revision: the landing-log receipt is waived, and the witness still verifies.
+    """
+    if require_landed and not sha_in_landing_log(witness.source_revision, landing_log):
         raise ValueError("worker source revision is absent from the bundled landing log")
     verify_source_witness(repo_root, policy, witness)

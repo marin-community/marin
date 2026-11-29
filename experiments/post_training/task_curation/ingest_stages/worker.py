@@ -79,6 +79,8 @@ class WorkerRequest(BaseModel):
     phase: WorkerPhase
     execution: IngestExecution
     witness: SourceWitness
+    measurement: bool = False
+    """The held pending source's sanctioned measurement: the bundled revision is unlanded."""
 
 
 def worker_argv(mode: IngestMode) -> tuple[str, ...]:
@@ -140,7 +142,13 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
                 "publication_repo": publication_repo,
                 "stages": plan,
             }
-        assert_bundle_allowed(repo_root, execution.policy, request.witness, repo_root / LANDING_FILENAME)
+        assert_bundle_allowed(
+            repo_root,
+            execution.policy,
+            request.witness,
+            repo_root / LANDING_FILENAME,
+            require_landed=not request.measurement,
+        )
         # Probe the same sandbox factory the oracle controls use before dataset I/O.
         local_factory()
         if request.phase is WorkerPhase.PREPARE:

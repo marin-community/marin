@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow", type=IngestMode, choices=list(IngestMode))
-    parser.add_argument("mode", choices=("preflight", "dry-run", "run"))
+    parser.add_argument("mode", choices=("preflight", "dry-run", "run", "measure"))
     parser.add_argument("--config", type=Path, required=True)
     continuation = parser.add_mutually_exclusive_group()
     continuation.add_argument(
@@ -113,8 +113,7 @@ def execute(args: argparse.Namespace) -> dict:
                     sample_job_name(execution),
                     job_name(execution, WorkerPhase.COMPLETE),
                 ]
-                completion = partial(complete_ingest, worker_root=worker_root, landing_log=args.landing_log)
-            if args.mode != "run":
+            if args.mode != "run" and args.mode != "measure":
                 return {
                     "workflow": policy.mode.value,
                     "mode": args.mode,
@@ -125,24 +124,28 @@ def execute(args: argparse.Namespace) -> dict:
                     "planned_jobs": jobs,
                     "worker_argv": list(execution.worker_argv),
                 }
+            if args.mode == "measure":
+                # The held pending source's sanctioned measurement runs from a frozen
+                # non-tip worktree and never reaches declare or landing.
+                assert_checkout_allowed(
+                    REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log, require_landed=False
+                )
+                assert_checkout_allowed(worker_root, policy, witness, args.landing_log, require_landed=False)
+                return run_execution(args, execution, witness, partial(measure_only, args=args, worker_root=worker_root))
             assert_checkout_allowed(REPO_ROOT, policy, checkout_witness(REPO_ROOT, policy), args.landing_log)
             assert_checkout_allowed(worker_root, policy, witness, args.landing_log)
-            return run_execution(args, execution, witness, completion)
-
-
-def complete_ingest(
-    execution: IngestExecution, witness: SourceWitness, worker_root: Path, landing_log: Path
-) -> ArtifactRef:
-    prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, landing_log)
-    review_sample(prepared, execution, REPO_ROOT)
-    return submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, landing_log)
+            if args.publish_from_execution:
+                return run_execution(args, execution, witness, completion)
+            return run_execution(
+                args, execution, witness, partial(complete_and_land, args=args, worker_root=worker_root)
+            )
 
 
 def run_execution(
     args: argparse.Namespace,
     execution: IngestExecution,
     witness: SourceWitness,
-    completion: Callable[[IngestExecution, SourceWitness], ArtifactRef],
+    completion: Callable[[IngestExecution, SourceWitness], dict],
 ) -> dict:
     """Use sealed original workers and the current host's validated result adapters."""
     policy = execution.policy
@@ -173,23 +176,64 @@ def run_execution(
         if not os.environ.get("GITHUB_TOKEN"):
             os.environ["GITHUB_TOKEN"] = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
         alert(args.watchdog_feed, "atlas-ingest-start", policy.source_id, {"revision": execution.source_revision})
-        completed = completion(execution, witness)
-        revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
-        outputs = read_ref(completed)["outputs"]
-        declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
-        declaration = read_ref(declaration_ref)
-        claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
-        with requests.Session() as session:
-            terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
-        result = {
-            "source_id": policy.source_id,
-            "status": declaration["status"],
-            "landing_revision": revision,
-            "receipt": completed.model_dump(mode="json"),
-            "terminal": terminal.model_dump(mode="json"),
-        }
-        alert(args.watchdog_feed, "atlas-ingest-complete", policy.source_id, result)
-        return result
+        return completion(execution, witness)
+
+
+def complete_and_land(
+    execution: IngestExecution,
+    witness: SourceWitness,
+    *,
+    args: argparse.Namespace,
+    worker_root: Path,
+) -> dict:
+    """The run mode's completion: the prepare and sample stages, the complete worker, the
+    qualification landing and the terminal requester claim."""
+    prepared = submit_worker(execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log)
+    review_sample(prepared, execution, REPO_ROOT)
+    completed = submit_worker(execution, witness, WorkerPhase.COMPLETE, worker_root, args.landing_log)
+    revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
+    outputs = read_ref(completed)["outputs"]
+    declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
+    declaration = read_ref(declaration_ref)
+    claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
+    with requests.Session() as session:
+        terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
+    result = {
+        "source_id": execution.policy.source_id,
+        "status": declaration["status"],
+        "landing_revision": revision,
+        "receipt": completed.model_dump(mode="json"),
+        "terminal": terminal.model_dump(mode="json"),
+    }
+    alert(args.watchdog_feed, "atlas-ingest-complete", execution.policy.source_id, result)
+    return result
+
+
+def measure_only(
+    execution: IngestExecution,
+    witness: SourceWitness,
+    *,
+    args: argparse.Namespace,
+    worker_root: Path,
+) -> dict:
+    """The held pending source's sanctioned measurement: prepare and sample only, never declare or landing.
+
+    The measurement runs from a frozen non-tip worktree, so the landed-tip gate does not
+    apply; the declare worker and the qualification landing are refused — the rebuilt
+    release, the version-2 census and the declaration land together in one atlas-push
+    afterwards, which is what binds the new census.
+    """
+    prepared = submit_worker(
+        execution, witness, WorkerPhase.PREPARE, worker_root, args.landing_log, require_landed=False
+    )
+    review_sample(prepared, execution, REPO_ROOT)
+    result = {
+        "source_id": execution.policy.source_id,
+        "measurement": "prepare and sample sealed; the measurement mode refuses declare and landing",
+        "prepared": prepared.model_dump(mode="json"),
+    }
+    alert(args.watchdog_feed, "atlas-ingest-measured", execution.policy.source_id, result)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

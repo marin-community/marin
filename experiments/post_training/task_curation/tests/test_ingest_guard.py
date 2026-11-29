@@ -95,6 +95,35 @@ def test_uncommitted_code_cannot_submit_even_with_a_matching_landing_record(chec
         assert_checkout_allowed(root, policy, witness, landing)
 
 
+def test_the_measurement_mode_attests_a_frozen_non_tip_witness(checkout, tmp_path):
+    """A held pending source measures from a frozen non-tip worktree without a landed revision.
+
+    The run-mode gate still refuses: the checkout revision is not an ancestor of the landed
+    tip and carries no landing record. The measurement mode's attestation (require_landed
+    off) accepts the same witness, and the mode's completion never reaches declare or
+    landing.
+    """
+    root, policy = checkout
+    witness = checkout_witness(root, policy)
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    landed = tmp_path / "landed"
+    subprocess.run(["git", "init", "-q", "-b", "atlas-env-audit", str(landed)], check=True)
+    (landed / "landed.txt").write_text("landed\n")
+    subprocess.run(["git", "add", "."], cwd=landed, check=True)
+    subprocess.run(["git", "config", "user.name", "Lander"], cwd=landed, check=True)
+    subprocess.run(["git", "config", "user.email", "lander@example.com"], cwd=landed, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "An unrelated landed tip"], cwd=landed, check=True)
+    subprocess.run(["git", "push", "-q", str(remote), "HEAD:refs/heads/atlas-env-audit"], cwd=landed, check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=root, check=True)
+    landing = tmp_path / "landings.jsonl"
+    landing.write_text("")
+
+    with pytest.raises(ValueError, match="must land through atlas-push"):
+        assert_checkout_allowed(root, policy, witness, landing)
+    assert_checkout_allowed(root, policy, witness, landing, require_landed=False)
+
+
 @pytest.mark.parametrize(
     "literal",
     [
