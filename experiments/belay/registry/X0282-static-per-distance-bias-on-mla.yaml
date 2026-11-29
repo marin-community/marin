@@ -4,7 +4,7 @@ name: Static per-distance bias on MLA global layers
 category: Attention variants
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7230913156
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - fc86a81af7b3bcc3a0340ac330124936317f54e0
+trials:
+- id: t001
+  variant: static per-head distance table replaces Inkling bias
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0282
+  date: '2026-11-29'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0282
+  wandb: []
+  settings:
+    inkling_static_table: 'true'
+  commit: 8f25dc8b5c
+  priority: interactive
