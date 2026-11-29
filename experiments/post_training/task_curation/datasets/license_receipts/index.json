@@ -1,13 +1,7 @@
 {
   "repo": "open-athena/marin-license-receipts",
-  "revision": "88d353f029991cea14a7552a9568910289e7eca0",
+  "revision": "baba4eaaf355007574097b2e069b40e81f59809c",
   "references": [
-    {
-      "repo": "open-athena/marin-license-receipts",
-      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
-      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-000.json",
-      "sha256": "75356ced1db999ac7a001911539b551e777aaeb2c194feba39e374df4bda10b2"
-    },
     {
       "repo": "open-athena/marin-license-receipts",
       "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
@@ -67,6 +61,12 @@
       "revision": "88d353f029991cea14a7552a9568910289e7eca0",
       "path": "ingest/b59a56067c5594b49646a0b6e32aad924ddfbbbc65d149334e245cb5e94d27bf.json",
       "sha256": "b59a56067c5594b49646a0b6e32aad924ddfbbbc65d149334e245cb5e94d27bf"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "baba4eaaf355007574097b2e069b40e81f59809c",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-000.json",
+      "sha256": "c06102395568f4018cfe373c7d988ad97433c44bce2a891b92c1f1c06d1c197d"
     }
   ]
 }

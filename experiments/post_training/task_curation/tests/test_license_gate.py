@@ -34,6 +34,7 @@ from experiments.post_training.task_curation.license_binding import (
 )
 from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.pipeline import process_rows
+from experiments.post_training.task_curation.receipt_shards import receipts_from_documents
 from experiments.post_training.task_curation.source import SourceOrigin
 from experiments.post_training.task_curation.tests.admission_fixtures import with_admission_census
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license, with_license
@@ -540,3 +541,31 @@ def test_user_ban_blocks_ingestion_and_counts_but_preserves_archived_evidence(tm
         assert archived["task_count"] == excluded.task_count == 1
     finally:
         licensing.license_bans.cache_clear()
+
+
+def test_index_publish_refuses_duplicate_source_identities_across_shard_revisions():
+    """Two referenced shard revisions carrying the same source identity refuse at publish.
+
+    The 2026-11-29 crossed license-receipts index referenced two revisions of one
+    shard path, each with an Evalchemy:ifbench receipt; the publish-time validation
+    must refuse that state so a correcting update lands before any append.
+    """
+    license_receipt = LicenseReceipt(
+        source_id="Evalchemy:ifbench",
+        dataset_id="Evalchemy/ifbench",
+        revision="a" * 40,
+        resolved_at="2026-11-15T20:37:33+00:00",
+        resolver_version="atlas-license-v2",
+        evidence=[],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    refreshed = license_receipt.model_copy(update={"resolved_at": "2026-11-28T08:01:52+00:00"})
+    documents = {
+        "pending_cleanup_union_20261127_v1/part-000.json": {
+            "Evalchemy:ifbench": license_receipt.model_dump(mode="json")
+        },
+        "licence_resolution_repair_20261128_v1/part-000.json": {"Evalchemy:ifbench": refreshed.model_dump(mode="json")},
+    }
+    with pytest.raises(ValueError, match="Duplicate or mismatched license receipt source identity"):
+        receipts_from_documents(documents, LicenseReceipt, "license receipt")
