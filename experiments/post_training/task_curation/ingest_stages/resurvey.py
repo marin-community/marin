@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import prefix_join
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.source_fingerprints import SourceFingerprint
 
@@ -53,6 +53,7 @@ class ResurveyRequest(BaseModel):
     locators: ArtifactRef
     pointers: RegistryPointers
     catalog: dict[str, dict]
+    output_root: str
 
 
 def resurvey_population(request: ResurveyRequest, output_root: str) -> dict[str, ArtifactRef]:
@@ -116,9 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request", type=Path, required=True)
     args = parser.parse_args(argv)
     request = ResurveyRequest.model_validate_json(args.request.read_bytes())
-    outputs = resurvey_population(request, str(StoragePath(request.execution.artifact_root) / "resurvey"))
+    outputs = resurvey_population(request, request.output_root)
     result = {"outputs": {name: ref.model_dump(mode="json") for name, ref in outputs.items()}}
-    seal_manifest(result, prefix_join(request.execution.artifact_root, "resurvey-report.json"))
+    seal_manifest(result, prefix_join(request.output_root, "resurvey-report.json"))
     Path(REPORT_FILENAME).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps(result, sort_keys=True))
     return 0

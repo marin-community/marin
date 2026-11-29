@@ -11,10 +11,11 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from huggingface_hub import HfApi
 from pydantic import BaseModel, ConfigDict
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
@@ -36,7 +37,6 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
 from experiments.post_training.task_curation.ingest_stages.registry_update import check_landing as check_registry_landing
 from experiments.post_training.task_curation.ingest_stages.resurvey import ResurveyRequest
 from experiments.post_training.task_curation.ingest_stages.submission import (
-    resurvey_report,
     run_resurvey,
 )
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
@@ -202,22 +202,26 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
     pointers = pointers_at_revision(checkout, "origin/atlas-env-audit")
     outputs = read_ref(report)["outputs"]
     declaration = read_ref(ArtifactRef.model_validate(outputs["declaration"]))
+    # Every resurvey attempt writes under its own root: two races in one execution
+    # must not collide on the write-once report seal.
+    output_root = prefix_join(execution.artifact_root, f"resurvey/{uuid4().hex}")
     request = ResurveyRequest(
         execution=execution,
         fingerprint_reference=ArtifactRef.model_validate(outputs["fingerprint-reference"]),
         locators=ArtifactRef.model_validate(outputs["locators"]),
         pointers=pointers,
         catalog=catalog_snapshot(checkout)["catalog"],
+        output_root=output_root,
     )
     request_path = checkout / resurvey.REQUEST_FILENAME
     request_path.write_text(request.model_dump_json(indent=2) + "\n")
+    report_ref = ArtifactRef(uri=prefix_join(output_root, "resurvey-report.json"), sha256="")
     try:
-        run_resurvey(execution, request_path, checkout)
+        run_resurvey(execution, request_path, checkout, report_ref)
     finally:
         request_path.unlink(missing_ok=True)
-    resurveyed = read_ref(
-        ArtifactRef(uri=str(resurvey_report(execution)), sha256=file_sha256(resurvey_report(execution)))
-    )["outputs"]
+    report_ref = ArtifactRef(uri=report_ref.uri, sha256=file_sha256(StoragePath(report_ref.uri)))
+    resurveyed = read_ref(report_ref)["outputs"]
     fingerprint = FingerprintReference(
         uri=resurveyed["survey"]["uri"],
         sha256=resurveyed["survey"]["sha256"],
@@ -225,7 +229,7 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
     )
     return {
         "fingerprint-reference": seal_manifest(
-            fingerprint.model_dump(mode="json"), prefix_join(execution.artifact_root, "resurvey-fingerprint.json")
+            fingerprint.model_dump(mode="json"), prefix_join(output_root, "fingerprint-reference.json")
         ),
         "locators": ArtifactRef.model_validate(resurveyed["locators"]),
     }

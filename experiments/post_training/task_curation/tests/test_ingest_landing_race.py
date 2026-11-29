@@ -3,6 +3,7 @@
 
 """The landing race resurveys at the refreshed head from the sealed fingerprint, fail-closed."""
 
+import itertools
 import json
 import subprocess
 from pathlib import Path
@@ -17,7 +18,6 @@ from experiments.post_training.task_curation.ingest_stages.graph import IngestEx
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.ingest_stages.registry_update import pointers_at_revision
 from experiments.post_training.task_curation.ingest_stages.resurvey import ResurveyRequest
-from experiments.post_training.task_curation.ingest_stages.submission import resurvey_report
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.manifest import read_ref as read_sealed
 
@@ -131,19 +131,22 @@ def report(tmp_path, outputs) -> ArtifactRef:
 
 def passing_resurvey(tmp_path, execution, outputs, captured: dict):
     """The fake regional resurvey: binds the refreshed pointers to the sealed fingerprint."""
+    attempts = itertools.count(1)
 
-    def run(execution, request_path: Path, checkout: Path) -> None:
+    def run(execution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
         request = ResurveyRequest.model_validate_json(request_path.read_bytes())
         captured["request"] = request
         assert request.pointers == pointers_at_revision(checkout, "origin/atlas-env-audit")
         assert request.pointers.fingerprints.revision == REFRESHED_REVISION
         assert request.fingerprint_reference == outputs["fingerprint-reference"]
-        survey = seal_manifest({"sealed": True}, str(tmp_path / f"resurvey-survey-{len(captured)}.json"))
-        locators = seal_manifest(
-            {"files": {}, "prepared": {}}, str(tmp_path / f"resurvey-locators-{len(captured)}.json")
-        )
+        assert request.output_root
+        attempt = next(attempts)
+        survey = seal_manifest({"sealed": True, "attempt": attempt}, request.output_root + f"/survey-{attempt}.json")
+        locators = seal_manifest({"files": {}, "prepared": {}}, request.output_root + f"/locators-{attempt}.json")
         document = {"outputs": {"survey": survey.model_dump(mode="json"), "locators": locators.model_dump(mode="json")}}
-        seal_manifest(document, str(resurvey_report(execution)))
+        report_path = Path(report.uri)
+        assert report_path.parent.as_posix() == Path(request.output_root).as_posix()
+        seal_manifest(document, str(report_path))
 
     return run
 
@@ -197,9 +200,9 @@ def test_race_resurveys_at_the_refreshed_head_and_lands(tmp_path, landing_state,
     assert captured_stage[1]["expected"] == refreshed
     overrides = captured_stage[1]["overrides"]
     rebuilt = read_sealed(overrides["fingerprint-reference"])
-    assert rebuilt["uri"].endswith("resurvey-survey-1.json")
+    assert rebuilt["uri"].endswith("survey-1.json")
     assert rebuilt["sha256"] == file_sha256(StoragePath(rebuilt["uri"]))
-    assert overrides["locators"].uri.endswith("resurvey-locators-1.json")
+    assert overrides["locators"].uri.endswith("locators-1.json")
     assert captured_resurvey["request"].fingerprint_reference == outputs["fingerprint-reference"]
     # The discarded first commit is gone; the worktree stands on the refreshed tip
     # with the rebuilt qualification commit above it.
@@ -213,7 +216,7 @@ def test_race_with_a_new_unacknowledged_overlap_refuses_the_landing(
     execution, checkout = landing_state
     calls = {"pushes": 0}
 
-    def refusing_resurvey(execution, request_path: Path, checkout: Path) -> None:
+    def refusing_resurvey(execution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
         raise ValueError("resolve or acknowledge measured source-overlap flags before admission")
 
     monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
@@ -268,5 +271,5 @@ def test_a_license_index_race_inside_the_gates_resurveys(tmp_path, landing_state
     # The rebuild recomputes expected_files at the fresh head: the second stage call
     # carries the resurveyed overrides and the refreshed pointers.
     rebuilt = read_sealed(captured_stage[1]["overrides"]["fingerprint-reference"])
-    assert rebuilt["uri"].endswith("resurvey-survey-1.json")
+    assert rebuilt["uri"].endswith("survey-1.json")
     assert captured_stage[1]["expected"] == pointers_at_revision(checkout, "origin/atlas-env-audit")

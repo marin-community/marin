@@ -359,16 +359,16 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
     ]
 
 
-def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path) -> None:
-    """Submit the regional resurvey once and wait for its sealed report."""
+def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
+    """Submit the regional resurvey once and wait for its sealed attempt report."""
     job_id = f"/{JOB_OWNER}/{resurvey_job_name(execution)}"
-    if submitted_job(job_id) and not resurvey_report(execution).exists():
+    if submitted_job(job_id) and not StoragePath(report.uri).exists():
         subprocess.run(
             ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
             cwd=checkout,
             check=False,
         )
-        if resurvey_report(execution).exists():
+        if StoragePath(report.uri).exists():
             return
     subprocess.run(resurvey_command(execution, checkout), cwd=checkout, check=True)
     subprocess.run(
@@ -376,9 +376,5 @@ def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path)
         cwd=checkout,
         check=True,
     )
-    if not resurvey_report(execution).exists():
+    if not StoragePath(report.uri).exists():
         raise ValueError("Completed resurvey has no sealed report")
-
-
-def resurvey_report(execution: IngestExecution) -> StoragePath:
-    return StoragePath(prefix_join(execution.artifact_root, "resurvey-report.json"))
