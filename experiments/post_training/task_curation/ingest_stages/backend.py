@@ -267,6 +267,18 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
 
 
+def control_host_environment() -> dict[str, str]:
+    """The worker secrets a task-declared grader env may resolve against.
+
+    The grader's own collect/grade commands declare env vars by name (the
+    substitute judge's credential rides as ``TOGETHER_API_KEY``); the worker
+    receives them as the forwarded secret bundle, not ``os.environ``, so the
+    controls resolve them through the maintained bundle lookup. A declared var
+    the bundle does not carry still fails closed at resolution.
+    """
+    return {name: key for name in (TOGETHER_API_KEY_ENV,) if (key := get_secret(name))}
+
+
 def baked_sample(
     sampled: list[TaskSpec], *, controller_url: str, credential: RegistryCredential
 ) -> tuple[list[TaskSpec], list[dict]]:
@@ -465,7 +477,13 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
                     task, command, handle.machine, workspace=handle.grading_spec.workdir
                 )
                 grade = await grade_in_sandbox(
-                    task, attempt, handle.factory, handle.grading_spec, timeout=deadline, task_machine=handle.machine
+                    task,
+                    attempt,
+                    handle.factory,
+                    handle.grading_spec,
+                    timeout=deadline,
+                    task_machine=handle.machine,
+                    host_environment=control_host_environment(),
                 )
             except OracleFailed as error:
                 checks.append(CheckResult(check="golden", status=CheckStatus.FAIL, detail=str(error)))
@@ -478,7 +496,12 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
             checks.append(await shared_source_protection_check(handle.machine, contract))
         try:
             grade = await grade_empty_in_sandbox(
-                task, handle.factory, handle.grading_spec, timeout=deadline, task_machine=handle.machine
+                task,
+                handle.factory,
+                handle.grading_spec,
+                timeout=deadline,
+                task_machine=handle.machine,
+                host_environment=control_host_environment(),
             )
         except (RuntimeError, OSError) as error:
             checks.append(CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error)))

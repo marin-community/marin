@@ -278,3 +278,33 @@ def test_the_negative_control_honors_the_binding_declared_invalid_submission():
     )
     assert not oracle_bearing
     assert {check.check: check.status for check in checks} == {"negative": CheckStatus.PASS}
+
+
+def test_control_host_environment_resolves_the_bundle_secret(monkeypatch):
+    """The controls' grader env resolves against the forwarded worker-secret
+    bundle (the Iris worker's os.environ lacks the forwarded secrets)."""
+    monkeypatch.setattr(backend, "get_secret", lambda name: {"TOGETHER_API_KEY": "bundle-key"}.get(name))
+    assert backend.control_host_environment() == {"TOGETHER_API_KEY": "bundle-key"}
+    monkeypatch.setattr(backend, "get_secret", lambda name: None)
+    assert backend.control_host_environment() == {}
+
+
+def test_control_grading_passes_the_bundle_environment(monkeypatch):
+    """The task-declared grader env (e.g. the substitute judge's credential) is
+    resolved against the bundle environment the controls carry, not the worker's
+    os.environ — a declared var the bundle lacks still fails closed at
+    resolution."""
+    sent = {}
+    sim = SimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    monkeypatch.setattr(backend, "control_host_environment", lambda: {"TOGETHER_API_KEY": "bundle-key"})
+    real_empty = backend.grade_empty_in_sandbox
+
+    async def spy_empty(task, factory, machine_spec, **kwargs):
+        sent.update(kwargs)
+        return await real_empty(task, factory, machine_spec, **kwargs)
+
+    monkeypatch.setattr(backend, "grade_empty_in_sandbox", spy_empty)
+    checks = asyncio.run(task_machine_control_checks(collect_grader_task(), Controls(), oracle_bearing=False))
+    assert sent["host_environment"] == {"TOGETHER_API_KEY": "bundle-key"}
+    assert {check.check: check.status for check in checks} == {"empty": CheckStatus.PASS}

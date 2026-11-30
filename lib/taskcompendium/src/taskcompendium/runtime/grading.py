@@ -491,6 +491,7 @@ async def grade_in_sandbox(
     task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    host_environment: Mapping[str, str] | None = None,
 ) -> GradeResult:
     """Grade with a verifyit grader that has an environment, or with a script grader.
 
@@ -529,7 +530,15 @@ async def grade_in_sandbox(
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, task_machine, dict(os.environ), judge_connection
+        task,
+        attempt,
+        grading,
+        submissions,
+        factory,
+        machine_spec,
+        task_machine,
+        dict(os.environ) if host_environment is None else dict(host_environment),
+        judge_connection,
     )
 
 
@@ -541,6 +550,7 @@ async def grade_empty_in_sandbox(
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
     task_machine: Machine | None = None,
+    host_environment: Mapping[str, str] | None = None,
 ) -> GradeResult:
     """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
 
@@ -572,7 +582,7 @@ async def grade_empty_in_sandbox(
         factory,
         machine_spec,
         task_machine,
-        dict(os.environ),
+        dict(os.environ) if host_environment is None else dict(host_environment),
         judge_connection,
     )
 
