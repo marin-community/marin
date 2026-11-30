@@ -31,16 +31,11 @@ def _node_based_spec() -> NodePoolSpec:
     )
 
 
-def _rack_based_spec() -> NodePoolSpec:
-    return NodePoolSpec(
-        name="cw-x-gb200",
-        instance_type="gb200-4x",
-        min_nodes=72,
-        max_nodes=72,
-        node_labels={"iris-x-managed": "true"},
-        autoscaling=False,
-        target_racks=4,
-    )
+@pytest.fixture
+def east_08a_provisioning():
+    provisioning = load_provisioning("cw-us-east-08a").coreweave
+    assert provisioning is not None
+    return provisioning
 
 
 def test_node_based_manifest_declares_target_nodes():
@@ -51,17 +46,19 @@ def test_node_based_manifest_declares_target_nodes():
     assert "targetRacks" not in spec
 
 
-def test_rack_based_manifest_declares_target_racks_and_no_autoscaler():
-    spec = _nodepool_manifest(_rack_based_spec())["spec"]
-    assert spec["targetRacks"] == 4
+def test_rack_based_manifest_declares_target_racks_and_no_autoscaler(east_08a_provisioning):
+    pools = {p.name: p for p in derive_nodepools(load_iris_config("cw-us-east-08a"), east_08a_provisioning)}
+    spec = _nodepool_manifest(pools["cw-use08a-gb200"])["spec"]
+    assert spec["targetRacks"] > 0
+    assert spec["nodeConfigurationUpdateStrategy"] == {"type": "Manual"}
     # NVL72 pools don't autoscale — the node-count/autoscaler fields must be absent so the
     # manifest declares exactly one capacity knob.
     for absent in ("targetNodes", "autoscaling", "minNodes", "maxNodes"):
         assert absent not in spec
 
 
-def test_derive_gb200_pool_is_rack_based():
-    pools = {p.name: p for p in derive_nodepools(load_iris_config("cw-us-east-08a"))}
+def test_derive_gb200_pool_is_rack_based(east_08a_provisioning):
+    pools = {p.name: p for p in derive_nodepools(load_iris_config("cw-us-east-08a"), east_08a_provisioning)}
     gb200 = pools["cw-use08a-gb200"]
     # The rack derivation is the invariant; the absolute fleet size lives in the
     # cluster config and grows without this test's involvement.
@@ -71,11 +68,9 @@ def test_derive_gb200_pool_is_rack_based():
     assert cpu.target_racks is None and cpu.autoscaling is True
 
 
-def test_derive_nodepools_assigns_unified_tas_labels():
+def test_derive_nodepools_assigns_unified_tas_labels(east_08a_provisioning):
     config = load_iris_config("cw-us-east-08a")
-    provisioning = load_provisioning("cw-us-east-08a").coreweave
-    assert provisioning is not None
-    pools = {p.name: p for p in derive_nodepools(config, cpu_scale_group=provisioning.kueue.cpu_scale_group)}
+    pools = {p.name: p for p in derive_nodepools(config, east_08a_provisioning)}
     gb200 = pools["cw-use08a-gb200"]
     cpu = pools["cw-use08a-cpu-erapids"]
 
@@ -98,7 +93,7 @@ def test_derive_nodepools_drop_synthetic_labels_on_each_configured_cpu_pool(clus
     provisioning = load_provisioning(cluster).coreweave
     assert provisioning is not None
     cpu_scale_group = provisioning.kueue.cpu_scale_group
-    pools = {p.name: p for p in derive_nodepools(config, cpu_scale_group=cpu_scale_group)}
+    pools = {p.name: p for p in derive_nodepools(config, provisioning)}
     cpu = pools[cpu_pool]
 
     # The flavor's selector must match a label the CPU NodePool actually declares.
@@ -107,9 +102,9 @@ def test_derive_nodepools_drop_synthetic_labels_on_each_configured_cpu_pool(clus
         assert topology_label not in cpu.node_labels
 
 
-def test_derive_rejects_rack_pool_with_partial_rack():
+def test_derive_rejects_rack_pool_with_partial_rack(east_08a_provisioning):
     config = load_iris_config("cw-us-east-08a")
     # 70 is not a whole number of 18-node racks.
     config.scale_groups["gb200"].max_slices = 70
     with pytest.raises(ValueError, match="whole number of 18-node racks"):
-        derive_nodepools(config)
+        derive_nodepools(config, east_08a_provisioning)

@@ -107,8 +107,8 @@ Cluster infrastructure comes from the per-cluster Iris config
 (`lib/iris/config/<cluster>.yaml`):
 
 - NodePools derive from `scale_groups` (`iac.nodepools.derive_nodepools`).
-  Set `slice_template.coreweave.node_configuration_update_strategy: Manual` on a
-  scale group to keep pending CoreWeave profiles from being staged by a pool edit.
+  Set a scale group's entry in `provisioning.coreweave.node_configuration_update_strategies`
+  to `Manual` to keep a pool edit from staging a pending CoreWeave node profile.
 - Namespace from `kubernetes_provider.namespace`; ClusterQueue name from
   `kubernetes_provider.kueue.cluster_queue`.
 - The residual cluster facts (CKS cluster name, ResourceFlavor, ACME issuers, and optional

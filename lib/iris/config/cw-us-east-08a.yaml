@@ -49,6 +49,8 @@ provisioning:
   provider: coreweave
   coreweave:
     cluster: { name: marin-us-east-08a, zone: US-EAST-08A }
+    node_configuration_update_strategies:
+      gb200: Manual  # Keep the active NCore and driver profile when resizing.
     kueue:
       cpu_scale_group: cpu-erapids
       flavor_topology: multinode-nvlink-ib  # GB200 NVL72: bind the flavor to the nvlink.domain topology
@@ -229,5 +231,3 @@ scale_groups:
       coreweave:
         region: US-EAST-08A
         instance_type: gb200-4x
-        # Keep the active NCore and driver profile when resizing the pool.
-        node_configuration_update_strategy: Manual
