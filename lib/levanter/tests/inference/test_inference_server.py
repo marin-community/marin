@@ -735,7 +735,7 @@ def _assert_grpc_policy_fence(stub, server):
         request = inference_pb2.GenerateRequest(
             prompt_token_ids=[18, 7, 3], max_new_tokens=2, temperature=0, expected_policy_id=policy
         )
-        return stub.Generate(request, timeout=30).choices[0]
+        return stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT).choices[0]
 
     assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
     first = generate("policy-a")
@@ -935,6 +935,16 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
 _GRPC_ADMISSION_TIMEOUT = 10
 
 
+@dataclasses.dataclass(frozen=True)
+class _GatedGrpcServer:
+    client: TestClient
+    stub: inference_pb2_grpc.InferenceStub
+    started: Event
+    release: Event
+    queued: Event
+    queued_abort: list[Event]
+
+
 @pytest.fixture
 def gated_grpc_server(inference_server_config, local_gpt2_tokenizer, fixed_token_model, monkeypatch):
     armed, started, release, queued = Event(), Event(), Event(), Event()
@@ -976,7 +986,7 @@ def gated_grpc_server(inference_server_config, local_gpt2_tokenizer, fixed_token
             stub = inference_pb2_grpc.InferenceStub(channel)
             stub.Generate(_lifecycle_request(), timeout=_GRPC_TEST_TIMEOUT)
             armed.set()
-            yield client, stub, started, release, queued, queued_abort
+            yield _GatedGrpcServer(client, stub, started, release, queued, queued_abort)
     finally:
         release.set()
         server.shutdown()
@@ -990,22 +1000,22 @@ def _lifecycle_request(first_token=18):
 
 @pytest.mark.parametrize("deadline", [False, True], ids=["cancel", "deadline"])
 def test_grpc_cancelled_queued_call_preserves_running_peer(gated_grpc_server, deadline):
-    _client, stub, started, release, queued, queued_abort = gated_grpc_server
+    stub = gated_grpc_server.stub
     running = stub.Generate.future(_lifecycle_request(), timeout=_GRPC_TEST_TIMEOUT)
     try:
-        assert started.wait(_GRPC_ADMISSION_TIMEOUT)
+        assert gated_grpc_server.started.wait(_GRPC_ADMISSION_TIMEOUT)
         waiting = stub.Generate.future(
             _lifecycle_request(first_token=19), timeout=3 if deadline else _GRPC_TEST_TIMEOUT
         )
-        assert queued.wait(_GRPC_ADMISSION_TIMEOUT)
+        assert gated_grpc_server.queued.wait(_GRPC_ADMISSION_TIMEOUT)
         if deadline:
             assert waiting.code() == grpc.StatusCode.DEADLINE_EXCEEDED
         else:
             assert waiting.cancel()
             assert waiting.code() == grpc.StatusCode.CANCELLED
-        assert queued_abort[0].wait(_GRPC_ADMISSION_TIMEOUT)
+        assert gated_grpc_server.queued_abort[0].wait(_GRPC_ADMISSION_TIMEOUT)
     finally:
-        release.set()
+        gated_grpc_server.release.set()
 
     peer = running.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]
     assert list(peer.token_ids) == [3] * 4
@@ -1014,14 +1024,14 @@ def test_grpc_cancelled_queued_call_preserves_running_peer(gated_grpc_server, de
 
 
 def test_grpc_pause_aborts_queued_and_running_calls_and_allows_exact_resume(gated_grpc_server):
-    client, stub, started, release, queued, _queued_abort = gated_grpc_server
+    client, stub = gated_grpc_server.client, gated_grpc_server.stub
     request = _lifecycle_request()
     running = stub.Generate.future(request, timeout=_GRPC_TEST_TIMEOUT)
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
-            assert started.wait(_GRPC_ADMISSION_TIMEOUT)
+            assert gated_grpc_server.started.wait(_GRPC_ADMISSION_TIMEOUT)
             waiting = stub.Generate.future(_lifecycle_request(first_token=19), timeout=_GRPC_TEST_TIMEOUT)
-            assert queued.wait(_GRPC_ADMISSION_TIMEOUT)
+            assert gated_grpc_server.queued.wait(_GRPC_ADMISSION_TIMEOUT)
             pause = pool.submit(client.post, "/pause_generation", json={"mode": "abort", "clear_cache": True})
             empty = waiting.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]
             assert empty.finish_reason == inference_pb2.FINISH_REASON_ABORT
@@ -1029,7 +1039,7 @@ def test_grpc_pause_aborts_queued_and_running_calls_and_allows_exact_resume(gate
             assert not empty.token_ids
             assert not pause.done()
         finally:
-            release.set()
+            gated_grpc_server.release.set()
         assert pause.result(timeout=_GRPC_TEST_TIMEOUT).status_code == 200
 
     partial = running.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]

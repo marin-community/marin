@@ -72,7 +72,6 @@ from levanter.trainer import TrainerConfig
 logger = logging.getLogger(__name__)
 
 POLICY_MISMATCH = "The requested policy is no longer active"
-CONTROL_SUCCESS = {"status": "ok"}
 MAX_POLICY_ID_LENGTH = 256
 
 
@@ -400,8 +399,7 @@ class InferenceContext:
                 self._abort_queued_request(request)
 
     def _abort_queued_request(self, request: InferenceRequest) -> None:
-        if request.expected_policy_id is not None and request.expected_policy_id != self._policy_id:
-            self._resolve_request(request, PolicyMismatchError(POLICY_MISMATCH))
+        if self._reject_policy_mismatch(request):
             return
         self._resolve_request(
             request,
@@ -518,7 +516,7 @@ class InferenceContext:
                 for request in batch:
                     self._resolve_request(request, exc)
 
-    def _filter_policy_requests(self, requests: InferenceBatch) -> InferenceBatch:
+    def _take_admissible_requests(self, requests: InferenceBatch) -> InferenceBatch:
         admitted = InferenceBatch()
         for request in requests:
             with self._requests_lock:
@@ -528,11 +526,15 @@ class InferenceContext:
                     continue
             if queued is None or request.future.cancelled():
                 continue
-            if request.expected_policy_id is not None and request.expected_policy_id != self._policy_id:
-                self._resolve_request(request, PolicyMismatchError(POLICY_MISMATCH))
-            else:
+            if not self._reject_policy_mismatch(request):
                 admitted.append(request)
         return admitted
+
+    def _reject_policy_mismatch(self, request: InferenceRequest) -> bool:
+        if request.expected_policy_id is None or request.expected_policy_id == self._policy_id:
+            return False
+        self._resolve_request(request, PolicyMismatchError(POLICY_MISMATCH))
+        return True
 
     @staticmethod
     def _resolve_request(request: InferenceRequest, outcome: list[InferenceResponse] | Exception) -> None:
@@ -577,7 +579,7 @@ class InferenceContext:
         def admit(batch: InferenceBatch) -> list[Request]:
             nonlocal next_id
             admitted = []
-            for request in self._filter_policy_requests(batch):
+            for request in self._take_admissible_requests(batch):
                 try:
                     engine_request = self._engine_request(request, next_id)
                 except Exception as exc:
@@ -1261,17 +1263,17 @@ class InferenceServer:
         @app.post("/pause_generation")
         async def pause_generation(_request: PauseGenerationRequest):
             await asyncio.to_thread(inference_context.pause_generation)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.post("/resume_generation")
         async def resume_generation():
             await asyncio.to_thread(inference_context.resume_generation)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.post("/abort")
         async def abort(request: AbortRequest):
             inference_context.abort(request.request_ids)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.get("/v1/models")
         async def list_models() -> dict:
