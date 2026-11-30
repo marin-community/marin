@@ -38,12 +38,19 @@ class Conversation:
     tool_schemas: tuple[ToolSchema, ...]
 
 
+class OriginKind(StrEnum):
+    """The ``kind`` that tags each ``Origin`` variant in ``workpiece.json``."""
+
+    GENERATED = "generated"
+    REPAIRED = "repaired"
+
+
 @dataclass(frozen=True, slots=True)
 class Generated:
     """A workpiece that builds a new task from ``proposal``."""
 
     proposal: TaskProposal
-    kind: Literal["generated"] = "generated"
+    kind: Literal[OriginKind.GENERATED] = OriginKind.GENERATED
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +58,7 @@ class Repaired:
     """A workpiece that repairs a task another source wrote; ``source`` keeps it as the source delivered it."""
 
     source: Submission
-    kind: Literal["repaired"] = "repaired"
+    kind: Literal[OriginKind.REPAIRED] = OriginKind.REPAIRED
 
 
 type Origin = Annotated[Generated | Repaired, Field(discriminator="kind")]
@@ -66,7 +73,6 @@ class Terminal(StrEnum):
 
 class WorkpieceChanges(TypedDict, total=False):
     id: str
-    origin: Origin
     round: int
     session: Conversation | None
     submission: Submission | None
@@ -108,7 +114,11 @@ class Workpiece:
         A source task's first modify only opens its first author session, after review measured the task as
         its source wrote it, so it is not charged: a source task gets as many author sessions as a proposal.
         """
-        return self.round - 1 if isinstance(self.origin, Repaired) and self.round > 0 else self.round
+        match self.origin:
+            case Generated():
+                return self.round
+            case Repaired():
+                return max(self.round - 1, 0)
 
     def with_(self, **changes: Unpack[WorkpieceChanges]) -> "Workpiece":
         return replace(self, **changes)

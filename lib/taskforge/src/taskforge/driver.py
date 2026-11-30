@@ -201,9 +201,11 @@ def source_images(seed: Workpiece) -> tuple[str, ...]:
     These are the task's and its grader's own images, the pinned image included when the source uses it:
     lowering admits exactly these for the task, so a revision cannot move it onto another image.
     """
-    if not isinstance(seed.origin, Repaired):
-        return ()
-    task = seed.origin.source.task
+    match seed.origin:
+        case Generated():
+            return ()
+        case Repaired(source):
+            task = source.task
     grader = grading_environment(task)
     images = {task.environment_requirements.docker_image, None if grader is None else grader.docker_image}
     return tuple(sorted(image for image in images if image is not None))

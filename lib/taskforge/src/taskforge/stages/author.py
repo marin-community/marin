@@ -107,14 +107,16 @@ def opening_prompt(workpiece: Workpiece, policy: Policy) -> str:
     A ``Repaired`` workpiece holds a task from another source and reaches the author only through a review
     ``Modify``.
     """
-    if isinstance(workpiece.origin, Generated):
-        return policy.prompt("author.user").render(proposal=render(workpiece.origin.proposal))
-    decision = workpiece.decisions[-1] if workpiece.decisions else None
-    if not isinstance(decision, Modify):
-        raise ValueError(
-            f"Workpiece {workpiece.id} repairs a source task, so its author session needs review's findings"
-        )
-    return policy.prompt("author.repair").render(kind="review", detail="\n".join(decision.findings))
+    match workpiece.origin:
+        case Generated(proposal):
+            return policy.prompt("author.user").render(proposal=render(proposal))
+        case Repaired():
+            decision = workpiece.decisions[-1] if workpiece.decisions else None
+            if not isinstance(decision, Modify):
+                raise ValueError(
+                    f"Workpiece {workpiece.id} repairs a source task, so its author session needs review's findings"
+                )
+            return policy.prompt("author.repair").render(kind="review", detail="\n".join(decision.findings))
 
 
 def source_environment(workpiece: Workpiece, policy: Policy) -> EnvironmentRequirements | None:
@@ -124,12 +126,15 @@ def source_environment(workpiece: Workpiece, policy: Policy) -> EnvironmentRequi
     the same environment, setup included, that the solver and grader get, when that image is one of the
     source's own, ``sandbox.source_images``. A generated task's author always gets ``author.image``.
     """
-    submission = workpiece.submission
-    if not isinstance(workpiece.origin, Repaired) or submission is None:
-        return None
-    environment = submission.task.environment_requirements
-    admitted = policy.setting(SOURCE_IMAGES, tuple)
-    return host_requirements(environment) if environment.docker_image in admitted else None
+    match workpiece.origin:
+        case Generated():
+            return None
+        case Repaired():
+            submission = workpiece.submission
+            assert submission is not None, "a Repaired workpiece always holds a submission"
+            environment = submission.task.environment_requirements
+            admitted = policy.setting(SOURCE_IMAGES, tuple)
+            return host_requirements(environment) if environment.docker_image in admitted else None
 
 
 def author_image_requirements(policy: Policy) -> EnvironmentRequirements:
@@ -202,8 +207,12 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 (validation_path(str(workdir), index), VALIDATION_RESULT.dump_json(evidence))
                 for index, evidence in enumerate(workpiece.evidence)
             )
-            if isinstance(workpiece.origin, Generated):
-                writes.append((workdir / "proposal.json", render(workpiece.origin.proposal).encode()))
+            match workpiece.origin:
+                case Generated(proposal):
+                    origin_files = ((workdir / "proposal.json", render(proposal).encode()),)
+                case Repaired():
+                    origin_files = ()
+            writes.extend(origin_files)
             await ctx.emit(WriteFiles(tuple(writes)))
             tools = config.tools["author"]
             session = workpiece.session or Conversation(
