@@ -70,6 +70,31 @@ def test_checkout_and_copied_bundle_share_verified_source_identity(checkout, tmp
     assert execution.source_revision == witness.source_revision
 
 
+def test_witness_skips_agent_workflow_metadata(checkout):
+    """Tracked agent-workflow metadata is harness material, not attested worker source.
+
+    The slimmed ingest bundles carry only the machinery's source roots, so the
+    witness must attest the same set: nothing in the worker's import graph reads
+    .agents/.claude/.codex/.github, and attesting those files would force them
+    into every bundle or fail the container's witness verification.
+    """
+    root, policy = checkout
+    skill = root / ".agents/skills/research-engineering/agents/openai.yaml"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("agent: openai\n")
+    workflow = root / ".github/workflows/ci.yaml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: push\n")
+    tracked = root / "lib/fixture/src/tracked.json"
+    tracked.write_text("{}\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Track the agent metadata"], cwd=root, check=True)
+    witness = checkout_witness(root, policy)
+    assert ".agents/skills/research-engineering/agents/openai.yaml" not in witness.files
+    assert ".github/workflows/ci.yaml" not in witness.files
+    assert "lib/fixture/src/tracked.json" in witness.files
+
+
 @pytest.mark.parametrize("source", ["converter", "helper"])
 def test_copied_bundle_refuses_changed_converter_and_shared_helper(checkout, tmp_path, source):
     root, policy = checkout

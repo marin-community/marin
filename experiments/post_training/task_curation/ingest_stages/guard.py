@@ -148,8 +148,14 @@ def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
         .decode()
         .split("\0")
     )
+    # Agent-workflow metadata is harness material, not worker source: nothing in
+    # the worker's import graph reads it, and the slimmed ingest bundles carry
+    # only the machinery's source roots (mirroring iris's collector, which
+    # excludes the same trees). Attesting it would force those files into every
+    # bundle or fail the container's witness verification.
+    names = [name for name in names if name and not name.startswith((".agents/", ".claude/", ".codex/", ".github/"))]
     required = required_source_files(repo_root, policy)
-    paths = {repo_root / name for name in names if name and Path(name).suffix in SOURCE_SUFFIXES} | required
+    paths = {repo_root / name for name in names if Path(name).suffix in SOURCE_SUFFIXES} | required
     files = {}
     for path in sorted(paths):
         name = path.relative_to(repo_root).as_posix()
