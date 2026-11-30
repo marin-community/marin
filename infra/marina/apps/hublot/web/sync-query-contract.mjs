@@ -17,17 +17,19 @@ const predicate = ({ name, countName, filter, metricPattern }) => {
   return '(' + terms.join(' AND ') + ')';
 };
 const dispatch = [signals.slotWait, signals.promptWait];
-const overviewEvents = ['async_phase_window', 'weight_sync_completed'];
-const readSeparately = new Set([...overviewEvents, 'async_run_configuration']);
+const phaseEvents = [signals.wait.name, signals.sync.name];
+const readSeparately = new Set([...phaseEvents, signals.batchTarget.name]);
 const regular = Object.values(signals)
   .filter((s) => s.name && !readSeparately.has(s.name) && !rolloutSignals.some(([, signal]) => signal === s));
 const overview = regular.filter((s) => s.filter.metric_source !== 'vllm');
 const details = [FLEET_CARD, ...Object.keys(inferenceTabGroups), ...metricCards]
   .map((id) => [id, metricSignals(id).map(([, signal]) => signal)]);
-const column = (path, type) => path.startsWith('body_json.') ?
-  'try_cast(json_get(body_json, ' + literal(path.slice('body_json.'.length)) + ') AS ' + type + ')' : path;
-const start = column('body_json.started_unix_ms', 'BIGINT');
-const finish = column('body_json.finished_unix_ms', 'BIGINT');
+const bodyPrefix = 'body_json.';
+const column = (path, type) => path.startsWith(bodyPrefix) ?
+  'try_cast(json_get(body_json, ' + literal(path.slice(bodyPrefix.length)) + ') AS ' + type + ')' : path;
+const start = column(bodyPrefix + 'started_unix_ms', 'BIGINT');
+const finish = column(bodyPrefix + 'finished_unix_ms', 'BIGINT');
+const batchPoints = rolloutSignals.filter(([, s]) => s.transform === 'batchTotal');
 const rolloutBuckets = rolloutSignals
   .filter(([, s]) => !['batchTotal', 'concurrency'].includes(s.transform))
   .map(([id, s]) => {
@@ -37,7 +39,7 @@ const rolloutBuckets = rolloutSignals
     const reason = s.dimension ? `coalesce(json_get(attributes_json, '${s.dimension}'), 'unspecified')` : 'NULL';
     const aggregate = s === signals.queue ? 'last' :
       ['eventRate', 'deltaRate'].includes(s.transform) ? 'sum' : 'mean';
-    return [id, s.name, predicate(s), column(s.time, 'BIGINT'), value, reason, aggregate];
+    return { series: id, event: s.name, predicate: predicate(s), time: column(s.time, 'BIGINT'), value, reason, aggregate };
   });
 const markers = driverPhaseMarkers.map(({ caller, message }) => {
   const text = 'contains(data, ' + literal(message) + ')';
@@ -53,7 +55,7 @@ for (const { filter, dimension, time, value, metricPattern } of fields) {
   for (const key of Object.keys(filter)) attributes.add(key);
   if (dimension) attributes.add(dimension);
   if (metricPattern) attributes.add('metric');
-  for (const path of [time, value]) if (path?.startsWith('body_json.')) body.add(path.slice('body_json.'.length));
+  for (const path of [time, value]) if (path?.startsWith(bodyPrefix)) body.add(path.slice(bodyPrefix.length));
 }
 
 function sql(terms) {
@@ -64,15 +66,12 @@ function sql(terms) {
   return '(\n' + fragments.map((part) => '    ' + JSON.stringify(part)).join('\n') + '\n)';
 }
 function tuple(values) {
-  const items = [...values].sort().map((value) => {
-    const parts = JSON.stringify(value).length > 115 ? [value.slice(0, 80), value.slice(80)] : [value];
-    return parts.map((part) => '    ' + JSON.stringify(part)).join('\n') + ',';
-  });
+  const items = [...values].sort().map((value) => pythonArgument(value, '    '));
   return '(\n' + items.join('\n') + '\n)';
 }
-function rolloutField(value) {
-  const parts = JSON.stringify(value).length > 110 ? value.match(/.{1,90}/g) : [value];
-  return parts.map((part) => '        ' + JSON.stringify(part)).join('\n') + ',';
+function pythonArgument(value, indent, field = '') {
+  const parts = JSON.stringify(value).length + indent.length + field.length > 120 ? value.match(/.{1,80}/g) : [value];
+  return parts.map((part, index) => indent + (index === 0 ? field : '') + JSON.stringify(part)).join('\n') + ',';
 }
 const output = `# Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
@@ -107,10 +106,19 @@ SAMPLE_BATCH_SIZE = ${SAMPLE_BATCH_SIZE}
 BACKGROUND_READ_PAUSE_MS = ${BACKGROUND_READ_PAUSE_MS}
 SAMPLE_SLICE_MS = ${SAMPLE_SLICE_MS}
 SPAN_LOOKAHEAD_MS = ${SPAN_LOOKAHEAD_MS}
-OVERVIEW_NAMES = ${tuple(new Set(overview.map((s) => s.name).concat(overviewEvents)))}
+PHASE_WINDOW_EVENT = ${JSON.stringify(signals.wait.name)}
+PHASE_EVENTS = ${tuple(phaseEvents)}
+OPTIMIZER_MARKER = ${JSON.stringify(predicate(signals.optimizer))}
+OPTIMIZER_EVENT = ${JSON.stringify(signals.optimizer.name)}
+OVERVIEW_NAMES = ${tuple(new Set(overview.map((s) => s.name).concat(phaseEvents)))}
 OVERVIEW_SIGNALS = ${sql([...new Set(overview.map(predicate))])}
 ROLLOUT_BUCKETS = (
-${rolloutBuckets.map((fields) => '    RolloutBucketSignal(\n' + fields.map(rolloutField).join('\n') + '\n    ),').join('\n')}
+${rolloutBuckets.map((spec) => '    RolloutBucketSignal(\n' + Object.entries(spec)
+  .map(([key, value]) => pythonArgument(value, '        ', key + '=')).join('\n') + '\n    ),').join('\n')}
+)
+BATCH_POINTS = (
+${batchPoints.map(([id, signal]) => '    (\n' + [id, predicate(signal)]
+  .map((value) => pythonArgument(value, '        ')).join('\n') + '\n    ),').join('\n')}
 )
 DETAIL_SIGNALS = {
 ${details.map(([id, fields]) => '    ' + JSON.stringify(id) + ': ' +

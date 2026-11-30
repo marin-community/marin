@@ -88,6 +88,17 @@ async function readForeground(path, search, { signal, active = () => true } = {}
   return null;
 }
 
+async function readTimeline(search, signal) {
+  try {
+    return await readForeground('window', search, { signal });
+  } catch (error) {
+    if (!(error instanceof RunRequestError) || ![422, 504].includes(error.status)) throw error;
+    search.set('view', 'phases');
+    const phases = await readForeground('window', search, { signal });
+    return { ...phases, phasesOnly: true };
+  }
+}
+
 async function readSamplePage(query, ends) {
   // Marina's proxy forwards only one value per query parameter.
   query.set('until', ends.join(','));
@@ -452,9 +463,11 @@ function App() {
         const windowQuery = runParams(execution.id, result.window);
         if (execution.start_ms != null) windowQuery.set('run_start', execution.start_ms);
         if (execution.end_ms != null) windowQuery.set('run_end', execution.end_ms);
-        const timeline = await readForeground('window', windowQuery, { signal: pending.signal });
+        const timeline = await readTimeline(windowQuery, pending.signal);
         if (pending.signal.aborted) return;
-        setOverview(createRunModel({ ...result, ...timeline, run: { ...execution, ...timeline.runSettings } }));
+        setOverview(createRunModel({
+          ...result, ...timeline, run: { ...execution, ...timeline.runSettings, phasesOnly: timeline.phasesOnly },
+        }));
         setRange(result.window);
         setLoad({ state: 'ready' });
       } catch (error) {
@@ -742,6 +755,8 @@ function App() {
                   onClick={() => retryMetrics(fleetKey)}>Retry summary</button>
               </div> : <span>Click a node or stream to inspect it</span>}
             </div>
+            {model.run.phasesOnly && <p className="missing-line">Finelog could not load the full step history.
+              The timeline and rollout charts remain available.</p>}
           </section>
           {inspectorOpen && <div className="sidebar-handle" role="separator" aria-label="Resize inspector"
             aria-orientation="vertical" aria-valuemin={322} aria-valuenow={sideWidth}

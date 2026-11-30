@@ -225,6 +225,8 @@ def test_dense_run_opens_with_phases_and_rollout_buckets(api: TestClient, teleme
     attempt_count = 108_001
     telemetry.write([attempt] * attempt_count + [replace(attempt, execution_uid="iris:other")])
     assert telemetry.flush(timeout=15) is not None
+    telemetry.write([Telemetry(START + 20_000, "rollout_capacity", "{}", value=256)] * attempt_count)
+    assert telemetry.flush(timeout=15) is not None
 
     resolved = api.get("/run", params={"run": "iris:fixture"})
     assert resolved.status_code == 200, resolved.json()
@@ -234,6 +236,7 @@ def test_dense_run_opens_with_phases_and_rollout_buckets(api: TestClient, teleme
     assert overview.status_code == 200, overview.json()
     rows = overview.json()["rows"]
     assert not any(row["name"] == "rollout_call" for row in rows)
+    assert overview.json()["runSettings"]["bufferCapacity"] == 256
     assert any(
         row["name"] == "async_phase_window" and row["body_json"]["started_unix_ms"] == END - 2_000 for row in rows
     )
@@ -319,7 +322,6 @@ def test_rollout_pages_keep_admitted_groups_and_tokens_at_the_batch_end(
         "from": START,
         "to": RUN_END + 1,
         "card": "rolloutMetrics",
-        "background": True,
     }
     first = api.get("/window", params=params)
     assert first.status_code == 200, first.json()
@@ -329,7 +331,7 @@ def test_rollout_pages_keep_admitted_groups_and_tokens_at_the_batch_end(
     assert second.status_code == 200, second.json()
     for response, expected in ((first, [4, 80]), (second, [2, 60])):
         volumes = [row for row in response.json()["buckets"] if row["name"] in {"batchGroups", "batchTokens"}]
-        assert [(row["bucket_start"], row["reason"], row["value"]) for row in volumes] == [
+        assert [(row["point_ms"], row["reason"], row["value"]) for row in volumes] == [
             (finish, "6", value) for value in expected
         ]
 
@@ -382,9 +384,22 @@ def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypa
     assert [row["value"] for row in rows] == pytest.approx([300, 150])
 
 
-def test_window_over_the_record_limit_returns_no_partial_run(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app, "MAX_WINDOW_ROWS", 4)
-    response = api.get("/window", params={"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": END})
+def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "MAX_WINDOW_ROWS", 6)
+    telemetry.write(
+        [
+            Telemetry(START + 10_000, "training_metric_value", '{"metric":"async/quarantined_prompts"}'),
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": END}
+    response = api.get("/window", params=params)
     assert response.status_code == 422
-    assert "Load a shorter window" in response.json()["error"]
-    assert "rows" not in response.json()
+
+    phases = api.get("/window", params={**params, "view": "phases"})
+    assert phases.status_code == 200, phases.json()
+    assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
+    [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
+    assert wait["body_json"]["started_unix_ms"] == END - 2_000

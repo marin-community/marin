@@ -29,7 +29,9 @@ looks up the controller start and end first. It reads settings and recorded
 phases for the resolved window of 10 seconds to 7 days. Rollout metrics load
 after the timeline. Wide windows show counts, rates, and mean durations in
 time buckets. Select ten minutes or less for individual attempts, wait
-distributions, and any recorded tool breakdowns. The graph reads up to
+distributions, and recorded tool breakdowns when the records fit. If the
+full step history exceeds the read limit, Hublot retries with phases and
+settings so the timeline can still open. The graph reads up to
 twelve short slices, starting near recent activity. Open charts can read
 more samples while waiting for detail, up to 72 slices per overview.
 The first request reads up to four slices. Later requests read up to twelve

@@ -540,7 +540,7 @@ export function InspectorCard({
               <p>{definition.helpByUnit?.[unit] ?? definition.help}</p>
               {perGpu && <p>Per GPU divides the fleet rate by the configured inference GPU count.</p>}
               {detail?.rollout && <p>Wide ranges show rollout counts and durations in time buckets.
-                Select ten minutes or less to see individual attempts and wait distributions.</p>}
+                Select ten minutes or less for individual attempts and wait distributions when the records fit.</p>}
               {detail && !detail.rollout && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
                 Load detail moves this chart to the front. Select ten minutes or less for 10-second points and per-engine charts.</p>}
             </div>

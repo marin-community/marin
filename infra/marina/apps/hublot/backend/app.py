@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -342,7 +342,8 @@ def _read_metrics(
     page = Window(start, end)
     if card == ROLLOUT_CARD:
         sql = queries.rollout_summary_sql(execution, page, visible, bucket_ms)
-        rows = _summary_rows(read, sql, MAX_WINDOW_ROWS)
+        rows = [row for row in read(sql, MAX_WINDOW_ROWS) if math.isfinite(row["value"])]
+        return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
     else:
         sql = queries.detail_summary_sql(execution, page, card, bucket_ms)
         rows = _summary_rows(read, sql, METRIC_POINTS * DETAIL_SERIES_COUNTS[card])
@@ -418,14 +419,16 @@ def create_api(_services: Services) -> FastAPI:
         run_start: int | None = None,
         run_end: int | None = None,
         background: bool = False,
+        view: Literal["overview", "phases"] = "overview",
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card)
         with finelog_reader(background=background) as read:
             if card is not None:
                 return _read_metrics(read, execution, visible, card, after, background=background)
-            rows = _read_telemetry(read, execution, visible, None)
+            rows = _read_telemetry(read, execution, visible, view if view == queries.PHASES_VIEW else None)
+            settings = run_facts(read(queries.settings_sql(execution, visible), queries.SETTINGS_LIMIT))
             driver = _read_driver(read, execution, visible, run_start, run_end)
-            return _window_response({"rows": telemetry_rows(rows), "driverRows": driver, **run_facts(rows)})
+            return _window_response({"rows": telemetry_rows(rows), "driverRows": driver, **settings})
 
     @api.get("/samples")
     def get_samples(

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .query_contract import (
+    BATCH_POINTS,
     COUNTER_MARGIN_MS,
     CUMULATIVE_NAMES,
     CUMULATIVE_PAIRS,
@@ -16,8 +17,12 @@ from .query_contract import (
     DISPATCH_WAITS,
     DRIVER_MARKERS,
     MAX_SCRAPE_SKEW_MS,
+    OPTIMIZER_EVENT,
+    OPTIMIZER_MARKER,
     OVERVIEW_NAMES,
     OVERVIEW_SIGNALS,
+    PHASE_EVENTS,
+    PHASE_WINDOW_EVENT,
     ROLLOUT_BUCKETS,
     ROLLOUT_CARD,
     SNAPSHOT_NAMES,
@@ -28,7 +33,9 @@ from .query_contract import (
 NAMESPACE = "telemetry_v1.marinskyrl"
 CHOICE_LIMIT = 8
 DRIVER_LIMIT = 64
+SETTINGS_LIMIT = 64
 PAGE_ROWS = 24_000
+PHASES_VIEW = "phases"
 
 _CLUSTER = "coalesce(nullif(cluster, ''), 'local')"
 _JOB = "coalesce(job_id, '')"
@@ -54,7 +61,7 @@ _ENGINE = ", ".join(_SOURCE_FIELDS)
 _ROLLOUT_CALL = "rollout_call"
 _STARTED = "try_cast(json_get(body_json, 'started_unix_ms') AS BIGINT)"
 _FINISHED = "try_cast(json_get(body_json, 'finished_unix_ms') AS BIGINT)"
-_BATCH_WAIT = "name = 'async_phase_window' AND json_get(attributes_json, 'phase') = 'rollout_wait'"
+_BATCH_WAIT = f"name = '{PHASE_WINDOW_EVENT}' AND json_get(attributes_json, 'phase') = 'rollout_wait'"
 
 
 @dataclass(frozen=True)
@@ -137,7 +144,7 @@ def activity_sql(run: str, search: Window) -> str:
     markers = (
         CONFIG_EVENT,
         CAPACITY_EVENT,
-        "async_phase_window",
+        PHASE_WINDOW_EVENT,
         "rollout_queue_depth",
         "weight_sync_completed",
         "work_completed",
@@ -152,21 +159,19 @@ def activity_sql(run: str, search: Window) -> str:
 def telemetry_sql(
     execution: Execution, visible: Window, *, card: str | None, limit: int, after: tuple[int, int] | None
 ) -> str:
-    timing = card is not None and any(name in DETAIL_NAMES[card] for name in CUMULATIVE_PAIRS)
+    timing = any(name in DETAIL_NAMES.get(card, ()) for name in CUMULATIVE_PAIRS) if card else False
     margin = COUNTER_MARGIN_MS + (MAX_SCRAPE_SKEW_MS if timing else 0)
     start = visible.start - margin
     end = visible.end + margin
-    if card is None:
-        metadata_names = _names((CONFIG_EVENT, CAPACITY_EVENT))
-        names = _names((*OVERVIEW_NAMES, CONFIG_EVENT, CAPACITY_EVENT))
+    if card is None or card == PHASES_VIEW:
+        phases = _names(PHASE_EVENTS)
+        names = _names((*PHASE_EVENTS, OPTIMIZER_EVENT) if card == PHASES_VIEW else OVERVIEW_NAMES)
+        signals = OPTIMIZER_MARKER if card == PHASES_VIEW else OVERVIEW_SIGNALS
         samples = f"""name IN ({names})
-  AND (name IN ('async_phase_window', 'weight_sync_completed')
-       OR (timestamp_ms < {end} AND (name IN ({metadata_names}) OR ({OVERVIEW_SIGNALS})
-           OR (name = '{TRAINING_METRIC_EVENT}'
-               AND json_get(attributes_json, 'metric') IN ({_names(tuple(GPU_METRICS))})))))"""
+  AND (name IN ({phases}) OR (timestamp_ms < {end} AND ({signals})))"""
         end = visible.end + SPAN_LOOKAHEAD_MS
     elif card == ROLLOUT_CARD:
-        names = _names((*DETAIL_NAMES[card], "async_phase_window"))
+        names = _names((*DETAIL_NAMES[card], PHASE_WINDOW_EVENT))
         samples = f"""name IN ({names}) AND (
             name = '{_ROLLOUT_CALL}' OR ({DISPATCH_WAITS})
             OR ({_BATCH_WAIT})
@@ -193,6 +198,59 @@ def _names(names: tuple[str, ...]) -> str:
     return ", ".join(map(_literal, names))
 
 
+def settings_sql(execution: Execution, window: Window) -> str:
+    """Reduce repeated settings snapshots to one result per setting."""
+    metrics = _names((*GPU_METRICS.keys(), *sorted(GRADING_METRICS)))
+    return f"""
+SELECT name, json_get(attributes_json, 'metric') AS metric,
+       MIN(value) AS min_value, MAX(value) AS max_value,
+       MIN(CASE WHEN name = '{CONFIG_EVENT}' THEN coalesce(body_json, '') END) AS configuration,
+       COUNT(DISTINCT CASE WHEN name = '{CONFIG_EVENT}' THEN coalesce(body_json, '') END) AS configurations
+FROM "{NAMESPACE}"
+WHERE timestamp_ms >= {window.start - COUNTER_MARGIN_MS} AND timestamp_ms < {window.end + COUNTER_MARGIN_MS}
+  AND {_SERVICE_FILTER} AND ({execution.predicate})
+  AND name IN ('{CONFIG_EVENT}', '{CAPACITY_EVENT}', '{TRAINING_METRIC_EVENT}')
+  AND (name IN ('{CONFIG_EVENT}', '{CAPACITY_EVENT}') OR json_get(attributes_json, 'metric') IN ({metrics}))
+GROUP BY name, metric"""
+
+
+def _rollout_concurrency_select(page: Window, bucket_ms: int) -> str:
+    centers = ", ".join(
+        f"({start}, {(start + min(start + bucket_ms, page.end)) // 2})"
+        for start in range(page.start, page.end, bucket_ms)
+    )
+    return f"""
+SELECT point_ms, 'activeAttempts' AS name, NULL AS reason, COUNT(*) AS value
+FROM (VALUES {centers}) AS centers(point_ms, midpoint)
+JOIN (
+    SELECT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms
+    FROM readings WHERE name = '{_ROLLOUT_CALL}'
+) AS attempts ON started_ms <= midpoint AND finished_ms > midpoint
+GROUP BY point_ms"""
+
+
+def _rollout_batch_select(scope: str, page: Window, visible: Window) -> str:
+    # A wait can finish on a later page. Emit each page's contribution at its batch finish time.
+    source_join = " AND ".join(f"(readings.{field} IS NOT DISTINCT FROM waits.{field})" for field in _SOURCE_FIELDS)
+    series_case = " ".join(f"WHEN {predicate} THEN {_literal(series)}" for series, predicate in BATCH_POINTS)
+    filters = " OR ".join(predicate for _, predicate in BATCH_POINTS)
+    return f"""
+SELECT waits.finished_ms AS point_ms, CASE {series_case} END AS name,
+       waits.step AS reason, SUM(value) AS value
+FROM readings JOIN (
+    SELECT DISTINCT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms,
+           json_get(attributes_json, 'step') AS step, {_ENGINE}
+    {scope}
+      AND timestamp_ms >= {page.start} AND timestamp_ms < {visible.end + COUNTER_MARGIN_MS}
+      AND {_BATCH_WAIT} AND json_get(attributes_json, 'outcome') = 'success'
+) AS waits ON ({source_join})
+  AND json_get(readings.attributes_json, 'step') = waits.step
+  AND readings.timestamp_ms BETWEEN waits.started_ms AND waits.finished_ms
+WHERE ({filters}) AND readings.timestamp_ms < {page.end}
+  AND waits.started_ms >= {visible.start} AND waits.finished_ms < {visible.end}
+GROUP BY waits.finished_ms, CASE {series_case} END, waits.step"""
+
+
 def rollout_summary_sql(execution: Execution, page: Window, visible: Window, bucket_ms: int) -> str:
     """Count rollout events and summarize measurements for one page."""
     names = _names(DETAIL_NAMES[ROLLOUT_CARD])
@@ -203,11 +261,6 @@ def rollout_summary_sql(execution: Execution, page: Window, visible: Window, buc
         cases = " ".join(f"WHEN {_literal(field.series)} THEN {expression(field)}" for field in ROLLOUT_BUCKETS)
         return f"CASE series {cases} END"
 
-    centers = ", ".join(
-        f"({start}, {(start + min(start + bucket_ms, page.end)) // 2})"
-        for start in range(page.start, page.end, bucket_ms)
-    )
-    source_join = " AND ".join(f"(readings.{field} IS NOT DISTINCT FROM waits.{field})" for field in _SOURCE_FIELDS)
     return f"""
 WITH readings AS (
     SELECT name, timestamp_ms, seq, value, attributes_json, body_json, {_ENGINE}
@@ -223,43 +276,19 @@ WITH readings AS (
     FROM readings JOIN (VALUES {samples}) AS signal(series, event) ON name = event
     WHERE {sample_field(lambda field: field.predicate)}
 ), buckets AS (
-    SELECT measured_ms - (measured_ms - {page.start}) % {bucket_ms} AS bucket_start,
+    SELECT measured_ms - (measured_ms - {page.start}) % {bucket_ms} AS point_ms,
            series, reason, aggregate, measurement, measured_ms, seq
     FROM samples
     WHERE measured_ms >= {page.start} AND measured_ms < {page.end} AND measurement IS NOT NULL
-), attempts AS (
-    SELECT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms
-    FROM readings WHERE name = '{_ROLLOUT_CALL}'
-), waits AS (
-    SELECT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms,
-           json_get(attributes_json, 'step') AS step, {_ENGINE}
-    {scope}
-      AND timestamp_ms >= {page.start} AND timestamp_ms < {visible.end + COUNTER_MARGIN_MS}
-      AND {_BATCH_WAIT} AND json_get(attributes_json, 'outcome') = 'success'
 )
-SELECT bucket_start, series AS name, reason,
+SELECT point_ms, series AS name, reason,
        CASE aggregate WHEN 'sum' THEN SUM(measurement)
             WHEN 'last' THEN FIRST_VALUE(measurement ORDER BY measured_ms DESC, seq DESC)
-            ELSE AVG(measurement) END AS value,
-       CAST(NULL AS DOUBLE) AS requests, CAST(NULL AS BIGINT) AS engines
-FROM buckets GROUP BY bucket_start, series, reason, aggregate
-UNION ALL
-SELECT bucket_start, 'activeAttempts' AS name, NULL AS reason, COUNT(*) AS value, NULL AS requests, NULL AS engines
-FROM (VALUES {centers}) AS centers(bucket_start, midpoint)
-JOIN attempts ON started_ms <= midpoint AND finished_ms > midpoint
-GROUP BY bucket_start
-UNION ALL
-SELECT waits.finished_ms AS bucket_start,
-       CASE WHEN name = 'rollout_groups' THEN 'batchGroups' ELSE 'batchTokens' END AS name,
-       waits.step AS reason, SUM(value) AS value, NULL AS requests, NULL AS engines
-FROM readings JOIN waits ON ({source_join})
-  AND json_get(readings.attributes_json, 'step') = waits.step
-  AND readings.timestamp_ms BETWEEN waits.started_ms AND waits.finished_ms
-WHERE name IN ('rollout_groups', 'rollout_group_tokens') AND json_get(attributes_json, 'disposition') = 'consumed'
-  AND readings.timestamp_ms < {page.end}
-  AND waits.started_ms >= {visible.start} AND waits.finished_ms < {visible.end}
-GROUP BY waits.finished_ms, name, waits.step
-ORDER BY bucket_start, name, reason"""
+            ELSE AVG(measurement) END AS value
+FROM buckets GROUP BY point_ms, series, reason, aggregate
+UNION ALL {_rollout_concurrency_select(page, bucket_ms)}
+UNION ALL {_rollout_batch_select(scope, page, visible)}
+ORDER BY point_ms, name, reason"""
 
 
 def _histogram_scrapes(means: dict[str, str]) -> str:

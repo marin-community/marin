@@ -458,7 +458,7 @@ function createRolloutSummarySeries(rows, window, bucketMs) {
     if (signal.transform === 'batchTotal') {
       const totals = new Map();
       for (const row of samples) {
-        const t = row.bucket_start;
+        const t = row.point_ms;
         if (t < window.from || t >= window.to) continue;
         const key = stableJson([t, row.reason]);
         const point = totals.get(key) ?? { t, recorded: t, step: row.reason, value: 0 };
@@ -474,7 +474,7 @@ function createRolloutSummarySeries(rows, window, bucketMs) {
     const summary = { ...signal, distribution: false, label };
     const groups = samples.length ? bySeries(samples, (row) => row.reason) : new Map([[null, []]]);
     return [id, [...groups].map(([reason, values]) => {
-      const byStart = new Map(values.map((row) => [row.bucket_start, row.value]));
+      const byStart = new Map(values.map((row) => [row.point_ms, row.value]));
       const data = buckets.map((bin) => {
         const value = byStart.get(bin.start);
         if (value == null) return bin;
