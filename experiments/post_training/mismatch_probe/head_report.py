@@ -24,7 +24,9 @@ from experiments.post_training.mismatch_probe.launch import (
     BF16_REPEAT_ARM,
     BOTH_FP32_ARM,
     FP32_HEAD_DTYPE,
+    HEAD_DTYPE_KEY,
     HEAD_PRECISION,
+    HF_OVERRIDES_KEY,
     MEGATRON_FP32_ARM,
     ROUTER_REPLAY_MODE,
     VLLM_FP32_ARM,
@@ -159,8 +161,16 @@ def _check_token_ids(archive: ArchiveData, arm: str) -> None:
 
 def _check_head_flags(archive: ArchiveData, arm: str) -> None:
     config = json.loads(archive.manifest.config_json)
-    serving_head = config["generator"]["engine_init_kwargs"].get("hf_overrides", {}).get("head_dtype", BF16_HEAD_DTYPE)
-    learner_head = config["trainer"]["policy"]["megatron_config"].get("fp32_lm_head", False)
+    overrides = config["generator"]["engine_init_kwargs"].get(HF_OVERRIDES_KEY, {})
+    # A missing override must fail loudly, not default to BF16: the arm
+    # name claims a head precision the launch config did not record.
+    if HEAD_DTYPE_KEY not in overrides:
+        raise ValueError(f"{arm} recorded no serving head dtype")
+    serving_head = overrides[HEAD_DTYPE_KEY]
+    megatron_config = config["trainer"]["policy"]["megatron_config"]
+    if "fp32_lm_head" not in megatron_config:
+        raise ValueError(f"{arm} recorded no learner head flag")
+    learner_head = megatron_config["fp32_lm_head"]
     precision = HEAD_PRECISION[arm]
     if serving_head != (FP32_HEAD_DTYPE if precision.serving_fp32 else BF16_HEAD_DTYPE) or (
         learner_head != precision.learner_fp32
@@ -193,9 +203,9 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
 
     Each arm is checked for reuse of the BF16 collector archive, update-0-only
     scoring, identical tokens and captured routes, and the head precision
-    flags its arm name claims. The paired reductions compare each arm's gap
-    against the BF16 baseline, with the BF16 repeat and both FP32 controls as
-    repeat references.
+    flags its arm name claims. The BF16 repeat's reduction is measured
+    against the original BF16 run; FP32 arms are measured against the average
+    of the BF16 baseline and repeat runs.
     """
     baseline = archives[BF16_BASELINE_ARM]
     result = {"probe_hash": baseline.manifest.probe_hash, "route_hash": route_hash(baseline), "arms": {}}

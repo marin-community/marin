@@ -34,6 +34,8 @@ from experiments.post_training.iceball_micro import ICEBALL_RL_RECIPE, iceball_r
 ROUTER_REPLAY_MODE = "router_replay"
 ROUTER_REPLAY_FILTERED_MODE = "router_replay_filtered"
 REPLAY_MODES = (ROUTER_REPLAY_MODE, ROUTER_REPLAY_FILTERED_MODE)
+# Marin prefix env var required by every SkyRL Iris launch.
+MARIN_PREFIX_ENV = "MARIN_PREFIX"
 
 BF16_BASELINE_ARM = "bf16"
 BF16_REPEAT_ARM = "bf16-repeat"
@@ -60,8 +62,10 @@ HEAD_PRECISION = {
 
 FP32_HEAD_DTYPE = "float32"
 BF16_HEAD_DTYPE = "bfloat16"
-# vLLM engine-config fragment that serves with an FP32 LM head.
-HEAD_DTYPE_OVERRIDE = {"hf_overrides": {"head_dtype": FP32_HEAD_DTYPE}}
+# vLLM engine-config keys that select the LM head's dtype on load.
+HF_OVERRIDES_KEY = "hf_overrides"
+HEAD_DTYPE_KEY = "head_dtype"
+HEAD_DTYPE_OVERRIDE = {HF_OVERRIDES_KEY: {HEAD_DTYPE_KEY: FP32_HEAD_DTYPE}}
 
 
 def head_patch() -> RecipePatch:

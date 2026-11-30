@@ -190,7 +190,10 @@ def test_head_precision_summary_uses_fresh_scores_and_rejects_route_changes(tmp_
             "scored_updates": [0],
             "optimizer_steps_per_update": 0,
             "config_json": json.dumps(
-                {"generator": {"engine_init_kwargs": {}}, "trainer": {"policy": {"megatron_config": {}}}}
+                {
+                    "generator": {"engine_init_kwargs": {"hf_overrides": {"head_dtype": "bfloat16"}}},
+                    "trainer": {"policy": {"megatron_config": {"fp32_lm_head": False}}},
+                }
             ),
             "batch_layout_json": json.dumps(
                 {

@@ -23,6 +23,7 @@ from skyrlrecipe import ContextBudget, RLEntrypoint, SkyRLRecipe, sections
 
 from experiments.post_training.mismatch_probe.launch import (
     HEAD_PRECISION,
+    MARIN_PREFIX_ENV,
     head_probe_recipe,
     head_probe_step,
     require_head_reuse,
@@ -156,7 +157,7 @@ def main(
             coordinator_timeout_hours=8,
             job_timeout_seconds=(25 if cp == 5 else 75) * 60,
             scheduling_timeout_seconds=6 * 60 * 60,
-            required_env_vars=("MARIN_PREFIX",),
+            required_env_vars=(MARIN_PREFIX_ENV,),
         ),
         artifact_name=f"checkpoints/snowball-head-probe/{arm}",
         gpu_variant="H100",

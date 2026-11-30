@@ -36,6 +36,7 @@ from skyrlrecipe.locality import RoleTopologyMode
 
 from experiments.post_training.mismatch_probe.launch import (
     HEAD_PRECISION,
+    MARIN_PREFIX_ENV,
     head_probe_recipe,
     head_probe_step,
     require_head_reuse,
@@ -326,7 +327,7 @@ def main(
                 DAYTONA_EVAL_API_KEY_ENV,
                 DAYTONA_TARGET_ENV,
                 TOGETHER_API_KEY_ENV,
-                "MARIN_PREFIX",
+                MARIN_PREFIX_ENV,
             ),
             wandb_entity=None,
         ),
