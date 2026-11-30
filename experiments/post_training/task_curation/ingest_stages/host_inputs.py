@@ -84,10 +84,18 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
         selection = select_queue(queue.read_bytes(), policy)
     else:
         declaration = state["starting"][policy.source_id]
-        url = declaration["dataset_url"]
-        label = (
-            "Excluded repair" if policy.mode is IngestMode.REPAIR else f"Requalify {policy.requalification.defect.value}"
-        )
+        if policy.mode is IngestMode.REQUALIFY:
+            # The requalify work claim names the CANDIDATE pin (the defect's release):
+            # the claim re-validation runs select_queue against the configured upstream,
+            # so the row must carry the upstream's HF tree link, not the declaration's.
+            url = (
+                f"https://huggingface.co/datasets/{policy.upstream.repository}"
+                f"/tree/{policy.upstream.revision}/{policy.upstream.path}"
+            )
+            label = f"Requalify {policy.requalification.defect.value}"
+        else:
+            url = declaration["dataset_url"]
+            label = "Excluded repair"
         row = f"| {policy.source_id} | {url} | {label} |"
         selection = QueueSelection(
             source_id=policy.source_id,
