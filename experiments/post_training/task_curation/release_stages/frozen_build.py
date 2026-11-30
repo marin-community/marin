@@ -61,6 +61,15 @@ def scoped_report(plan: dict, declared: dict, evidence: DriftEvidence) -> DriftR
             evidence=decision.claim.evidence,
         )
         report = report.model_copy(update={"checks": (*report.checks, check)})
+        if result.cut.continuation is not None:
+            from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415 — avoids pipeline module cycles
+                verified as verified_continuation,
+            )
+
+            manifest, _, _ = verified_continuation(result.cut.continuation)
+            report = report.model_copy(
+                update={"pending": {**report.pending, **{row.id: row.pending_claims for row in manifest.pending}}}
+            )
     return report.model_copy(update={"current_evidence": evidence.model_dump(mode="json")})
 
 

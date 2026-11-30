@@ -575,6 +575,16 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
     if node in ("identity_backend_compose", "identity_review_binding"):
 
         def run() -> dict:
+            if plan.policy_recut is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+                    project_identity,
+                )
+                from experiments.post_training.task_curation.release_stages.policy_recut import verified  # noqa: PLC0415
+
+                continuation = verified(plan.policy_recut).cut.continuation
+                if continuation is not None:
+                    proof = project_identity(continuation, snapshot_id=plan.snapshot_id, output_root=root, write=False)
+                    return {**proof, "mode": "verified-metadata-continuation"}
             inputs = typed_inputs(
                 identity_backend_compose_stage.IdentityBackendComposeInputs, graph_stage_config(plan, node)
             )

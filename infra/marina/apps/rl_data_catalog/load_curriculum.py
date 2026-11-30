@@ -153,6 +153,8 @@ def load_curriculum(
     confidence: ManifestReference | None = None,
     resume_load_id: str | None = None,
     text_scan: ManifestReference | None = None,
+    target_load_id: str | None = None,
+    expected_current_load_id: str | None = None,
 ) -> dict[str, Any]:
     """Load full-population statistics and bounded task examples, then select atomically."""
     started = time.monotonic()
@@ -256,7 +258,9 @@ def load_curriculum(
         return {"changed": False, "release_id": coverage.coverage_id}
     if preflight_task_text(coverage.sample_paths) != coverage.sample_task_count:
         raise ValueError("Text preflight sample counts differ from coverage release")
-    load_id = resume_load_id or uuid.uuid4().hex
+    if target_load_id is not None and resume_load_id is not None and target_load_id != resume_load_id:
+        raise ValueError("Curriculum resume differs from its immutable target load")
+    load_id = target_load_id or resume_load_id or uuid.uuid4().hex
     if resume_load_id is not None:
         prior = query(
             "SELECT release_id,release_uri,manifest->>'release_id' AS alignment_id,"
@@ -415,10 +419,20 @@ def load_curriculum(
     ensure_tables(execute, ("curriculum_source_areas",))
     materialize_source_areas(lambda sql, bound: execute(sql, bound).get("rows", []), load_id)
     ensure_curriculum_analyze_settings(execute)
-    execute(
-        "UPDATE curriculum_current SET previous_load_id=load_id, load_id=:load_id WHERE name='latest'",
-        {"load_id": load_id},
-    )
+    if expected_current_load_id is not None:
+        current = execute("SELECT load_id FROM curriculum_current WHERE name='latest'", {})["rows"]
+        if current != [{"load_id": expected_current_load_id}]:
+            raise ValueError("Curriculum selection changed before continuation finalization")
+        execute(
+            "UPDATE curriculum_current SET previous_load_id=load_id, load_id=:load_id "
+            "WHERE name='latest' AND load_id=:expected",
+            {"load_id": load_id, "expected": expected_current_load_id},
+        )
+    else:
+        execute(
+            "UPDATE curriculum_current SET previous_load_id=load_id, load_id=:load_id WHERE name='latest'",
+            {"load_id": load_id},
+        )
     return {
         "changed": True,
         "release_id": coverage.coverage_id,

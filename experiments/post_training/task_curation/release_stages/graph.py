@@ -2223,7 +2223,22 @@ def _fresh_qc_index_step(
                 continue
             uri = qc_browse_stage.selected_uri(declaration)
             fresh_panels[source_id] = {"uri": uri, "sha256": hashlib.sha256(StoragePath(uri).read_bytes()).hexdigest()}
+        reuse = {}
+        if plan.policy_recut is not None:
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
+            if cut.continuation is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415 — avoids pipeline module cycles
+                    verified,
+                )
+
+                manifest, _, _ = verified(cut.continuation)
+                reuse = {
+                    "prior_index": manifest.qc_index.model_dump(mode="json"),
+                    "removed_sources": plan.removed_sources,
+                }
+                fresh_panels = {}
         return {
+            **reuse,
             "release_id": plan.release_id,
             "prior_load_id": plan.prior.load_id,
             "target_load_id": plan.catalog_target_load_id,
@@ -2351,7 +2366,21 @@ def _curriculum_load_step(
     def build_inputs(ctx: StepContext) -> dict:
         compose_proof = _resolved_proof(ctx, compose)
         scan_proof = _resolved_proof(ctx, text_scans)
+        continuation_load = {}
+        if plan.policy_recut is not None:
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
+            if cut.continuation is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415 — avoids pipeline module cycles
+                    verified,
+                )
+
+                manifest, _, _ = verified(cut.continuation)
+                continuation_load = {
+                    "target_load_id": plan.curriculum_target_load_id,
+                    "expected_current_load_id": manifest.expected_current_curriculum_load_id,
+                }
         return {
+            **continuation_load,
             "release_id": plan.release_id,
             "prior_curriculum_load_id": plan.prior_curriculum_load_id,
             "catalog_prior_load_id": plan.prior.load_id,
@@ -2890,6 +2919,62 @@ def _policy_data_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -
     )
 
 
+def _continuation_projection_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
+    """Seal metadata-only continuation evidence without replaying data or qualification."""
+    cut = policy_recut_stage.verified(plan.policy_recut).cut
+    if cut.continuation is None:
+        raise ValueError("Metadata projection requires a sealed continuation")
+
+    def run(_config: dict) -> StageReceipt:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            project_identity,
+            verified,
+        )
+
+        _, base, _ = verified(cut.continuation)
+        if node == "identity_backend_compose":
+            proof = project_identity(
+                cut.continuation, snapshot_id=plan.snapshot_id, output_root=stage_output_root(plan, "identity-backend")
+            )
+            reference = _seal_document(f"{plan.release_root}/identity-backend/receipt.json", proof)
+            result = StageReceipt(
+                stage=node, release_id=plan.release_id, receipt=ArtifactRef.model_validate(reference), proof=proof
+            )
+        else:
+            prior = policy_recut_stage.graph_reference(base, "identity_backend_compose")
+            proof = {
+                "kind": "atlas-continuation-identity-proof-reuse",
+                "release_id": plan.release_id,
+                "source_revision": plan.source_revision,
+                "prior_graph": prior.model_dump(mode="json"),
+                "continuation": cut.continuation.model_dump(mode="json"),
+            }
+            reference = _seal_document(f"{plan.release_root}/identity-backend/review-reuse.json", proof)
+            result = StageReceipt(
+                stage=node, release_id=plan.release_id, receipt=ArtifactRef.model_validate(reference), proof=proof
+            )
+        _seal_document(
+            f"{plan.release_root}/graph/{node}.json",
+            {
+                "kind": GRAPH_RECEIPT_KIND,
+                "node": node,
+                "release_id": plan.release_id,
+                "receipt": result.receipt.model_dump(mode="json"),
+                "proof": result.proof,
+            },
+        )
+        return result
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {"continuation": cut.continuation.model_dump(mode="json"), "node": node},
+        deps=(plan_handle,),
+    )
+
+
 def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None) -> ReleaseGraph:
     """Build the full release graph for one sealed plan; constructs handles only.
 
@@ -2907,8 +2992,11 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
         return handle
 
     data_parent = None
+    continuation = None
     if plan.policy_recut is not None:
-        parent_document = policy_recut_stage.verified(plan.policy_recut).parent
+        verified_cut = policy_recut_stage.verified(plan.policy_recut)
+        continuation = verified_cut.cut.continuation
+        parent_document = verified_cut.parent
         data_parent = ReleasePlan.model_validate(parent_document)
 
     declarations = stage(
@@ -2931,10 +3019,20 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
         ),
     )
     review_binding = stage(
-        "identity_review_binding", _identity_review_binding_step(plan, backend_validation, plan_handle)
+        "identity_review_binding",
+        (
+            _continuation_projection_step(plan, plan_handle, "identity_review_binding")
+            if continuation
+            else _identity_review_binding_step(plan, backend_validation, plan_handle)
+        ),
     )
     identity_backend = stage(
-        "identity_backend_compose", _identity_backend_compose_step(plan, backend_validation, plan_handle, review_binding)
+        "identity_backend_compose",
+        (
+            _continuation_projection_step(plan, plan_handle, "identity_backend_compose")
+            if continuation
+            else _identity_backend_compose_step(plan, backend_validation, plan_handle, review_binding)
+        ),
     )
     admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
     census = stage(

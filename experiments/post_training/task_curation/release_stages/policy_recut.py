@@ -43,6 +43,7 @@ class PolicyRecut(BaseModel):
     registry_index: ArtifactRef
     data_graph: dict[str, ArtifactRef]
     prior_panel_source_ids: tuple[str, ...]
+    continuation: ArtifactRef | None = None
 
 
 def graph_reference(parent: dict, node: str) -> ArtifactRef:
@@ -209,6 +210,12 @@ def catalog_projection(reference: ArtifactRef) -> dict:
         "status": "Excluded",
         "exclusion_claims": [cut.decision.claim.model_dump(mode="json")],
     }
+    if result.cut.continuation is not None:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            pending_projection,
+        )
+
+        catalog = pending_projection(result.cut.continuation, catalog)
     return catalog
 
 
@@ -220,7 +227,14 @@ def require_frozen_catalog(cut: PolicyRecut, catalog: dict) -> None:
 
 def payload(reference: ArtifactRef) -> dict:
     result = verified(reference)
-    return {key: row for key, row in result.declarations.items() if key != result.cut.decision.source_id}
+    selected = {key: row for key, row in result.declarations.items() if key != result.cut.decision.source_id}
+    if result.cut.continuation is not None:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            pending_ids,
+        )
+
+        selected = {key: row for key, row in selected.items() if key not in pending_ids(result.cut.continuation)}
+    return selected
 
 
 def derive_document(reference: ArtifactRef) -> dict:
@@ -288,6 +302,12 @@ def derive_document(reference: ArtifactRef) -> dict:
 
     if result.keys() - ReleasePlan.model_fields.keys():
         raise ValueError("Policy re-cut does not understand every parent plan field")
+    if cut.continuation is not None:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            continue_document,
+        )
+
+        result = continue_document(cut.continuation, result)
     return _plan_document_data(ReleasePlan.model_validate(result))
 
 
@@ -304,6 +324,12 @@ def project_census(reference: ArtifactRef) -> dict:
     declarations = payload(reference)
     old = read_ref(result.cut.parent_census)
     rows = [row for row in old["results"] if row["source_id"] in declarations]
+    if result.cut.continuation is not None:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            corrected_census,
+        )
+
+        rows = corrected_census(result.cut.continuation, rows)
     document = compose_census(
         declarations,
         {**old, "sources": len(rows), "results": rows},

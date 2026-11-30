@@ -758,3 +758,14 @@ settles that request nor authorizes another RL attempt.
 The operator transcribes the coordinator's explicit approval into this reviewed
 input. `message_id` identifies that Rhizome approval; the JSON itself is not a
 signature or an independent grant of authority.
+
+### Metadata continuation
+
+After a registered census/backend route correction completes, use
+`atlas-release --version VERSION --plan BASE_PLAN metadata-continuation --inputs MANIFEST.json --output-ref PLAN.ref.json`.
+The typed manifest pins the base plan, correction receipt, completed QC index,
+explicit Pending lifecycle decisions and the currently selected unpublished curriculum.
+The command derives a new immutable plan, snapshot and load IDs. It preserves
+the frozen data execution and records all superseded evidence as lineage.
+Missing routes remain Pending; they never inherit a global build route.
+Run the full frozen publication dry run before submitting the continuation.

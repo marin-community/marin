@@ -59,6 +59,8 @@ class CurriculumLoadInputs:
     expected_confidence_rows: int
     service_url: str = DEFAULT_SERVICE_URL
     applet_id: str = DEFAULT_APPLET_ID
+    target_load_id: str | None = None
+    expected_current_load_id: str | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any query or read runs."""
@@ -66,6 +68,11 @@ class CurriculumLoadInputs:
             value = getattr(self, name)
             if len(value) != 32 or any(char not in "0123456789abcdef" for char in value):
                 raise ValueError(f"{name} must be a 32-hex load ID, got {value!r}")
+        if (self.target_load_id is None) != (self.expected_current_load_id is None):
+            raise ValueError("Curriculum continuation requires both target and current selection IDs")
+        for value in (self.target_load_id, self.expected_current_load_id):
+            if value is not None and (len(value) != 32 or any(char not in "0123456789abcdef" for char in value)):
+                raise ValueError("Curriculum continuation IDs must be 32-hex")
         if not self.release_id or not self.source_revision:
             raise ValueError("release_id and source_revision are required")
         if self.expected_source_count <= 0 or self.expected_task_count <= 0:
@@ -243,12 +250,28 @@ def _run_write(inputs, handoff, coverage, scan_ref, query, query_factory, loader
     if catalog_selection not in allowed:
         raise ValueError(f"another catalog load was selected: {catalog_selection!r}")
     curriculum_current = query("SELECT load_id,previous_load_id FROM curriculum_current WHERE name='latest'", {})["rows"]
-    resume = resume_cursor(curriculum_current, inputs.prior_curriculum_load_id)
+    selected_prior = inputs.expected_current_load_id or inputs.prior_curriculum_load_id
+    if inputs.target_load_id is None:
+        resume = resume_cursor(curriculum_current, selected_prior)
+    elif curriculum_current == [{"load_id": inputs.target_load_id, "previous_load_id": selected_prior}]:
+        resume = inputs.target_load_id
+    elif curriculum_current and curriculum_current[0]["load_id"] == selected_prior:
+        exists = query("SELECT load_id FROM curriculum_loads WHERE load_id=:load", {"load": inputs.target_load_id})[
+            "rows"
+        ]
+        resume = inputs.target_load_id if exists else None
+    else:
+        raise ValueError("Curriculum continuation selection differs from its explicit CAS boundary")
     if resume is not None:
         cursor = query("SELECT load_id FROM curriculum_loads WHERE load_id=:load", {"load": resume})["rows"]
         if len(cursor) > 1:
             raise ValueError("ambiguous curriculum resume cursor")
 
+    continuation = (
+        {"target_load_id": inputs.target_load_id, "expected_current_load_id": selected_prior}
+        if inputs.target_load_id is not None
+        else {}
+    )
     result = loader(
         handoff["release"]["uri"],
         handoff["coverage"]["uri"],
@@ -256,12 +279,22 @@ def _run_write(inputs, handoff, coverage, scan_ref, query, query_factory, loader
         confidence=ManifestReference.model_validate(handoff["confidence"]),
         text_scan=scan_ref,
         resume_load_id=resume,
+        **continuation,
     )
+    if result.get("changed") is False:
+        result["counts"] = {
+            "tasks": query(
+                "SELECT count(*) AS n FROM curriculum_tasks WHERE load_id=:load",
+                {"load": inputs.target_load_id or resume},
+            )["rows"][0]["n"]
+        }
     if result["counts"]["tasks"] != coverage["sample_task_count"]:
         raise ValueError(f"curriculum load staged {result['counts']['tasks']} tasks, expected the sample count")
 
     selected = query("SELECT load_id,previous_load_id FROM curriculum_current WHERE name='latest'", {})["rows"]
-    if selected[0]["previous_load_id"] != inputs.prior_curriculum_load_id:
+    if inputs.target_load_id is not None and (not selected or selected[0]["load_id"] != inputs.target_load_id):
+        raise ValueError("Curriculum continuation did not select its exact target load")
+    if selected[0]["previous_load_id"] != selected_prior:
         raise ValueError(
             f"curriculum selection chains from {selected[0]['previous_load_id']!r}, expected the prior load"
         )

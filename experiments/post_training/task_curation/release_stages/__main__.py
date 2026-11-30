@@ -686,6 +686,58 @@ def mode_identity_exact(args) -> int:
     return _submit_exact_identity(args, inputs, reference)
 
 
+def mode_metadata_continuation(args) -> int:
+    """Derive a new immutable metadata cut from measured source routes and explicit rulings."""
+    from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+        MetadataContinuation,
+        verified,
+    )
+    from experiments.post_training.task_curation.release_stages.plan_derivation import (  # noqa: PLC0415 — avoids pipeline module cycles
+        _freeze_artifact_version,
+    )
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415 — avoids pipeline module cycles
+        require_clean_landed_checkout,
+    )
+
+    configure_coreweave_s3()
+    parent = _plan_document(args)
+    revision = require_clean_landed_checkout()
+    version = _freeze_artifact_version(REPO_ROOT, revision)
+    manifest = MetadataContinuation.model_validate_json(args.inputs.read_text())
+    if manifest.base_plan != policy_recut.reference_at(args.plan):
+        raise ValueError("Continuation CLI differs from its exact base plan")
+    root = str(StoragePath(parent.region_prefix) / "preview-release" / f"{parent.release_id}-{version}")
+    reference = seal_json(str(StoragePath(root) / "metadata-continuation.json"), manifest.model_dump(mode="json"))
+    verified(reference)
+    cut = policy_recut.PolicyRecut.model_validate(read_ref(parent.policy_recut))
+    if cut.continuation is not None:
+        raise ValueError("Nested metadata continuation is not supported")
+    cut = cut.model_copy(update={"artifact_version": version, "continuation": reference})
+    policy = seal_json(str(StoragePath(root) / "policy-recut" / "decision.json"), cut.model_dump(mode="json"))
+    document = policy_recut.derive_document(policy)
+    derived = ReleasePlan.model_validate(document)
+    derived.validate_shape()
+    result = seal_json(str(StoragePath(root) / "release-plan.json"), document)
+    args.output_ref.write_text(result.model_dump_json() + "\n")
+    print(
+        "DERIVED_METADATA_CONTINUATION "
+        + json.dumps(
+            {
+                "plan": result.model_dump(mode="json"),
+                "manifest": reference.model_dump(mode="json"),
+                "catalog_load_id": derived.catalog_target_load_id,
+                "curriculum_load_id": derived.curriculum_target_load_id,
+                "snapshot_id": derived.snapshot_id,
+                "tasks": derived.expected_population_tasks,
+                "sources": derived.expected_source_count,
+                "sql_writes": 0,
+                "submitted": False,
+            }
+        )
+    )
+    return 0
+
+
 def mode_policy_recut(args) -> int:
     """Derive and seal a policy-only publication; never submit or select a load."""
     from experiments.post_training.task_curation.release_stages.frozen_build import measure_frozen  # noqa: PLC0415
@@ -1328,6 +1380,7 @@ def _submit_root(args) -> int:
 MODES = (
     "census-route-correction",
     "policy-recut",
+    "metadata-continuation",
     "identity-exact",
     "embedding-cpu",
     "embedding-execution",
@@ -1457,6 +1510,12 @@ def build_parser() -> argparse.ArgumentParser:
     recut_parser.add_argument("--decision", type=Path, required=True)
     recut_parser.add_argument("--output-ref", type=Path, required=True)
 
+    continuation_parser = modes.add_parser(
+        "metadata-continuation", help="Continue frozen metadata using measured routes and typed Pending decisions"
+    )
+    continuation_parser.add_argument("--inputs", type=Path, required=True)
+    continuation_parser.add_argument("--output-ref", type=Path, required=True)
+
     cpu_parser = modes.add_parser("embedding-cpu", help="Fill exact CPU caches with registered partition shards")
     cpu_parser.add_argument(
         "--action",
@@ -1554,6 +1613,7 @@ def main(argv: list[str] | None = None) -> int:
         "embedding-execution": mode_embedding_execution,
         "identity-exact": mode_identity_exact,
         "policy-recut": mode_policy_recut,
+        "metadata-continuation": mode_metadata_continuation,
         "embedding-cpu": mode_embedding_cpu,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,
