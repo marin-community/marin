@@ -29,7 +29,7 @@ registry auth comes from the node's credential helper. There are three
 exceptions: the free-text `error` and `status_message` columns, redacted; the
 launch's git identity, read from the environment into the `provenance_*`
 columns (both described below); and job tags. Job tags (`job_config.tags_json`, copied to
-`iris.controller_db__jobs.tags`) are user-written but exist for reporting, so
+`iris.controller_db__job_config.tags`) are user-written but exist for reporting, so
 they are copied as written, without redaction; never put credentials or
 sensitive content in a tag. Rows are kept forever, so any other
 column that fails the rule is left out, not redacted and kept.
@@ -52,10 +52,10 @@ Copied columns that differ from the controller DB:
 
 | Column | Differs from the controller DB |
 | --- | --- |
-| `iris.controller_db__jobs.tags` | Added: `job_config.tags_json`, as written |
 | `iris.controller_db__jobs.placement` | The DB's `jobs.cluster` ("local" or the peer the job was handed to), renamed because `cluster` here is the writing controller |
 | `iris.controller_db__job_config.accelerator_*` | Added: the device request flattened (below) |
 | `iris.controller_db__job_config.provenance_*` | Added: four fields of `environment_json`'s `MARIN_PROVENANCE` (below) |
+| `iris.controller_db__job_config.tags` | `job_config.tags_json`, renamed; copied as written |
 | `iris.controller_db__tasks.placement` | The DB's `tasks.cluster`, as for jobs |
 | `iris.controller_db__tasks.task_submitted_at` | The DB's `tasks.submitted_at_ms`, renamed because `submitted_at_ms` here is the job key |
 
@@ -134,12 +134,12 @@ or `v5p-64`) and `accelerators_per_task`, counted as the scheduler counts it. A
 CPU-only job has NULL, NULL and 0; test `accelerator_kind IS NULL` for
 CPU-only, because a TPU request without a count also has 0. The count is per
 task; multiply by `iris.controller_db__jobs.num_tasks` for the whole job. GPU-hours per root
-job over the last 7 days, from each attempt's final row. The config side has a
+job and job category over the last 7 days, from each attempt's final row. The config side has a
 longer window, because a config row is written at submit and a long job may
 have started weeks before its attempts finished:
 
 ```sql
-SELECT a.root_job_id, c.accelerator_type,
+SELECT a.root_job_id, json_get(c.tags, 'category') AS category, c.accelerator_type,
        sum(c.accelerators_per_task * (to_unixtime(a.finished_at) - to_unixtime(a.started_at))) / 3600.0 AS accelerator_hours
 FROM (
   SELECT *, row_number() OVER (PARTITION BY attempt_uid ORDER BY ts DESC, seq DESC) AS rn
@@ -153,11 +153,11 @@ JOIN "iris.controller_db__job_config" c
 WHERE a.rn = 1 AND a.started_at IS NOT NULL AND a.finished_at IS NOT NULL
   AND c.accelerator_kind = 'gpu'
   AND c.ts >= now() - INTERVAL '37 days'
-GROUP BY a.root_job_id, c.accelerator_type
+GROUP BY a.root_job_id, json_get(c.tags, 'category'), c.accelerator_type
 ORDER BY accelerator_hours DESC;
 ```
 
-`iris.controller_db__jobs.tags` holds the job's tags as a JSON object
+`iris.controller_db__job_config.tags` holds the job's tags as a JSON object
 (`json_get(tags, 'category')`), copied as written with the category as its
 lowercase name (`pre-training`), or NULL for an untagged job; jobs submitted before tags existed are
 untagged.

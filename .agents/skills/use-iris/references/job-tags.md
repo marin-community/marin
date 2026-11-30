@@ -2,7 +2,7 @@
 
 Tag every root Iris job with `--category` and `--description`
 (SDK: `IrisClient.submit(tags=job_pb2.JobTags(...))`). The tags go to Finelog
-`iris.controller_db__jobs.tags` and are kept permanently: never put credentials
+`iris.controller_db__job_config.tags` and are kept permanently: never put credentials
 or sensitive content in them.
 
 ## Category

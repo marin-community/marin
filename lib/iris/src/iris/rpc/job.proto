@@ -720,7 +720,9 @@ enum EgressPolicy {
 
 // The kind of work a job does. On a root job it is what the whole job tree is
 // for; on a child job, what that child does. The controller refuses a value
-// not listed here.
+// not listed here. Each value's lowercase name is stored in the controller DB
+// and kept in Finelog permanently, so values may be added but never renamed or
+// removed.
 enum JobCategory {
   JOB_CATEGORY_UNSPECIFIED = 0;
   // Base and MoE language-model training.
@@ -747,7 +749,7 @@ enum JobCategory {
 }
 
 // A job's purpose, for compute accounting. Written to the Finelog
-// iris.controller_db__jobs table's tags column as a JSON object; empty fields
+// iris.controller_db__job_config table's tags column as a JSON object; empty fields
 // are omitted, and the category is its lowercase name (JOB_CATEGORY_PRE_TRAINING
 // is "pre-training").
 message JobTags {

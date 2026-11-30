@@ -144,7 +144,7 @@ Tag each root job you submit with what it is for: `--category <kind>` and
 `--description "<what it does>"` (SDK:
 `IrisClient.submit(tags=job_pb2.JobTags(...))`). The categories, a fixed list,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
-tag it leaves unset comes from the parent. The tags go to Finelog `iris.controller_db__jobs.tags`.
+tag it leaves unset comes from the parent. The tags go to Finelog `iris.controller_db__job_config.tags`.
 Put the command's own arguments after `--`: without it, an argument named like
 an iris option (`--memory`, `--category`, ...) is taken by iris.
 

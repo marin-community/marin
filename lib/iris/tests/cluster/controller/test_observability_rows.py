@@ -330,7 +330,7 @@ def test_a_replaced_child_gets_its_own_job_key(state):
     assert {(j.job_id, j.submitted_at_ms) for j in rows.jobs} == {(child, 3_000)}
 
 
-def test_job_rows_carry_tags_and_children_inherit_them(state):
+def test_job_config_rows_carry_tags_and_children_inherit_them(state):
     rows = _attach(state, "marin")
     root = make_job_request("train")
     root.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_PRE_TRAINING, description="Sweep sizes."))
@@ -341,7 +341,7 @@ def test_job_rows_carry_tags_and_children_inherit_them(state):
     submit_job(state, "/test-user/train/eval", evaluation)
     submit_job(state, "untagged", make_job_request("untagged"))
 
-    tags = {j.job_id: json.loads(j.tags) if j.tags is not None else None for j in rows.jobs}
+    tags = {c.job_id: json.loads(c.tags) if c.tags is not None else None for c in rows.job_configs}
     assert tags == {
         "/test-user/train": {"category": "pre-training", "description": "Sweep sizes."},
         "/test-user/train/data": {"category": "pre-training", "description": "Sweep sizes."},
@@ -565,7 +565,7 @@ _COLUMNS: dict[str, _Classified] = {
             "egress_policy": "egress_policy",
             # The stated exception to "no user-written text": kept for reporting,
             # copied as written.
-            "tags_json": "jobs.tags",
+            "tags_json": "tags",
         },
         {
             "name": "duplicate",
