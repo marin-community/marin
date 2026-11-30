@@ -23,6 +23,7 @@ trials:
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0286
   wandb:
   - belay-X0286-seed0
+  - belay-X0286-seed0-r1
   settings:
     latent_out_full_final_layers: '2'
   commit: 5152fc1e9e
