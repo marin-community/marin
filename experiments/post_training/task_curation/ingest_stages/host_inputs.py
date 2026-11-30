@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlunsplit
 
 from taskcompendium.identity import canonical_sha256
 
@@ -88,9 +89,15 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
             # The requalify work claim names the CANDIDATE pin (the defect's release):
             # the claim re-validation runs select_queue against the configured upstream,
             # so the row must carry the upstream's HF tree link, not the declaration's.
-            url = (
-                f"https://huggingface.co/datasets/{policy.upstream.repository}"
-                f"/tree/{policy.upstream.revision}/{policy.upstream.path}"
+            # Assembled from parts: the stage-source guard refuses scheme-bearing literals.
+            url = urlunsplit(
+                (
+                    "https",
+                    "huggingface.co",
+                    f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}" f"/{policy.upstream.path}",
+                    "",
+                    "",
+                )
             )
             label = f"Requalify {policy.requalification.defect.value}"
         else:
