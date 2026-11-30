@@ -17,7 +17,7 @@ from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
-from taskforge.coordinator import decided
+from taskforge.coordinator import apply_decision
 from taskforge.effects.cache import MemoryCache
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
@@ -42,9 +42,9 @@ from taskforge.models import (
     Cause,
     ControlResult,
     Conversation,
-    Decided,
     Defect,
     DefectClaim,
+    Fallback,
     Incomplete,
     Message,
     Modify,
@@ -60,11 +60,11 @@ from taskforge.models import (
 from taskforge.policy import DEFAULT_POLICY, GRADER_BASE_IMAGE, sampling
 from taskforge.proposal import REQUIRED_HEADINGS, ResearchNeed, TaskProposal, render
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
-from taskforge.resources.rollouts import SolverRollout
+from taskforge.resources.rollouts import GeneratedRollout, GenerateRollout
 from taskforge.stages.adversary import adversary_result, claim_result
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
-from taskforge.stages.rules import default_review, review
+from taskforge.stages.rules import evaluate_round, review
 from taskforge.stages.validate import control_result, solver_result, validate
 from taskforge.test_support import (
     FakeEngine,
@@ -123,7 +123,7 @@ def _evidence(solved: int = 1, *, controls_met: bool = True) -> ValidationResult
 def _decide(wp: Workpiece) -> Workpiece:
     wp = replace(wp, session=wp.session or Conversation((Message(Role.SYSTEM, "author"),), ()))
     setup = build_config(DEFAULT_POLICY, {})
-    return decided(wp, Decided(default_review(wp, setup.band, setup.budget)), budget=setup.budget, policy=setup.policy)
+    return apply_decision(wp, evaluate_round(wp, setup.band, setup.budget), band=setup.band, policy=setup.policy)
 
 
 async def test_author_hydrates_revision_caller_files_and_valid_schema_prompt(workpiece: Workpiece) -> None:
@@ -229,7 +229,7 @@ async def test_validate_adversary_reports_are_graded_and_closed(
     assert evidence.adversary[0].outcome is AdversaryOutcome.REPORTED and finding.met is confirmed
     assert harness.client is adversary_client
     assert isinstance(
-        default_review(replace(workpiece, evidence=(evidence,)), setup.band, setup.budget),
+        evaluate_round(replace(workpiece, evidence=(evidence,)), setup.band, setup.budget).decision,
         Modify if confirmed else Accept,
     )
     assert isinstance(bundle.envs, FakeEnvFactory) and bundle.envs.created[0].closed
@@ -258,7 +258,7 @@ async def test_inconclusive_claim_reproduction_keeps_sibling_and_cannot_accept(
     (adv,) = evidence.adversary
     assert adv.outcome is AdversaryOutcome.FAILED and adv.findings[0].grade is None and adv.findings[1].grade is not None
     restored = WORKPIECE.validate_json(WORKPIECE.dump_json(replace(workpiece, evidence=(evidence,))))
-    assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
+    assert isinstance(evaluate_round(restored, setup.band, setup.budget).decision, Incomplete)
 
 
 @pytest.mark.parametrize("authored", [False, True])
@@ -283,7 +283,8 @@ async def test_validate_returns_lowering_failure_and_manifest_prompt(workpiece: 
     assert result.lowering_error is not None and not result.solver and not result.controls
     assert result.lowering_cause is (Cause.INVALID_TASK if authored else Cause.GRADER_INFRA)
     assert isinstance(
-        default_review(replace(wp, evidence=(result,)), setup.band, setup.budget), Modify if authored else Incomplete
+        evaluate_round(replace(wp, evidence=(result,)), setup.band, setup.budget).decision,
+        Modify if authored else Incomplete,
     )
 
     if authored:
@@ -343,7 +344,7 @@ async def test_validate_observer_holds_grader_outage_but_preserves_authored_defe
     else:
         result = (await validate(ctx, workpiece, setup, bundle)).result
         assert all(c.cause is cause for c in result.controls)
-        decision = default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget)
+        decision = evaluate_round(replace(workpiece, evidence=(result,)), setup.band, setup.budget).decision
         assert isinstance(decision, Retry if cause is Cause.NO_GRADE else Modify)
     await ctx.drain()
 
@@ -354,11 +355,15 @@ async def test_output_budget_retry(workpiece: Workpiece, solver: bool, failures:
     ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
     success = await FakeEngine().run_task(rollout_spec(arithmetic_task()), fixed_model)
-    outcome = success if solver else Returned("report", AdversaryReport(()), Conversation((), ()))
+    outcome = (
+        GeneratedRollout(success.rollout, success.grade)
+        if solver
+        else Returned("report", AdversaryReport(()), Conversation((), ()))
+    )
     if solver:
         run = AsyncMock(side_effect=[*[OutputBudgetExhausted("output budget exhausted")] * failures, outcome])
-        ctx.handle(SolverRollout, run)
-        trial = await solver_result(ctx, rollout_spec(arithmetic_task()), 0, 0)
+        ctx.handle(GenerateRollout, run)
+        trial, _ = await solver_result(ctx, rollout_spec(arithmetic_task()), 0, 0)
         assert trial.cause is None
         assert trial.grade == (
             success.grade if failures == 1 else GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted")
@@ -386,7 +391,8 @@ def test_hardening_accepts_or_restores_baseline(
     original = workpiece.submission
     assert original is not None
     pending = _decide(replace(workpiece, round=1, decisions=(Modify(("repair",)),), evidence=(_evidence(3),)))
-    assert pending.round == 2 and pending.too_easy_baseline == original and isinstance(pending.decisions[-1], Modify)
+    assert pending.round == 2 and pending.fallback == Fallback(original, BandOutcome.TOO_EASY, 0)
+    assert isinstance(pending.decisions[-1], Modify)
     updated = replace(original, task=original.task.model_copy(update={"labels": {"revision": "harder"}}))
     final = WORKPIECE.validate_json(
         WORKPIECE.dump_json(
@@ -394,7 +400,9 @@ def test_hardening_accepts_or_restores_baseline(
         )
     )
     assert final.terminal is Terminal.ACCEPTED and final.submission == (original if revert else updated)
-    assert isinstance(final.decisions[-1], Accept) and final.decisions[-1].revert is revert
+    assert isinstance(final.decisions[-1], Accept) and final.decisions[-1].restore == (
+        original.digest if revert else None
+    )
     assert final.accepted_with is (None if solved == 2 else BandOutcome.TOO_EASY)
 
 
@@ -411,7 +419,7 @@ def test_review_budget_generation_limit_and_grader_failure_classification(workpi
 
     gen_limited = replace(_evidence(), solver=(TrialResult(0, None, Cause.GENERATION_LIMIT), _evidence().solver[0]))
     band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}))
-    assert isinstance(default_review(replace(workpiece, evidence=(gen_limited,)), band, Budget(2, 2)), Accept)
+    assert isinstance(evaluate_round(replace(workpiece, evidence=(gen_limited,)), band, Budget(2, 2)).decision, Accept)
 
     for failure, cause in (
         (GradingFailure.GRADER_EXIT, Cause.GRADER_EXECUTION),
@@ -453,7 +461,9 @@ async def test_adversary_interruptions_window_exhaustion_and_preemption(
         assert result.adversary == (
             AdversaryResult("false_accept", AdversaryOutcome.FAILED, (), ("Hold: unavailable",)),
         )
-        assert isinstance(default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget), Incomplete)
+        assert isinstance(
+            evaluate_round(replace(workpiece, evidence=(result,)), setup.band, setup.budget).decision, Incomplete
+        )
     await ctx.drain()
     assert isinstance(bundle.envs, FakeEnvFactory) and bundle.envs.created[0].closed
 

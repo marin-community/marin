@@ -15,7 +15,7 @@ from typing import override
 import httpx
 from iris.cluster.client import get_job_info
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
-from rolloutengine.models import GenerationLimitReached, GradedRollout, ModelRequest, ModelTurn
+from rolloutengine.models import GenerationLimitReached, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
 from taskcompendium.grading_result import GradeResult
@@ -54,12 +54,20 @@ from taskforge.resources.env import Env, EnvFactory, ShellboxEnvFactory
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
-from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
+from taskforge.resources.rollouts import (
+    GeneratedRollout,
+    GenerateRollout,
+    GradedTrial,
+    GradeRollout,
+    RolloutResource,
+    run_generate,
+    run_grade,
+)
 from taskforge.resources.runtime import Clock, Now, Resources, now
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.author import AuthorReference, author_reference
-from taskforge.stages.rules import default_review
+from taskforge.stages.rules import evaluate_round
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +76,9 @@ def install(ctx: Context, resources: Resources) -> None:
     """Register resource handlers, schema reference handler, and cleanup observers on ``ctx``."""
 
     async def cleanup_notes(event: Resolved[object]) -> None:
-        value = event.value.grade if isinstance(event.value, GradedRollout) else event.value
+        value = event.value
+        if isinstance(value, GeneratedRollout | GradedTrial):
+            value = value.grade
         if isinstance(value, GradeResult) and value.diagnostics.get("cleanup_errors"):
             ctx.notify(Note(f"Cleanup failed: {value.diagnostics['cleanup_errors']}"))
 
@@ -87,7 +97,8 @@ def install(ctx: Context, resources: Resources) -> None:
     ctx.handle(AuthorReference, author_reference)
     for event, execute, resource in (
         (InferenceRequest, partial(complete, notify=ctx.notify), resources.inference_for("author")),
-        (SolverRollout, partial(run_rollout, notify=ctx.notify), rollouts),
+        (GenerateRollout, partial(run_generate, notify=ctx.notify), rollouts),
+        (GradeRollout, partial(run_grade, notify=ctx.notify), rollouts),
         (GradeCandidate, partial(grade, notify=ctx.notify), grading),
         (Now, now, resources.clock),
         (WebSearch, partial(search, notify=ctx.notify), resources.web),
@@ -217,10 +228,10 @@ def build_config(policy: Policy, factories: Mapping[str, MachineFactory]) -> Tas
         author,
         adversary,
         gate,
-        default_review,
+        evaluate_round,
         band,
         budget,
-        transitions(budget, policy),
+        transitions(band, budget, policy),
     )
 
 

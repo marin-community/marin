@@ -14,12 +14,13 @@ from taskforge.content_hash import digest
 from taskforge.effects.cache import EffectCache, TraceSink
 from taskforge.effects.context import Context
 from taskforge.effects.events import Fingerprint, Note, ReplayPolicy, Resolved, RunStage
-from taskforge.effects.issues import Hold, Restart, Transient, exception_reasons
+from taskforge.effects.issues import DecisionModelUnavailable, Hold, Restart, Transient, exception_reasons
 from taskforge.harness.protocol import Stopped, Submitted
 from taskforge.models import (
     Abandon,
     Accept,
     BandOutcome,
+    BandRules,
     Budget,
     Conversation,
     Decided,
@@ -40,7 +41,7 @@ from taskforge.proposal import TaskProposal
 from taskforge.resources.runtime import Resources
 from taskforge.stages.author import author
 from taskforge.stages.classify import replayable_grade
-from taskforge.stages.rules import review
+from taskforge.stages.rules import author_stopped, review
 from taskforge.stages.validate import validate
 
 logger = logging.getLogger(__name__)
@@ -74,32 +75,47 @@ def _validated(wp: Workpiece, result: Validated) -> Workpiece:
     return replace(wp, evidence=(*wp.evidence, result.result))
 
 
-def _stopped(wp: Workpiece, result: Stopped) -> Workpiece:
-    decision = Abandon((f"author stopped: {result.summary}",))
-    return replace(wp, session=result.session, terminal=Terminal.ABANDONED, decisions=(*wp.decisions, decision))
+def _stopped(wp: Workpiece, result: Stopped, *, band: BandRules, policy: Policy) -> Workpiece:
+    outcome = author_stopped(wp, result.summary, band)
+    return apply_decision(replace(wp, session=result.session), outcome, band=band, policy=policy)
 
 
-def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -> Workpiece:
-    """Apply a review decision to ``wp``, enforcing modification budgets and revision prompts."""
+def apply_decision(
+    wp: Workpiece,
+    result: Decided,
+    *,
+    band: BandRules,
+    policy: Policy,
+    budget: Budget | None = None,
+) -> Workpiece:
+    """Mechanically apply a review outcome to ``wp`` with band-acceptance and round-cap guards."""
     decision = result.decision
-    if isinstance(decision, Modify) and wp.round >= budget.max_modify_rounds:
-        decision = Abandon((f"budget.max_modify_rounds exhausted after {wp.round} modify rounds", *decision.findings))
     wp = replace(wp, decisions=(*wp.decisions, decision))
     match decision:
-        case Accept():
-            if decision.revert and wp.too_easy_baseline is None:
-                raise ValueError("Cannot revert hardening without the too-easy baseline")
+        case Accept(accepted_band, _, restore):
+            if accepted_band not in band.accepted:
+                raise ValueError(f"Terminal acceptance at {accepted_band} violates band.accepted={band.accepted}")
+            submission = wp.submission
+            if restore is not None:
+                fallback = result.fallback or wp.fallback
+                submission = fallback.submission if fallback and fallback.submission.digest == restore else None
+                if submission is None:
+                    raise ValueError(f"Cannot restore {restore}: no matching fallback submission")
             return replace(
                 wp,
                 terminal=Terminal.ACCEPTED,
-                submission=wp.too_easy_baseline if decision.revert else wp.submission,
-                accepted_with=BandOutcome.TOO_EASY if decision.band is BandOutcome.TOO_EASY else None,
+                submission=submission,
+                accepted_with=accepted_band if accepted_band is not BandOutcome.IN_BAND else None,
             )
         case Reject():
             return replace(wp, terminal=Terminal.REJECTED)
         case Abandon():
             return replace(wp, terminal=Terminal.ABANDONED)
         case Modify(findings):
+            max_rounds = (budget or policy.settings.budget.to_budget()).max_modify_rounds
+            if wp.round >= max_rounds:
+                abandoned = Abandon((f"budget.max_modify_rounds exhausted after {wp.round} modify rounds", *findings))
+                return replace(wp, terminal=Terminal.ABANDONED, decisions=(*wp.decisions[:-1], abandoned))
             previous = wp.session
             if previous is None:
                 raise ValueError("Cannot revise without an author session")
@@ -109,9 +125,7 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
                 wp,
                 round=wp.round + 1,
                 session=Conversation((*system, Message(Role.USER, prompt)), previous.tool_schemas),
-                too_easy_baseline=(
-                    wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
-                ),
+                fallback=result.fallback,
             )
         case Retry():
             return wp
@@ -125,14 +139,16 @@ def _after_review(wp: Workpiece) -> Stage | None:
     return Stage.VALIDATE if isinstance(wp.decisions[-1], Retry) else Stage.AUTHOR
 
 
-def transitions(budget: Budget, policy: Policy) -> Transitions:
+def transitions(band: BandRules, budget: Budget, policy: Policy) -> Transitions:
     """Build the default single-arm stage transition table."""
     return dict(
         (
             transition(Stage.AUTHOR, Submitted, Stage.VALIDATE, _submitted),
-            transition(Stage.AUTHOR, Stopped, None, _stopped),
+            transition(Stage.AUTHOR, Stopped, None, partial(_stopped, band=band, policy=policy)),
             transition(Stage.VALIDATE, Validated, Stage.REVIEW, _validated),
-            transition(Stage.REVIEW, Decided, _after_review, partial(decided, budget=budget, policy=policy)),
+            transition(
+                Stage.REVIEW, Decided, _after_review, partial(apply_decision, band=band, budget=budget, policy=policy)
+            ),
         )
     )
 
@@ -194,6 +210,7 @@ def stage_fingerprint(stage: Stage, config: TaskforgeConfig, resources: Resource
             cfg.judge,
             cfg.decision_model,
             cfg.author.workdir,
+            config.budget,
         )
         prompts = _prompt_digests(policy, "adversary.")
         judge = resources.role_inference.get("judge")
@@ -270,9 +287,7 @@ async def run_workpiece(
                         cached_exit = await ctx.cached_value(request)
                         if isinstance(cached_exit, Validated):
                             probe = replace(wp, evidence=(*wp.evidence, cached_exit.result))
-                            outcome = config.review(probe, config.band, config.budget)
-                            decision = outcome.decision if isinstance(outcome, Decided) else outcome
-                            if isinstance(decision, Incomplete):
+                            if isinstance(config.review(probe, config.band, config.budget).decision, Incomplete):
                                 await ctx.invalidate(request)
                 result = await ctx.emit(request)
                 previous_round = wp.round
@@ -285,7 +300,10 @@ async def run_workpiece(
                 if on_stage is not None:
                     await on_stage(wp, stage)
     except* (Hold, Restart, Transient) as error:
-        wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(exception_reasons(error))))
+        awaits = DecisionModelUnavailable.awaits if error.split(DecisionModelUnavailable)[1] is None else None
+        wp = replace(
+            wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(exception_reasons(error), awaits=awaits))
+        )
     finally:
         try:
             await ctx.drain()

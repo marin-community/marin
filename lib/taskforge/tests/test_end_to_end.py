@@ -32,7 +32,7 @@ from taskforge.models import (
     Budget,
     Completion,
     Conversation,
-    Decision,
+    Decided,
     FinishReason,
     Modify,
     Retry,
@@ -152,9 +152,9 @@ async def test_modify_budget_and_validation_retries(proposal: TaskProposal) -> N
             self.closes += 1
             await super().close()
 
-    def needs_revision(workpiece: Workpiece, band: BandRules, budget: Budget) -> Decision:
-        _ = (band, budget)
-        return Modify((f"Revise {workpiece.evidence[-1].task_digest}",))
+    def needs_revision(workpiece: Workpiece, band: BandRules, budget: Budget) -> Decided:
+        del band, budget
+        return Decided(Modify((f"Revise {workpiece.evidence[-1].task_digest}",)))
 
     pool = _RoundPool()
     wp = await run_workpiece(

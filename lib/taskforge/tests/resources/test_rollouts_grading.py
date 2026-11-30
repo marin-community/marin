@@ -66,7 +66,7 @@ from taskforge.lowering import (
 from taskforge.models import Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, ScriptedModel, candidate_turns, grade
-from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
+from taskforge.resources.rollouts import GenerateRollout, RolloutResource, interruption, run_generate
 from taskforge.test_support import FakeEngine, LocalIrisFactory, fixed_model
 
 
@@ -101,7 +101,7 @@ async def test_rollout_interruptions_and_machine_failure_policy(operation: Rollo
     engine = FakeEngine((interrupted,))
     resource = RolloutResource(engine, fixed_model, "test-config")
     with pytest.raises(Transient if operation == RolloutOperation.START else Restart) as failure:
-        await resource.run(SolverRollout(rollout_spec(arithmetic_task()), 4, 2))
+        await resource.generate(GenerateRollout(rollout_spec(arithmetic_task()), 4, 2))
     assert failure.value.__cause__ is interrupted and engine.run_ids == ["arithmetic:4:2"]
 
     for err in (MachineCancelled("cancelled"), MachineUnavailable("down"), MachineOutputLimitExceeded("limit")):
@@ -157,8 +157,8 @@ async def test_early_grader_cut_is_not_cached_for_stage_replay(solver: bool) -> 
     spec = rollout_spec(arithmetic_task())
     if solver:
         res = RolloutResource(engine, fixed_model, "cut-test")
-        ctx.handle(SolverRollout, partial(run_rollout, notify=ctx.notify), res)
-        event: Event[object] = SolverRollout(spec, 0, 0)
+        ctx.handle(GenerateRollout, partial(run_generate, notify=ctx.notify), res)
+        event: Event[object] = GenerateRollout(spec, 0, 0)
     else:
         res_g = GradingResource(engine, "cut-test")
         ctx.handle(GradeCandidate, partial(grade, notify=ctx.notify), res_g)
@@ -236,11 +236,13 @@ async def test_solver_command_timeout_on_iris_continues_on_same_machine(tmp_path
     events: list[Event[None]] = []
     async with asyncio.TaskGroup() as group:
         trials = [
-            group.create_task(run_rollout(SolverRollout(spec, i, 0), resource, notify=events.append)) for i in range(3)
+            group.create_task(run_generate(GenerateRollout(spec, i, 0), resource, notify=events.append))
+            for i in range(3)
         ]
     for trial in trials:
-        graded = trial.result()
-        assert (graded.grade.status, graded.grade.reward) == (Outcome.GRADED, 1)
-        slow, after = tool_observations(graded)
+        generated = trial.result()
+        assert generated.grade is not None
+        assert (generated.grade.status, generated.grade.reward) == (Outcome.GRADED, 1)
+        slow, after = tool_observations(GradedRollout(generated.rollout, generated.grade))
         assert (slow["reason"], after["reason"], after["exit_code"]) == ("timed_out", "exited", 0)
     assert [(root / "workspace" / "answer").read_text() for root in factory.created] == ["12"] * 3 and not events

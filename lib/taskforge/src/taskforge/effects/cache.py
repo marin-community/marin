@@ -11,7 +11,7 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Any, Protocol, cast, override
+from typing import Any, Protocol, cast, override, runtime_checkable
 
 from pydantic import ConfigDict, TypeAdapter
 from rigging.filesystem.atomic import atomic_rename
@@ -20,7 +20,7 @@ from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_errors import OBJECT_STORE_ERRORS, is_transient_s3_error_code, storage_error_status
 from rigging.filesystem.storage_path import prefix_join
 from rigging.timing import ExponentialBackoff, retry_with_backoff
-from rolloutengine.models import GradedRollout, Rollout
+from rolloutengine.models import Rollout
 
 from taskforge.effects.events import Billing
 from taskforge.effects.issues import CorruptState, LogFailure, PublicationFailed
@@ -310,11 +310,18 @@ class TraceRow:
 TRACE_ROW = TypeAdapter(TraceRow)
 
 
+@runtime_checkable
+class BilledRollout(Protocol):
+    """Cached value whose underlying rollout carries the LLM usage to bill once."""
+
+    def usage_rollout(self) -> Rollout: ...
+
+
 def extract_usage(value: object) -> TokenUsage:
-    """Extract token counts from an LLM completion or rollout value."""
+    """Extract token counts from an LLM completion or ``BilledRollout``."""
     if isinstance(value, Completion):
         return TokenUsage(value.usage.prompt_tokens, value.usage.cached_tokens, value.usage.completion_tokens)
-    rollout = value.rollout if isinstance(value, GradedRollout) else value
+    rollout = value.usage_rollout() if isinstance(value, BilledRollout) else value
     if isinstance(rollout, Rollout):
         prompt = cached = completion = 0
         for conversation in rollout.conversations:

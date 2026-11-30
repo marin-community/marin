@@ -7,6 +7,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
@@ -209,7 +210,7 @@ def grader_checks(grade: GradeResult) -> tuple[GraderCheck, ...] | None:
 
 
 # ---------------------------------------------------------------------------
-# Validation evidence and review decisions
+# Validation evidence, outcomes, and review decisions
 # ---------------------------------------------------------------------------
 
 
@@ -219,6 +220,7 @@ class Cause(StrEnum):
     AGENT_TIMEOUT = "agent_timeout"
     BUDGET_EXHAUSTED = "budget_exhausted"
     GENERATION_LIMIT = "generation_limit"
+    TIME_LIMIT = "time_limit"
     GRADER_TIMEOUT = "grader_timeout"
     GRADER_MISSING_REWARD = "grader_missing_reward"
     GRADER_EMPTY_REWARD = "grader_empty_reward"
@@ -230,6 +232,22 @@ class Cause(StrEnum):
     INVALID_TASK = "invalid_task"
     VERIFIER_SKIPPED = "verifier_skipped"
     NO_GRADE = "no_grade"
+    HELD = "held"
+
+
+class TrialOutcome(StrEnum):
+    """Settled classification of one solver trial."""
+
+    GRADED = "graded"
+    GENERATION_LIMIT = "generation_limit"
+    TIME_LIMIT = "time_limit"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    FAULTED = "faulted"
+    UNSCORED = "unscored"
+
+
+LIMIT_OUTCOMES = frozenset({TrialOutcome.GENERATION_LIMIT, TrialOutcome.TIME_LIMIT})
+PLACED_OUTCOMES = frozenset({TrialOutcome.GRADED, *LIMIT_OUTCOMES})
 
 
 class BandOutcome(StrEnum):
@@ -245,11 +263,27 @@ class RejectKind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class Placement:
+    """Structured solve-rate placement over graded and limited trials."""
+
+    solved: int
+    total: int
+    band: BandOutcome
+
+    def summary(self) -> str:
+        return f"{self.solved} of {self.total} trials solved: {self.band}"
+
+
+@dataclass(frozen=True, slots=True)
 class Accept:
     band: BandOutcome
     reasons: tuple[str, ...] = ()
-    revert: bool = False
+    restore: str | None = None
     kind: Literal["accept"] = "accept"
+
+    def __post_init__(self) -> None:
+        if self.restore == "":
+            raise ValueError("restore digest must be non-empty when set")
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,8 +296,14 @@ class Reject:
 @dataclass(frozen=True, slots=True)
 class Modify:
     findings: tuple[str, ...]
-    placement: BandOutcome | None = None
+    placement: Placement | None = None
+    fallback: str | None = None
+    final: bool = False
     kind: Literal["modify"] = "modify"
+
+    def __post_init__(self) -> None:
+        if self.fallback == "":
+            raise ValueError("fallback digest must be non-empty when set")
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +318,7 @@ class Retry:
 class Incomplete:
     reasons: tuple[str, ...]
     kind: Literal["incomplete"] = "incomplete"
+    awaits: Literal["decision_model"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +332,37 @@ class Abandon:
 
 
 type Decision = Annotated[Accept | Reject | Modify | Retry | Incomplete | Abandon, Field(discriminator="kind")]
+
+
+@dataclass(frozen=True, slots=True)
+class CauseMeta:
+    """Unified classification metadata for each non-graded ``Cause``."""
+
+    outcome: TrialOutcome
+    decision: type[Modify] | type[Reject] | type[Retry] | type[Incomplete] | None
+    fault: bool = False
+
+
+CAUSE_META: Mapping[Cause, CauseMeta] = MappingProxyType(
+    {
+        Cause.AGENT_TIMEOUT: CauseMeta(TrialOutcome.UNSCORED, Retry),
+        Cause.NO_GRADE: CauseMeta(TrialOutcome.UNSCORED, Retry),
+        Cause.GRADER_INFRA: CauseMeta(TrialOutcome.UNSCORED, None),
+        Cause.HELD: CauseMeta(TrialOutcome.UNSCORED, Incomplete),
+        Cause.BUDGET_EXHAUSTED: CauseMeta(TrialOutcome.BUDGET_EXHAUSTED, Reject),
+        Cause.GENERATION_LIMIT: CauseMeta(TrialOutcome.GENERATION_LIMIT, None),
+        Cause.TIME_LIMIT: CauseMeta(TrialOutcome.TIME_LIMIT, None),
+        Cause.GRADER_TIMEOUT: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_MISSING_REWARD: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_EMPTY_REWARD: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_INVALID_REWARD: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_INVALID_CHECKS: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_REWARD_RANGE: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.GRADER_EXECUTION: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.INVALID_TASK: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+        Cause.VERIFIER_SKIPPED: CauseMeta(TrialOutcome.FAULTED, Modify, fault=True),
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,9 +389,19 @@ class BandRules:
 
 @dataclass(frozen=True, slots=True)
 class TrialResult:
+    """Recorded result of one solver trial slot; ``rollout_key`` addresses its cached generation."""
+
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+    detail: str = ""
+    rollout_key: str | None = None
+
+    @property
+    def outcome(self) -> TrialOutcome:
+        if self.cause is None:
+            return TrialOutcome.GRADED if self.grade is not None else TrialOutcome.UNSCORED
+        return CAUSE_META[self.cause].outcome
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,18 +520,8 @@ class Budget:
 VALIDATION_RESULT = TypeAdapter(ValidationResult)
 
 
-@dataclass(frozen=True, slots=True)
-class Validated(Exit):
-    result: ValidationResult
-
-
-@dataclass(frozen=True, slots=True)
-class Decided(Exit):
-    decision: Decision
-
-
 # ---------------------------------------------------------------------------
-# Workpiece and submission state
+# Workpiece, submission, and stage exit state
 # ---------------------------------------------------------------------------
 
 
@@ -462,6 +534,26 @@ class Submission:
     @property
     def digest(self) -> str:
         return digest((self.task, self.controls))
+
+
+@dataclass(frozen=True, slots=True)
+class Fallback:
+    """Accepted-band submission kept for restoration if a later revision faults or stops."""
+
+    submission: Submission
+    band: BandOutcome
+    evidence: int
+
+
+@dataclass(frozen=True, slots=True)
+class Validated(Exit):
+    result: ValidationResult
+
+
+@dataclass(frozen=True, slots=True)
+class Decided(Exit):
+    decision: Decision
+    fallback: Fallback | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,7 +580,7 @@ class Workpiece:
     evidence: tuple[ValidationResult, ...] = ()
     decisions: tuple[Decision, ...] = ()
     terminal: Terminal | None = None
-    too_easy_baseline: Submission | None = None
+    fallback: Fallback | None = None
     accepted_with: BandOutcome | None = None
 
 
