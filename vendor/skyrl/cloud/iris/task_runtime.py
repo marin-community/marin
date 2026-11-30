@@ -1023,9 +1023,8 @@ def _ray_port_flags() -> list[str]:
     ]
 
 
-# --- Ray cgroup-aware memory ----------------------------------------------------
-# Ray advertises worker heap separately from plasma object-store memory.
-# Subtract the bounded store from the cgroup budget so their sum fits the pod.
+# --- Ray object-store memory ----------------------------------------------------
+# Ray subtracts the configured store from available memory when sizing the worker heap.
 RAY_OBJECT_STORE_CAP_GIB = 96  # bounded plasma; default can be ~30% of *detected* RAM (huge if host is misread)
 # Per-job override (env) for the plasma cap, in GiB. Default = RAY_OBJECT_STORE_CAP_GIB
 # (96). The min(., cgroup//8) OOM guard below still applies as the HARD ceiling.
@@ -1033,8 +1032,7 @@ _RAY_STORE_CAP_ENV = "OT_AGENT_RAY_OBJECT_STORE_CAP_GIB"
 
 
 def _cgroup_mem_limit_bytes() -> int | None:
-    """The container's memory cgroup limit in bytes (cgroup v2 then v1), or None if
-    unreadable / unlimited (so callers fall back to Ray's own detection for --memory)."""
+    """Return the container's memory limit in bytes, or None if unreadable or unlimited."""
     for path in (
         "/sys/fs/cgroup/memory.max",  # cgroup v2
         "/sys/fs/cgroup/memory/memory.limit_in_bytes",
@@ -1057,8 +1055,7 @@ def _cgroup_mem_limit_bytes() -> int | None:
 
 
 def _ray_mem_flags() -> list[str]:
-    """Make `ray start` cgroup-aware (see the block comment above). Always bounds the
-    plasma store; --memory advertises the remaining cgroup budget when readable."""
+    """Cap the Plasma object store and leave worker heap sizing to Ray."""
     try:
         cap_gib = float(os.environ.get(_RAY_STORE_CAP_ENV, RAY_OBJECT_STORE_CAP_GIB))
     except ValueError:
@@ -1071,14 +1068,10 @@ def _ray_mem_flags() -> list[str]:
     if cap_gib != RAY_OBJECT_STORE_CAP_GIB:
         _log(f"Ray cgroup-aware: plasma cap overridden via {_RAY_STORE_CAP_ENV} -> ~{cap_gib:.0f}GiB (pre-guard)")
     limit = _cgroup_mem_limit_bytes()
-    flags: list[str] = []
     if limit:
         store_cap = min(store_cap, limit // 8)  # never let the store exceed ~1/8 of the container
-        worker_memory = limit - store_cap
-        flags.append(f"--memory={worker_memory}")
         _log(
-            f"Ray cgroup-aware: --memory={worker_memory} (~{worker_memory / (1 << 30):.0f}GiB worker heap), "
-            f"cgroup limit={limit}, "
+            f"Ray cgroup-aware: cgroup limit={limit}, "
             f"--object-store-memory={store_cap} (~{store_cap / (1 << 30):.0f}GiB plasma cap)"
         )
     else:
@@ -1086,8 +1079,7 @@ def _ray_mem_flags() -> list[str]:
             f"Ray cgroup-aware: no cgroup mem limit readable; bounding "
             f"--object-store-memory={store_cap} (~{store_cap / (1 << 30):.0f}GiB) only"
         )
-    flags.append(f"--object-store-memory={store_cap}")
-    return flags
+    return [f"--object-store-memory={store_cap}"]
 
 
 def ray_start_head(
