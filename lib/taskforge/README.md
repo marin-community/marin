@@ -37,7 +37,7 @@ uv run --frozen --package marin-taskforge --group test pyrefly check --config li
 
 ## Cluster launch & reporting
 
-Launch shards via `experiments/taskforge/run_taskforge.py` using explicit `--glm-relay-job` or `--glm-base-url` (plus `CW_KEY_ID`, `CW_KEY_SECRET`, `GLM_API_KEY`, and optional `PARALLEL_API_KEY` secrets).
+Launch shards via `experiments/post_training/capability_driven_envs/launch.py` using explicit `--glm-relay-job` or `--glm-base-url` (plus `CW_KEY_ID`, `CW_KEY_SECRET`, `GLM_API_KEY`, and optional `PARALLEL_API_KEY` secrets).
 
 Inspect a root with:
 
