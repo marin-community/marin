@@ -86,8 +86,8 @@ def test_arms_preserve_control_optimizer_and_initializer_except_muon_rate(arm, r
     assert actual == {**original, "lr": rate}
     assert actual["optimizer_kwargs"]["adam_lr"] == 2.307692307692308e-6
     assert spec.adopted_model == control.adopted_model
-    assert spec.rl.role_plan == control.rl.role_plan
-    assert spec.rl.megatron == control.rl.megatron
+    assert spec.rl.role_plan == {**control.rl.role_plan, "policy_num_nodes": 24}
+    assert spec.rl.megatron == {**control.rl.megatron, "pipeline_model_parallel_size": 24}
     assert spec.rl.recipe["generator"] == control.rl.recipe["generator"]
     assert spec.rl.recipe["environment"] == control.rl.recipe["environment"]
     assert spec.rl.recipe["trainer"]["algorithm"] == control.rl.recipe["trainer"]["algorithm"]

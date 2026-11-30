@@ -3,6 +3,7 @@
 
 """Pack model GPU requirements into groups that each fit one topology domain."""
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -10,12 +11,14 @@ from enum import StrEnum
 
 class RoleTopologyMode(StrEnum):
     NVLINK_DOMAIN = "nvlink.domain"
+    NVLINK_DOMAIN_SLICED = "nvlink.domain.sliced"
 
 
 @dataclass(frozen=True)
 class LocalityPlan:
     group_sizes: tuple[int, ...]
     role_groups: tuple[int, ...]
+    role_nodes: tuple[tuple[int, ...], ...] = ()
 
     @property
     def num_nodes(self) -> int:
@@ -29,6 +32,12 @@ class LocalityPlan:
                 return index
             rank -= size
         raise ValueError("Task rank exceeds the locality allocation")
+
+    def nodes_for_role(self, role: int) -> tuple[int, ...]:
+        """Return the eligible hosts, including a policy that spans domains."""
+        if self.role_nodes:
+            return self.role_nodes[role]
+        return tuple(rank for rank in range(self.num_nodes) if self.group_for_rank(rank) == self.role_groups[role])
 
 
 def plan_locality_groups(role_gpus: Sequence[int], *, gpus_per_node: int, max_nodes_per_domain: int) -> LocalityPlan:
@@ -67,6 +76,7 @@ def plan_nvlink_roles(
     colocate_policy_ref: bool,
     gpus_per_node: int,
     max_nodes_per_domain: int,
+    mode: RoleTopologyMode = RoleTopologyMode.NVLINK_DOMAIN,
 ) -> LocalityPlan:
     """Validate the supported role geometry and count whole hosts per domain."""
     if colocate_all or not colocate_policy_ref:
@@ -78,8 +88,49 @@ def plan_nvlink_roles(
         or expert_parallel_size != data_parallel_size
     ):
         raise ValueError("NVLink role placement requires vLLM TP1/PP1 EP=DP inference engines")
+    if mode is RoleTopologyMode.NVLINK_DOMAIN_SLICED:
+        return plan_sliced_policy(
+            policy_gpus=policy_gpus,
+            inference_gpus=[data_parallel_size] * num_inference_engines,
+            gpus_per_node=gpus_per_node,
+            max_nodes_per_domain=max_nodes_per_domain,
+        )
     return plan_locality_groups(
         [policy_gpus] + [data_parallel_size] * num_inference_engines,
         gpus_per_node=gpus_per_node,
         max_nodes_per_domain=max_nodes_per_domain,
+    )
+
+
+def plan_sliced_policy(
+    *, policy_gpus: int, inference_gpus: Sequence[int], gpus_per_node: int, max_nodes_per_domain: int
+) -> LocalityPlan:
+    """Balance whole policy hosts across domains; keep each inference engine local.
+
+    Inference uses the remaining whole hosts in each policy domain first. Explicit
+    role membership prevents it from competing for policy hosts in the same domain.
+    """
+    if policy_gpus <= 0 or policy_gpus % gpus_per_node:
+        raise ValueError("Sliced policy placement requires a positive whole-host policy allocation")
+    policy_nodes = policy_gpus // gpus_per_node
+    slices = math.ceil(policy_nodes / max_nodes_per_domain)
+    small, extra = divmod(policy_nodes, slices)
+    occupied = [small + (index < extra) for index in range(slices)]
+    members = [[(group, node) for group, size in enumerate(occupied) for node in range(size)]]
+    for count in inference_gpus:
+        nodes = math.ceil(count / gpus_per_node)
+        if not 0 < nodes <= max_nodes_per_domain:
+            raise ValueError("An inference engine must fit one NVLink domain")
+        group = next(
+            (index for index, used in enumerate(occupied) if used + nodes <= max_nodes_per_domain), len(occupied)
+        )
+        if group == len(occupied):
+            occupied.append(0)
+        members.append([(group, node) for node in range(occupied[group], occupied[group] + nodes)])
+        occupied[group] += nodes
+    offsets = [sum(occupied[:group]) for group in range(len(occupied))]
+    return LocalityPlan(
+        tuple(occupied),
+        tuple(member[0][0] for member in members),
+        tuple(tuple(offsets[group] + node for group, node in member) for member in members),
     )

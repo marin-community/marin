@@ -35,6 +35,7 @@ from experiments.post_training.long_loop.campaign_daytona import (
 from experiments.post_training.long_loop.campaign_storage import retain_campaign_checkpoints
 from experiments.post_training.long_loop.execution_policy import RlStopping, rl_training_callbacks
 from experiments.post_training.long_loop.launch_validation import validate_before_allocation, validate_launch
+from experiments.post_training.long_loop.mochi_layout import qualified_mochi_round
 from experiments.post_training.long_loop.rl_terminal_evaluation import preserved_evaluation
 from experiments.post_training.long_loop.round_runner import (
     AdoptedRlRound,
@@ -204,7 +205,7 @@ def campaign_round(
             pools={"uri": prefix_join(reference.storage.output_prefix, f"rl-data-campaign/{mix.id}/pools/{version}")},
         ),
     )
-    return apply_coordinator_memory(spec, coordinator_memory)
+    return apply_coordinator_memory(qualified_mochi_round(spec), coordinator_memory)
 
 
 def apply_coordinator_memory(spec: AdoptedRlRound, memory: str | None) -> AdoptedRlRound:

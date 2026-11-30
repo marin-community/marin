@@ -132,6 +132,7 @@ TYPES = MappingProxyType(
         "data.train_data": "tuple[str, ...] | None",
         "data.val_data": "tuple[str, ...] | None",
         "trainer.max_steps": "NonNegativeInt | None",
+        "trainer.checkpoint_keep_steps": "tuple[PositiveInt, ...]",
         "trainer.resume_path": "str | None",
         "trainer.eval_num_prompts": "PositiveInt | None",
         "trainer.callbacks": "tuple[Callback, ...] | None",
@@ -208,6 +209,14 @@ OPEN = frozenset(
 
 UNDECLARED = MappingProxyType(
     {
+        "trainer.policy.megatron_config.output_projection_chunk_size": ("PositiveInt | None", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.enabled": ("bool", False),
+        "trainer.policy.megatron_config.memory_profile.max_sequence_length": ("PositiveInt", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.max_response_length": ("PositiveInt | None", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.valid_token_counts": ("tuple[PositiveInt, ...]", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.minimum_headroom_fraction": ("float", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.replay_manifest_uri": ("str | None", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile.replay_manifest_sha256": ("str | None", Ellipsis),
         "trainer.policy.megatron_config.optimizer_config_kwargs.store_param_remainders": ("bool", Ellipsis),
         "teachers": ("SectionMap[Teacher]", Ellipsis),
         "teacher_routing": ("SectionMap[TeacherRouting]", Ellipsis),
@@ -279,6 +288,7 @@ NAMES = MappingProxyType(
         "trainer.policy.megatron_config.torch_profiler_config": "TorchProfilerConfig",
         "trainer.ref.megatron_config.torch_profiler_config": "RefTorchProfilerConfig",
         "trainer.policy.megatron_config.optimizer_config_kwargs": "OptimizerConfigKwargs",
+        "trainer.policy.megatron_config.memory_profile": "TrainerMemoryProfile",
         "trainer.ref.megatron_config.optimizer_config_kwargs": "RefOptimizerConfigKwargs",
         "generator.speculative_decoding.model": "SpeculatorModel",
         "generator.speculative_decoding.training": "SpeculatorTraining",

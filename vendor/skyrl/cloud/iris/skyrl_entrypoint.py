@@ -73,6 +73,7 @@ def run_config(config_path: Path) -> None:
                 config.skyrl.runtime = {}
             config.skyrl.runtime.placement = {
                 "policy": topology.selector("policy"),
+                "policy_nodes": topology.policy_bundle_selectors(),
                 "engines": [topology.selector(role) for role in topology.roles if role != "policy"],
             }
     run(config.skyrl)

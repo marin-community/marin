@@ -1184,6 +1184,7 @@ def _launch_config_yaml(
             raise ValueError("NVLink role placement requires four-GPU NVL72 hosts")
         plan = spec.topology.role_plan
         locality = plan_nvlink_roles(
+            mode=execution.role_topology,
             policy_gpus=plan.policy_num_nodes * plan.policy_num_gpus_per_node,
             num_inference_engines=plan.num_inference_engines,
             tensor_parallel_size=plan.inference_engine_tensor_parallel_size,

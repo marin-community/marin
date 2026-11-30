@@ -1,6 +1,7 @@
 """Locality planning and production Ray placement with CPU backend workers."""
 
 from importlib.machinery import ModuleSpec
+import importlib
 import json
 import socket
 import sys
@@ -9,12 +10,12 @@ from types import ModuleType, SimpleNamespace
 import pytest
 import ray
 import yaml
-from omegaconf import OmegaConf
+from omegaconf import OmegaConf, open_dict
 from ray.cluster_utils import Cluster
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from cloud.iris.launch_config import derive_launch_topology, load_launch_config
-from cloud.iris.role_topology import LOCALITY_GROUP_LABEL
+from cloud.iris.role_topology import LOCALITY_GROUP_LABEL, RANK_LABEL
 from cloud.iris.skyrl_entrypoint import run_config
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 from skyrl_train.entrypoints.main_base import BasePPOExp, create_ray_wrapped_inference_engines_from_config
@@ -48,6 +49,46 @@ def test_single_domain_mode_rejects_a_trainer_that_needs_multiple_racks(tmp_path
     path = launch_config(tmp_path, nodes=34, policy_nodes=18, engines=1)
     with pytest.raises(ValueError, match="72 GPUs; one domain holds 64"):
         load_launch_config(path)
+
+
+def test_sliced_mode_reserves_exact_policy_hosts_before_the_five_rollout_engines(tmp_path, monkeypatch):
+    path = launch_config(tmp_path, nodes=44, policy_nodes=24, engines=5, dp=16)
+    raw = yaml.safe_load(path.read_text())
+    raw["iris"]["role_topology"] = "nvlink.domain.sliced"
+    raw["skyrl"]["trainer"].setdefault("policy", {}).setdefault("megatron_config", {}).update(
+        pipeline_model_parallel_size=24, context_parallel_size=4,
+    )
+    topology = derive_launch_topology(raw).role_topology
+    labels = [topology.node_labels(rank) for rank in range(44)]
+    eligible = []
+    for role in topology.roles:
+        selector = topology.selector(role)
+        eligible.append({rank for rank, row in enumerate(labels) if all(row.get(k) == v for k, v in selector.items())})
+    assert len(eligible[0]) == 24
+    assert [len(nodes) for nodes in eligible[1:]] == [4] * 5
+    assert sum(map(len, eligible)) == len(set.union(*eligible)) == 44
+    assert len({labels[rank][LOCALITY_GROUP_LABEL] for rank in eligible[0]}) == 2
+    assert all(len({labels[rank][LOCALITY_GROUP_LABEL] for rank in nodes}) == 1 for nodes in eligible[1:])
+    selected = [int(selector[RANK_LABEL]) for selector in topology.policy_bundle_selectors()]
+    assert len(set(selected)) == 24
+    assert [labels[rank][LOCALITY_GROUP_LABEL] for rank in selected] == ["0"] * 12 + ["1"] * 12
+    path.write_text(yaml.safe_dump(raw))
+    config = load_launch_config(path).skyrl
+    with open_dict(config):
+        config.runtime = {"placement": {
+            "policy": topology.selector("policy"), "policy_nodes": topology.policy_bundle_selectors(),
+        }}
+    captured = []
+    def reserve(bundles, **kwargs):
+        captured.append((bundles, kwargs))
+        return "reserved"
+    monkeypatch.setattr(importlib.import_module("ray.util.placement_group"), "placement_group", reserve)
+    monkeypatch.setattr("skyrl_train.utils.utils.get_ray_pg_ready_with_timeout", lambda *_args, **_kwargs: None)
+    assert BasePPOExp.get_policy_pg(SimpleNamespace(cfg=config)) == "reserved"
+    bundles, settings = captured[0]
+    assert len(bundles) == 24
+    assert settings["strategy"] == "STRICT_SPREAD"
+    assert settings["bundle_label_selector"] == topology.policy_bundle_selectors()
 
 
 @pytest.mark.parametrize("mode", ["preference_pair", "checkpoint_export"])

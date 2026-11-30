@@ -548,8 +548,15 @@ class BasePPOExp:
         # reservation ordering, not from the spread strategy. Whole-node bundles
         # keep STRICT_SPREAD (one whole-node bundle per node) as before.
         strategy = "PACK" if per_gpu else "STRICT_SPREAD"
+        node_selectors = OmegaConf.select(self.cfg, "runtime.placement.policy_nodes", default=[])
+        bundle_selectors = [selector] * len(bundles) if selector else None
+        if node_selectors:
+            bundles_per_node = self.cfg.trainer.placement.policy_num_gpus_per_node if per_gpu else 1
+            bundle_selectors = [dict(node) for node in node_selectors for _ in range(bundles_per_node)]
+            if len(bundle_selectors) != len(bundles):
+                raise ValueError("Policy host selectors must cover every placement bundle")
         pg = _placement_group(
-            bundles, strategy=strategy, bundle_label_selector=[selector] * len(bundles) if selector else None
+            bundles, strategy=strategy, bundle_label_selector=bundle_selectors
         )
         get_ray_pg_ready_with_timeout(pg, timeout=timeout)
         logger.info(

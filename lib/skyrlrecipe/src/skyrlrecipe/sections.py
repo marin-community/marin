@@ -179,8 +179,11 @@ class OptimizerConfigKwargs(Section):
 class TrainerMemoryProfile(Section):
     enabled: bool = field(False)
     max_sequence_length: PositiveInt = unset_field()
+    max_response_length: PositiveInt | None = unset_field()
     valid_token_counts: tuple[PositiveInt, ...] = unset_field()
     minimum_headroom_fraction: float = unset_field()
+    replay_manifest_uri: str | None = unset_field()
+    replay_manifest_sha256: str | None = unset_field()
 
 
 class PolicyMegatronConfig(Section):
@@ -199,9 +202,6 @@ class PolicyMegatronConfig(Section):
     transformer_config_kwargs: OpenMap = unset_field()
     empty_cuda_cache: bool = field(True)
     logprob_chunk_size: int = field(1024)
-    output_projection_chunk_size: PositiveInt | None = unset_field()
-    """Token chunk bound for PPO's output projection and recomputed backward (TP1)."""
-    memory_profile: TrainerMemoryProfile = unset_field()
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = field("fully_reshardable")
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
@@ -213,6 +213,8 @@ class PolicyMegatronConfig(Section):
     moe_router_replay: bool = field(False)
     "Replay expert choices captured during rollout."
     check_dp_weight_consistency: bool = field(False)
+    output_projection_chunk_size: PositiveInt | None = unset_field()
+    memory_profile: TrainerMemoryProfile = unset_field()
 
 
 class Policy(Section):
@@ -587,6 +589,8 @@ class Trainer(Section):
     reach the budget."""
     reset_distillation_token_count_on_resume: bool = field(False)
     reset_global_step_on_resume: bool = field(False)
+    checkpoint_keep_steps: tuple[PositiveInt, ...] = field([])
+    "Explicit native steps retained for out-of-band export or evaluation."
     callbacks: tuple[Callback, ...] | None = field(None)
     ckpt_interval: int = field(5)
     hf_save_interval: int = field(-1)
@@ -619,6 +623,7 @@ class Trainer(Section):
     wandb_entity: str | None = field(None)
     native_telemetry_root: str | None = field(None)
     report_prompt_exposure: bool = field(False)
+    "validation by stable source/task identity after completed optimizer updates"
     dump_training_order: bool = field(False)
     run_name: str | None = field("test_run")
     logger: LoggingBackend | tuple[LoggingBackend, ...] = field("wandb")
@@ -633,7 +638,6 @@ class Trainer(Section):
     enable_db_registration: bool = field(True)
     checkpoint_retention: Literal["latest", "best"] | None = field(None)
     checkpoint_keep_every: PositiveInt | None = field(None)
-    checkpoint_keep_steps: tuple[PositiveInt, ...] = field(())
     hf_hub_repo_id: str | None = field(None)
     hf_hub_private: bool = field(False)
     hf_hub_revision: str = field("main")
@@ -888,6 +892,8 @@ class TrajectoryRunner(Section):
     command_timeout: int = field(120)
     cleanup_timeout: int = field(30)
     shutdown_timeout: int = field(45)
+    inference_queue_timeout: int = field(2280)
+    "Cumulative inference admission wait per trial, separate from active execution."
     max_concurrent_tasks: int = field(1024)
     "Trajectories each rollout worker runs at once; an evaluation runs at most this many across all workers."
     rollout_workers: RolloutWorkers = Field(default_factory=RolloutWorkers)

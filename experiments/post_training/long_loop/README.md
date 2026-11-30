@@ -1363,6 +1363,27 @@ at actual concurrency. Do not infer serving capacity from consumed training toke
 
 ### Trainer memory sizing and chunked output projection
 
+Future Mochi campaign and LR rounds use the qualified PP24/CP4/TP1/BF16/EP4
+layout, unchunked output projection and checkpoint-input CPU offload. The
+builders apply `mochi_layout.qualified_mochi_round`; the historical control
+YAML remains unchanged. With five EP16 rollout engines this requests 176 GPUs
+on 44 four-GPU hosts and 813 GiB/2 TB per host. `nvlink.domain.sliced` balances
+the policy into two 12-host slices; explicit role labels keep the rollout
+engines on distinct hosts within individual NVLink domains. Physical host and
+GPU audits still run before model actors start.
+
+The builders enable the guard at 131,072 context / 98,304 response tokens,
+85,557 observed tokens, the hash-pinned failed-update routing fixtures and a
+10% minimum device reserve. The qualification root
+`/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130` passed all 96 ranks with a worst
+13.12% margin. Its real 512-sequence batch took 256.849 seconds warm;
+whole-probe host peak was 512.45 GiB. These measurements do not qualify larger
+context budgets or another layout. See
+[campaign evidence](https://github.com/marin-community/marin-logbooks/issues/91).
+Running arms retain their frozen launch documents. Native `dp_reshardable`
+optimizer checkpoints cannot switch pipeline geometry directly: a continuation
+requires a separately verified full-state conversion, never a new optimizer.
+
 For a qualified Megatron PPO recipe, set
 `trainer.policy.megatron_config.memory_profile.enabled: true` before launch.
 Declare `max_sequence_length`, `valid_token_counts` (which may be empty), and

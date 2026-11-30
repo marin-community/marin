@@ -177,6 +177,11 @@ def test_campaign_preserves_131_controls_and_disables_learning_clock():
         after["rl"]["recipe"]["trainer"][field] = before["rl"]["recipe"]["trainer"][field]
     after["rl"]["execution"]["coordinator_name"] = before["rl"]["execution"]["coordinator_name"]
     after["rl"]["execution"].pop("coordinator_secret_sources")
+    for field in ("memory", "disk", "role_topology"):
+        after["rl"]["execution"][field] = before["rl"]["execution"][field]
+    after["rl"]["recipe"]["trainer"]["policy"]["megatron_config"] = before["rl"]["recipe"]["trainer"]["policy"][
+        "megatron_config"
+    ]
     after["rl"]["recipe"]["trainer"]["callbacks"] = before["rl"]["recipe"]["trainer"]["callbacks"]
     after["rl"]["recipe"]["trainer"]["rollout_buffer"]["source_routes"] = before["rl"]["recipe"]["trainer"][
         "rollout_buffer"
@@ -285,16 +290,29 @@ def test_native_round_render_stops_at_fifty_without_reinserting_clock(tmp_path, 
     native = yaml.safe_load(materialized_config(step, str(tmp_path / "outputs")).launch_config_yaml)
     assert native["skyrl"]["trainer"]["max_steps"] == 50
     assert native["skyrl"]["trainer"]["epochs"] == 50
-    # Reproduce the campaign reset through the native wire format: PP16 needs
-    # 64 training GPUs while the five EP16 serving engines remain on80 GPUs.
-    assert native["iris"]["allocation"]["num_nodes"] == 36
+    # The qualified policy needs96 GPUs; the five EP16 serving engines retain80.
+    assert native["iris"]["allocation"]["num_nodes"] == 44
     assert native["iris"]["allocation"]["gpus_per_node"] == 4
-    assert native["skyrl"]["trainer"]["placement"]["policy_num_nodes"] == 16
+    assert native["skyrl"]["trainer"]["placement"]["policy_num_nodes"] == 24
     geometry = native["skyrl"]["trainer"]["policy"]["megatron_config"]
-    assert geometry["pipeline_model_parallel_size"] == 16
+    assert geometry["pipeline_model_parallel_size"] == 24
     assert geometry["context_parallel_size"] == 4
     assert geometry["tensor_model_parallel_size"] == 1
     assert geometry["expert_model_parallel_size"] == 4
+    assert geometry["memory_profile"] == {
+        "enabled": True,
+        "max_sequence_length": 131072,
+        "max_response_length": 98304,
+        "valid_token_counts": [85557],
+        "minimum_headroom_fraction": 0.1,
+        "replay_manifest_uri": (
+            "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-oom-shapes-r2/router-stress-manifest.json"
+        ),
+        "replay_manifest_sha256": "aa6b902f8b5ae11749a630d69120ab4ed4bd2d3f1d4d8896a13e6f8249cbd76a",
+    }
+    assert geometry["output_projection_chunk_size"] is None
+    assert geometry["transformer_config_kwargs"]["grug_checkpoint_cpu_offload"]
+    assert native["iris"]["role_topology"] == "nvlink.domain.sliced"
     assert not any(callback["type"] == "wall_time_budget" for callback in native["skyrl"]["trainer"]["callbacks"])
     assert native["skyrl"]["generator"]["speculative_decoding"]["num_speculative_tokens"] == 4
     # Rendering must not open the intentionally absent parquet bodies on the Mac.
@@ -336,7 +354,7 @@ def test_native_round_render_stops_at_fifty_without_reinserting_clock(tmp_path, 
     monkeypatch.setattr(campaign, "REFERENCE", authored)
     monkeypatch.setattr(campaign, "remote", capture_remote)
     graph = campaign.campaign_graph(mix, spec)
-    assert graph.plan["gpu_footprint"] == {"trainer": 64, "rollout": 80, "total": 144}
+    assert graph.plan["gpu_footprint"] == {"trainer": 96, "rollout": 80, "total": 176}
     # The production coordinator is already regional. A child cluster constraint
     # becomes a second federation request, which an 08a controller rejects.
     assert len(dispatched) == 2

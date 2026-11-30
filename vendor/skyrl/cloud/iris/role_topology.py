@@ -11,6 +11,7 @@ from skyrlrecipe.locality import LocalityPlan, RoleTopologyMode, plan_nvlink_rol
 from cloud.iris.role_plan import ModelRoleKind, RoleExecution, SkyRLRolePlan
 
 LOCALITY_GROUP_LABEL = "iris.locality_group"
+ROLE_LABEL_PREFIX = "iris.model_role."
 RANK_LABEL = "iris.task_rank"
 HOST_LABEL = "iris.physical_host"
 FABRIC_LABEL = "iris.nvlink_fabric"
@@ -28,18 +29,40 @@ class RoleTopology:
         return self.locality.num_nodes
 
     def selector(self, role: str) -> dict[str, str]:
+        if self.locality.role_nodes:
+            return {ROLE_LABEL_PREFIX + role: "1"}
         return {LOCALITY_GROUP_LABEL: str(self.locality.role_groups[self.roles.index(role)])}
 
     def node_labels(self, rank: int) -> dict[str, str]:
-        return {LOCALITY_GROUP_LABEL: str(self.locality.group_for_rank(rank))}
+        return {
+            LOCALITY_GROUP_LABEL: str(self.locality.group_for_rank(rank)),
+            **{
+                ROLE_LABEL_PREFIX + role: "1"
+                for index, role in enumerate(self.roles)
+                if self.locality.role_nodes and rank in self.locality.nodes_for_role(index)
+            },
+        }
+
+    def policy_bundle_selectors(self) -> list[dict[str, str]]:
+        """Keep pipeline stage order within the planned policy slices."""
+        if not self.locality.role_nodes:
+            return []
+        return [
+            {**self.selector("policy"), RANK_LABEL: str(rank)}
+            for rank in self.locality.nodes_for_role(self.roles.index("policy"))
+        ]
 
 
 def derive_role_topology(config: Mapping[str, Any], plan: SkyRLRolePlan) -> RoleTopology | None:
     requested = config["iris"].get("role_topology")
     if requested is None:
         return None
-    if requested != RoleTopologyMode.NVLINK_DOMAIN:
+    if requested not in RoleTopologyMode:
         raise ValueError(f"Unsupported Iris role topology: {requested}")
+    if requested == RoleTopologyMode.NVLINK_DOMAIN_SLICED and config["skyrl"]["trainer"]["placement"].get(
+        "policy_per_gpu_bundles", False
+    ):
+        raise ValueError("Sliced policy placement requires whole-host policy bundles to preserve pipeline order")
     allocation = config["iris"]["allocation"]
     width, variant = allocation["gpus_per_node"], allocation["gpu_variant"]
     if not is_rack_based(variant) or width != NVL72_GPUS_PER_NODE:
@@ -62,6 +85,7 @@ def derive_role_topology(config: Mapping[str, Any], plan: SkyRLRolePlan) -> Role
             raise ValueError("NVLink role placement requires separate policy and local inference GPUs")
         roles.extend(f"inference_{index}" for index in range(rollout.replicas))
     locality = plan_nvlink_roles(
+        mode=RoleTopologyMode(requested),
         policy_gpus=policy.num_nodes * policy.gpus_per_node,
         num_inference_engines=rollout.replicas if rollout is not None else 0,
         tensor_parallel_size=rollout.tensor_parallel_size if rollout is not None else 1,
@@ -127,6 +151,10 @@ def validate_role_nodes(
         group = topology.locality.group_for_rank(rank)
         if labels.get(LOCALITY_GROUP_LABEL) != str(group):
             raise ValueError("Ray locality labels disagree with the native Iris task ranks")
+        expected_roles = {key: value for key, value in topology.node_labels(rank).items() if key.startswith(ROLE_LABEL_PREFIX)}
+        actual_roles = {key: value for key, value in labels.items() if key.startswith(ROLE_LABEL_PREFIX)}
+        if actual_roles != expected_roles:
+            raise ValueError("Ray model role labels disagree with the planned host membership")
         uuids = sorted(value for key, value in labels.items() if key.startswith(GPU_LABEL_PREFIX))
         if not host or not cluster or not clique or len(uuids) != gpus_per_node or "" in uuids:
             raise ValueError("Ray node has incomplete physical GPU identities")
@@ -142,8 +170,8 @@ def validate_role_nodes(
                 "locality_group": group,
                 "roles": [
                     role
-                    for role, role_group in zip(topology.roles, topology.locality.role_groups, strict=True)
-                    if role_group == group
+                    for index, role in enumerate(topology.roles)
+                    if rank in topology.locality.nodes_for_role(index)
                 ],
                 "fabric": fabric,
                 "gpu_uuids": uuids,

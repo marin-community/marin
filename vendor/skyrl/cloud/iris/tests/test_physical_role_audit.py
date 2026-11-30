@@ -10,13 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 from ray.scripts.scripts import parse_node_labels_string
-from skyrlrecipe.locality import LocalityPlan
+from skyrlrecipe.locality import LocalityPlan, plan_sliced_policy
 
 from cloud.iris import task_runtime
 from cloud.iris.role_topology import (
     CLIQUE_LABEL,
     GPU_LABEL_PREFIX,
     LOCALITY_GROUP_LABEL,
+    ROLE_LABEL_PREFIX,
     RoleTopology,
     node_physical_labels,
     validate_role_nodes,
@@ -58,6 +59,19 @@ def test_policy_and_inference_replicas_cover_distinct_physical_racks():
     assert {gpu for row in rows for gpu in row["gpu_uuids"]} == {
         f"GPU-{rank}-{index}" for rank in range(48) for index in range(4)
     }
+
+
+def test_sliced_physical_audit_rejects_an_inference_host_mislabeled_as_policy():
+    topology, nodes = three_rack_nodes(RoleTopology(
+        ("policy", *(f"inference_{index}" for index in range(5))),
+        plan_sliced_policy(policy_gpus=96, inference_gpus=[16] * 5, gpus_per_node=4, max_nodes_per_domain=16),
+    ))
+    rows = validate_role_nodes(nodes, topology=topology, gpus_per_node=4)
+    assert Counter(row["roles"][0] for row in rows) == {"policy": 24, **{f"inference_{i}": 4 for i in range(5)}}
+    inference_host = next(node for node in nodes if ROLE_LABEL_PREFIX + "policy" not in node["Labels"])
+    inference_host["Labels"][ROLE_LABEL_PREFIX + "policy"] = "1"
+    with pytest.raises(ValueError, match="model role labels"):
+        validate_role_nodes(nodes, topology=topology, gpus_per_node=4)
 
 
 def test_physical_identity_labels_round_trip_through_ray_cli():

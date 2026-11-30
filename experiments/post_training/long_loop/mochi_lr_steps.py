@@ -31,6 +31,7 @@ from experiments.post_training.long_loop.campaign_daytona import (
     purge_before_campaign_submission,
 )
 from experiments.post_training.long_loop.launch_validation import validate_before_allocation, validate_launch
+from experiments.post_training.long_loop.mochi_layout import qualified_mochi_round
 from experiments.post_training.long_loop.mochi_lr_data import prepare_validation_pool
 from experiments.post_training.long_loop.rl_terminal_evaluation import best_and_final_evaluations
 from experiments.post_training.long_loop.round_runner import (
@@ -104,25 +105,27 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         validation_checkpoints = max_steps // evaluation_interval + 1
         retention["max_bytes_per_run"] = (max_steps + 1 + validation_checkpoints) * retention["max_bytes_per_step"]
     name = f"mochi-lr-steps/{arm.value}"
-    return dataclasses.replace(
-        control,
-        name=name,
-        slug=f"mochi-{arm.value}",
-        version=version,
-        evaluation_checkpoints="best_and_final",
-        rl=dataclasses.replace(
-            control.rl,
-            recipe=recipe,
-            max_steps=max_steps,
-            retained_checkpoints=1,
-            native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
-            pools={"uri": pool_uri},
-            execution={
-                **control.rl.execution,
-                "coordinator_name": f"mochi-{arm.value}-{version}",
-                "coordinator_secret_sources": tuple((name, f"env:{name}") for name in CAMPAIGN_SECRET_NAMES),
-            },
-        ),
+    return qualified_mochi_round(
+        dataclasses.replace(
+            control,
+            name=name,
+            slug=f"mochi-{arm.value}",
+            version=version,
+            evaluation_checkpoints="best_and_final",
+            rl=dataclasses.replace(
+                control.rl,
+                recipe=recipe,
+                max_steps=max_steps,
+                retained_checkpoints=1,
+                native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
+                pools={"uri": pool_uri},
+                execution={
+                    **control.rl.execution,
+                    "coordinator_name": f"mochi-{arm.value}-{version}",
+                    "coordinator_secret_sources": tuple((name, f"env:{name}") for name in CAMPAIGN_SECRET_NAMES),
+                },
+            ),
+        )
     )
 
 
