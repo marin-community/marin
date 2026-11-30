@@ -116,7 +116,9 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTas
     """
     task = self_contained_mcqa_task(row)
     if task is not None:
-        return task
+        # The pipeline supplies the task identity (the pinned cohort's provenance);
+        # the self-contained row's own id and source stamp predate that binding.
+        return task.model_copy(update={"id": row.id, "source": row.source})
     data = retained_package(row)
     if isinstance(data, ImportRejection):
         return data

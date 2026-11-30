@@ -212,7 +212,10 @@ def test_the_self_contained_mcq_layout_converts_through() -> None:
         result = convert(row, CONTEXT)
         assert not isinstance(result, ImportRejection), f"row {index} rejected: {result.reason}: {result.detail}"
         task = result.task if isinstance(result, NormalizedTask) else result
-        assert task.id == spec["id"]
+        # The converter retains the SUPPLIED identity (the pipeline's row id and
+        # source provenance) while the content is the self-contained contract.
+        assert task.id == row.id
+        assert task.source == row.source
         assert task.grader.parameters["expected"] == spec["grader"]["parameters"]["expected"]
         assert any(
             getattr(event, "role", None) == "user" and str(getattr(event, "content", "")).strip()
