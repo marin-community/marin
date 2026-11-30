@@ -28,6 +28,7 @@ from shellbox.machine import (
     MachineUnavailable,
 )
 from taskcompendium.grading_result import GradeResult
+from taskcompendium.models import DecisionModelGrader, NoGrader
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_digest
 from taskforge.effects.issues import (
@@ -56,6 +57,7 @@ class GeneratedRollout:
     grade: GradeResult | None = None
     timed_out: bool = False
     held_reason: str | None = None
+    diagnostics: dict[str, object] = field(default_factory=dict)
 
     def usage_rollout(self) -> Rollout:
         """Expose the generated rollout for trace token billing (grade outcomes do not bill)."""
@@ -177,16 +179,21 @@ class RolloutResource:
                 timed_out = isinstance(limit.__cause__, GenerationTimedOut)
                 raise
 
+        deferred_dm = isinstance(event.spec.task.grader, DecisionModelGrader) and self.grader is not None
+        run_spec = (
+            event.spec.model_copy(
+                update={
+                    "task": event.spec.task.model_copy(update={"grader": NoGrader(reason="deferred decision model")}),
+                    "decision_model": None,
+                }
+            )
+            if deferred_dm
+            else event.spec
+        )
         try:
-            result = await self.engine.run_task(event.spec, _model, run_id=run_id)
+            result = await self.engine.run_task(run_spec, _model, run_id=run_id)
         except RolloutInterrupted as error:
             issue = interruption(error)
-            if (
-                isinstance(error, GradedRolloutInterrupted)
-                and error.operation is RolloutOperation.GRADE
-                and isinstance(issue, DecisionModelUnavailable)
-            ):
-                return GeneratedRollout(replace(error.rollout, failure=None), grade=None, timed_out=timed_out)
             is_limit = timed_out or error.rollout.stop_reason in _LIMIT_STOP_REASONS
             if (
                 isinstance(error, GradedRolloutInterrupted)
@@ -202,7 +209,12 @@ class RolloutResource:
                     error.rollout, grade=None, timed_out=timed_out, held_reason=describe_exception(issue)
                 )
             raise issue from error
-        return GeneratedRollout(result.rollout, grade=result.grade, timed_out=timed_out)
+        return GeneratedRollout(
+            result.rollout,
+            grade=None if deferred_dm else result.grade,
+            timed_out=timed_out,
+            diagnostics=dict(result.grade.diagnostics) if deferred_dm and result.grade.diagnostics else {},
+        )
 
     async def grade(self, event: GradeRollout) -> SlotOutcome:
         """Classify a generated rollout into a typed ``SlotOutcome``, grading separately if deferred."""
@@ -221,6 +233,8 @@ class RolloutResource:
         if self.grader is None:
             raise DecisionModelUnavailable("Generated rollout has no grade and no standalone grader is configured")
         resolved = await self.grader(event.spec, generated.rollout)
+        if generated.diagnostics:
+            resolved = replace(resolved, diagnostics={**generated.diagnostics, **resolved.diagnostics})
         return GradedTrial(generated.rollout, resolved)
 
 

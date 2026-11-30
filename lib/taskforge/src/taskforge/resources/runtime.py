@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from shellbox.machine import MachineFactory
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy
+from taskforge.resources.decision_model import DecisionModel
 from taskforge.resources.env import EnvFactory
 from taskforge.resources.grading import GradingResource
 from taskforge.resources.inference import InferenceClient
@@ -51,6 +52,7 @@ class Resources:
     web: WebClient
     role_inference: Mapping[str, InferenceClient] = field(default_factory=dict)
     verifiers: RoundVerifier | None = None
+    decision_model: DecisionModel | None = None
 
     async def close_round(self) -> None:
         if self.verifiers is not None:

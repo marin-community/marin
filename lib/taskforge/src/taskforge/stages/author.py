@@ -38,7 +38,7 @@ async def author_reference(event: AuthorReference) -> str:
 def system_prompt(policy: Policy, reference: str | None = None) -> str:
     """Render the author system prompt around ``reference`` (an ``AuthorReference`` result)."""
     if reference is None:
-        reference = authored_task_schema(allow_decision_model=bool(policy.settings.decision_model.model))
+        reference = authored_task_schema(allow_decision_model=policy.settings.decision_model.enabled)
     environments = tuple(
         environment.model_dump(mode="json", include={"docker_image", "command_semantics"})
         for environment in (
@@ -120,7 +120,7 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
     async with sitting(ctx, config.author, visit, resources) as session:
         if workpiece.session is not None:
             return await session(workpiece.session)
-        reference = await ctx.emit(AuthorReference(bool(policy.settings.decision_model.model)))
+        reference = await ctx.emit(AuthorReference(policy.settings.decision_model.enabled))
         return await session(
             Fresh(system_prompt(policy, reference), policy.prompt("author.user").render(proposal=proposal))
         )
