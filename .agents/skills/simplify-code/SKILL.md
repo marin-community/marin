@@ -90,6 +90,12 @@ measured statements. Keep necessary negation such as `the test has not run`.
 
 Check prose against code and artifacts. A concise false claim is still slop.
 
+A PR body keeps exactly the `Context`, `Before`, and `After` headings from
+`docs/dev-guide/writing-style/pull-requests.md`. Delete other headings and fold
+their facts into those sections. Do not cut a section below what a cold reader
+needs: if `Before` does not name the concrete symptom or `After` drops the
+measured result or caveat, restore it from the issue, logs, or diff.
+
 ## Review The Diff As A Design
 
 After the test and prose passes, inspect each new file, helper, type, flag,
