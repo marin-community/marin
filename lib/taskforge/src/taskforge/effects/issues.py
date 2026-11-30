@@ -3,6 +3,8 @@
 
 """Typed execution and persistence issue hierarchy for Taskforge effects."""
 
+from typing import ClassVar, Literal
+
 
 class EffectIssue(Exception):
     """A typed execution decision with provider retry history."""
@@ -26,6 +28,16 @@ class OutputBudgetExhausted(Restart):
 
 class Hold(EffectIssue):
     """Publish held until explicit resume; exhausted resources require human review."""
+
+
+class RequestRejected(Hold):
+    """Model server rejected the request; recorded as a slot-local held slot rather than aborting siblings."""
+
+
+class DecisionModelUnavailable(Hold):
+    """Decision-model pool is unavailable; defers the workpiece until health recovers."""
+
+    awaits: ClassVar[Literal["decision_model"]] = "decision_model"
 
 
 class LogFailure(EffectIssue):

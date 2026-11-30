@@ -42,18 +42,6 @@ async def retry_effect[T](
             attempt += 1
 
 
-def has_cause(error: BaseException, kind: type[BaseException]) -> bool:
-    """Return whether ``error`` or any chained ``__cause__`` is an instance of ``kind``."""
-    seen: set[int] = set()
-    cause: BaseException | None = error
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, kind):
-            return True
-        cause = cause.__cause__
-    return False
-
-
 async def close_resource(
     action: Callable[[], Awaitable[None]],
     notify: Notify,

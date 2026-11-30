@@ -38,7 +38,7 @@ from taskforge.lowering import (
 )
 from taskforge.models import Candidate, Defect, DefectClaim, Observation, ObservedStatus
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
-from taskforge.resources.rollouts import RolloutResource, SolverRollout
+from taskforge.resources.rollouts import GenerateRollout, RolloutResource
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.stages.adversary import claim_result
 from taskforge.test_support import FakeEngine, fixed_model
@@ -149,8 +149,13 @@ async def test_shared_verifier_reuses_resets_and_replaces_on_death_or_spec_chang
         assert (await resource.grade(_event())).reward == 1
         assert (await resource.grade(_event(SCRIPT.replace(b"== '12'", b"== '9'")))).reward == 0
         solver = RolloutResource(pool.rollouts, fixed_model, "test")
-        res = await solver.run(SolverRollout(_event().spec, 0, 0))
-        assert res.grade.reward == 1 and res.grade.diagnostics["verifier_lease"] == 4 and len(factory.machines) == 2
+        res = await solver.generate(GenerateRollout(_event().spec, 0, 0))
+        assert (
+            res.grade is not None
+            and res.grade.reward == 1
+            and res.grade.diagnostics["verifier_lease"] == 4
+            and len(factory.machines) == 2
+        )
 
         candidate = _event()
         assert candidate.spec.verifier_machine is not None

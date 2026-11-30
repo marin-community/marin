@@ -41,7 +41,7 @@ from taskforge.policy import DEFAULT_POLICY
 from taskforge.proposal import TaskProposal
 from taskforge.resources.grading import GradeCandidate, GradingResource
 from taskforge.resources.inference import InferenceClient, InferenceRequest
-from taskforge.stages.rules import default_review
+from taskforge.stages.rules import evaluate_round
 from taskforge.stages.validate import validate
 from taskforge.test_support import FakeEngine, FakeEnv, FakeEnvFactory, FakeInference, fake_resources
 from taskforge.wiring import build_config, install
@@ -130,7 +130,7 @@ async def test_dual_brief_roster_reproduces_fresh_and_rejects_contradictory_repo
     assert shown.met and shown.grade is not None and shown.grade.diagnostics["verifier_fresh"] is True
     assert [g.fresh_verifier for g in grades if g.candidate.reply == "12.0"] == [False, True]
     assert not any(g.fresh_verifier for g in grades if g.candidate.reply == "9")
-    decision = default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget)
+    decision = evaluate_round(replace(workpiece, evidence=(result,)), setup.band, setup.budget).decision
     assert isinstance(decision, Modify) and decision.findings == ("false_reject: 12.0 is graded 0.0, deserves 1.0",)
 
 
@@ -159,7 +159,7 @@ async def test_report_must_match_own_grade_observation(
     result = (
         await validate(ctx, workpiece, setup, replace(fake_resources(ctx), role_inference={"adversary": client}))
     ).result
-    decision = default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget)
+    decision = evaluate_round(replace(workpiece, evidence=(result,)), setup.band, setup.budget).decision
     if refused:
         assert client.requests[2].conversation[-1].content.startswith("Invalid report: finding 0: your grade call")
         assert isinstance(decision, Accept) and not result.adversary[0].findings
@@ -224,7 +224,9 @@ async def test_revision_budget_exhaustion_and_held_revision(workpiece: Workpiece
                 replace(fake_resources(held_ctx), role_inference={"adversary": FakeInference((report, Hold("down")))}),
             )
         ).result
-        assert isinstance(default_review(replace(workpiece, evidence=(res,)), single.band, single.budget), expected)
+        assert isinstance(
+            evaluate_round(replace(workpiece, evidence=(res,)), single.band, single.budget).decision, expected
+        )
 
 
 async def test_fresh_verifier_crash_and_wiring_validation(workpiece: Workpiece) -> None:
@@ -245,7 +247,7 @@ async def test_fresh_verifier_crash_and_wiring_validation(workpiece: Workpiece) 
     result = (await validate(ctx, workpiece, setup, bundle)).result
     (finding,) = result.adversary[0].findings
     assert (finding.met, finding.cause) == (False, Cause.GRADER_EXECUTION)
-    decision = default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget)
+    decision = evaluate_round(replace(workpiece, evidence=(result,)), setup.band, setup.budget).decision
     assert isinstance(decision, Modify) and any("grader_execution" in line for line in decision.findings)
 
     with pytest.raises(ValueError, match=re.escape("without a prompt adversary.brief.<name>")):

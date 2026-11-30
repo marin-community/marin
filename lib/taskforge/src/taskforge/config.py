@@ -11,12 +11,12 @@ from taskcompendium.models import TaskResource
 
 from taskforge.harness.role import Role
 from taskforge.harness.tools.submit import Gate
-from taskforge.models import BandRules, Budget, Decision, Exit, Stage, Workpiece
+from taskforge.models import BandRules, Budget, Decided, Exit, Stage, Workpiece
 from taskforge.policy import Policy
 
 
 class ReviewRules(Protocol):
-    def __call__(self, workpiece: Workpiece, band: BandRules, budget: Budget) -> Decision: ...
+    def __call__(self, workpiece: Workpiece, band: BandRules, budget: Budget) -> Decided: ...
 
 
 def no_files(_workpiece: Workpiece, _policy: Policy) -> tuple[TaskResource, ...]:

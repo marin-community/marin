@@ -1,40 +1,18 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Classify completed grades and interrupted trials without discarding evidence."""
+"""Classify completed grades and solver slot outcomes using ``CAUSE_META``."""
 
 import math
-from collections.abc import Mapping
 
-from rolloutengine.models import (
-    LENGTH_STOP_REASON,
-    MAX_TURNS_STOP_REASON,
-    TOTAL_TURN_TIMEOUT_STOP_REASON,
-    GradedRollout,
-)
+from rolloutengine.models import MAX_TURNS_STOP_REASON, TOTAL_TURN_TIMEOUT_STOP_REASON
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, TaskSpec
 
 from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Hold
-from taskforge.models import Cause, Incomplete, Modify, Reject, Retry, grader_checks
-
-CAUSE_DECISIONS: Mapping[Cause | None, type[Modify] | type[Reject] | type[Retry] | type[Incomplete] | None] = {
-    None: None,
-    Cause.AGENT_TIMEOUT: Retry,
-    Cause.NO_GRADE: Retry,
-    Cause.BUDGET_EXHAUSTED: Reject,
-    Cause.GENERATION_LIMIT: Incomplete,
-    Cause.GRADER_MISSING_REWARD: Modify,
-    Cause.GRADER_EMPTY_REWARD: Modify,
-    Cause.GRADER_INVALID_REWARD: Modify,
-    Cause.GRADER_INVALID_CHECKS: Modify,
-    Cause.GRADER_TIMEOUT: Modify,
-    Cause.GRADER_EXECUTION: Modify,
-    Cause.GRADER_REWARD_RANGE: Modify,
-    Cause.INVALID_TASK: Modify,
-    Cause.VERIFIER_SKIPPED: Modify,
-}
+from taskforge.models import Cause, grader_checks
+from taskforge.resources.rollouts import GeneratedRollout, GradedTrial, HeldSlot, LimitedTrial, SlotOutcome
 
 
 def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | None:
@@ -67,28 +45,44 @@ def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | Non
     }[grade.failure]
 
 
-def trial_cause(result: GradedRollout, task: TaskSpec) -> Cause | None:
-    """Classify a solver trial from its rollout stop reason and grade."""
-    stop = result.rollout.stop_reason
+def trial_cause(outcome: SlotOutcome, task: TaskSpec) -> Cause | None:
+    """Classify a typed ``SlotOutcome`` into a ``Cause``, or ``None`` if cleanly graded."""
+    if isinstance(outcome, HeldSlot):
+        return Cause.HELD
+    if isinstance(outcome, LimitedTrial):
+        return outcome.limit
+    stop = outcome.rollout.stop_reason
     if stop == TOTAL_TURN_TIMEOUT_STOP_REASON:
         return Cause.AGENT_TIMEOUT
     if stop == MAX_TURNS_STOP_REASON:
         return Cause.BUDGET_EXHAUSTED
-    if stop in (LENGTH_STOP_REASON, "context"):
-        return Cause.GENERATION_LIMIT
-    return grade_cause(result.grade, task)
+    return grade_cause(outcome.grade, task)
+
+
+def unsettled_grade(value: object) -> GradeResult | None:
+    """Return a grade that can still hold validation or reopen its slot; limits and holds settle on their own."""
+    if isinstance(value, GradedTrial):
+        return value.grade
+    return value if isinstance(value, GradeResult) else None
 
 
 async def grader_infra_unavailable(event: Resolved[object]) -> None:
     """Observer that raises ``Hold`` when grading fails due to infrastructure unavailability."""
-    value = event.value
-    grade = value.grade if isinstance(value, GradedRollout) else value
-    if isinstance(grade, GradeResult) and grade_cause(grade) is Cause.GRADER_INFRA:
+    grade = unsettled_grade(event.value)
+    if grade is not None and grade_cause(grade) is Cause.GRADER_INFRA:
         raise Hold(grade.error or "Grader infrastructure unavailable")
 
 
 def replayable_grade(event: Resolved[object]) -> bool:
-    """Return whether a recorded grade may be replayed rather than re-evaluated."""
+    """Replay settled evidence and limits; re-evaluate slot holds and unavailable grader outcomes.
+
+    A generation's inline grade and slot-local hold count too: caching them would replay a stale
+    outage or refusal on every resume.
+    """
     value = event.value
-    grade = value.grade if isinstance(value, GradedRollout) else value
-    return not isinstance(grade, GradeResult) or grade_cause(grade) not in (Cause.GRADER_INFRA, Cause.NO_GRADE)
+    if isinstance(value, GeneratedRollout) and value.held_reason is not None:
+        return False
+    if isinstance(value, HeldSlot):
+        return False
+    grade = value.grade if isinstance(value, GeneratedRollout) else unsettled_grade(value)
+    return grade is None or grade_cause(grade) not in (Cause.GRADER_INFRA, Cause.NO_GRADE)

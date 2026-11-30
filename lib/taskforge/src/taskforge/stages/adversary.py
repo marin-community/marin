@@ -26,6 +26,7 @@ from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, R
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import lowering_settings, requirements
 from taskforge.models import (
+    CAUSE_META,
     TASK_FILENAME,
     AdversaryFinding,
     AdversaryOutcome,
@@ -40,7 +41,7 @@ from taskforge.proposal import render
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.runtime import Resources
 from taskforge.stages.author import sandbox_limits
-from taskforge.stages.classify import CAUSE_DECISIONS, grade_cause
+from taskforge.stages.classify import grade_cause
 from taskforge.stages.rules import actionable, task_manifest
 
 REPLAY_CLAIM_CHARS = 600
@@ -53,7 +54,7 @@ def _no_finding(how: str) -> str:
 
 def _observation(grade: GradeResult, task: TaskSpec) -> Observation | None:
     if (cause := grade_cause(grade, task)) is not None:
-        return Observation(ObservedStatus.GRADER_ERROR) if CAUSE_DECISIONS.get(cause) is Modify else None
+        return Observation(ObservedStatus.GRADER_ERROR) if CAUSE_META[cause].decision is Modify else None
     if grade.status is Outcome.SUBMISSION_FAILURE:
         return Observation(ObservedStatus.SUBMISSION_FAILURE)
     return Observation(ObservedStatus.GRADED, grade.reward)

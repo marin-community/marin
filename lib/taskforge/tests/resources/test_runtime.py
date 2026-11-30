@@ -13,7 +13,7 @@ from taskforge.effects import retry
 from taskforge.effects.events import Event, Retrying
 from taskforge.effects.issues import Restart, Transient
 from taskforge.resources.env import CommandResult, RunCommand, run_command
-from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout, run_rollout
+from taskforge.resources.rollouts import Engine, GenerateRollout, RolloutResource, run_generate
 from taskforge.test_support import FakeCommand, FakeEnv, VirtualClock, fixed_model
 
 
@@ -63,7 +63,8 @@ async def test_rollout_executor_retries_startup_and_returns_grade() -> None:
             return GradedRollout(Rollout("trial", (), "stop"), GradeResult(Outcome.GRADED, 1))
 
     events: list[Event[None]] = []
-    event = SolverRollout(rollout_spec(arithmetic_task()), 1, 0)
+    event = GenerateRollout(rollout_spec(arithmetic_task()), 1, 0)
     resource = RolloutResource(_StartingEngine(), fixed_model, "config")
-    assert (await run_rollout(event, resource, notify=events.append)).grade.reward == 1
+    generated = await run_generate(event, resource, notify=events.append)
+    assert generated.grade is not None and generated.grade.reward == 1
     assert len(events) == 1 and isinstance(events[0], Retrying) and events[0].request == event
