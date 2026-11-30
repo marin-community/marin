@@ -1297,6 +1297,7 @@ def test_snowball_learner_loss_replays_expert_routes():
     np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
     assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
 
+
 def test_snowball_paged_routes_match_full_forward():
     cfg = _tiny_config(num_layers=2, initializer_std=0.1)
     position = Axis("position", 6)
