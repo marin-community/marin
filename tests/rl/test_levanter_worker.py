@@ -217,8 +217,10 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
         _same_request(children, "shutdown", {})
         assert all(child.process.returncode == 0 for child in children)
 
-    with _learner_processes(config, process_count) as (children, _):
+    resumed_config = config | {"run_id": "resumed-policy-regression"}
+    with _learner_processes(resumed_config, process_count) as (children, _):
         restored = _same_request(children, "load_checkpoint", checkpoint)
+        assert [row["policy_id"] for row in restored] == [row["policy_id"] for row in saved]
         for expected_saved, actual_saved in zip(saved, restored, strict=True):
             assert actual_saved["step"] == actual_saved["version"] == 1
             assert actual_saved["state_fingerprints"] == expected_saved["state_fingerprints"]
