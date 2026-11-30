@@ -25,6 +25,7 @@ from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
+from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
@@ -1142,10 +1143,9 @@ def test_iris_serve_no_timeout_runs_until_cancelled(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert services[0].timeout_hours is None
-    assert "none (runs until cancelled)" in result.output
     # The Iris job itself carries no wall-clock limit either.
     assert client.submit.call_args.kwargs.get("timeout") is None
-    assert mint.call_args.args[3] == 7 * 24.0
+    assert mint.call_args.args[3] == MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
 
 
 def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):

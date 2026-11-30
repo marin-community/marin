@@ -236,7 +236,7 @@ class IrisServiceConfig:
     endpoint_name: str
     instances: int = 1
     broker: BrokerConfig | None = None
-    # None keeps the server up until the job is cancelled.
+    # None removes the wall-clock deadline; the server still stops if its health check fails.
     timeout_hours: float | None = 24.0
     # Covers both the Iris proxy and dashboard upstream client for long generations.
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
