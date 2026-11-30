@@ -77,7 +77,10 @@ def test_the_checked_in_document_serves_the_registry_interface():
     claims = manual_exclusion_claims(source_id)
     assert len(claims) == len(rows)
     assert claims[0].model_dump(mode="json") == rows[0]
-    assert manual_exclusion_claims("TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3") == ()
+    # The spot-check reads an id no landing can ever record: the document's rows
+    # shift as closures land (the selfinstruct grader-defect row joined it), so
+    # an unrelated real source is not a stable empty case.
+    assert manual_exclusion_claims("TaskTrove:no-such-source-registry-spot-check") == ()
 
 
 def test_retire_claim_removes_the_row_and_writes_the_receipted_decision(tmp_path):
