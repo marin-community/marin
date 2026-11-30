@@ -4,18 +4,26 @@
 """Capture small authoritative metadata before claiming or staging a source."""
 
 import hashlib
+import importlib
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlunsplit
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
+from rigging.secrets import resolve_secret_spec
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
+    CandidatePlatformRefused,
+    verify_candidate_platform,
+)
+from experiments.post_training.task_curation.ingest_stages.converter_binding import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
 from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     ROW_LOCATOR_COLUMN,
@@ -33,6 +41,12 @@ from experiments.post_training.task_curation.ingest_stages.queue import (
 from experiments.post_training.task_curation.ingest_stages.registry_update import pointers_at_revision
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+
+GHCR_PULL_DOCKER_CONFIG_SPEC = (
+    "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
+)
+"""The pull-side dockercfg the candidate platform gate probes authenticate with."""
+
 
 EXPORT_STATE = """import json
 from experiments.post_training.task_curation.sources import all_sources, pending_measurement_sources
@@ -84,6 +98,49 @@ def catalog_snapshot(repo_root: Path) -> dict:
     return json.loads(result)
 
 
+def candidate_platform_gate(policy: IngestConfig) -> dict[str, list[str]]:
+    """Refuse a candidate whose claimed rows' pinned images lack the consumer platform.
+
+    The claimed rows come from the converter's ``IMPROVE_ROW_CLAIMS`` resolved against the
+    candidate release's own rows (the config's upstream pin); their pinned image digests
+    must run on the consumer platform — the Daytona x86_64 pool — or the candidate fails
+    here, in seconds, before any queue claim or payload transfer.
+    """
+    module = importlib.import_module(policy.converter_module)
+    claims = getattr(module, "IMPROVE_ROW_CLAIMS", None)
+    if not isinstance(claims, Mapping):
+        raise ValueError("the candidate platform gate requires the converter's IMPROVE_ROW_CLAIMS")
+    local = hf_hub_download(
+        policy.upstream.repository,
+        policy.upstream.path,
+        revision=policy.upstream.revision,
+        repo_type="dataset",
+    )
+    rows = {record["id"]: record for record in pq.read_table(local).to_pylist()}
+    claimed_images: list[str] = []
+    for identities in claims.values():
+        for identity in identities:
+            record = rows.get(identity)
+            if record is None:
+                raise ValueError(f"the claimed row {identity} is absent from the candidate release")
+            document = (
+                json.loads(record[TASK_SPEC_COLUMN])
+                if isinstance(record[TASK_SPEC_COLUMN], str)
+                else record[TASK_SPEC_COLUMN]
+            )
+            image = (document.get("environment_requirements") or {}).get("docker_image")
+            if image:
+                claimed_images.append(image)
+    try:
+        docker_config = resolve_secret_spec(GHCR_PULL_DOCKER_CONFIG_SPEC).value.encode()
+    except Exception as error:
+        raise CandidatePlatformRefused(
+            f"CANDIDATE_PLATFORM_REFUSED: the pull dockercfg is unavailable ({error}); the "
+            "candidate's pinned images cannot be platform-verified"
+        ) from error
+    return verify_candidate_platform(claimed_images, docker_config=docker_config)
+
+
 def served_release_document(declaration: dict) -> dict:
     """The served pin's rows as the sealed served-release document (DESIGN section 4.1).
 
@@ -117,6 +174,10 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
     if policy.mode is IngestMode.IMPROVE:
         declaration = state["starting"][policy.source_id]
         documents["served-release"] = served_release_document(declaration)
+        # The candidate platform gate: the claimed rows' pinned images must run where the
+        # consumers run (the Daytona x86_64 pool) — the RST improve's measured finding
+        # (2026-11-30) was an arm64-only candidate discovered hours into the prepare.
+        candidate_platform_gate(policy)
     require_starting_state(policy, state["starting"])
     if policy.mode is IngestMode.INGEST:
         selection = select_queue(queue.read_bytes(), policy)

@@ -15,6 +15,10 @@ from taskcompendium.identity import canonical_sha256
 
 import experiments.post_training.task_curation.datasets.rst as rst_module
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
+    CandidatePlatformRefused,
+    verify_candidate_platform,
+)
 from experiments.post_training.task_curation.ingest_stages.conversion import (
     ConvertedPopulation,
     improve_conversion_diff,
@@ -657,3 +661,30 @@ def test_served_release_document_builds_from_the_real_served_pin() -> None:
         shard.locator_identities["tasks.parquet:89"]
         == "rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd"
     )
+
+
+def test_candidate_platform_gate_refuses_the_arm64_only_v4_candidate() -> None:
+    """The RST improve's measured finding, as a regression: the candidate platform gate
+    refuses the v4 candidate's pinned images (arm64-only) against the consumer platform
+    (linux/amd64)."""
+    v4_image = "ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:fc625b749951f82cb9657949a99b5c28337af76b"
+    with pytest.raises(CandidatePlatformRefused, match="CANDIDATE_PLATFORM_REFUSED"):
+        verify_candidate_platform([v4_image], docker_config=b'{"auths": {"ghcr.io": {"auth": "eA=="}}}')
+
+
+def test_candidate_platform_gate_accepts_a_multi_arch_manifest(monkeypatch) -> None:
+    """A manifest list carrying linux/amd64 passes; the platforms are measured per digest."""
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.candidate_platform._pull_token",
+        lambda registry, repository, auth: "token",
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.candidate_platform._manifest_platforms",
+        lambda registry, repository, digest, token: ["linux/amd64", "linux/arm64"],
+    )
+    docker_config = json.dumps({"auths": {"ghcr.io": {"auth": "eA=="}}}).encode()
+    platforms = verify_candidate_platform(
+        ["ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:" + "a" * 64],
+        docker_config=docker_config,
+    )
+    assert next(iter(platforms.values())) == ["linux/amd64", "linux/arm64"]
