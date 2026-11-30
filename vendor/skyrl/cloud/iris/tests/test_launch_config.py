@@ -631,14 +631,7 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
                 rollouts = _EvaluationRollouts(
                     batch, ["answer"], [TrajectoryMetadata("task", "fixture")], [0], [], batch
                 )
-                _persist_evaluation(
-                    config,
-                    3,
-                    SimpleNamespace(decode=str),
-                    rollouts,
-                    val_set_name=None,
-                    records_export_root=export_root,
-                )
+                _persist_evaluation(config, 3, SimpleNamespace(decode=str), rollouts, val_set_name=None)
 
     monkeypatch.setattr(skyrl_entrypoint, "get_job_info", lambda: SimpleNamespace(job_id="/tests/bootstrap-trainer"))
 

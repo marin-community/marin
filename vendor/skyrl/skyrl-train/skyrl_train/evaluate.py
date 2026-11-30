@@ -397,7 +397,6 @@ def _persist_evaluation(
     rollouts: _EvaluationRollouts,
     *,
     val_set_name: str | None,
-    records_export_root: str | None,
     final_rollouts: _EvaluationRollouts | None = None,
 ) -> None:
     attempt_id = str(cfg.runtime.attempt_id)
@@ -423,7 +422,7 @@ def _persist_evaluation(
             evaluation=evaluation,
             redact_fields=retention.get("redact_fields", ()),
         )
-    write_evaluations(records_export_root or str(cfg.trainer.export_path), rows, traces=traces)
+    write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
 
 
 def _write_eval_grader_report(
@@ -454,8 +453,6 @@ async def evaluate(
     val_set_name: str | None = None,
     trajectory_sink: RetentionSink | None = None,
     evaluation_pool: EvaluationPool | None = None,
-    *,
-    records_export_root: str | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories.
 
@@ -501,9 +498,7 @@ async def evaluate(
             rollouts.data_sources,
             cfg.generator.eval_n_samples_per_prompt,
         )
-        _persist_evaluation(
-            cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name, records_export_root=records_export_root
-        )
+        _persist_evaluation(cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name)
         _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
 
         return eval_metrics
@@ -522,8 +517,6 @@ async def evaluate_step_wise(
     trajectory_sink: RetentionSink,
     val_set_name: str | None = None,
     evaluation_pool: EvaluationPool | None = None,
-    *,
-    records_export_root: str | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories for step-wise training.
 
@@ -584,7 +577,6 @@ async def evaluate_step_wise(
         tokenizer,
         rollouts,
         val_set_name=val_set_name,
-        records_export_root=records_export_root,
         final_rollouts=final_rollouts,
     )
     _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)

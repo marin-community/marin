@@ -423,7 +423,7 @@ the engine's serving window. BFCL and SWE-bench use verifier deadlines of 300 an
 OpenThoughts-TBLite uses each task's verifier deadline, capped at 3,600 seconds.
 Infrastructure failures can retry once. A result with unconfirmed sandbox cleanup is unscored.
 
-Agentic cohort scores and traces are stored under their named evaluation profiles in FineStore.
+FineStore stores agentic cohort scores under their named evaluation profiles.
 Repeat the command to resume from the latest retained checkpoint. The separate
 [offline evaluation launcher](../explanations/evaluation.md) evaluates an exported model.
 

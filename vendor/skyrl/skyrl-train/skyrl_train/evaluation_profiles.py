@@ -1,14 +1,12 @@
 """Resolve trainer.callbacks[*].additional_evaluations into recorded native configuration.
 
-Named results use eval/<name>/ metrics. The default grader report directory for
-each named profile is <trainer.export_path>/<name>/.
+Named results use eval/<name>/ metrics.
 """
 
 from collections.abc import Mapping
 import json
 from typing import Any
 
-from marinskyrl.resource_locator import join_resource_path
 from omegaconf import DictConfig, OmegaConf
 from skyrlrecipe.declared import EvaluationProfile
 
@@ -133,12 +131,10 @@ def additional_evaluation_metrics(metrics: Mapping[str, float], name: str) -> di
     return {prefix + key.removeprefix(EVALUATION_METRIC_PREFIX): value for key, value in metrics.items()}
 
 
-def evaluation_profile_config(cfg: DictConfig, profile: EvaluationProfile, name: str | None = None) -> DictConfig:
-    overrides = {"generator": {}, "trainer": {}}
+def evaluation_profile_config(cfg: DictConfig, profile: EvaluationProfile) -> DictConfig:
+    overrides = {"generator": {}}
     if profile.n_samples_per_prompt is not None:
         overrides["generator"]["eval_n_samples_per_prompt"] = profile.n_samples_per_prompt
-    if name is not None:
-        overrides["trainer"]["export_path"] = join_resource_path(cfg.trainer.export_path, name)
     if profile.data_files is not None:
         overrides["data"] = {"val_data": profile.data_files}
     merged = OmegaConf.merge(cfg, overrides)

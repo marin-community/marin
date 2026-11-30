@@ -442,7 +442,7 @@ class RayPPOTrainer:
     ) -> Dict[str, float]:
         """Evaluate the current policy with a named dataset and sampling profile."""
         profile = profile or EvaluationProfile()
-        cfg = evaluation_profile_config(self.cfg, profile, val_set_name)
+        cfg = evaluation_profile_config(self.cfg, profile)
         dataloader = (
             self.additional_eval_dataloaders[val_set_name] if profile.data_files is not None else self.eval_dataloader
         )
@@ -458,7 +458,6 @@ class RayPPOTrainer:
                 trajectory_sink=self.eval_trajectory_sink,
                 val_set_name=val_set_name,
                 evaluation_pool=pool,
-                records_export_root=str(self.cfg.trainer.export_path),
             )
 
     # ------------------------------------------------------------------

@@ -13,6 +13,7 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
+from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
 from rolloutengine.models import ModelTurn
@@ -26,7 +27,7 @@ from skyrl_train.dataset.tasks import write_tasks
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.evaluate import evaluate
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.evaluation_profiles import resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -217,8 +218,9 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     async with EvaluationPool(concurrency=1) as pool:
         await evaluate(loader, SimpleNamespace(run=run), config, 0, tokenizer, evaluation_pool=pool)
         named_loader = StatefulDataLoader([{"input": row}], collate_fn=list)
+        named_config = evaluation_profile_config(config, EvaluationProfile())
         await evaluate(
-            named_loader, SimpleNamespace(run=run), config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
+            named_loader, SimpleNamespace(run=run), named_config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
         )
 
     [saved] = read_evaluations(str(tmp_path), attempt_id="eval-attempt", step=0, evaluation="eval/")
