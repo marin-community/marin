@@ -11,6 +11,7 @@ from enum import StrEnum
 
 from finestore.atlas.dispatch import DispatchPlan
 from finestore.atlas.execution_budget import CapacityExceeded, CapacityKind
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.submission import DispatchSubmitter, PreparedDispatch, submit_once
 from sqlalchemy import text
@@ -86,7 +87,9 @@ def dispatch_caller(
             )
     guarded = FaultSubmitter(native, mode)
     try:
-        submit_once(engine, execution.scheduler, guarded, request.dispatch.intent_id, actor=ACTOR)
+        if not isinstance(execution.reconciler, ProviderReconciliation):
+            raise TypeError("the original recovery harness requires provider reconciliation")
+        submit_once(engine, execution.reconciler.scheduler, guarded, request.dispatch.intent_id, actor=ACTOR)
     except CapacityExceeded as error:
         if mode != DispatchMode.BUDGET_REFUSAL or error.kind != CapacityKind.COST:
             raise

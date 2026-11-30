@@ -270,7 +270,8 @@ def start_request(manifest: GateManifest, case: Case, *, manifest_uri: str) -> S
     )
     return StartWork(
         context=CommandContext(
-            contract_version=1,
+            contract_version=2,
+            dispatch_fence=None,
             request_id=identity(manifest, f"start/{case.value}"),
             actor=ACTOR,
             policy_id=identity(manifest, "policy"),

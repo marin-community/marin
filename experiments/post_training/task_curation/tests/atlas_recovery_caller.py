@@ -7,6 +7,7 @@ import argparse
 import os
 from pathlib import Path
 
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.testing.atlas_execution import LocalPayloadVerifier
 from finestore.testing.atlas_scheduler import FileScheduler
@@ -29,7 +30,11 @@ def main() -> None:
     scheduler = FileScheduler(args.scheduler)
     try:
         execution = ExecutionService(
-            engine, scheduler, LocalPayloadVerifier(args.scheduler), GateIntake(engine, manifest), ACTOR
+            engine,
+            ProviderReconciliation(engine, scheduler, ACTOR),
+            LocalPayloadVerifier(args.scheduler),
+            GateIntake(engine, manifest),
+            ACTOR,
         )
         dispatch_caller(
             execution,

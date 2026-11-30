@@ -62,12 +62,29 @@ def check_revision(current: Head, expected: ExpectedHead | None) -> None:
 
 def check_lease(connection: Connection, lease: Lease, actor: str) -> Head:
     held = head(connection, "work_item", lease.work_item_id)
+    dispatch = connection.execute(
+        text(
+            "SELECT request_id FROM atlas_ledger.dispatch_claim WHERE work_item_id=:work "
+            "ORDER BY (request_id::text IS NOT DISTINCT FROM "
+            "nullif(current_setting('atlas.dispatch_request',TRUE),'')) DESC,request_id LIMIT 1"
+        ),
+        {"work": str(lease.work_item_id)},
+    ).scalar_one_or_none()
+    if dispatch is not None:
+        connection.execute(
+            text(
+                "SELECT atlas_ledger.require_dispatch_fence(:dispatch,"
+                "nullif(current_setting('atlas.claim_epoch',TRUE),'')::bigint,"
+                "nullif(current_setting('atlas.claim_incarnation',TRUE),'')::uuid,:actor)"
+            ),
+            {"dispatch": str(dispatch), "actor": actor},
+        )
     now = connection.exec_driver_sql("SELECT clock_timestamp()").scalar_one()
     if (
         (held.revision, held.fencing_token, held.owner, held.lease_expires_at)
         != (lease.revision, lease.fencing_token, actor, lease.expires_at)
         or lease.owner != actor
-        or lease.expires_at <= now
+        or (dispatch is None and lease.expires_at <= now)
     ):
         raise ExecutionConflict("work lease is stale, expired or belongs to another caller")
     return held

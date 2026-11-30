@@ -7,6 +7,7 @@ import sys
 from uuid import uuid4
 
 import pytest
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.reconciliation import OpenDispatch, RootOutcome, TerminalDispatch
 from finestore.atlas.types import ErrorClass
@@ -138,7 +139,7 @@ def test_crash_after_candidate_and_completion_commits_replays_without_losing_or_
     assert child(atlas_engine, tmp_path, "start-and-die", path).returncode == 73
     service = ExecutionService(
         atlas_engine,
-        FileScheduler(tmp_path / "scheduler"),
+        ProviderReconciliation(atlas_engine, FileScheduler(tmp_path / "scheduler"), "service:execution"),
         LocalPayloadVerifier(tmp_path),
         ScratchIntake(atlas_engine),
         "service:execution",
@@ -170,7 +171,7 @@ def test_duplicate_completion_processes_commit_one_result(atlas_engine, process_
     assert child(atlas_engine, tmp_path, "start", path).returncode == 0
     service = ExecutionService(
         atlas_engine,
-        FileScheduler(tmp_path / "scheduler"),
+        ProviderReconciliation(atlas_engine, FileScheduler(tmp_path / "scheduler"), "service:execution"),
         LocalPayloadVerifier(tmp_path),
         ScratchIntake(atlas_engine),
         "service:execution",

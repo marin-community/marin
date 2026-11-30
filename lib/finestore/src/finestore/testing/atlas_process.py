@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import create_engine
 
 from finestore.atlas.commands import FinishStage, RegisterOutput, StartWork
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.submission import submit_once
 from finestore.testing.atlas_execution import LocalPayloadVerifier, ScratchIntake
@@ -39,7 +40,11 @@ def main() -> None:
     engine = create_engine(os.environ["ATLAS_SCRATCH_DATABASE_URL"])
     scheduler = FileScheduler(args.root / "scheduler", exit_after_acceptance=args.mode == "accept-and-die")
     service = ExecutionService(
-        engine, scheduler, LocalPayloadVerifier(args.root), ScratchIntake(engine), "service:execution"
+        engine,
+        ProviderReconciliation(engine, scheduler, "service:execution"),
+        LocalPayloadVerifier(args.root),
+        ScratchIntake(engine),
+        "service:execution",
     )
     try:
         if args.mode in ("submit", "accept-and-die"):

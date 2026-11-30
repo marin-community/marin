@@ -79,12 +79,19 @@ class ErrorClass(StrEnum):
     INTEGRATION = "integration"
 
 
+class DispatchFence(Record):
+    request_id: UUID
+    claim_epoch: int = Field(ge=1)
+    incarnation_id: UUID
+
+
 class CommandContext(Record):
-    contract_version: Literal[1]
+    contract_version: Literal[2]
     request_id: UUID
     actor: OpaqueActor
     policy_id: UUID
     policy_sha256: Sha256
+    dispatch_fence: DispatchFence | None
 
 
 class Lease(Record):

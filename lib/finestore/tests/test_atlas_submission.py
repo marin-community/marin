@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from finestore.atlas.execution_budget import CapacityExceeded, CapacityKind
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.execution_store import ExecutionConflict
 from finestore.atlas.inputs import RunBinding
@@ -60,7 +61,11 @@ def pending_dispatch(atlas_engine, atlas_case, tmp_path):
     )
     scheduler = FileScheduler(tmp_path / "scheduler")
     service = ExecutionService(
-        atlas_engine, scheduler, LocalPayloadVerifier(tmp_path), ScratchIntake(atlas_engine), "service:execution"
+        atlas_engine,
+        ProviderReconciliation(atlas_engine, scheduler, "service:execution"),
+        LocalPayloadVerifier(tmp_path),
+        ScratchIntake(atlas_engine),
+        "service:execution",
     )
     service.start_work(request)
     return request, scheduler

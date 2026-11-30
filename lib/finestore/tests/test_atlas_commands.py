@@ -31,7 +31,8 @@ def output_command(atlas_engine: Engine, atlas_case: AtlasFixture) -> RegisterOu
         ).one()
     return RegisterOutput(
         context=CommandContext(
-            contract_version=1,
+            contract_version=2,
+            dispatch_fence=None,
             request_id=uuid4(),
             actor="service:new",
             policy_id=UUID(atlas_case.policy),

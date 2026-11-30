@@ -299,7 +299,13 @@ The experiment bindings are in `experiments/post_training/task_curation`:
   remain failed/infra. Retry counts alone never imply exhaustion. Exhaustion needs
   an explicit ledger budget result or a typed provider signal.
 
-The workflow binding calls `ExecutionService.start_work(command)` first. Its
+Revision 7 uses [PostgreSQL dispatch claims](dispatch-claims.md) for the authority
+cutover. `ClaimReconciliation` and `claim_submission.submit_claimed` have no Iris
+lookup dependency. The provider-receipt path below remains an explicit binding
+for the earlier recovery harness and its sealed evidence; its liveness limitation
+does not gate the claim protocol. Both bindings use the same command handlers.
+
+The earlier provider-receipt workflow calls `ExecutionService.start_work(command)` first. Its
 `WorkStarted` result supplies the committed run and lease for worker commands;
 the dispatch intent ID remains `command.dispatch.intent_id`. After that call
 returns, the binding explicitly calls `submission.submit_once(engine, scheduler,
@@ -384,12 +390,14 @@ calls; lookup by correlation ID before retrying an ambiguous submission. A
 terminal root failure must be reconciled by the next `AtlasCommands` write command
 (including evidence and decision writes, a new request, build and seal) or root
 startup. Every such entry point must
-first reconcile all open dispatch intents against deterministic Iris job names,
+use their selected reconciliation binding first. The earlier provider-receipt
+harness reconciles open intents against deterministic Iris job names,
 record typed terminal outcomes and release the work lease. Exhaustion requires
 an explicit ledger budget result or typed provider signal. Scheduler exit zero is
 insufficient for completion without the matching committed stage receipt. No Iris
 controller change, observer process or local poller is required. The phase-1
-root-death gate must prove this recovery before any writer cuts over.
+root-death case is historical provider-path evidence. The authority cutover uses
+the claim-protocol gates in [dispatch-claims.md](dispatch-claims.md).
 
 | Injection | Persisted setup and fault | Required result |
 |---|---|---|

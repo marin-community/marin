@@ -10,6 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 from finestore.atlas.commands import FinishStage, RegisterOutput, StageEvidence, StageOutput
 from finestore.atlas.evidence import EvidenceCandidate, ReceiptEvidence, ReceiptOutput
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.execution_store import ExecutionConflict
 from finestore.atlas.run_inputs import stage_reuse_key
@@ -67,7 +68,11 @@ def test_payload_and_receipt_are_verified_from_bytes_and_sealed_database_inputs(
     )
     verifier = AtlasPayloadVerifier(engine, str(tmp_path / "payloads"), "fixture")
     service = ExecutionService(
-        engine, FileScheduler(tmp_path / "scheduler"), verifier, ScratchIntake(engine), "service:execution"
+        engine,
+        ProviderReconciliation(engine, FileScheduler(tmp_path / "scheduler"), "service:execution"),
+        verifier,
+        ScratchIntake(engine),
+        "service:execution",
     )
     started = service.start_work(request)
     task = TaskSpec(
@@ -164,7 +169,11 @@ def test_payload_region_and_content_address_cannot_be_redirected(adapter_case, t
         request = execution_request(connection, case)
     verifier = AtlasPayloadVerifier(engine, str(tmp_path), "fixture")
     service = ExecutionService(
-        engine, FileScheduler(tmp_path / "scheduler"), verifier, ScratchIntake(engine), "service:execution"
+        engine,
+        ProviderReconciliation(engine, FileScheduler(tmp_path / "scheduler"), "service:execution"),
+        verifier,
+        ScratchIntake(engine),
+        "service:execution",
     )
     started = service.start_work(request)
     output = RegisterOutput(

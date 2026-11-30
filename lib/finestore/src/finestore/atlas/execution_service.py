@@ -9,10 +9,11 @@ from uuid import UUID
 
 from sqlalchemy import Engine, text
 
+from finestore.atlas.claim_control import PostgresClaimControl
 from finestore.atlas.commands import FinishStage, OutputRegistered, RegisterOutput, StageFinished, StartWork, WorkStarted
+from finestore.atlas.execution_reconciliation import ExecutionReconciler
 from finestore.atlas.finish_stage import finish_stage
 from finestore.atlas.output_store import register_output
-from finestore.atlas.reconciliation import DispatchScheduler, reconcile_open_dispatches
 from finestore.atlas.start_work import start_work
 from finestore.atlas.transactions import CommandAuthorityError, command_transaction
 
@@ -42,7 +43,7 @@ class ExecutionService:
     """Concrete execution subset; policy/lifecycle and release handlers remain separate."""
 
     engine: Engine
-    scheduler: DispatchScheduler
+    reconciler: ExecutionReconciler
     verifier: OutputVerifier
     intake_authority: IntakeAuthority
     authenticated_actor: str
@@ -52,7 +53,7 @@ class ExecutionService:
             raise CommandAuthorityError("request actor differs from the authenticated caller")
 
     def reconcile(self) -> None:
-        reconcile_open_dispatches(self.engine, self.scheduler, actor=self.authenticated_actor)
+        self.reconciler.reconcile()
 
     def start_work(self, command: StartWork) -> WorkStarted:
         self._authenticate(command.context.actor)
@@ -80,6 +81,8 @@ class ExecutionService:
             self.verifier.verify_receipts(command)
         with command_transaction(self.engine, command, authenticated_actor=self.authenticated_actor) as transaction:
             result = finish_stage(transaction, command)
+        if command.context.dispatch_fence is not None:
+            PostgresClaimControl(self.engine, self.authenticated_actor).complete(command.context.dispatch_fence)
         return result
 
     def _has_receipt(self, request_id: UUID) -> bool:
