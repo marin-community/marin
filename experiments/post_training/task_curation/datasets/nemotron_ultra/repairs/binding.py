@@ -15,6 +15,7 @@ vendored SWE-Gym instance-id list (byte-identical to the pinned
 declaration), keeping every selection identical to the declaration's own.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from finestore.rl.curation import TaskFormat
@@ -34,16 +35,17 @@ def swe_gym_instance_ids() -> frozenset[str]:
     return frozenset(line for line in SWE_GYM_INSTANCE_IDS_PATH.read_text().splitlines() if line)
 
 
+@dataclass(frozen=True)
 class ComponentSelect:
     """Select the rows of one blend component, as the declaration's ``ComponentRows`` does."""
 
-    def __init__(self, component: str) -> None:
-        self.component = component
+    component: str
 
     def __call__(self, row: dict, _context: ConversionContext) -> bool:
         return blend_component(row) == self.component
 
 
+@dataclass(frozen=True)
 class SweSplitSelect:
     """Select one SWE component's split by the vendored SWE-Gym membership list.
 
@@ -53,9 +55,8 @@ class SweSplitSelect:
     selection working in the repair flow, which stages no auxiliary inputs.
     """
 
-    def __init__(self, component: str, split: SweSplit) -> None:
-        self.component = component
-        self.split = split
+    component: str
+    split: SweSplit
 
     def __call__(self, row: dict, _context: ConversionContext) -> bool:
         if blend_component(row) != self.component:
