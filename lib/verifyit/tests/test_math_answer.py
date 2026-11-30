@@ -91,6 +91,10 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         ("10", "There are 10 ways.", 1.0),
         ("5", "5 cm", 1.0),
         ("2", r"The answer is 2 \text{or 3}.", 0.0),
+        (r"\textbf{(D)}\ 7", "The answer is D.", 1.0),
+        (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
+        (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
+        ("7", "The answer is (D) 7", 0.0),
     ],
 )
 def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
@@ -316,7 +320,6 @@ def test_math_reference_unit_chains_ordinals_and_powers_grade_numeric_value(refe
         (r"\textbf{(D)}\ 7", "D", 1.0),
         (r"\textbf{(D)}\ 7", "(D)", 1.0),
         (r"\textbf{(D)}\ 7", "7", 1.0),
-        (r"\textbf{(D)}\ 7", "The answer is D.", 1.0),
         (r"\textbf{(D)}\ 7", "The answer is 7.", 1.0),
         (r"\textbf{(D)}\ 7", "(D) 7", 1.0),
         (r"\textbf{(D)}\ 7", r"\boxed{\textbf{(D)}\ 7}", 1.0),

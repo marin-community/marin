@@ -69,9 +69,7 @@ Default math grading reads the last nonempty line of an unboxed reply. An explic
 `The answer is`, `Final answer:`, or `**Answer:**` supplies the value. Explanations introduced by
 `because` or `, which` end the claim. LaTeX groups keep their contents, including words and punctuation.
 The grader removes enclosing Markdown bold and a trailing period, then parses the whole expression.
-An unparseable unboxed candidate scores zero. Each member of a LIST answer parses separately. A reference
-that fails whole-expression parsing makes the task invalid. TaskCompendium rejects such a row during
-conversion as `invalid_reference`.
+An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
