@@ -3,12 +3,15 @@
 
 """Continue a frozen publication with measured metadata and explicit Pending decisions."""
 
+from dataclasses import dataclass
 from typing import Literal
 
 from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import PendingReason, SourceStatus
 from pydantic import BaseModel, ConfigDict
+from taskcompendium.backend_requirements import BackendSurvey
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
@@ -25,7 +28,14 @@ class MetadataContinuation(BaseModel):
     expected_current_curriculum_load_id: str
 
 
-def verified(reference: ArtifactRef) -> tuple[MetadataContinuation, dict, dict]:
+@dataclass(frozen=True)
+class VerifiedContinuation:
+    manifest: MetadataContinuation
+    base: dict
+    correction: dict
+
+
+def verified(reference: ArtifactRef) -> VerifiedContinuation:
     manifest = MetadataContinuation.model_validate(read_ref(reference))
     base = read_ref(manifest.base_plan)
     from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
@@ -95,15 +105,15 @@ def verified(reference: ArtifactRef) -> tuple[MetadataContinuation, dict, dict]:
         audit = read_ref(ArtifactRef.model_validate(result["static_audit"]))
         if audit["route"] != row["route"] or audit["docker_build_execution"] != row["docker_build_execution"]:
             raise ValueError("Corrected metadata does not bind the measured source route")
-    return manifest, base, correction
+    return VerifiedContinuation(manifest=manifest, base=base, correction=correction)
 
 
 def pending_ids(reference: ArtifactRef) -> set[str]:
-    return {row.id for row in verified(reference)[0].pending}
+    return {row.id for row in verified(reference).manifest.pending}
 
 
 def pending_projection(reference: ArtifactRef, catalog: dict) -> dict:
-    manifest, _, _ = verified(reference)
+    manifest = verified(reference).manifest
     result = dict(catalog)
     for row in manifest.pending:
         result[row.id] = {
@@ -118,7 +128,8 @@ def pending_projection(reference: ArtifactRef, catalog: dict) -> dict:
 
 def continue_document(reference: ArtifactRef, document: dict) -> dict:
     """Derive counts and immutable IDs; never rewrite the base plan or its artifacts."""
-    manifest, base, correction = verified(reference)
+    resolved = verified(reference)
+    manifest, base, correction = resolved.manifest, resolved.base, resolved.correction
     from experiments.post_training.task_curation.release_stages.policy_recut import PolicyRecut  # noqa: PLC0415
 
     original = PolicyRecut.model_validate(read_ref(ArtifactRef.model_validate(base["policy_recut"])))
@@ -178,16 +189,25 @@ def continue_document(reference: ArtifactRef, document: dict) -> dict:
 
 
 def corrected_census(reference: ArtifactRef, rows: list[dict]) -> list[dict]:
-    _, _, correction = verified(reference)
+    correction = verified(reference).correction
     replacements = {
         row["source_id"]: row["census_result"] for row in correction["results"] if row["state"] == "MEASURED"
     }
     return [replacements.get(row["source_id"], row) for row in rows]
 
 
-def project_identity(reference: ArtifactRef, *, snapshot_id: str, output_root: str, write: bool = True) -> dict:
-    """Retain exact input-scoped identity proofs and replace only measured backend rows."""
-    from rigging.filesystem.storage_path import StoragePath  # noqa: PLC0415
+@dataclass(frozen=True)
+class IdentityProjection:
+    backend: BackendSurvey
+    identity: SourceIdentitySurvey
+    previous: dict
+    graph_ref: ArtifactRef
+    pending: set[str]
+    changed: dict
+
+
+def identity_projection(reference: ArtifactRef, *, snapshot_id: str) -> "IdentityProjection":
+    """Verify and project frozen backend measurements and input-scoped identity proofs."""
     from taskcompendium.backend_requirements import BackendSourceMap  # noqa: PLC0415
 
     from experiments.post_training.task_curation.catalog_identity import (  # noqa: PLC0415
@@ -198,13 +218,13 @@ def project_identity(reference: ArtifactRef, *, snapshot_id: str, output_root: s
         TargetIdentities,
         compose_identity_survey,
     )
-    from experiments.post_training.task_curation.release_stages.manifest import seal_json  # noqa: PLC0415
     from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
         graph_proof,
         graph_reference,
     )
 
-    manifest, base, correction = verified(reference)
+    resolved = verified(reference)
+    manifest, base, correction = resolved.manifest, resolved.base, resolved.correction
     graph_ref = graph_reference(base, "identity_backend_compose")
     previous = graph_proof(graph_ref, "identity_backend_compose", base["release_id"])["proof"]
     documents = previous["documents"]
@@ -226,28 +246,45 @@ def project_identity(reference: ArtifactRef, *, snapshot_id: str, output_root: s
     )
     if set(identity.fingerprints) != {row.source_id for row in backend.sources}:
         raise ValueError("Continuation identity and backend populations disagree")
+    return IdentityProjection(
+        backend=backend, identity=identity, previous=previous, graph_ref=graph_ref, pending=pending, changed=changed
+    )
+
+
+def project_identity(reference: ArtifactRef, *, snapshot_id: str, output_root: str, write: bool = True) -> dict:
+    """Validate the complete projection, then optionally seal new metadata documents."""
+    projection = identity_projection(reference, snapshot_id=snapshot_id)
+    from rigging.filesystem.storage_path import StoragePath  # noqa: PLC0415
+
+    from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey  # noqa: PLC0415
+    from experiments.post_training.task_curation.release_stages.manifest import seal_json  # noqa: PLC0415
+
     if not write:
         return {
-            "backend": {"source_count": len(rows)},
-            "identity": {"fingerprint_count": len(identity.fingerprints)},
+            "backend": {"source_count": len(projection.backend.sources)},
+            "identity": {"fingerprint_count": len(projection.identity.fingerprints)},
             "sql_writes": 0,
             "model_requests": 0,
             "continuation": reference.model_dump(mode="json"),
         }
-    backend_ref = seal_json(str(StoragePath(output_root) / "backend-map.json"), backend.model_dump(mode="json"))
-    identity_ref = seal_json(str(StoragePath(output_root) / "source-identities.json"), identity.model_dump(mode="json"))
+    backend_ref = seal_json(
+        str(StoragePath(output_root) / "backend-map.json"), projection.backend.model_dump(mode="json")
+    )
+    identity_ref = seal_json(
+        str(StoragePath(output_root) / "source-identities.json"), projection.identity.model_dump(mode="json")
+    )
     lineage = {
         "continuation": reference.model_dump(mode="json"),
-        "superseded": graph_ref.model_dump(mode="json"),
-        "archived_source_ids": sorted(pending),
+        "superseded": projection.graph_ref.model_dump(mode="json"),
+        "archived_source_ids": sorted(projection.pending),
     }
     backend_receipt = seal_json(
         str(StoragePath(output_root) / "backend-composition-receipt.json"),
         {
             **lineage,
             "backend": backend_ref.model_dump(mode="json"),
-            "source_count": len(rows),
-            "measured_replacements": sorted(changed),
+            "source_count": len(projection.backend.sources),
+            "measured_replacements": sorted(projection.changed),
         },
     )
     identity_receipt = seal_json(
@@ -255,22 +292,22 @@ def project_identity(reference: ArtifactRef, *, snapshot_id: str, output_root: s
         {
             **lineage,
             "identity": identity_ref.model_dump(mode="json"),
-            "fingerprint_count": len(identity.fingerprints),
+            "fingerprint_count": len(projection.identity.fingerprints),
             "archived_pair_reviews": [
                 row.model_dump(mode="json")
                 for row in canonical_identity_survey(
-                    read_ref(ArtifactRef.model_validate(documents["identity_survey"]))
+                    read_ref(ArtifactRef.model_validate(projection.previous["documents"]["identity_survey"]))
                 ).reviews
-                if {row.similarity.left, row.similarity.right} & pending
+                if {row.similarity.left, row.similarity.right} & projection.pending
             ],
         },
     )
     return {
-        **previous,
+        **projection.previous,
         "snapshot_id": snapshot_id,
         **lineage,
-        "backend": {"source_count": len(rows)},
-        "identity": {"fingerprint_count": len(identity.fingerprints)},
+        "backend": {"source_count": len(projection.backend.sources)},
+        "identity": {"fingerprint_count": len(projection.identity.fingerprints)},
         "documents": {
             "backend_map": backend_ref.model_dump(mode="json"),
             "identity_survey": identity_ref.model_dump(mode="json"),

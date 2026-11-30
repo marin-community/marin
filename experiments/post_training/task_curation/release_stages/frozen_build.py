@@ -66,7 +66,7 @@ def scoped_report(plan: dict, declared: dict, evidence: DriftEvidence) -> DriftR
                 verified as verified_continuation,
             )
 
-            manifest, _, _ = verified_continuation(result.cut.continuation)
+            manifest = verified_continuation(result.cut.continuation).manifest
             report = report.model_copy(
                 update={"pending": {**report.pending, **{row.id: row.pending_claims for row in manifest.pending}}}
             )

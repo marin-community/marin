@@ -2231,7 +2231,7 @@ def _fresh_qc_index_step(
                     verified,
                 )
 
-                manifest, _, _ = verified(cut.continuation)
+                manifest = verified(cut.continuation).manifest
                 reuse = {
                     "prior_index": manifest.qc_index.model_dump(mode="json"),
                     "removed_sources": plan.removed_sources,
@@ -2374,7 +2374,7 @@ def _curriculum_load_step(
                     verified,
                 )
 
-                manifest, _, _ = verified(cut.continuation)
+                manifest = verified(cut.continuation).manifest
                 continuation_load = {
                     "target_load_id": plan.curriculum_target_load_id,
                     "expected_current_load_id": manifest.expected_current_curriculum_load_id,
@@ -2931,7 +2931,7 @@ def _continuation_projection_step(plan: ReleasePlan, plan_handle: ArtifactStep, 
             verified,
         )
 
-        _, base, _ = verified(cut.continuation)
+        base = verified(cut.continuation).base
         if node == "identity_backend_compose":
             proof = project_identity(
                 cut.continuation, snapshot_id=plan.snapshot_id, output_root=stage_output_root(plan, "identity-backend")
