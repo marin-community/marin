@@ -370,6 +370,11 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
     ]
     for suffix in sorted(SOURCE_SUFFIXES):
         command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
+    # prepare_landing_environment builds the bundle worktree a REAL .venv (its gates
+    # validate the bundle's own code). The source-suffix includes would sweep
+    # site-packages into the bundle and blow iris's 25MB cap (the multiturnchat run #9
+    # resurvey refusal); the worker never needs the host environment.
+    command.extend(["--exclude", r"(^|/)\.venv(/|$)"])
     for name in RESURVEY_SECRETS:
         command.extend(["--secret", name, f"env:{name}"])
     return [
