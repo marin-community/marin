@@ -134,19 +134,14 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
             logger="console",
             batch_builder="driver",
             algorithm=sections.Algorithm(
-                advantage_estimator="rloo_n",
-                group_advantage_min_size=2,
+                # Scoring-only (updates=0): advantages are never consumed.
+                # rloo_n's minimum-baseline invariant rejects groups whose
+                # error handling masks baseline contributors (observed:
+                # TrainingGroupInvariantError on a holdout group with two
+                # masked samples). The Snowball reference probe uses grpo.
+                advantage_estimator="grpo",
                 use_kl_loss=False,
                 use_kl_in_reward=False,
-                use_entropy_loss=False,
-                advantage_batch_normalize=False,
-                policy_loss_type="regular",
-                loss_reduction="token_mean",
-                rloo_n_filter_zero_reward_groups=True,
-                eps_clip_low=0.2,
-                eps_clip_high=0.2,
-                off_policy_correction="tis",
-                group_admission=sections.GroupAdmission(stall_timeout=18000),
             ),
             policy=sections.Policy(
                 megatron_config=sections.PolicyMegatronConfig(
