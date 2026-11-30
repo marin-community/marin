@@ -7,7 +7,7 @@ licensed under Apache 2.0.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Optional
+from typing import Optional, Sequence
 
 import loguru
 import numpy as np
@@ -185,6 +185,8 @@ def compute_rloo_n_outcome_advantage(
     exclude_from_baseline: Optional[np.ndarray] = None,
     group_advantage_invariant: GroupAdvantageInvariant | None = None,
     config=None,
+    unshaped_outcomes: Optional[Sequence[float]] = None,
+    clamp_all_fail_positive: bool = False,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -308,6 +310,31 @@ def compute_rloo_n_outcome_advantage(
                 factor = n_included / (n_included - 1)
                 scores[i] = (scores[i] - id2mean[group_id]) * factor
 
+        if clamp_all_fail_positive:
+            if unshaped_outcomes is None:
+                raise ValueError("clamp_all_fail_positive requires unshaped_outcomes for every row")
+            if len(unshaped_outcomes) != bsz:
+                raise ValueError(
+                    f"unshaped_outcomes must have one entry per row: got {len(unshaped_outcomes)} for {bsz} rows"
+                )            # In an all-fail group that unfiltered only because shaping differentiated its
+            # rows, zero-sum RLOO hands every clean wrong answer a positive advantage.
+            # Clamp those to 0; the charged rows keep their negative advantage. Groups with
+            # unshaped variance (natural partial credit) and mixed groups are untouched.
+            n_clamped = 0
+            for group_id in set(index):
+                included = id2included_indices[group_id]
+                if id2no_variance.get(group_id, False) or len(included) < min_group_size:
+                    continue
+                unshaped = [float(unshaped_outcomes[i]) for i in included]
+                if any(value > 0 for value in unshaped) or max(unshaped) != min(unshaped):
+                    continue
+                for i in included:
+                    if scores[i] > 0:
+                        scores[i] = 0.0
+                        n_clamped += 1
+            if n_clamped:
+                loguru.logger.info(f"RLOO-N: clamped {n_clamped} positive advantages in all-fail groups")
+
         # Log summary statistics
         n_excluded = sum(len(v) for v in id2excluded_indices.values())
         n_groups_all_excluded = sum(1 for group_id in set(index) if len(id2included_scores[group_id]) == 0)
@@ -340,6 +367,8 @@ def compute_rloo_n_pbs_advantage(
     group_advantage_invariant: GroupAdvantageInvariant | None = None,
     config=None,
     token_level_shaping: Optional[torch.Tensor] = None,
+    unshaped_outcomes: Optional[Sequence[float]] = None,
+    clamp_all_fail_positive: bool = False,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Combine RLOO-N outcome advantage with potential-based token shaping.
@@ -376,6 +405,8 @@ def compute_rloo_n_pbs_advantage(
         exclude_from_baseline=exclude_from_baseline,
         group_advantage_invariant=group_advantage_invariant,
         config=config,
+        unshaped_outcomes=unshaped_outcomes,
+        clamp_all_fail_positive=clamp_all_fail_positive,
         **kwargs,
     )
 

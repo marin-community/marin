@@ -104,9 +104,10 @@ def _tool_call_identities(message: Mapping[str, Any]) -> list[str]:
     for call in message.get("tool_calls") or []:
         if not isinstance(call, Mapping):
             continue
-        function = call.get("function") if isinstance(call.get("function"), Mapping) else {}
+        raw_function = call.get("function")
+        function = raw_function if isinstance(raw_function, Mapping) else {}
         name = call.get("name") or function.get("name") or ""
-        arguments = call.get("arguments", function.get("arguments"))
+        arguments = call.get("arguments") or function.get("arguments")
         identities.append(f"tool{PART_SEPARATOR}{name}{PART_SEPARATOR}{canonical_arguments(arguments)}")
     return identities
 
@@ -237,6 +238,14 @@ class TailLoop:
         return self.start + self.period
 
 
+def final_trainable_tail(response_ids: Sequence[int], loss_mask: Sequence[int], tail_tokens: int) -> list[int]:
+    """The last ``tail_tokens`` token IDs of the final trainable segment, or an empty list."""
+    segments = _active_segments(response_ids, loss_mask)
+    if not segments:
+        return []
+    return segments[-1][0][-tail_tokens:]
+
+
 def detect_tail_loop(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
@@ -273,3 +282,115 @@ def detect_tail_loop(
     while periodic_start > 0 and segment_tokens[periodic_start - 1] == segment_tokens[periodic_start - 1 + period]:
         periodic_start -= 1
     return TailLoop(segment_positions[periodic_start], period, segment_positions[-1] + 1)
+
+
+def _char_gram_set(text: str, n: int) -> frozenset[str]:
+    """The lowercase whitespace-collapsed character n-grams of one identity string."""
+    normalized = " ".join(text.split()).lower()
+    if len(normalized) < n:
+        return frozenset({normalized})
+    return frozenset(normalized[index : index + n] for index in range(len(normalized) - n + 1))
+
+
+def _jaccard(first: frozenset[str], second: frozenset[str]) -> float:
+    if not first and not second:
+        return 1.0
+    if not first or not second:
+        return 0.0
+    return len(first & second) / len(first | second)
+
+
+def near_duplicate_chain(
+    identities: Sequence[str],
+    *,
+    window: int = 8,
+    chain: int = 3,
+    threshold: float = 0.8,
+    gram_size: int = 3,
+) -> bool:
+    """Whether ``chain`` actions within the last ``window`` are mutually near-duplicates.
+
+    Actions compare by character n-gram Jaccard similarity of their canonical
+    identities, so retries that differ only in small details count as repeats
+    while genuinely different work does not. Wait-only actions are included:
+    the caller gates the charge on outcomes.
+    """
+    if chain < 2 or len(identities) < chain:
+        return False
+    grams = [_char_gram_set(identity, gram_size) for identity in identities[-window:]]
+    for index, first in enumerate(grams):
+        similar = sum(
+            1 for other_index, other in enumerate(grams) if other_index != index and _jaccard(first, other) >= threshold
+        )
+        if similar >= chain - 1:
+            return True
+    return False
+
+
+def has_periodic_cycle(
+    identities: Sequence[str],
+    *,
+    period: int = 2,
+    span: int = 4,
+    threshold: float = 0.8,
+    gram_size: int = 3,
+) -> bool:
+    """Whether the last ``span`` actions alternate as a near-duplicate A,B,A,B cycle.
+
+    Turns ``period`` apart must be near-duplicates while adjacent turns stay
+    distinct, so a two-action cycle counts and straight repetition does not.
+    """
+    if len(identities) < span:
+        return False
+    grams = [_char_gram_set(identity, gram_size) for identity in identities[-span:]]
+    across = all(_jaccard(grams[i], grams[i + period]) >= threshold for i in range(span - period))
+    within = all(_jaccard(grams[i], grams[i + 1]) < threshold for i in range(span - 1))
+    return across and within
+
+
+def find_periodic_run(tokens: Sequence[int], *, max_period_tokens: int, minimum_occurrences: int) -> bool:
+    """Whether the token sequence contains a run of ``minimum_occurrences`` period repeats.
+
+    Unlike :func:`detect_tail_loop` this does not require the repetition to align
+    exactly with the sequence end, so loops truncated mid-period by a timeout or a
+    turn cap still count. Callers pass the tail window they want judged; runs
+    entirely before it are ignored because the detector charges endings, not
+    history.
+    """
+    length = len(tokens)
+    if length < minimum_occurrences:
+        return False
+    for period in range(1, max_period_tokens + 1):
+        needed = period * (minimum_occurrences - 1)
+        if needed >= length:
+            break
+        run = 0
+        for offset in range(length - period):
+            run = run + 1 if tokens[offset] == tokens[offset + period] else 0
+            if run >= needed:
+                return True
+    return False
+
+
+def ngram_degeneration_ratio(
+    response_ids: Sequence[int],
+    loss_mask: Sequence[int],
+    *,
+    n: int = 8,
+    min_tokens: int = 64,
+) -> float | None:
+    """The distinct n-gram share of the final trainable segment, or ``None`` below ``min_tokens``.
+
+    A ratio near 1.0 is fully varied text; a low ratio marks degenerate
+    repetition that exact periodicity cannot express. ``None`` keeps short turns
+    unjudged.
+    """
+    segments = _active_segments(response_ids, loss_mask)
+    if not segments:
+        return None
+    tokens = segments[-1][0]
+    total = len(tokens) - n + 1
+    if total < 1:
+        return None
+    grams = {tuple(tokens[index : index + n]) for index in range(total)}
+    return len(grams) / total

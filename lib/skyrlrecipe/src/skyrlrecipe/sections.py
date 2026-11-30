@@ -441,6 +441,8 @@ class Algorithm(Section):
     ] = field("token_mean")
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
+    rloo_clamp_all_fail_positive_advantage: bool = field(False)
+    "In all-fail groups that unfiltered only via reward shaping, clamp positive advantages on failed rows to 0."
     gamma: int | float = field(1.0)
     eps_clip_low: int | float = field(0.2)
     eps_clip_high: int | float = field(0.2)
@@ -717,6 +719,14 @@ class Loop(Section):
     minimum_occurrences: int = field(4)
     advantage_penalty_per_token: int | float = field(0.0)
     max_advantage_penalty: int | float = field(0.2)
+    penalty: int | float = field(0.0)
+    "Outcome-gated trajectory charge when the loop-detector family fires on a failed final row."
+    ngram: int = field(8)
+    ngram_ratio_threshold: int | float = field(0.5)
+    ngram_min_tokens: int = field(64)
+    near_dup_jaccard: int | float = field(0.8)
+    near_dup_window: int = field(8)
+    near_dup_chain: int = field(3)
 
 
 class Passthrough(Section):
@@ -748,7 +758,7 @@ class ReasoningSpan(Section):
 
 
 class TrajectoryRewardShaping(Section):
-    schema_version: int = field(2)
+    schema_version: int = field(3)
     enabled: bool = field(False)
     loop: Loop = Field(default_factory=Loop)
     passthrough: Passthrough = Field(default_factory=Passthrough)

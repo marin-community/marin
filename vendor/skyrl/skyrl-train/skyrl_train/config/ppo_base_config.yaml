@@ -189,6 +189,7 @@ trainer:
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
+    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
@@ -472,7 +473,7 @@ generator:
   eval_n_samples_per_prompt: 1
 
   trajectory_reward_shaping:
-    schema_version: 2
+    schema_version: 3
     enabled: false
     loop:
       max_period_tokens: 64
@@ -480,6 +481,16 @@ generator:
       minimum_occurrences: 4
       advantage_penalty_per_token: 0.0
       max_advantage_penalty: 0.2
+      penalty: 0.0
+      # Outcome-gated trajectory charge when the loop-detector family (near-duplicate
+      # actions, action cycle, non-anchored periodic run, n-gram degeneration) fires on
+      # a failed final row. Requires action_identities from the rollout projection.
+      ngram: 8
+      ngram_ratio_threshold: 0.5
+      ngram_min_tokens: 64
+      near_dup_jaccard: 0.8
+      near_dup_window: 8
+      near_dup_chain: 3
     passthrough:
       # Subtract from optimization reward when the Harbor taxonomy classifies the terminal exception as PASSTHROUGH.
       penalty: 0.0

@@ -18,6 +18,7 @@ from skyrl_gym.verification import (
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
+from rolloutengine.repetition import action_identity
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
@@ -394,6 +395,16 @@ def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> 
     return runner_config.sampling_params.logprobs is not None
 
 
+def action_identities(messages: Sequence[dict[str, Any]]) -> list[str]:
+    """The canonical loop-detector identity of each assistant turn, in conversation order.
+
+    Consumed by the outcome-gated ``loop.penalty`` shaping component; the
+    canonicalization is exactly ``rolloutengine.repetition.action_identity`` so
+    offline detector replays and live charges agree.
+    """
+    return [action_identity(message) for message in messages if message.get("role") == "assistant"]
+
+
 def _training_batch(
     rollouts: Sequence[TrainingRollout],
     decisions: Sequence[_TrainingDecision],
@@ -429,6 +440,7 @@ def _training_batch(
         rewards=rewards,
         verification_results=verification,
         evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
+        action_identities=[action_identities(rollout.messages) for rollout in rollouts],
         loss_masks=masks,
         stop_reasons=[rollout.stop_reason for rollout in rollouts],
         rollout_metrics={},

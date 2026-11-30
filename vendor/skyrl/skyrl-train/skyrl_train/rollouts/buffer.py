@@ -210,6 +210,7 @@ class RowFacts:
     env_classes: tuple[str, ...] | None
     group_metrics: dict[str, float]
     stop_reasons: tuple[str | None, ...] | None
+    unshaped_outcomes: tuple[float, ...] | None
 
     @classmethod
     def from_batch(cls, batch: TrajectoryBatch) -> RowFacts:
@@ -284,6 +285,9 @@ class RowFacts:
             env_classes=tuple(batch["env_classes"]) if "env_classes" in batch else None,
             group_metrics=dict(batch.get("rollout_metrics") or {}),
             stop_reasons=tuple(batch["stop_reasons"]) if batch.get("stop_reasons") is not None else None,
+            unshaped_outcomes=tuple(float(value) for value in batch["unshaped_rewards"])
+            if batch.get("unshaped_rewards") is not None
+            else None,
         )
 
 
