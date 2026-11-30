@@ -3,8 +3,8 @@
 
 """One bounded fetch of a node's task attempts and their usage, for the Node Details job row.
 
-A separate dataset from the node overview: a dataset runs all its sources on every request, so
-the controller-row queries here cost nothing until someone opens the job row.
+A separate dataset from the node overview, which stays one source query: the job row's two
+queries run beside it on each Node Details load and are cached per window.
 """
 
 import re

@@ -13,7 +13,7 @@ import pyarrow.ipc as ipc
 import pytest
 import server
 from benchmarks import dashboard_query_cost as benchmark
-from conftest import create_iris_job_tables
+from conftest import create_iris_job_tables, install_finelog_dialect_macros
 from starlette.testclient import TestClient
 
 # A configured cluster: the node jobs route rejects any other before querying.
@@ -129,12 +129,11 @@ def test_dashboard_replay_writes_evidence_and_reuses_only_warm_bridge_caches(tmp
         )
         # Node details' job panels load with the rest; their tables are empty here.
         create_iris_job_tables(database)
-        database.execute("CREATE MACRO to_timestamp_millis(value) AS to_timestamp(value / 1000.0)::TIMESTAMP")
-        database.execute("CREATE MACRO date_bin(width, moment) AS time_bucket(width, moment)")
+        install_finelog_dialect_macros(database)
         database.execute(
-            """INSERT INTO "telemetry_v1.node_agent" VALUES
-                   ('cw-us-east-02a', 'node-a', 'iris-node-agent', 'gpu_power_watts',
-                    '{"gpu_index":"0"}', 10770000, 1, 400)"""
+            f"""INSERT INTO "telemetry_v1.node_agent" VALUES
+                   ('{NODE_CLUSTER}', 'node-a', 'iris-node-agent', 'gpu_power_watts',
+                    '{{"gpu_index":"0"}}', 10770000, 1, 400)"""
         )
 
         class Upstream:

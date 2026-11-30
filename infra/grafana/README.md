@@ -882,8 +882,8 @@ Keep a dashboard under development on a short default range with auto-refresh
 off, and bound every query by the dashboard range.
 
 `utilization.json` is also a production dashboard: which node to look at, with each node
-linking to Node details on the same range. Node details shows the node's hardware and, in a
-collapsed row served by `/v1/node/jobs`, its jobs. In production every signed-in viewer's
+linking to Node details on the same range. Node details opens on the node's jobs, served by
+`/v1/node/jobs`, above its hardware. In production every signed-in viewer's
 load reaches the hub, and what bounds it is the bridge's 20 s cache (shared per query and
 time window), the 20 s query deadline, auto-refresh off and the 15-minute default range; a
 test requires the last two and caps the dashboard at two distinct queries. The deployed
