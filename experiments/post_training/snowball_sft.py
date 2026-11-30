@@ -13,6 +13,7 @@ import yaml
 from fray.types import ResourceConfig
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig
+from levanter.store.cache import CacheCatalog
 from levanter.utils.mesh import MeshConfig
 from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -124,6 +125,16 @@ def _publish_data_manifest(*, output: str, sha256: str, bucket: str = _DATA_BUCK
     if bucket.endswith("/"):
         raise ValueError(f"bucket must not end with '/': {bucket}")
     contents = contents.replace(f"{_DATA_BUCKET}/".encode(), f"{bucket}/".encode())
+    # Levanter reads every cache from the catalog's cache_dir, not from the component paths above.
+    catalog_path = json.loads(contents)["cache_catalog"]
+    outside = sorted(
+        entry.cache_dir
+        for entries in CacheCatalog.load(catalog_path).splits.values()
+        for entry in entries.values()
+        if not entry.cache_dir.startswith(f"{bucket}/")
+    )
+    if outside:
+        raise ValueError(f"{catalog_path} reads {len(outside)} caches outside {bucket}, including {outside[0]}")
     directory = StoragePath(output)
     directory.mkdirs()
     (directory / _MANIFEST).write_bytes(contents)
