@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:R2E-Gym__R2E-Gym-V1",
+      "previous_input_sha256": "8f94ea6830fcd72ce08219d696cac5c4d031625c3779a83aa838e1805e005e2a",
+      "refreshed_input_sha256": "b7998e1711d98c113d7254021c2d3e8f12e1708c2a0de75a243ce3c57f30e480",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/oracle-filter-swe/empty-fingerprints/2026.11.14.1/fingerprints.json",
+      "survey_sha256": "c57017ca626a8895ee1ffa77740e239734f4696a14560cb4543bca0fdddbdb6e"
+    }
+  ]
+}

@@ -1118,6 +1118,18 @@
         },
         "reason": "measurement-receipts-incomplete"
       }
+    ],
+    "TaskTrove:R2E-Gym__R2E-Gym-V1": [
+      {
+        "reason": "grader-defect",
+        "evidence": {
+          "kind": "receipt",
+          "message": "Coordinator ruling: STOP the route (2026-11-30). Its tasks need their own compose grader bridge, which by the 2026-11-28 FineEnvs ruling stays behind the Harbor runtime, and the 20261126a release is ungradeable as published. R2E-Gym-V1 stays Excluded, terminal for this release. The sealed converter rejection receipt measures the population's rows as failing conversion on a grader defect (the grader needs its own Docker grading service, which by the 2026-11-28 FineEnvs ruling stays behind the Harbor runtime), so the population's reward is untrustworthy as an executable TaskSpec population. Clears when a replacement ruling admits a republished population whose grader converts through the maintained machinery.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/conversion-rejections/2026.11.30.1/8a338cd5225a50fcc927539b/conversion-exclusions.jsonl",
+          "sha256": "8a338cd5225a50fcc927539b09e611868014f6d9dfbc4c0738729524f5b5b0b9",
+          "expected": null
+        }
+      }
     ]
   },
   "version": 1
