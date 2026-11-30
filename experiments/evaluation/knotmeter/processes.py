@@ -72,7 +72,7 @@ def stop_group(process: subprocess.Popen) -> None:
 def run_logged(
     command: list[str], environment: dict[str, str], log: Path, timeout: int, *, sample: Path | None = None
 ) -> None:
-    """Run a child process while streaming its logs and sampling its process tree."""
+    """Stream a child process's logs and sample its process tree when requested."""
     with (
         log.open("w") as artifact,
         subprocess.Popen(
