@@ -139,3 +139,34 @@ def test_maintained_cli_executes_the_frozen_exact_census(tmp_path, monkeypatch):
         == 0
     )
     assert measured == [reference]
+
+
+def test_unrecognized_contracts_are_counted_as_unavailable_without_hiding_later_rows(tmp_path, monkeypatch):
+    tasks = [converted(), native().model_copy(update={"context": converted().context}), converted(answer="B")]
+    path = tmp_path / "population.parquet"
+    pq.write_table(pa.Table.from_pylist([{"task_spec": t.model_dump_json()} for t in tasks]), path)
+    uri = "s3://regional-bucket/tasks.parquet"
+    fingerprint = _fingerprint("Test:A").model_copy(
+        update={"task_count": 3, "inputs": {uri: hashlib.sha256(path.read_bytes()).hexdigest()}}
+    )
+    original_open = StoragePath.open
+    monkeypatch.setattr(
+        StoragePath,
+        "open",
+        lambda self, *a, **kw: path.open(*a, **kw) if str(self) == uri else original_open(self, *a, **kw),
+    )
+    measured = exact.census(fingerprint, "regional-bucket")
+    assert measured.rows == 3
+    assert sum(measured.keys.values()) == 2
+    assert len(measured.unavailable) == 1
+    assert measured.unavailable[0].status == "UNAVAILABLE"
+    result = exact.compare(measured, measured)
+    assert result["complete"] is False
+    assert result["exact_shared_unique"] is None
+    assert result["known_shared_unique_lower_bound"] == 2
+    stale = WRAPPER.replace("(e.g. 'Answer: A')", "(e.g. 'Answer: G')")
+    task = native().model_copy(
+        update={"context": TaskSpec.model_validate(task_document("stale", stale + QUESTION)).context}
+    )
+    diagnostic = exact.extraction_unavailable(task, ValueError("format"))
+    assert diagnostic.safe_format == stale.strip()

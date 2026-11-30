@@ -1003,7 +1003,9 @@ all options and the answer letter. It supports converted Verifyit MCQ tasks and
 native MCQA `contract.json` resources. Their declared delivery wrappers are
 removed; Unicode NFKC normalization and whitespace collapse preserve case.
 The receipt reports distinct question-and-answer matches and matching row counts,
-including repeated rows. An unsupported grading contract fails the census.
+including repeated rows. Extraction failures are recorded per task after the
+complete population scan. The failed census then reports known-match lower
+bounds and typed unavailable residuals; it leaves exact totals unavailable.
 This measurement changes neither source status nor published populations.
 
 Omit `--manifest` when fingerprints pin complete durable S3 TaskSpec inputs.

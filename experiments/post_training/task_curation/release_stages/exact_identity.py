@@ -10,7 +10,7 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -104,11 +104,40 @@ def choice_identity(task: TaskSpec) -> ChoiceIdentity:
 
 
 @dataclass(frozen=True)
+class ExtractionUnavailable:
+    task_id: str
+    detail: str
+    header_sha256: str | None
+    safe_format: str | None
+    status: Literal["UNAVAILABLE"] = "UNAVAILABLE"
+    reason: Literal["identity-extraction-unavailable"] = "identity-extraction-unavailable"
+
+
+def extraction_unavailable(task: TaskSpec, error: Exception) -> ExtractionUnavailable:
+    """Retain typed residuals and only whitelisted formatting syntax, never question text."""
+    header = None
+    safe = None
+    if task.context.events and isinstance(task.context.events[0], TextMessage):
+        header = task.context.events[0].content.partition("\n\n")[0]
+        labels = LISTED_OPTIONS.search(header)
+        if labels is not None:
+            headers = {
+                f"{MCQA_FORMAT_PREFIX}'Answer: {wrapper.format(labels.group(1))}' "
+                f"(e.g. 'Answer: {wrapper.format(chr(example))}')."
+                for wrapper in MCQA_FORMAT_WRAPPERS
+                for example in range(ord("A"), ord("Z") + 1)
+            }
+            safe = header if header in headers else None
+    return ExtractionUnavailable(task.id, str(error)[:300], canonical_sha256(header) if header else None, safe)
+
+
+@dataclass(frozen=True)
 class IdentityCensus:
     rows: int
     keys: Counter[str]
     questions: Counter[str]
     key_sha256: str
+    unavailable: tuple[ExtractionUnavailable, ...] = ()
 
 
 def census(fingerprint: SourceFingerprint, bucket: str) -> IdentityCensus:
@@ -116,6 +145,7 @@ def census(fingerprint: SourceFingerprint, bucket: str) -> IdentityCensus:
     keys: Counter[str] = Counter()
     questions: Counter[str] = Counter()
     rows = 0
+    unavailable = []
     for uri, digest in sorted(fingerprint.inputs.items()):
         if not uri.startswith(f"s3://{bucket}/"):
             raise ValueError("Exact identity population is outside the worker region")
@@ -133,30 +163,44 @@ def census(fingerprint: SourceFingerprint, bucket: str) -> IdentityCensus:
             for batch in parquet.iter_batches(batch_size=128, columns=[column]):
                 for encoded in batch.column(column).to_pylist():
                     document = json.loads(encoded)
-                    identity = choice_identity(TaskSpec.model_validate(document.get("task", document)))
+                    task = TaskSpec.model_validate(document.get("task", document))
+                    rows += 1
+                    try:
+                        identity = choice_identity(task)
+                    except (ValueError, KeyError) as error:
+                        unavailable.append(extraction_unavailable(task, error))
+                        continue
                     keys[canonical_sha256((identity.question, identity.answer))] += 1
                     questions[canonical_sha256(identity.question)] += 1
-                    rows += 1
                 if rows % 8192 == 0:
                     logger.info("EXACT_IDENTITY_PROGRESS rows=%d expected=%d", rows, fingerprint.task_count)
     if rows != fingerprint.task_count:
         raise ValueError(f"Exact identity count differs: {rows} != {fingerprint.task_count}")
-    return IdentityCensus(rows, keys, questions, canonical_sha256(sorted(keys.items())))
+    return IdentityCensus(rows, keys, questions, canonical_sha256(sorted(keys.items())), tuple(unavailable))
 
 
 def compare(left: IdentityCensus, right: IdentityCensus) -> dict:
     """Report unique identities and occurrence counts so within-source repeats stay visible."""
     shared = left.keys.keys() & right.keys.keys()
+    complete = not left.unavailable and not right.unavailable
     return {
+        "complete": complete,
+        "left_unavailable": len(left.unavailable),
+        "right_unavailable": len(right.unavailable),
+        "known_shared_unique_lower_bound": len(shared),
         "left_rows": left.rows,
         "right_rows": right.rows,
-        "left_unique": len(left.keys),
-        "right_unique": len(right.keys),
-        "exact_shared_unique": len(shared),
-        "exact_shared_occurrences": sum(min(left.keys[k], right.keys[k]) for k in shared),
-        "left_rows_matching_right": sum(left.keys[k] for k in shared),
-        "right_rows_matching_left": sum(right.keys[k] for k in shared),
-        "shared_questions_unique": len(left.questions.keys() & right.questions.keys()),
+        "left_unique": len(left.keys) if complete else None,
+        "known_left_unique": len(left.keys),
+        "right_unique": len(right.keys) if complete else None,
+        "known_right_unique": len(right.keys),
+        "exact_shared_unique": len(shared) if complete else None,
+        "exact_shared_occurrences": sum(min(left.keys[k], right.keys[k]) for k in shared) if complete else None,
+        "left_rows_matching_right": sum(left.keys[k] for k in shared) if complete else None,
+        "known_left_matching_rows_lower_bound": sum(left.keys[k] for k in shared),
+        "right_rows_matching_left": sum(right.keys[k] for k in shared) if complete else None,
+        "known_right_matching_rows_lower_bound": sum(right.keys[k] for k in shared),
+        "shared_questions_unique": len(left.questions.keys() & right.questions.keys()) if complete else None,
         "left_identity_sha256": left.key_sha256,
         "right_identity_sha256": right.key_sha256,
     }
@@ -176,6 +220,19 @@ def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
         raise ValueError("Exact identity output is outside its frozen release")
     sources = sorted(inputs.fingerprints)
     measured = [census(inputs.fingerprints[source], StoragePath(inputs.artifact_root).bucket) for source in sources]
+    attempt = StoragePath(inputs.artifact_root) / "attempts" / uuid4().hex
+    residuals = {}
+    for source, measured_source in zip(sources, measured, strict=True):
+        if measured_source.unavailable:
+            ref = seal_json(
+                str(attempt / f"{canonical_sha256(source)}-unavailable.json"),
+                {
+                    "source_id": source,
+                    "status": "UNAVAILABLE",
+                    "findings": [asdict(x) for x in measured_source.unavailable],
+                },
+            )
+            residuals[source] = {"count": len(measured_source.unavailable), "receipt": ref.model_dump(mode="json")}
     document = {
         "kind": "atlas-exact-mcqa-identity-receipt-v1",
         "inputs": reference.model_dump(mode="json"),
@@ -188,8 +245,15 @@ def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
             "identity": ["question including options", "uppercase answer letter"],
         },
         "measurement": compare(*measured),
+        "unavailable_by_source": residuals,
         "completed_at": datetime.now(UTC).isoformat(),
     }
-    result = seal_json(str(StoragePath(inputs.artifact_root) / "attempts" / uuid4().hex / "receipt.json"), document)
-    print("EXACT_IDENTITY_COMPLETE " + json.dumps(document["measurement"]), flush=True)
+    result = seal_json(str(attempt / "receipt.json"), document)
+    print(
+        "EXACT_IDENTITY_MEASURED "
+        + json.dumps({"receipt": result.model_dump(mode="json"), "measurement": document["measurement"]}),
+        flush=True,
+    )
+    if residuals:
+        raise ValueError(f"Exact identity UNAVAILABLE; complete population diagnostics sealed at {result.uri}")
     return result
