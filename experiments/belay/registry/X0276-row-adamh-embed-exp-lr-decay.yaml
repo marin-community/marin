@@ -112,6 +112,13 @@ trials:
   commit: 890e58280d
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.4005
+  delta:
+  - -0.0101
+  steps: 39210
+  baseline: s7n-d1024 2.4106 (same commit, seed 0)
+  step_time_change: -1%
 - id: t005
   variant: X0276 + X0250 per-rung matrix decay rule
   rung: competitive-d1280
