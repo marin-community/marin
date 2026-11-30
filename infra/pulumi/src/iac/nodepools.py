@@ -35,6 +35,7 @@ class NodePoolSpec:
     node_labels: dict[str, str]
     autoscaling: bool = True
     target_racks: int | None = None
+    node_configuration_update_strategy: str | None = None
 
 
 def derive_nodepools(config: IrisClusterConfig, *, cpu_scale_group: str | None = None) -> list[NodePoolSpec]:
@@ -73,6 +74,7 @@ def derive_nodepools(config: IrisClusterConfig, *, cpu_scale_group: str | None =
                 ),
                 autoscaling=target_racks is None,
                 target_racks=target_racks,
+                node_configuration_update_strategy=coreweave.node_configuration_update_strategy,
             )
         )
     return specs

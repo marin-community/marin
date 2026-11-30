@@ -297,6 +297,7 @@ class GcpSliceConfig(_Config):
 class CoreweaveSliceConfig(_Config):
     region: str = ""
     instance_type: str = ""  # e.g. "gd-8xh100ib-i128"
+    node_configuration_update_strategy: Literal["Manual", "OnSpecUpdate", "Always"] | None = None
 
 
 class ManualSliceConfig(_Config):
