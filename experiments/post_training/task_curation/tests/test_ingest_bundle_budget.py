@@ -3,6 +3,7 @@
 
 """The ingest worker and resurvey bundles stay well under iris's bundle cap."""
 
+import ast
 import os
 import re
 import subprocess
@@ -130,3 +131,87 @@ def test_bundle_uv_sync_closure_succeeds():
             cwd=trimmed,
             check=True,
         )
+
+
+def _experiment_import_closure(entry: Path) -> set[Path]:
+    """Every in-repo ``experiments/**`` module the entry's import graph reaches.
+
+    Static walk over Import/ImportFrom at every depth (function-level imports
+    included), resolving absolute ``experiments.*`` and relative imports to
+    files. A name that matches a file is treated as a module: the walk
+    over-approximates, which only ever carries extra files.
+    """
+    experiments_root = _repo_root() / "experiments"
+    seen: set[Path] = set()
+    queue = [entry.resolve()]
+
+    def resolve_module(base_parts: list[str], name: str | None) -> Path | None:
+        parts = [*base_parts, *(name.split(".") if name else [])]
+        if not parts or parts[0] != "experiments":
+            return None
+        module = experiments_root.joinpath(*parts[1:]).with_suffix(".py")
+        if module.is_file():
+            return module
+        package = experiments_root.joinpath(*parts[1:], "__init__.py")
+        if package.is_file():
+            return package
+        return None
+
+    while queue:
+        module = queue.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        relative = module.relative_to(experiments_root).with_suffix("")
+        package_parts = relative.parts[:-1]
+        for node in ast.walk(ast.parse(module.read_text(), filename=str(module))):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    resolved = resolve_module([], alias.name)
+                    if resolved:
+                        queue.append(resolved)
+                continue
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            base_parts = package_parts[: len(package_parts) - (node.level - 1)] if node.level else []
+            parent = resolve_module(list(base_parts), node.module)
+            if parent:
+                queue.append(parent)
+            for alias in node.names:
+                sub_base = [
+                    *base_parts,
+                    *(node.module.split(".") if node.module else []),
+                ]
+                submodule = resolve_module(sub_base, alias.name)
+                if submodule:
+                    queue.append(submodule)
+    return seen
+
+
+def test_bundle_carries_the_worker_import_closure():
+    """The bundle carries every ``experiments/**`` module the workers import.
+
+    The container's worker and resurvey entrypoints import the task_curation
+    package closure from the bundle alone. The targeted exclude bit lane by
+    lane tonight — the root LICENSE (hatchling), the root config/ (rigging's
+    forced include), then experiments/post_training/glm.py (pipeline.py and a
+    dozen task_curation modules reach it) and the experiments/datakit subtree
+    the lexical stage's decontam config pulls — each dying the prepare or
+    resurvey worker at import or build time in-region, and the uv-sync closure
+    test cannot see python imports. The roots keep the whole experiments tree
+    now; this walk pins that decision: if anyone re-slims the roots, the test
+    names the reached modules the bundle would drop instead of failing on Iris.
+    """
+    workspace = _repo_root()
+    exclude = re.compile(BUNDLE_EXCLUDE_PATTERN)
+    files = collect_workspace_files(workspace, exclude=exclude, extra_includes=())
+    carried = {path.relative_to(workspace).as_posix() for path in files}
+    machinery = Path("experiments/post_training/task_curation/ingest_stages")
+    for entry in ("worker.py", "resurvey.py"):
+        closure = _experiment_import_closure(workspace / machinery / entry)
+        missing = sorted(
+            path.relative_to(workspace).as_posix()
+            for path in closure
+            if path.relative_to(workspace).as_posix() not in carried
+        )
+        assert not missing, f"the bundle drops {entry}'s import closure: {missing[:8]}"
