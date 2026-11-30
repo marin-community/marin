@@ -61,9 +61,12 @@ class Micro210Run:
     canonical_launch_sha256: str
 
 
-def judge_runtime_config(config: dict, judge: JudgeConfig) -> dict:
-    """Bind all runtime judge routes from the typed policy without changing other settings."""
+def generation_config(config: dict, judge: JudgeConfig) -> dict:
+    """Prepare the frozen policy for SkyRL generation with the runtime judge."""
     config = deepcopy(config)
+    # SkyRLGenerationPlan supplies the entrypoint and placement mode.
+    del config["entrypoint"]
+    del config["trainer"]["placement"]["colocate_all"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
@@ -93,14 +96,6 @@ def generation_plan(role_plan: dict) -> SkyRLGenerationPlan:
     """Read the frozen protocol's inference geometry; its training-role fields do not apply to generation."""
     geometry = {item.name: role_plan[item.name] for item in fields(SkyRLGenerationPlan) if item.name != "gpus_per_node"}
     return SkyRLGenerationPlan(gpus_per_node=role_plan["policy_num_gpus_per_node"], **geometry)
-
-
-def generation_config(config: dict) -> dict:
-    """Drop the frozen settings that the generation plan now derives: the entrypoint and colocated placement."""
-    config = deepcopy(config)
-    del config["entrypoint"]
-    del config["trainer"]["placement"]["colocate_all"]
-    return config
 
 
 def run_micro210(config: Micro210Run) -> SkyRLRun:
@@ -143,8 +138,8 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
             name=name,
             version=version,
             config_yaml=yaml.safe_dump(
-                judge_runtime_config(
-                    generation_config(evaluation_policy["config"]),
+                generation_config(
+                    evaluation_policy["config"],
                     draccus.decode(JudgeConfig, evaluation_policy["judge"]),
                 )
             ),
