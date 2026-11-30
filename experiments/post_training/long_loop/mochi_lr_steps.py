@@ -53,6 +53,7 @@ class Arm(StrEnum):
     LR10_RATIO_STALE1 = "lr-1e-4-ratio-stale1"
     LR3_RATIO_SCALE2 = "lr-3e-5-ratio-scale2"
     LR3_RATIO_SCALE4 = "lr-3e-5-ratio-scale4"
+    LR3_RATIO_SHAPE1 = "lr-3e-5-ratio-shape1"
 
 
 def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
@@ -63,7 +64,7 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
     recipe = copy.deepcopy(control.rl.recipe)
     trainer = recipe["trainer"]
     optimizer = trainer["policy"]["optimizer_config"]
-    lr3_protocol = arm in (Arm.LR3_RATIO, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4)
+    lr3_protocol = arm in (Arm.LR3_RATIO, Arm.LR3_RATIO_SHAPE1, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4)
     sampling_scale = {Arm.LR3_RATIO_SCALE2: 2, Arm.LR3_RATIO_SCALE4: 4}.get(arm, 1)
     optimizer["lr"] = {
         Arm.STEPS: 1e-5,
@@ -74,6 +75,7 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         Arm.LR10_RATIO_STALE1: 1e-4,
         Arm.LR3_RATIO_SCALE2: 3e-5,
         Arm.LR3_RATIO_SCALE4: 3e-5,
+        Arm.LR3_RATIO_SHAPE1: 3e-5,
     }[arm]
     if lr3_protocol or arm in (Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         optimizer["optimizer_kwargs"]["adam_lr"] = {
@@ -82,11 +84,22 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
             Arm.LR10_RATIO_STALE1: 2.307692307692308e-5,
             Arm.LR3_RATIO_SCALE2: 6.923076923076923e-6,
             Arm.LR3_RATIO_SCALE4: 6.923076923076923e-6,
+            Arm.LR3_RATIO_SHAPE1: 6.923076923076923e-6,
         }[arm]
     if arm in (Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         trainer["policy"]["megatron_config"]["transformer_config_kwargs"] = {
             "grug_checkpoint_cpu_offload": True,
         }
+    if arm is Arm.LR3_RATIO_SHAPE1:
+        # First shaped loop-penalty arm (coordinator-approved 2026-11-30): identical to the
+        # lr-3e-5-ratio protocol truncated to 50 steps, with the outcome-gated loop family
+        # and overrun charge enabled and all-fail positive advantages clamped. Design and
+        # measured reach (98/452 failed finals, 0 pass FP): DESIGN-s1-extension.md in
+        # ~/Documents/experiments/active/mochi-loop-detector-replay/.
+        trainer["algorithm"]["rloo_clamp_all_fail_positive_advantage"] = True
+        shaping = recipe["generator"]["trajectory_reward_shaping"]
+        shaping.setdefault("loop", {}).update(max_period_tokens=512, tail_tokens=4096, penalty=1.0)
+        shaping.setdefault("non_termination", {})["penalty"] = 1.0
     max_steps = {Arm.STEPS: 150, Arm.LR3_RATIO: 250}.get(arm, 50)
     evaluation_interval = 25 if lr3_protocol or arm is Arm.LR10_RATIO_STALE1 else 50
     if arm is Arm.LR10_RATIO_STALE1:

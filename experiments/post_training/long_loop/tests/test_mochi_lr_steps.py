@@ -113,8 +113,41 @@ def test_public_cli_accepts_documented_arm_value(tmp_path):
         assert context.params["arm"] == "lr-s-150"
 
 
+def test_shape1_arm_charges_only_the_approved_shaping_keys():
+    control = load_round(CONTROL)
+    spec = arm_round(Arm.LR3_RATIO_SHAPE1, "2026.11.30.741", "/fixture/shared-validation")
+    trainer = spec.rl.recipe["trainer"]
+    control_trainer = control.rl.recipe["trainer"]
+    # The coordinator-approved diff (2026-11-30): clamp true; loop 512/4096 with
+    # penalty 1.0; non_termination penalty 1.0; every other control key unchanged.
+    assert trainer["algorithm"]["rloo_clamp_all_fail_positive_advantage"] is True
+    # The control recipe predates the clamp key; absent means false at render time.
+    assert control_trainer["algorithm"].get("rloo_clamp_all_fail_positive_advantage", False) is False
+    assert trainer["algorithm"] == {**control_trainer["algorithm"], "rloo_clamp_all_fail_positive_advantage": True}
+    shaping = spec.rl.recipe["generator"]["trajectory_reward_shaping"]
+    control_shaping = control.rl.recipe["generator"]["trajectory_reward_shaping"]
+    assert shaping["loop"] == {"max_period_tokens": 512, "tail_tokens": 4096, "penalty": 1.0}
+    assert shaping["non_termination"] == {"penalty": 1.0}
+    assert shaping["overlong"] == control_shaping["overlong"]
+    assert shaping["reasoning_span"] == control_shaping["reasoning_span"]
+    assert set(shaping) == set(control_shaping) | {"loop", "non_termination"}
+    # The arm inherits the lr-3e-5-ratio protocol truncated to 50 steps.
+    assert trainer["policy"]["optimizer_config"]["lr"] == 3e-5
+    assert trainer["policy"]["optimizer_config"]["optimizer_kwargs"]["adam_lr"] == 6.923076923076923e-6
+    assert trainer["rollout_buffer"]["max_staleness_steps"] == 3
+    assert spec.rl.max_steps == 50
+
+
 @pytest.mark.parametrize(
-    "arm", [Arm.STEPS, Arm.LR3_RATIO, Arm.LR10_RATIO_STALE1, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4]
+    "arm",
+    [
+        Arm.STEPS,
+        Arm.LR3_RATIO,
+        Arm.LR10_RATIO_STALE1,
+        Arm.LR3_RATIO_SCALE2,
+        Arm.LR3_RATIO_SCALE4,
+        Arm.LR3_RATIO_SHAPE1,
+    ],
 )
 def test_training_and_best_final_evaluations_share_one_named_coordinator(tmp_path, arm):
     spec = arm_round(arm, "2026.11.28.731", "/fixture/pool")

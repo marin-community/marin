@@ -25,6 +25,19 @@ launcher. No current catalog reload chooses new training rows for these arms.
 | `lr-1e-4-ratio-stale1` | 1e-4 | 2.307692307692308e-5 | 50 |
 | `lr-3e-5-ratio-scale2` | 3e-5 | 6.923076923076923e-6 | 50 |
 | `lr-3e-5-ratio-scale4` | 3e-5 | 6.923076923076923e-6 | 50 |
+| `lr-3e-5-ratio-shape1` | 3e-5 | 6.923076923076923e-6 | 50 |
+
+The shaped `shape1` arm repeats the L3r protocol truncated to 50 steps on
+the same old pool, and additionally sets
+`trainer.algorithm.rloo_clamp_all_fail_positive_advantage`, widens the
+shaping loop detector to `max_period_tokens` 512 / `tail_tokens` 4096, and
+charges the outcome-gated `loop.penalty` 1.0 and `non_termination.penalty`
+1.0 (jointly capped at −1.0 per trajectory; passing trajectories are never
+charged). Measured on the archived validation traces: 98/452 failed finals
+(21.7%) at 0 pass false positives. Its landing commit is on
+`benfeuer/long-loop-prototype`; see the loop-detector design in
+`~/Documents/experiments/active/mochi-loop-detector-replay/DESIGN-s1-extension.md`.
+Submission is coordinator-gated with the standard 15% 08a storage guard.
 
 The sampling-scale arms increase both prompt batch and group size: scale2 is
 128 prompts × 16 samples (2,048 trajectories per update); scale4 is
