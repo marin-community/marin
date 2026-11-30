@@ -1,0 +1,14 @@
+{
+  "cluster": "cw-us-east-02a",
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "intended_use": [
+    "train"
+  ],
+  "mode": "repair",
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3",
+  "upstream": {
+    "path": "tasks.parquet",
+    "repository": "open-athena/task-trove-laion-nemotron-gym-instruction-follow-aafde1e3-oracle-filtered-20261114-v2",
+    "revision": "5c2d64e5881bbe9c3fc94c6fdfb4a9c8db175e17"
+  }
+}
