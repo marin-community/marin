@@ -141,7 +141,7 @@ iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpo
 ```
 
 Tag each root job you submit with what it is for: `--tracking-category <kind>`,
-`--description "<what it does>"` and, when the job is for a GitHub issue,
+`--tracking-description "<what it does>"` and, when the job is for a GitHub issue,
 `--tracking-gh-issue <issue URL or owner/repo#n>` (SDK:
 `IrisClient.submit(tags=job_pb2.JobTags(...))`). The categories, a fixed list,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
