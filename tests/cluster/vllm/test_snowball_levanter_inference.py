@@ -36,13 +36,10 @@ from marin.testing.inference.snowball import (
     read_checkpoint_goldens,
     read_prompt_fixture,
 )
-from marin.testing.inference.snowball_checkpoint import (
-    VendoredTransformer,
-    load_checkpoint,
-    read_executor_info,
-)
+from marin.testing.inference.snowball_checkpoint import load_checkpoint, read_executor_info
 
 from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import decode_vendored_config
+from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransformer
 from experiments.june_tpu_67b_a2b.moe.train import _apply_qb_betas
 from tests.cluster.conftest import MARIN_GPU_CLUSTER
 

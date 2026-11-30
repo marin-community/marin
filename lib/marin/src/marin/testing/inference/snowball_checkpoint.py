@@ -10,9 +10,8 @@ import jax
 from rigging.filesystem.storage_path import StoragePath
 
 # The vendored experiment path is the immutable training source for Snowball.
+from experiments.june_tpu_67b_a2b.moe import model
 from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import load_june_checkpoint
-from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig as VendoredGrugModelConfig
-from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransformer
 from marin.testing.inference.snowball import SNOWBALL
 
 
@@ -21,7 +20,7 @@ def read_executor_info() -> dict[str, Any]:
 
 
 def load_checkpoint(
-    config: VendoredGrugModelConfig,
+    config: model.GrugModelConfig,
     mesh: jax.sharding.Mesh,
-) -> tuple[VendoredTransformer, jax.Array]:
+) -> tuple[model.Transformer, jax.Array]:
     return load_june_checkpoint(config, SNOWBALL.checkpoint_path, mesh)

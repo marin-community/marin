@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Round-trip unit test for standalone June/MI355X -> HuggingFace BF16 export."""
-
 import argparse
 import json
 
