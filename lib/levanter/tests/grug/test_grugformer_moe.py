@@ -2607,7 +2607,8 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
 
 
 @pytest.mark.multidevice
-def test_small_ep_decode_matches_ring_with_a_padded_token():
+@pytest.mark.parametrize("packed", [False, True])
+def test_small_ep_decode_matches_ring_with_a_padded_token(packed):
     with use_test_devices(2) as devices, jax.set_mesh(Mesh(devices, ("expert",), axis_types=(AxisType.Explicit,))):
         mesh = jax.sharding.get_abstract_mesh()
         expert_spec = P("expert", None, None)
@@ -2630,7 +2631,20 @@ def test_small_ep_decode_matches_ring_with_a_padded_token():
         valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
         args = (tokens, indices, combine)
         reference = mlp(*args, token_valid=valid, mesh=mesh)
-        decoded = mlp.decode_small_ep(*args, token_valid=valid, mesh=mesh)
+        gate_up = jnp.concatenate((mlp.w_gate, mlp.w_up), axis=-1) if packed else (mlp.w_gate, mlp.w_up)
+        decoded, counts = grug_moe.moe_mlp(
+            *args,
+            gate_up,
+            mlp.w_down,
+            activation=mlp.activation,
+            token_valid=valid,
+            mesh=mesh,
+            capacity_factor=mlp.capacity_factor,
+            implementation="selected_ep_decode",
+            report_capacity_overflow=True,
+        )
+        assert int(counts.dropped) == 0
+        assert int(counts.padding_skipped) == 2
 
     # Both dots and the weighted accumulation are exact in BF16 for these inputs.
     # The valid row combines expert scales 1 and 4 into 3.25 * relu(x) * x.
