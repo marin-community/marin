@@ -25,7 +25,7 @@ from taskcompendium.backend_requirements import RuntimeProfile
 from taskcompendium.harbor.shared_source import PROTECTION_CHECK_NAME, PROTECTION_PROBE_MARKER, protection_probe_script
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.integrity import SharedIntegrityContract
-from taskcompendium.models import ScriptGrader, TaskSpec, grades_with_judge
+from taskcompendium.models import ScriptGrader, TaskSpec, grades_with_judge, judge_spec
 from taskcompendium.pipeline.controls import (
     ORACLE_TIMEOUT,
     OracleFailed,
@@ -53,6 +53,7 @@ from experiments.post_training.task_curation.difficulty_config import (
     SUBSTITUTE_JUDGE_MODEL,
     TOGETHER_API_KEY_ENV,
     TOGETHER_BASE_URL,
+    TOGETHER_MODEL_ROUTES,
 )
 from experiments.post_training.task_curation.ingest_stages import ruled_exclusions
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
@@ -148,6 +149,10 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     The declared third-party judges (together_ai/Qwen, gpt-4o-mini) cannot be served, so
     judge-graded controls reach the sanctioned substitute: Together serverless GLM-5.3-Flash
     (the source-judge-substitution ruling), through the existing Together credential resolution.
+    A spec that pins its own judge name resolves through the maintained provider-name mapping
+    when the route serves that judge under another identity (coordinator ruling 2026-11-30:
+    serve the declared judge — ``glm-5.3`` is Together's ``zai-org/GLM-5.3``); a pinned name
+    the route cannot serve fails closed here instead of surfacing as a provider 404.
     The credential rides from the host through the worker's forwarded secrets; a missing key is
     a tooling bug, never a reason to grade without a judge — graders fail closed.
     """
@@ -156,7 +161,20 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
     key = get_secret(TOGETHER_API_KEY_ENV)
     if not key:
         raise ValueError(f"missing {TOGETHER_API_KEY_ENV}: source secrets.env before a judge-graded repair")
-    return JudgeConnection(TOGETHER_BASE_URL, key, default_model=SUBSTITUTE_JUDGE_MODEL)
+    served = {str(judge_spec(task.grader).model) for task in tasks if grades_with_judge(task.grader)}
+    served_names = {*TOGETHER_MODEL_ROUTES.keys(), *TOGETHER_MODEL_ROUTES.values(), SUBSTITUTE_JUDGE_MODEL}
+    unmapped = {name for name in served if name and name not in served_names}
+    if unmapped:
+        raise ValueError(
+            f"no served route for the pinned judge models {sorted(unmapped)}: extend the provider-name mapping "
+            "or re-declare the source's judge"
+        )
+    return JudgeConnection(
+        TOGETHER_BASE_URL,
+        key,
+        default_model=SUBSTITUTE_JUDGE_MODEL,
+        model_routes=TOGETHER_MODEL_ROUTES,
+    )
 
 
 def control_host_environment() -> dict[str, str]:

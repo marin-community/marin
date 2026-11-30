@@ -26,7 +26,7 @@ import statistics
 import string
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -126,12 +126,16 @@ class JudgeConnection:
     ``default_model=None`` permits the environment fallback for generic callers.
     An explicit string supplies that fallback; an empty string disables it.
     ``location`` identifies where the endpoint is reachable, before guest relays are installed.
+    ``model_routes`` translates a spec's pinned model name to the name the
+    endpoint serves; an unmapped pin resolves unchanged, so the provider's own
+    404 (not a silent re-route) is what a caller sees.
     """
 
     base_url: str
     api_key: str = field(repr=False)
     default_model: str | None = field(default=None, kw_only=True)
     location: JudgeEndpointLocation = field(default=JudgeEndpointLocation.HOST, kw_only=True)
+    model_routes: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -547,6 +551,8 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[openai
         raise InvalidTask(f"no judge endpoint: set {BASE_URL_ENV}")
     if not model:
         raise InvalidTask(f"no judge model: set {MODEL_ENV} or the spec's model field")
+    if connection is not None:
+        model = connection.model_routes.get(model, model)
     # Local OpenAI-compatible servers ignore the key, but the client insists on a non-empty one.
     return (
         openai.OpenAI(

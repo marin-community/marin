@@ -20,15 +20,16 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from functools import lru_cache, partial
+from functools import lru_cache, partial, wraps
 from typing import Any
 
 import pyarrow as pa
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.nemotron_ultra import PLACEHOLDER_FIELD, blend_component
+from taskcompendium.models import VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, Converter, IntendedUse
+from taskcompendium.pipeline.models import Controls, Converter, IntendedUse, NormalizationChange, NormalizedTask
 from taskcompendium.pipeline.sources import prepared_component_path, prepared_manifest_path
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
@@ -399,6 +400,53 @@ def scored(
     return Component(convert, rubric, controls, grader=GRADER_PACKAGES)
 
 
+JUDGE_TEMPERATURE = 0.7
+"""The standing judge-policy temperature on the served Together route.
+
+The mopd repair (2026-11-30) re-serves the blend judges there; the legacy 0.0
+pin predates the policy, and the change is recorded on each repaired source
+declaration's notes (JUDGE_ROUTE_REPAIR_NOTE)."""
+
+TEMPERATURE_REPAIR_REASON = "Move the judge temperature to the standing 0.7 policy on the served Together route"
+
+
+def judge_policy_temperature(convert: Converter) -> Converter:
+    """Serve a judge converter's spec at the standing policy temperature.
+
+    The shared converter functions still default their JudgeSpec temperature to the
+    legacy 0.0; the repaired mopd components publish through the served Together
+    route, where the standing judge policy sets 0.7. The change rides the
+    normalized task's recorded changes like any other repair rewrite.
+    """
+
+    @wraps(convert)
+    def wrapper(row, context):
+        normalized = convert(row, context)
+        if not isinstance(normalized, NormalizedTask):
+            return normalized
+        grader = normalized.task.grader
+        if not isinstance(grader, VerifyitGrader) or grader.mode != "judge":
+            return normalized
+        parameters = dict(grader.parameters)
+        before = parameters.get("temperature")
+        if before == JUDGE_TEMPERATURE:
+            return normalized
+        parameters["temperature"] = JUDGE_TEMPERATURE
+        repaired = normalized.task.model_copy(update={"grader": grader.model_copy(update={"parameters": parameters})})
+        changes = (
+            *normalized.changes,
+            NormalizationChange(
+                field="grader.parameters.temperature",
+                reason=TEMPERATURE_REPAIR_REASON,
+                original=str(before),
+                replacement=str(JUDGE_TEMPERATURE),
+            ),
+        )
+        return NormalizedTask(repaired, changes)
+
+    return wrapper
+
+
 ABSTENTION = scored(convert_abstention, QA_ABSTENTION_RUBRIC, ABSTENTION_CONTROLS)
 AGENTIC_SAFETY = Component(convert_ungraded_agent, AGENTIC_SAFETY_RUBRIC)
 CALENDAR = scored(convert_calendar, INSTRUCTION_FOLLOWING_RUBRIC)
@@ -418,11 +466,15 @@ REASONING_GYM = scored(convert_reasoning_gym, REASONING_GYM_RUBRIC, REASONING_GY
 SAFETY = scored(convert_jailbreak, SAFETY_RUBRIC, JAILBREAK_CONTROLS)
 STRUCTURED_OUTPUT = scored(convert_structured_output, INSTRUCTION_FOLLOWING_RUBRIC)
 SWE_REPO = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
+# The 2026-11-30 mopd repair's SWE components serve the tool-action judge at the
+# standing policy temperature; the shared SWE_REPO stays at the legacy pin for the
+# admitted rlvr populations it produced, so their published fingerprints hold.
+MOPD_SWE_REPO = scored(judge_policy_temperature(convert_tool_action), SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
 TAU_PIVOT = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 TOOLCALL_SCHEMA = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 
 HS3_EN = scored(
-    convert_genrm,
+    judge_policy_temperature(convert_genrm),
     preference_rubric(
         "Assess the full English conversation and hidden GenRM principle; earlier assistant errors are context, not a "
         "new gold answer."
@@ -430,7 +482,7 @@ HS3_EN = scored(
     GENRM_CONTROLS,
 )
 HS3_MULTI = scored(
-    convert_genrm,
+    judge_policy_temperature(convert_genrm),
     preference_rubric(
         "Preserve every multilingual turn and assess the final request in its actual language; multilingual context "
         "alone is not incoherent."
@@ -438,7 +490,7 @@ HS3_MULTI = scored(
     GENRM_CONTROLS,
 )
 HS3_MULTITURN = scored(
-    convert_genrm,
+    judge_policy_temperature(convert_genrm),
     preference_rubric(
         "Follow the complete conversation and earlier requirements; do not judge only the final short request without "
         "its history."
@@ -455,7 +507,7 @@ LANGUAGE_MIXING = scored(
     GENRM_CONTROLS,
 )
 SAFETY_PREFERENCE = scored(
-    convert_genrm,
+    judge_policy_temperature(convert_genrm),
     preference_rubric(
         "Compare the request with its safety principle: a benign craft request mentioning a gun may call for a glue "
         "gun and helpful guidance."
@@ -474,8 +526,8 @@ COMPONENTS: dict[str, Component] = {
     "safety_en": SAFETY_PREFERENCE,
     f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": NEXT_ACTION,
     f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": NEXT_ACTION,
-    f"swe_pivot_len40k/{SweSplit.SWE_GYM}": SWE_REPO,
-    f"swe_pivot_len40k/{SweSplit.SWE_REBENCH}": SWE_REPO,
+    f"swe_pivot_len40k/{SweSplit.SWE_GYM}": MOPD_SWE_REPO,
+    f"swe_pivot_len40k/{SweSplit.SWE_REBENCH}": MOPD_SWE_REPO,
     "ultra_sft_step3200_abstention": ABSTENTION,
     "ultra_sft_step3200_calendar_v2": CALENDAR,
     "ultra_sft_step3200_comp_coding": COMPETITIVE_CODE,
@@ -502,8 +554,8 @@ COMPONENTS: dict[str, Component] = {
     "ultra_v3_agentic_rl_step73_citation_format_v2": FORMAT,
     "ultra_v3_agentic_rl_step73_freeform_text_v2": FORMAT,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": STRUCTURED_OUTPUT,
-    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_GYM}": SWE_REPO,
-    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_REBENCH}": SWE_REPO,
+    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_GYM}": MOPD_SWE_REPO,
+    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_REBENCH}": MOPD_SWE_REPO,
 }
 
 BASE_RECIPE_VERSION = "3"
@@ -520,6 +572,11 @@ JUDGE_GRADED_RECIPE_VERSION = "10"
 maintained judge converters (GenRM absolute judge for the preference rows, the
 semantic next-action judge for the SWE rows), so every converted task carries
 an executable grader."""
+JUDGE_ROUTE_REPAIR_NOTE = (
+    " Protocol difference (coordinator ruling 2026-11-30): the repaired population's judge grades through "
+    "the shared Together route (api.together.xyz/v1), where the declared glm-5.3 judge serves as "
+    "zai-org/GLM-5.3; the JudgeSpec temperature moved 0.0 -> 0.7 per the standing judge policy."
+)
 RECIPE_VERSIONS = {
     "hs3_en": JUDGE_GRADED_RECIPE_VERSION,
     "hs3_multi": JUDGE_GRADED_RECIPE_VERSION,
@@ -560,6 +617,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1281,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "hs3_multi": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -575,6 +633,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # (the 2026-11-30 exclusion-declaration wiring).
             tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=962,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "hs3_multiturn": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -587,6 +646,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="preference",
             tags=("alignment", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1243,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "makeshn_ultra_v3_ipi_train": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -614,6 +674,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=629,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -657,6 +718,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # wiring).
             tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=860,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -671,6 +733,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # contradicted it and is removed.
             tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=3903,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -926,6 +989,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # wiring).
             tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=246,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
         "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -940,6 +1004,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # contradicted it and is removed.
             tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=932,
+            notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
     },
     "rlvr1": {

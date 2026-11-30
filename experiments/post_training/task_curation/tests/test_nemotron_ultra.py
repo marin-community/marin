@@ -37,9 +37,11 @@ from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import (
+    LANGUAGE_MIXING,
     PLACEHOLDER_INPUTS,
     SKYWORK,
     SWE_GYM,
+    SWE_REPO,
     SweSplit,
     pipeline_name,
     prepare_blend,
@@ -593,6 +595,8 @@ def test_mopd_preference_components_convert_through_the_genrm_judge(staged, path
     assert recipe.version == "10"
     assert recipe.rubric is not None
     assert recipe.controls is not None
+    assert spec.temperature == 0.7
+    assert spec.model == "glm-5.3"
 
 
 @pytest.mark.parametrize("path", SWE_MOPD_PATHS)
@@ -606,6 +610,8 @@ def test_mopd_swe_components_convert_through_the_tool_action_judge(staged, path)
     recipe = RECIPES[pipeline_name("mopd", path)]
     assert recipe.version == "10"
     assert recipe.controls is not None
+    assert spec.temperature == 0.7
+    assert spec.model == "glm-5.3"
 
 
 def test_mopd_preference_repair_selects_only_its_component_rows(staged):
@@ -655,3 +661,26 @@ def test_mopd_repair_bindings_match_the_declared_recipe_converters():
         assert binding.convert is recipe.convert, module_name
         assert binding.controls is recipe.controls, module_name
         assert binding.grader is recipe.grader, module_name
+
+
+@pytest.mark.parametrize(
+    "blend,path",
+    [
+        ("rlvr1", "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym"),
+        ("rlvr2", "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym"),
+        ("rlvr1", "language_mixing_hs3_ultra_genrm_fmt"),
+    ],
+)
+def test_admitted_judged_components_keep_their_published_temperature(staged, blend, path):
+    """The temperature repair is scoped to the mopd repair, not the shared converters.
+
+    The admitted rlvr populations were published at the legacy 0.0 pin; drifting
+    them would invalidate their published fingerprints and re-key their
+    acknowledgement gates without a ruling.
+    """
+    recipe = RECIPES[pipeline_name(blend, path)]
+    assert recipe.convert is SWE_REPO.convert or recipe.convert is LANGUAGE_MIXING.convert
+    task = converted_task(recipe, COMPONENT_ROWS[path], inputs=staged)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert spec.temperature == 0.0

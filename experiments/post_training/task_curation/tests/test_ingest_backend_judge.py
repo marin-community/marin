@@ -48,11 +48,12 @@ def parameters_table(spec) -> dict:
     return json.loads(json.dumps(dataclasses.asdict(spec)))
 
 
-def judged_task() -> TaskSpec:
+def judged_task(pinned_model: str = "") -> TaskSpec:
     spec = JudgeSpec(
         rubric=RUBRIC_CHECKLIST,
         criteria=("The answer satisfies the recorded criterion.",),
         question="Answer the question.",
+        model=pinned_model,
     )
     grader = VerifyitGrader(mode="judge", parameters=parameters_table(spec))
     return TaskSpec(
@@ -91,6 +92,42 @@ def test_a_judged_population_binds_the_substitute_route(monkeypatch) -> None:
     assert isinstance(judge, JudgeConnection)
     assert judge.base_url == TOGETHER_BASE_URL
     assert judge.default_model == "zai-org/GLM-5.3-Flash"
+
+
+def test_a_pinned_glm_relay_name_routes_to_its_together_identity(monkeypatch) -> None:
+    """The declared judge serves under its own Together identity (ruling 2026-11-30).
+
+    The mopd repair's specs pin the relay-local heavy-tier name ``glm-5.3``;
+    the shared Together route serves that judge as ``zai-org/GLM-5.3``, so the
+    connection carries the provider-name mapping and the default stays the
+    sanctioned Flash substitute for specs that pin no model.
+    """
+    monkeypatch.setenv(TOGETHER_API_KEY_ENV, "credential")
+    task = judged_task(pinned_model="glm-5.3")
+    judge = served_judge([exact_task(), task])
+    assert isinstance(judge, JudgeConnection)
+    assert judge.model_routes == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert judge.default_model == "zai-org/GLM-5.3-Flash"
+
+
+def test_a_pinned_model_the_route_serves_directly_needs_no_mapping(monkeypatch) -> None:
+    monkeypatch.setenv(TOGETHER_API_KEY_ENV, "credential")
+    task = judged_task(pinned_model="zai-org/GLM-5.3")
+    judge = served_judge([task])
+    assert isinstance(judge, JudgeConnection)
+    assert judge.model_routes == {"glm-5.3": "zai-org/GLM-5.3"}
+
+
+def test_an_unmapped_pinned_model_fails_closed(monkeypatch) -> None:
+    """A pinned judge name the route cannot serve is a tooling bug, not a 404 later.
+
+    The provider-name mapping's membership is the qualification; an unmapped
+    name fails the served-judge resolution closed rather than surfacing as a
+    provider 404 on every judged control.
+    """
+    monkeypatch.setenv(TOGETHER_API_KEY_ENV, "credential")
+    with pytest.raises(ValueError, match="no served route"):
+        served_judge([judged_task(pinned_model="openai/gpt-4o-mini")])
 
 
 def test_a_missing_credential_fails_closed(monkeypatch) -> None:

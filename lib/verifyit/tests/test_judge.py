@@ -244,6 +244,44 @@ def test_spec_model_overrides_the_environment(tmp_path, fake_judge):
     assert (reward.reward, reward.status, reward.detail["model"]) == (0.0, Status.SCORED, "override/judge-70b")
 
 
+def test_a_connection_routes_a_pinned_model_to_its_served_identity(tmp_path, fake_judge):
+    """The connection's provider-name mapping translates a spec's pinned judge name.
+
+    A route that serves a judge under another provider identity (the relay-local
+    ``glm-5.3`` is Together's ``zai-org/GLM-5.3``) carries the translation on the
+    connection; the request names the served identity, and the reward records it.
+    """
+    fake_judge.replies = ["Wrong answer.\nSCORE: 0"]
+    spec = JudgeSpec(references=(REFERENCE,), model="glm-5.3", exact_gate=False)
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "fixture-key",
+        default_model="zai-org/GLM-5.3-Flash",
+        model_routes={"glm-5.3": "zai-org/GLM-5.3"},
+    )
+    reward = grade_judge.grade_judge_candidate(
+        spec, "The moon is made of cheese.", connection=connection, runtime=grade_judge.JudgeRuntimeSource.ENVIRONMENT
+    )
+    assert (reward.reward, reward.status, reward.detail["model"]) == (0.0, Status.SCORED, "zai-org/GLM-5.3")
+    assert fake_judge.requests[0]["model"] == "zai-org/GLM-5.3"
+
+
+def test_a_connection_leaves_an_unmapped_pinned_model_unchanged(tmp_path, fake_judge):
+    """An unmapped pin resolves unchanged; the provider's own 404 is what a caller sees."""
+    fake_judge.replies = ["Wrong answer.\nSCORE: 0"]
+    spec = JudgeSpec(references=(REFERENCE,), model="override/judge-70b", exact_gate=False)
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "fixture-key",
+        model_routes={"glm-5.3": "zai-org/GLM-5.3"},
+    )
+    reward = grade_judge.grade_judge_candidate(
+        spec, "The moon is made of cheese.", connection=connection, runtime=grade_judge.JudgeRuntimeSource.ENVIRONMENT
+    )
+    assert reward.detail["model"] == "override/judge-70b"
+    assert fake_judge.requests[0]["model"] == "override/judge-70b"
+
+
 @pytest.mark.parametrize("rubric", ["reference", "checklist"])
 def test_unparseable_reply_is_retried_once_then_masks_candidate(tmp_path, fake_judge, rubric):
     fake_judge.replies = ["I cannot grade this."]

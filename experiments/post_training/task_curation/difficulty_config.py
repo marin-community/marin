@@ -36,6 +36,19 @@ TOGETHER_BASE_URL = "https://api.together.xyz/v1"
 """The Together serverless endpoint the served substitute judge runs on; the
 difficulty lane and the ingest repair lane share this one route."""
 
+# Maintained provider-name mapping (coordinator ruling 2026-11-30): a spec's
+# pinned judge name that names a model Together serves under a different
+# provider identity translates to that identity on the shared Together route.
+# Membership is exactly the judges the route has served; an unmapped name fails
+# the served-judge resolution closed rather than reaching the provider as a 404.
+TOGETHER_MODEL_ROUTES: Mapping[str, str] = MappingProxyType({"glm-5.3": "zai-org/GLM-5.3"})
+"""Spec-pinned judge names translated to their Together-served provider identities.
+
+The substitution ruling's Flash substitute stays the default for specs that pin
+no model; this mapping serves a spec's own declared judge when the route hosts
+it under another name (the heavy-tier GLM relay name ``glm-5.3`` is Together's
+``zai-org/GLM-5.3``)."""
+
 
 @dataclass(frozen=True)
 class DeclaredJudgePin:
