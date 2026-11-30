@@ -38,11 +38,13 @@ export TRITON_CACHE_DIR=/tmp/$USER/triton-$SLURM_JOB_ID XDG_CACHE_HOME=/tmp/$USE
 unset NCCL_NET_PLUGIN
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
 
-# requeue_slurm_job: requeue the current Slurm allocation onto healthy nodes and exit 0, or return 126 outside Slurm.
+# requeue_slurm_job: requeue the current Slurm allocation onto healthy nodes and exit 0. Returns 126 outside Slurm,
+# once the job has been requeued MAX_REQUEUES times, or when scontrol refuses the requeue.
+MAX_REQUEUES=${MAX_REQUEUES:-2}
 requeue_slurm_job() {
-  if [ -n "${SLURM_JOB_ID:-}" ] && command -v scontrol >/dev/null 2>&1; then
-    scontrol requeue "$SLURM_JOB_ID"
-    exit 0
+  if [ -n "${SLURM_JOB_ID:-}" ] && [ "${SLURM_RESTART_COUNT:-0}" -lt "$MAX_REQUEUES" ] &&
+    command -v scontrol >/dev/null 2>&1; then
+    scontrol requeue "$SLURM_JOB_ID" && exit 0
   fi
   return 126
 }
@@ -60,6 +62,7 @@ STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
 # If Slurm refuses step creation because an allocated node is wedged, fail fast so the batch script can requeue.
 STEP_CREATION_TIMEOUT=${STEP_CREATION_TIMEOUT:-120}
+WEDGED_STEP_PATTERN='step creation (temporarily|still) disabled|Requested nodes are busy|Unable to create step'
 POLL_INTERVAL=${POLL_INTERVAL:-10}
 STOP_GRACE=${STOP_GRACE:-30}
 # A collective can also hang mid-run, with no abort and no non-finite value. The longest gap between two logged
@@ -84,7 +87,7 @@ rotate_rank_logs() {
   done < <(rank_logs "$prefix")
 }
 
-# last_logged_step LOG...: the highest step any of the logs has logged metrics for, empty if none.
+# last_logged_step LOG...: the highest step logged in the last 1 MB of any of the logs, empty if none.
 last_logged_step() {
   [ "$#" -gt 0 ] || return 0
   tail -qc 1000000 "$@" 2>/dev/null | grep -o '"event": "log", "step": [0-9]*' | grep -o '[0-9]*$' | sort -n | tail -1
@@ -120,8 +123,8 @@ stop_srun() {
 
 # srun_with_hang_recovery LOG_PREFIX ARGS...: srun one process per node with all 8 GPUs, writing each task's output
 # to LOG_PREFIX-<task>.log (tasks 0..SLURM_JOB_NUM_NODES-1).
-# Step creation: if srun reports wedged/busy nodes for STEP_CREATION_TIMEOUT seconds before any step logs, it kills
-# srun and returns 126 so the caller can scontrol requeue the job onto healthy nodes.
+# Step creation: if srun reports wedged/busy nodes for STEP_CREATION_TIMEOUT seconds before any task starts, or exits
+# with such a report before any task starts, it returns 126 so the caller can requeue the job onto healthy nodes.
 # Startup: if no task logs a step within STUCK_TIMEOUT seconds of the first "Initialize clique ... may be stuck"
 # warning, or within STARTUP_TIMEOUT seconds of launch, it kills the step and launches again, up to STARTUP_RETRIES
 # times; a hung attempt's logs are kept as LOG_PREFIX-<task>.r<restart>.hung<N>.log.
@@ -156,7 +159,9 @@ srun_with_hang_recovery() {
         fi
         continue
       fi
-      if [ -z "$wedged_since" ] && grep -qE 'step creation (temporarily|still) disabled|Requested nodes are busy|Unable to create step' "$srun_err"; then
+      if [ "${#logs[@]}" -gt 0 ]; then
+        wedged_since=
+      elif [ -z "$wedged_since" ] && grep -qE "$WEDGED_STEP_PATTERN" "$srun_err"; then
         wedged_since=$SECONDS
       fi
       if [ -n "$wedged_since" ] && [ $((SECONDS - wedged_since)) -ge "$STEP_CREATION_TIMEOUT" ]; then
@@ -182,6 +187,9 @@ srun_with_hang_recovery() {
     wait "$pid"
     rc=$?
     cat "$srun_err" >&2
+    if [ "$rc" -ne 0 ] && [ -z "$(rank_logs "$prefix")" ] && grep -qE "$WEDGED_STEP_PATTERN" "$srun_err"; then
+      return 126
+    fi
     return "$rc"
   done
 }

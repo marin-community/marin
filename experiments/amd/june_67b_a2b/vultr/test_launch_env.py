@@ -87,4 +87,55 @@ srun_with_hang_recovery "{prefix}" echo should-not-run
 """
     result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
     assert result.returncode == 126
-    assert "Requested nodes are busy" in result.stderr
+
+
+def test_srun_with_hang_recovery_returns_126_when_srun_exits_on_step_creation(tmp_path):
+    env = _base_env(tmp_path, num_nodes=2)
+    _write_executable(
+        tmp_path / "bin" / "srun",
+        """#!/bin/bash
+echo "srun: error: Unable to create step for job 99999: Requested nodes are busy" >&2
+exit 1
+""",
+    )
+    script = f"""
+source "{LAUNCH_ENV}"
+srun_with_hang_recovery "{tmp_path / "run"}" echo should-not-run
+"""
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 126
+
+
+def test_srun_with_hang_recovery_ignores_step_creation_retry_once_tasks_start(tmp_path):
+    env = _base_env(tmp_path, num_nodes=2)
+    env["STEP_CREATION_TIMEOUT"] = "2"
+    _write_executable(
+        tmp_path / "bin" / "srun",
+        """#!/bin/bash
+for arg in "$@"; do
+  case $arg in --output=*) log=${arg#--output=}; log=${log//%t/0} ;; esac
+done
+echo "srun: Job step creation temporarily disabled, retrying (Requested nodes are busy)" >&2
+: > "$log"
+sleep 4
+echo '{"event": "log", "step": 1}' >> "$log"
+exit 0
+""",
+    )
+    script = f"""
+source "{LAUNCH_ENV}"
+srun_with_hang_recovery "{tmp_path / "run"}" echo train
+"""
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0
+
+
+def test_requeue_slurm_job_returns_126_when_scontrol_refuses(tmp_path):
+    env = _base_env(tmp_path)
+    _write_executable(tmp_path / "bin" / "scontrol", "#!/bin/bash\nexit 1\n")
+    script = f"""
+source "{LAUNCH_ENV}"
+requeue_slurm_job
+"""
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 126

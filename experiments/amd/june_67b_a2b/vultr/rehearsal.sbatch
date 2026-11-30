@@ -50,6 +50,7 @@ run_phase() {
 # step-STEP checkpoint of RUN is committed.
 kill_after_checkpoint() {
   local run=$1 step=$2 delay=$3
+  [ "${SLURM_RESTART_COUNT:-0}" = 0 ] || return 0
   while [ ! -f "$OUT/$run/checkpoints/step-$step/metadata.json" ]; do sleep 5; done
   sleep "$delay"
   echo "=== SIGKILL rehearsal on ${NODES[1]} at $(date -u +%FT%T)"

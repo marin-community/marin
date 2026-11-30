@@ -22,6 +22,7 @@ mkdir -p "$OUT" "$LOGS"
 # checkpoint commits.
 abort_after_checkpoint() {
   local step=$1 delay=$2 node
+  [ "${SLURM_RESTART_COUNT:-0}" = 0 ] || return 0
   node=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | tail -1)
   while [ ! -f "$OUT/$RUN/checkpoints/step-$step/metadata.json" ]; do sleep 5; done
   sleep "$delay"
@@ -36,7 +37,7 @@ echo "commit $(cat COMMIT) nodes $SLURM_JOB_NODELIST run $RUN HSA_NO_SCRATCH_REC
 attempt=0
 while :; do
   echo "=== attempt $attempt start $(date -u +%FT%T)"
-  srun_with_hang_recovery "$LOGS/attempt$attempt" \
+  srun_with_hang_recovery "$LOGS/r${SLURM_RESTART_COUNT:-0}.attempt$attempt" \
     $PY -m experiments.amd.june_67b_a2b.vultr.recovery_drill --gpus-per-node 8 --replica-axis "$SLURM_JOB_NUM_NODES" \
       --run-id "$RUN" --output-root "$OUT" --log-dir "$LOGS/json" \
       --data-root "$WORK/snowball-data/snowball_v2_subset20" --validation-root "$WORK/snowball-data/validation" \
