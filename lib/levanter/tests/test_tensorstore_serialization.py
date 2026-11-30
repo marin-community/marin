@@ -364,6 +364,34 @@ def test_staged_bytes_stay_admitted_until_their_write_is_released():
     asyncio.run(scenario())
 
 
+def test_a_budget_release_leaves_no_waiters_until_one_still_does_not_fit():
+    """A manifest wave closes early only for a blocked waiter, not one a release just woke."""
+
+    async def scenario():
+        gate = HostByteBudget(2)
+        await gate.acquire(2)
+
+        async def acquire_and_check():
+            await gate.acquire(1)
+            return gate.has_waiters
+
+        first = asyncio.create_task(acquire_and_check())
+        second = asyncio.create_task(acquire_and_check())
+        third = asyncio.create_task(acquire_and_check())
+        await asyncio.sleep(0)
+        assert gate.has_waiters
+
+        gate.release(2)
+        # The first waiter runs while the other two are woken but have not rechecked the budget.
+        assert not await asyncio.wait_for(first, timeout=_ASYNC_TEST_TIMEOUT)
+        await asyncio.sleep(0)
+        assert gate.has_waiters, "the third waiter does not fit and blocks again"
+        gate.release(2)
+        await asyncio.wait_for(asyncio.gather(second, third), timeout=_ASYNC_TEST_TIMEOUT)
+
+    asyncio.run(scenario())
+
+
 def test_serialization_stages_all_leaves_before_tensorstore_open_completes(monkeypatch, tmp_path):
     source = {
         "first": np.arange(8, dtype=np.float32),
