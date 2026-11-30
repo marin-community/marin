@@ -32,7 +32,7 @@ from experiments.post_training.long_loop.optimizer_reshard_probe import probe_co
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
 SOURCE = "a4dcc8a65b8130a0318ad7ebd702153decfc66b9"
-REGISTRATION = "PENDING"
+REGISTRATION = "coordinator-user-ACK-20261130-r2"
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261130-reshard-72645"
 NATIVE = "s3://marin-us-east-08a/tmp/ttl=14d/skyrl/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/checkpoints/global_step_45"
 BATCH = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/exports/dumped_data/global_step_46_training_input.pkl"
@@ -113,10 +113,26 @@ if a.stage == "roundtrip":
     if a.phase == "submit":
         conversion = json.loads((StoragePath(BASE) / "convert-r2/receipt.json").read_text())
         assert conversion["passed"] and conversion["converted_checkpoint"] == CONVERTED
+module = "experiments.post_training.long_loop.optimizer_reshard_probe"
+import_check = "; ".join(
+    [
+        "import importlib, json, platform, sys",
+        f"importlib.import_module({module!r})",
+        "importlib.import_module('experiments.post_training.long_loop.optimizer_reshard_worker')",
+        "importlib.import_module('experiments.post_training.long_loop.snowball_ray_replica_probe')",
+        "print(json.dumps(dict(native_import_check='passed', python=sys.executable, "
+        "version=platform.python_version(), architecture=platform.machine())))",
+    ]
+)
 command = [
     "bash",
     "-lc",
-    f"set -euo pipefail; source {shlex.quote(MARINSKYRL_ACTIVATION_FILE)}; cd /app; exec " + shlex.join(args),
+    f"set -euo pipefail; source {shlex.quote(MARINSKYRL_ACTIVATION_FILE)}; cd /app; "
+    + shlex.join(["python", "-m", module, "--help"])
+    + "; "
+    + shlex.join(["python", "-c", import_check])
+    + "; exec "
+    + shlex.join(args),
 ]
 env = {k: v for k, v in config_task_environment(cfg).items() if k not in approved}
 env.update(
@@ -137,6 +153,7 @@ plan = dict(
     timeout_seconds=10800,
     task_image=IRIS_TASK_IMAGE,
     command=command,
+    native_import_preflight_before_checkpoint_io=True,
     config_uri=config_uri,
     config_sha256=digest,
     native_policy=NATIVE,
