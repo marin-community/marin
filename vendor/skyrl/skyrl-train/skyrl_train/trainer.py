@@ -95,7 +95,9 @@ from skyrl_train.draft_trainer import (
     read_latest_draft_checkpoint,
 )
 from skyrl_train.group_admission import (
+    AdmissionCallable,
     GroupAdvantageInvariant,
+    STRICT_ADMISSION,
     admission_stall_timeout,
     assert_training_groups_eligible,
 )
@@ -2262,9 +2264,13 @@ class RayPPOTrainer:
         *,
         rollout_staleness: List[int] | None = None,
         facts: tuple[RowFacts, ...] | None = None,
+        admission: AdmissionCallable | None = None,
     ) -> TrainingInputBatch:
         """Converts lists to a padded batch of tensors for training"""
-        assert_training_groups_eligible(trajectory_batch, uids, self.group_advantage_invariant)
+        if admission is None:
+            STRICT_ADMISSION(trajectory_batch, uids, self.group_advantage_invariant)
+        else:
+            admission(trajectory_batch, uids, self.group_advantage_invariant)
         facts = facts if facts is not None else (RowFacts.from_batch(trajectory_batch),)
         fields = BatchFields.from_batch(trajectory_batch)
         routed_experts = (

@@ -218,10 +218,12 @@ def arm_metrics(archive: ArchiveData) -> dict:
     timing = json.loads(archive.manifest.timing_json)
     scores = _comparison_rows(archive.probes, archive.scores, REPLAY, SERVING).metrics(list(range(len(archive.probes))))
     counts, _ = _route_counts(archive.probes, archive.scores[REPLAY])
+    layout = json.loads(archive.manifest.batch_layout_json)
     return {
         "archive": archive.manifest.archive,
         "config_sha256": hashlib.sha256(archive.manifest.config_json.encode()).hexdigest(),
         "replayed_route_rows": int(counts.sum()),
+        "masked_group_count": len(layout.get("masked_groups") or []),
         **{metric: scores[metric] for metric in METRICS},
         "serve_scored_tokens_per_second": scores["tokens"] / timing[f"{SERVING}/seconds"],
         "trainer_scored_tokens_per_second": scores["tokens"] / timing[f"{REPLAY}/seconds"],
@@ -263,6 +265,10 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
     averaged_sums = (baseline_sums + repeat_sums) / 2
     token_counts = np.asarray([sum(row.loss_mask) for row in baseline.probes])
     prompt_ids = [row.prompt_id for row in baseline.probes]
+    # Fully-masked groups carry no scored token: the paired bootstrap must
+    # cluster only over prompts that contribute to the gap at all.
+    scored = [prompt for prompt, count in zip(prompt_ids, token_counts, strict=True) if count > 0]
+    scored_rows = [index for index, count in enumerate(token_counts) if count > 0]
     result["paired_mean_gap_reduction"] = {}
     for arm, archive in archives.items():
         if arm == BF16_BASELINE_ARM:
@@ -271,10 +277,11 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
         # run as reference for the repeat contrast and both controls for FP32.
         reduction = baseline_sums - repeat_sums if arm == BF16_REPEAT_ARM else averaged_sums - absolute_gap_sums(archive)
 
-        def paired_reduction(indices: list[int], reduction: np.ndarray = reduction) -> dict[str, float]:
-            return {"nats": float(reduction[indices].sum() / token_counts[indices].sum())}
+        def paired_reduction(positions: list[int], reduction: np.ndarray = reduction) -> dict[str, float]:
+            rows = [scored_rows[position] for position in positions]
+            return {"nats": float(reduction[rows].sum() / token_counts[rows].sum())}
 
-        paired = prompt_cluster_bootstrap(prompt_ids, paired_reduction, seed=baseline.manifest.bootstrap_seed)
+        paired = prompt_cluster_bootstrap(scored, paired_reduction, seed=baseline.manifest.bootstrap_seed)
         if "nats" not in paired.intervals:
             # A missing interval means every bootstrap draw was non-finite;
             # record that loudly instead of writing a null CI.

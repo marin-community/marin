@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -470,3 +471,40 @@ def assert_training_groups_eligible(
                 expected_physical_count=invariant.physical_group_size,
                 row_indices=admission.row_indices,
             )
+
+
+def masked_group_admission(
+    trajectory_batch: Mapping[str, object],
+    uids: Sequence[str],
+    invariant: GroupAdvantageInvariant,
+) -> tuple[str, ...]:
+    """Fail on structural rejections; return the uids of fully-masked groups instead.
+
+    A scoring probe consumes no advantages and filters every metric by loss
+    mask, so a group whose only rejection is ``fully_masked`` can carry
+    through with zero loss weight — the outcome production's async loader
+    reaches by quarantining an unusable prompt. Any other rejection still
+    means the harness broke the run's structural contract and fails.
+    """
+    policy = GroupAdmissionPolicy(invariant, rollout_logprobs_required=False)
+    masked = []
+    for admission in policy.evaluate_batch(trajectory_batch, uids):
+        if admission.decision.accepted:
+            continue
+        if admission.decision.rejections == (AdmissionRejection.FULLY_MASKED,):
+            masked.append(admission.uid)
+            continue
+        raise TrainingGroupInvariantError(
+            uid=admission.uid,
+            decision=admission.decision,
+            physical_count=admission.physical_count,
+            expected_physical_count=invariant.physical_group_size,
+            row_indices=admission.row_indices,
+        )
+    return tuple(masked)
+
+
+# Strict admission: any rejection fails the batch. The synchronous default.
+STRICT_ADMISSION = assert_training_groups_eligible
+# Admission callables return the fully-masked group uids they tolerated, if any.
+AdmissionCallable = Callable[..., tuple[str, ...] | None]

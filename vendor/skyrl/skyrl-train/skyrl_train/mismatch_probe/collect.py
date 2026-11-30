@@ -29,7 +29,11 @@ from skyrl_train.config.mismatch_probe import (
 )
 from skyrl_train.distributed.dispatch import concatenate_outputs_after_mesh_dispatch
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.group_admission import GroupAdvantageInvariant, GroupAdvantageKind
+from skyrl_train.group_admission import (
+    GroupAdvantageInvariant,
+    GroupAdvantageKind,
+    masked_group_admission,
+)
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.tokenizer import tokenizer_vocabulary_fingerprint
 from skyrl_train.mismatch_probe.archive import (
@@ -85,6 +89,8 @@ class BatchLayout:
     collated_bytes: int
     collated_route_bytes: int
     nonzero_advantage_samples: int
+    # Prompt groups carried with zero loss weight; every sample was masked.
+    masked_groups: list[str]
 
 
 def _encode_routes(routes: np.ndarray | None, length: int) -> EncodedRoutes:
@@ -147,6 +153,9 @@ class ProbeCollector:
         self.starting_global_step: int | None = None
         self.scored_global_steps: dict[int, int] = {}
         self.tokenizer_fingerprint: str | None = None
+        # Prompt groups carried with zero loss weight because every sample
+        # was masked; production quarantines such prompts instead of dying.
+        self.masked_groups: tuple[str, ...] = ()
 
     async def _generate(self, trainer):
         if trainer.eval_dataset is None:
@@ -270,7 +279,13 @@ class ProbeCollector:
             )
             if self.source_manifest is None:
                 trajectory = trainer.postprocess_trajectory_batch(trajectory, uids)
-            training_input = trainer.convert_to_training_input(trajectory, uids)
+
+            def tolerate_masked(trajectory_batch, uids, invariant):
+                masked = masked_group_admission(trajectory_batch, uids, invariant)
+                self.masked_groups = masked
+                return masked
+
+            training_input = trainer.convert_to_training_input(trajectory, uids, admission=tolerate_masked)
             if self.source_manifest is None:
                 training_input = trainer.compute_advantages(training_input)
         finally:
@@ -367,6 +382,7 @@ class ProbeCollector:
                 if training_input.get("advantages") is None
                 else int((training_input["advantages"].abs().sum(dim=1) > 0).sum().item())
             ),
+            masked_groups=list(self.masked_groups),
         )
 
     async def _rescore_vllm(self, trainer, update: int):
@@ -638,6 +654,7 @@ async def collect(probe: ProbeCollector, trainer, *, update: int) -> list[mismat
         probe.metrics[f"update@{update}"] = {
             "token_count": sum(sum(row.loss_mask) for row in probe.probes),
             "sample_count": len(probe.probes),
+            "masked_group_count": len(probe.masked_groups),
             "route_bytes": sum(len(row.routed_experts or b"") for row in probe.probes),
             "optimizer_steps": int(trainer.all_metrics.get("policy/policy_update_steps", 0)),
             "step_timings": {
@@ -674,6 +691,9 @@ async def collect(probe: ProbeCollector, trainer, *, update: int) -> list[mismat
                 for metric, value in summary.items():
                     trainer.all_metrics[f"mismatch_probe/update_{update}/{mode}/{metric}"] = value
         trainer.all_metrics[f"mismatch_probe/update_{update}/tokens"] = probe.metrics[f"update@{update}"]["token_count"]
+        trainer.all_metrics[f"mismatch_probe/update_{update}/masked_groups"] = probe.metrics[f"update@{update}"][
+            "masked_group_count"
+        ]
         trainer.all_metrics[f"mismatch_probe/update_{update}/route_bytes"] = probe.metrics[f"update@{update}"][
             "route_bytes"
         ]

@@ -53,6 +53,7 @@ def _archive(
     forward_seconds=0.1,
     matching_native_routes=False,
     missing_route_layer=False,
+    fully_masked_prompt=None,
 ):
     rows = []
     scores = []
@@ -75,7 +76,9 @@ def _archive(
                 vllm_output_ids=response,
                 trainer_input_ids=[response[0], 99] if corrupt_token and position == 0 else response,
                 response_mask=[True, True],
-                loss_mask=[True, not (known_ratios and position == 1)],
+                loss_mask=(
+                    [False, False] if fully_masked_prompt == prompt else [True, not (known_ratios and position == 1)]
+                ),
                 reward=float(position % 2),
                 advantage=1.0 if position % 2 else -1.0,
                 request_seed=position,
@@ -179,6 +182,50 @@ def _archive(
                     continue
                 transaction.table(SCORES_TABLE).add(row.model_dump())
             transaction.table(MANIFEST_TABLE).add(manifest.model_dump())
+
+
+def test_summarize_reports_masked_groups_and_excludes_them_from_the_bootstrap(tmp_path):
+    root = tmp_path / "masked-archive"
+    _archive(root, with_routes=True, fully_masked_prompt="p1")
+    archived = report_module.load_archive(str(root))
+    manifest = archived.manifest.model_copy(
+        update={
+            "scored_updates": [0],
+            "optimizer_steps_per_update": 0,
+            "config_json": json.dumps(
+                {
+                    "generator": {"engine_init_kwargs": {}},
+                    "trainer": {"policy": {"megatron_config": {"fp32_lm_head": False}}},
+                }
+            ),
+            "batch_layout_json": json.dumps(
+                {
+                    "sample_ids": [row.sample_id for row in archived.probes],
+                    "native_order": list(range(len(archived.probes))),
+                    "padded_rows": 0,
+                    "native_micro_batch_size": 1,
+                    "masked_groups": ["p1"],
+                }
+            ),
+            "timing_json": json.dumps({"trainer@0:router_replay/seconds": 2.0, "vllm.rescore@0/seconds": 4.0}),
+        }
+    )
+    baseline = replace(archived, manifest=manifest)
+    repeat_manifest = manifest.model_copy(update={"source_probe_archive": manifest.archive})
+    reread = baseline.scores["vllm.rescore@0"]
+    repeat_scores = baseline.scores | {
+        "vllm.rescore@0": {
+            key: row.model_copy(update={"logprobs": [score - 0.05 for score in row.logprobs]})
+            for key, row in reread.items()
+        }
+    }
+    repeat = replace(baseline, manifest=repeat_manifest, scores=repeat_scores)
+    summary = summarize({"bf16": baseline, "bf16-repeat": repeat})
+    # The masked group is reported per arm...
+    assert summary["arms"]["bf16"]["masked_group_count"] == 1
+    assert summary["arms"]["bf16-repeat"]["masked_group_count"] == 1
+    # ...and contributes no tokens to any metric.
+    assert summary["arms"]["bf16"]["tokens"] == 4
 
 
 def test_head_precision_summary_uses_fresh_scores_and_rejects_route_changes(tmp_path):
