@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-inverse-ifeval-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-nemotron-gym-inverse-ifeval-v4-ed4f230d-taskcompendium-20261112",
+    "revision": "bdd5f7ede9001a8e4ce2edf07f8d98402b73c96b",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.reference_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
