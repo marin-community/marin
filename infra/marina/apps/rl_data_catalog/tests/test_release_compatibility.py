@@ -718,6 +718,21 @@ def test_hosted_smoke_fails_explicitly_when_the_hosted_revision_cannot_serve(mon
     assert any("sources" in path for path in fetched), "the smoke must actually read the hosted routes"
 
 
+def test_probe_requires_the_oracle_inventory_as_a_package_asset(tmp_path):
+    """A package without its inventory static asset fails the load before selection."""
+    package = read_applet_package(package_applet(_released_app_dir(tmp_path, frozen=False)))
+    assert "dist/measurements/oracle-inventory.json" not in package.files
+    with pytest.raises(ValueError, match=r"carries no measurements/oracle-inventory\.json"):
+        released_probe_module.verify_package_oracle_inventory(package)
+    shipped = read_applet_package(
+        package_applet(
+            _released_app_dir(tmp_path / "with-inventory", frozen=False),
+            extra_files={"dist/measurements/oracle-inventory.json": b'{"sources": []}'},
+        )
+    )
+    assert released_probe_module.verify_package_oracle_inventory(shipped)["sources"] == []
+
+
 def test_hosted_smoke_requires_an_exact_200_for_the_anonymous_oracle_inventory(monkeypatch):
     """The oracle inventory is a static public asset: anonymous GET must answer exactly 200."""
     monkeypatch.setattr(

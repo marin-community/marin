@@ -87,6 +87,7 @@ def released_factory_probe_callback(
                 "the hosted package moved on before this load was probed"
             )
         package = fetch(service_url, applet_id, revision, session=session)
+        verify_package_oracle_inventory(package)
         served = probe_released_compatibility(
             query,
             target_load_id=target_load_id,
@@ -102,6 +103,24 @@ def released_factory_probe_callback(
         }
 
     return probe
+
+
+def verify_package_oracle_inventory(package: AppletPackage) -> dict[str, Any]:
+    """The released package must carry the oracle inventory as a static asset.
+
+    The hosted site serves this file straight from the package's dist tree, so a
+    package that lacks it — or carries one no visitor's browser could parse —
+    fails the load before selection rather than after it, when the public
+    inventory page would already be broken. This is the package-asset half of
+    the hosted check: the route itself is verified anonymously after selection.
+    """
+    body = package.files.get(f"dist/{ORACLE_INVENTORY_PATH}")
+    if body is None:
+        raise ValueError(f"Released package carries no {ORACLE_INVENTORY_PATH} static asset")
+    document = json.loads(body)
+    if not isinstance(document, dict) or not isinstance(document.get("sources"), list):
+        raise ValueError(f"Released package's {ORACLE_INVENTORY_PATH} is not an oracle inventory object")
+    return document
 
 
 def marina_package_fetch(
