@@ -470,6 +470,38 @@ def test_slice_inputs_are_digest_stable(plan_document):
     assert first["only"] == "Marin:fixture"
 
 
+def test_admission_preflight_uses_the_backend_in_the_graph_proof(tmp_path, monkeypatch):
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    backend = {"uri": str(tmp_path / "backend.json"), "sha256": "b" * 64}
+    envelope = {
+        "kind": release_graph_module.GRAPH_RECEIPT_KIND,
+        "node": "identity_backend_compose",
+        "receipt": {"uri": str(tmp_path / "receipt.json"), "sha256": "c" * 64},
+        "proof": {"documents": {"backend_map": backend}},
+        "documents": {"backend_map": {"uri": "foreign.json", "sha256": "f" * 64}},
+    }
+    path = Path(plan.release_root) / "graph" / "identity_backend_compose.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(envelope))
+    selection = preflight_slices.SliceSelection()
+    assert preflight_slices.slice_inputs("admission_check", plan, selection)["backend"] == backend
+    reviewed = []
+
+    def review(inputs, *, dry_run):
+        assert dry_run is True
+        reviewed.append(inputs.backend.model_dump(mode="json"))
+        return {"review_source_count": 1, "previously_available": 1, "blocked": {}}
+
+    monkeypatch.setattr(preflight_slices.admission_check_stage, "run_admission_check", review)
+    result = preflight_slices.slice_runner("admission_check", plan, selection)()
+    assert reviewed == [backend]
+    assert result["blocked"] == {}
+    del envelope["proof"]
+    path.write_text(json.dumps(envelope))
+    with pytest.raises(KeyError, match="proof"):
+        preflight_slices.slice_inputs("admission_check", plan, selection)
+
+
 def test_package_slice_follows_the_graph_namespace_with_an_existing_legacy_package(tmp_path, monkeypatch):
     plan = fixture_plan(package_output_root=str(tmp_path / "packages"))
     legacy = Path(plan.package_output_root) / "preview-package"

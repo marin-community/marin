@@ -322,7 +322,7 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["targets"] = list(plan.targets)
         inputs["fresh_backend_receipt"] = _graph_receipt_receipt(plan, "backend_validation")
     if node == "admission_check":
-        inputs["backend"] = _graph_receipt_document(plan, "identity_backend_compose", "documents.backend_map")
+        inputs["backend"] = _graph_receipt_document(plan, "identity_backend_compose", "proof.documents.backend_map")
     if node == "qc_browse_plan":
         inputs["expected_panels"] = plan.expected_panels
         # the plan's measured copy exclusions: the same set the run-mode graph
@@ -482,7 +482,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     source_revision=plan.source_revision,
                     declarations=_slice_declarations_ref(plan),
                     backend=ArtifactRef(
-                        **_graph_receipt_document(plan, "identity_backend_compose", "documents.backend_map")
+                        **_graph_receipt_document(plan, "identity_backend_compose", "proof.documents.backend_map")
                     ),
                     snapshot_id=plan.snapshot_id,
                     catalog_root=plan.catalog_root,
