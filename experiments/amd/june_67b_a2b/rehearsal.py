@@ -149,14 +149,17 @@ def _horizon_tokens(batch: int) -> float:
     return float(LR_HORIZON * batch * SEQ_LEN)
 
 
+# Every phase sends the stacked RMSNorm scales to Adam, as June's 67B run and unstacked blocks do; MuonH would hold
+# their norm across all layers at its initial value.
 def pretrain_optimizer() -> GrugMoeMuonHConfig:
     base = _HEURISTIC.build_muonh_config(BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN)
-    return dataclasses.replace(base, schedule_num_train_steps_override=LR_HORIZON)
+    return dataclasses.replace(base, schedule_num_train_steps_override=LR_HORIZON, rmsnorm_to_adam=True)
 
 
 def _doubled_base() -> GrugMoeMuonHConfig:
     # Same token horizon at twice the batch: the heuristic's learning rate grows by sqrt(2), as June's did.
-    return _HEURISTIC.build_muonh_config(DOUBLED_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN)
+    base = _HEURISTIC.build_muonh_config(DOUBLED_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN)
+    return dataclasses.replace(base, rmsnorm_to_adam=True)
 
 
 def _doubled_lr_at(step: int) -> float:
@@ -183,7 +186,7 @@ def cooldown_optimizer() -> GrugMoeMuonHResumeConfig:
     doubled = _doubled_base()
     lr_at_resume = _doubled_lr_at(DOUBLE_END_STEP)
     # Keep the doubled run's peak, so the floor (min_lr_ratio x peak) and the adam/muonh ratio are its own.
-    base = dataclasses.replace(base, learning_rate=doubled.learning_rate, adam_lr=doubled.adam_lr)
+    base = dataclasses.replace(base, learning_rate=doubled.learning_rate, adam_lr=doubled.adam_lr, rmsnorm_to_adam=True)
     return GrugMoeMuonHResumeConfig(
         **dataclasses.asdict(base),
         resume_step=DOUBLE_END_STEP,
