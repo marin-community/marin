@@ -97,6 +97,7 @@ PspecAxis: TypeAlias = str | tuple[str, ...] | None
 MoeActivation: TypeAlias = ActivationFunctionEnum | Callable[[jax.Array], jax.Array]
 MoeImplementation: TypeAlias = Literal[
     "ring",  # Expert-parallel all-gather + psum-scatter backend.
+    "selected_ep_decode",  # Small EP decode with resident expert matrices.
     "ring_gather_combine",  # `ring` moving activations only by gather; the default on GPUs.
     "ring_filtered",  # Expert-parallel all-to-all sending each token only to shards that own its experts.
     "ragged_all_to_all",  # Expert-parallel ragged all-to-all backend.
