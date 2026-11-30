@@ -273,7 +273,6 @@ def build_dashboard_app(
 
 
 def bind_serving_socket(host: str, port: int = 0) -> socket.socket:
-    """Bind a socket before starting the server."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

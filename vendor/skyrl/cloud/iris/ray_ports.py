@@ -1,12 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Ray endpoints allocated by Iris for each task on a shared host."""
+"""Resolve Ray listener ports for each Iris task."""
 
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
 from rigging.port_lease import allocate_tcp_port
+
 
 class RayPort(StrEnum):
     HEAD = "ray_head"

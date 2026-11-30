@@ -104,8 +104,7 @@ class PortAllocator:
                     continue
                 release = _try_lock_port(port)
                 if release is None:
-                    # Another process claimed the lease while this worker was down.
-                    # Keep tracking the live task and exclude the port locally.
+                    # Another allocator owns the lease. Keep the port excluded locally.
                     logger.warning("TCP port %d already has a lease during reservation", port)
                 else:
                     rollback.callback(release)
