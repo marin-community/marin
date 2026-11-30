@@ -65,17 +65,12 @@ WORKER_SECRETS = (
     "TOGETHER_API_KEY",
     "DAYTONA_API_KEY",
     "DAYTONA_EVAL_API_KEY",
-    "OPENAI_API_KEY",
     "TASKFORGE_REGISTRY_CREDENTIAL",
 )
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
 judge-graded controls (the served substitute judge); DAYTONA_API_KEY serves the RL-path
 snapshot consumers and DAYTONA_EVAL_API_KEY the controls' eval-account declarative task
-machines. OPENAI_API_KEY serves the task machines whose declared environment templates
-reference it (the nemotron-gym agentic sources) — the presence filter drops it when the
-host carries none, and a machine that templates it fails closed in the container when
-the value is absent. The others serve acquisition, publication and issue writes
-(ruling 2026-11-29)."""
+machines (ruling 2026-11-29); the others serve acquisition, publication and issue writes."""
 
 
 def submitted_job(job_id: str) -> bool:

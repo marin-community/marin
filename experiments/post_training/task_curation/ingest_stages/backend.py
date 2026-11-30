@@ -149,16 +149,25 @@ def served_judge(tasks: list[TaskSpec]) -> JudgeConnection | None:
 
 
 def control_host_environment() -> dict[str, str]:
-    """The worker secrets a task-declared grader env may resolve against.
+    """The grading environment the task-declared judge env resolves against.
 
-    The grader's own collect/grade commands declare env vars by name (the
-    substitute judge's credential rides as ``TOGETHER_API_KEY``; the nemotron-gym
-    agentic sources' grader envs template ``OPENAI_API_KEY``), the worker
-    receives them as the forwarded secret bundle, not ``os.environ``, so the
-    controls resolve them through the maintained bundle lookup. A declared var
-    the bundle does not carry still fails closed at resolution.
+    The source-judge-substitution ruling (2026-11-23): a source judge we cannot
+    serve is replaced by the served Together GLM-5.3-Flash route. The
+    nemotron-gym agentic graders read their endpoint, key and model from the
+    environment (OPENAI_API_KEY / OPENAI_BASE_URL / JUDGE_MODEL through
+    REWARDKIT_JUDGE), so the routing supplies the Together values under the
+    declared names — the grader payloads, rubric and contract stay untouched.
+    The declared vars resolve from the forwarded secret bundle (the Together
+    grant); a bundle without the grant fails closed at resolution.
     """
-    return {name: key for name in (TOGETHER_API_KEY_ENV, "OPENAI_API_KEY") if (key := get_secret(name))}
+    routing = {
+        "OPENAI_BASE_URL": TOGETHER_BASE_URL,
+        "JUDGE_MODEL": SUBSTITUTE_JUDGE_MODEL,
+    }
+    together = get_secret(TOGETHER_API_KEY_ENV)
+    if together:
+        routing["OPENAI_API_KEY"] = together
+    return routing
 
 
 def baked_sample(
