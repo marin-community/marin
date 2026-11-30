@@ -59,6 +59,19 @@ trials:
   commit: 2018cf9ac1
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t004
+  variant: num_experts 384 -> 512 (top-8 kept), every rung
+  rung: competitive-d1024
+  protocol: equal_steps
+  batch: X0285
+  date: '2026-11-30'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0285
+  wandb: []
+  settings:
+    num_experts: '512'
+  commit: 72b35a2893
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 7
   rationale: −0.0143 at equal time (step time within 1%); ladder and MFU not run → 7
