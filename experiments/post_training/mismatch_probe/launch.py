@@ -15,13 +15,94 @@ from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.namespacing import user_owned_name
 from marin.rl.cli import rl_build_options
-from marin.rl.skyrl import IrisSkyRLExecution, SkyRLRun, SkyRLSpec, skyrl_step
+from marin.rl.skyrl import (
+    ArtifactDataSource,
+    ArtifactHfModel,
+    IrisSkyRLExecution,
+    SkyRLRetentionPolicy,
+    SkyRLRolePlan,
+    SkyRLRun,
+    SkyRLSpec,
+    SkyRLTopology,
+    skyrl_step,
+)
 from marin.training.training import LevanterCheckpoint
-from skyrlrecipe import RecipePatch, sections
+from skyrlrecipe import RecipePatch, RLEntrypoint, SkyRLRecipe, sections
 
 from experiments.post_training.iceball_micro import ICEBALL_RL_RECIPE, iceball_rl_execution, iceball_rl_spec
 
 REPLAY_MODES = ("router_replay", "router_replay_filtered")
+
+# Head-precision arms shared by the Snowball and Mochi probes: arm name to
+# (serving head FP32, learner head FP32).
+HEAD_PRECISION = {
+    "bf16": (False, False),
+    "bf16-repeat": (False, False),
+    "vllm-fp32": (True, False),
+    "megatron-fp32": (False, True),
+    "both-fp32": (True, True),
+}
+
+
+def head_patch() -> RecipePatch:
+    """Serve with an FP32 LM head by overriding the vLLM dtype on load."""
+    return RecipePatch(generator=sections.Generator(engine_init_kwargs={"hf_overrides": {"head_dtype": "float32"}}))
+
+
+def require_head_reuse(arm: str, reuse_probe: str | None) -> None:
+    """The BF16 arm collects responses; every other arm reuses its archive."""
+    if (arm == "bf16") != (reuse_probe is None):
+        raise ValueError("The first BF16 arm collects responses; every other arm must reuse its probe archive")
+
+
+def head_probe_recipe(recipe: SkyRLRecipe, settings: ProbeSettings, arm: str) -> SkyRLRecipe:
+    """Merge the probe patch and, for FP32-serving arms, the FP32 head patch."""
+    serving_fp32, _ = HEAD_PRECISION[arm]
+    merged = recipe.merge(probe_patch(settings))
+    return merged.merge(head_patch()) if serving_fp32 else merged
+
+
+def head_probe_step(
+    recipe: SkyRLRecipe,
+    plan: SkyRLRolePlan,
+    execution: IrisSkyRLExecution,
+    *,
+    artifact_name: str,
+    gpu_variant: str,
+    model: ArtifactStep[LevanterCheckpoint],
+    tokenizer: str,
+    tokenizer_revision: str,
+    dataset: ArtifactDataSource,
+    seed: int,
+) -> ArtifactStep[SkyRLRun]:
+    """Assemble the scoring-only SkyRL step for one head-precision arm.
+
+    Marin derives the entrypoint from the plan; the recipe's declared value
+    moves onto the role plan instead of staying in the recipe document.
+    """
+    document = recipe.to_skyrl()
+    declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
+    name = user_owned_name(artifact_name)
+    return skyrl_step(
+        SkyRLSpec(
+            name=name,
+            version=resolve_version(name, None),
+            config_yaml=yaml.safe_dump(document, sort_keys=False),
+            model=ArtifactHfModel(model, tokenizer, tokenizer_revision, relative_path=""),
+            train_data=(dataset,),
+            validation_data=(dataset,),
+            topology=SkyRLTopology(
+                num_nodes=plan.num_nodes,
+                gpus_per_node=plan.gpus_per_node,
+                gpu_variant=gpu_variant,
+                role_plan=replace(plan, entrypoint=declared_entrypoint.value),
+            ),
+            retention=SkyRLRetentionPolicy(resume_checkpoint_count=1, temporary_storage_ttl_days=30),
+            seed=seed,
+        ),
+        execution,
+        export_hf=False,
+    )
 
 
 @dataclass(frozen=True)

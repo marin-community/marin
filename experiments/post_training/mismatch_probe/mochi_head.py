@@ -3,48 +3,43 @@
 
 """Score frozen Mochi trajectories under a paired LM-head precision ablation.
 
-Mirrors ``snowball_head`` at Mochi's production long-loop geometry (PP24/CP4/
-TP1/EP4 trainers plus one DP16/EP16 vLLM engine group) with the mochi131
-taskcompendium environment, so the serve-vs-trainer log-prob gap is measured on
-the same multi-turn agentic/nonagentic mix production validates against.
+The trainers run at Mochi's production long-loop geometry (PP24/CP4/TP1/EP4,
+24 GB200 nodes) with one DP16/EP16 vLLM engine group, the mochi131
+taskcompendium environment, and the mixed agentic/nonagentic holdout that
+production validates against. The five arms vary only the LM head's dtype:
+BF16 baseline, a BF16 repeat for the noise floor, FP32 serving only, FP32
+learner only, and FP32 in both, all scoring the same collected responses
+under router replay so the serve-vs-trainer log-prob gap is directly
+comparable across arms.
 """
 
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 import click
-import yaml
 from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
-from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.namespacing import user_owned_name
 from marin.rl.cli import rl_build_options
 from marin.rl.skyrl import (
     IRIS_HUB_CLUSTER_CONFIG,
     ArtifactDataSource,
-    ArtifactHfModel,
     IrisSkyRLExecution,
     MegatronGeometry,
-    SkyRLRetentionPolicy,
     SkyRLRolePlan,
     SkyRLRun,
-    SkyRLSpec,
-    SkyRLTopology,
-    skyrl_step,
 )
 from marin.training.training import LevanterCheckpoint
-from skyrlrecipe import ContextBudget, RecipePatch, RLEntrypoint, SkyRLRecipe, sections
+from skyrlrecipe import ContextBudget, RLEntrypoint, SkyRLRecipe, sections
 from skyrlrecipe.locality import RoleTopologyMode
 
-from experiments.post_training.mismatch_probe.launch import ProbeSettings, probe_patch
-
-HEAD_PRECISION = {
-    "bf16": (False, False),
-    "bf16-repeat": (False, False),
-    "vllm-fp32": (True, False),
-    "megatron-fp32": (False, True),
-    "both-fp32": (True, True),
-}
+from experiments.post_training.mismatch_probe.launch import (
+    HEAD_PRECISION,
+    ProbeSettings,
+    head_probe_recipe,
+    head_probe_step,
+    require_head_reuse,
+)
 GPUS_PER_NODE = 4
 POLICY_NUM_NODES = 24
 INFERENCE_DP = 16
@@ -61,9 +56,8 @@ TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
 
 
 def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
-    if (arm == "bf16") != (reuse_probe is None):
-        raise ValueError("The first BF16 arm collects responses; every other arm must reuse its probe archive")
-    serving_fp32, learner_fp32 = HEAD_PRECISION[arm]
+    require_head_reuse(arm, reuse_probe)
+    _, learner_fp32 = HEAD_PRECISION[arm]
     geometry = asdict(
         MegatronGeometry(
             tensor_model_parallel_size=1,
@@ -270,12 +264,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
             "NCCL_IB_HCA": "ibp",
         },
     )
-    head_patch = RecipePatch(
-        generator=sections.Generator(engine_init_kwargs={"hf_overrides": {"head_dtype": "float32"}})
-    )
-    recipe = recipe.merge(probe_patch(settings))
-    return recipe.merge(head_patch) if serving_fp32 else recipe
-
+    return head_probe_recipe(recipe, settings, arm)
 
 @click.command(help=__doc__)
 @click.option("--arm", type=click.Choice(tuple(HEAD_PRECISION)), required=True)
@@ -314,28 +303,9 @@ def main(
         user_owned_name("documents/mochi-head-probe"), input_version, data_uri
     )
     dataset = ArtifactDataSource(data, relative_path=data_file)
-    document = mochi_recipe(arm, reuse_probe).to_skyrl()
-    # Marin derives the entrypoint from the plan; the recipe's declared value
-    # moves onto the role plan instead of staying in the recipe document.
-    declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
-    name = user_owned_name(f"checkpoints/mochi-head-probe/{arm}")
-    return skyrl_step(
-        SkyRLSpec(
-            name=name,
-            version=resolve_version(name, None),
-            config_yaml=yaml.safe_dump(document, sort_keys=False),
-            model=ArtifactHfModel(model, TOKENIZER, TOKENIZER_REVISION, relative_path=""),
-            train_data=(dataset,),
-            validation_data=(dataset,),
-            topology=SkyRLTopology(
-                num_nodes=plan.num_nodes,
-                gpus_per_node=GPUS_PER_NODE,
-                gpu_variant="GB200",
-                role_plan=replace(plan, entrypoint=declared_entrypoint.value),
-            ),
-            retention=SkyRLRetentionPolicy(resume_checkpoint_count=1, temporary_storage_ttl_days=30),
-            seed=SEED,
-        ),
+    return head_probe_step(
+        mochi_recipe(arm, reuse_probe),
+        plan,
         IrisSkyRLExecution(
             cluster=CLUSTER,
             cluster_config=f"lib/iris/config/{CLUSTER}.yaml",
@@ -361,7 +331,13 @@ def main(
             ),
             wandb_entity=None,
         ),
-        export_hf=False,
+        artifact_name=f"checkpoints/mochi-head-probe/{arm}",
+        gpu_variant="GB200",
+        model=model,
+        tokenizer=TOKENIZER,
+        tokenizer_revision=TOKENIZER_REVISION,
+        dataset=dataset,
+        seed=SEED,
     )
 
 

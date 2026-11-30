@@ -3,49 +3,40 @@
 
 """Score frozen Snowball trajectories under a paired LM-head precision ablation."""
 
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 import click
-import yaml
 from marin.execution.artifact import Artifact
-from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.namespacing import user_owned_name
 from marin.rl.cli import rl_build_options
 from marin.rl.skyrl import (
     IRIS_HUB_CLUSTER_CONFIG,
     ArtifactDataSource,
-    ArtifactHfModel,
     IrisSkyRLExecution,
     MegatronGeometry,
-    SkyRLRetentionPolicy,
     SkyRLRolePlan,
     SkyRLRun,
-    SkyRLSpec,
-    SkyRLTopology,
-    skyrl_step,
 )
 from marin.training.training import LevanterCheckpoint
-from skyrlrecipe import ContextBudget, RecipePatch, RLEntrypoint, SkyRLRecipe, sections
+from skyrlrecipe import ContextBudget, RLEntrypoint, SkyRLRecipe, sections
 
-from experiments.post_training.mismatch_probe.launch import ProbeSettings, probe_patch
+from experiments.post_training.mismatch_probe.launch import (
+    HEAD_PRECISION,
+    ProbeSettings,
+    head_probe_recipe,
+    head_probe_step,
+    require_head_reuse,
+)
 
-HEAD_PRECISION = {
-    "bf16": (False, False),
-    "bf16-repeat": (False, False),
-    "vllm-fp32": (True, False),
-    "megatron-fp32": (False, True),
-    "both-fp32": (True, True),
-}
 GPUS_PER_NODE = 8
 SAMPLES_PER_PROMPT = 2
 SEED = 17
 
 
 def snowball_recipe(arm: str, context_parallel_size: int, prompt_count: int, reuse_probe: str | None) -> SkyRLRecipe:
-    if (arm == "bf16") != (reuse_probe is None):
-        raise ValueError("The first BF16 arm collects responses; every other arm must reuse its probe archive")
-    serving_fp32, learner_fp32 = HEAD_PRECISION[arm]
+    require_head_reuse(arm, reuse_probe)
+    _, learner_fp32 = HEAD_PRECISION[arm]
     geometry = asdict(MegatronGeometry(1, 2, context_parallel_size, 8, 1))
     settings = ProbeSettings(
         seed=SEED,
@@ -107,11 +98,7 @@ def snowball_recipe(arm: str, context_parallel_size: int, prompt_count: int, reu
             "TRANSFORMERS_OFFLINE": "0",
         },
     )
-    head_patch = RecipePatch(
-        generator=sections.Generator(engine_init_kwargs={"hf_overrides": {"head_dtype": "float32"}})
-    )
-    recipe = recipe.merge(probe_patch(settings))
-    return recipe.merge(head_patch) if serving_fp32 else recipe
+    return head_probe_recipe(recipe, settings, arm)
 
 
 @click.command(help=__doc__)
@@ -162,28 +149,9 @@ def main(
         user_owned_name("documents/snowball-head-probe"), input_version, data_uri
     )
     dataset = ArtifactDataSource(data, relative_path=data_file)
-    document = snowball_recipe(arm, cp, prompt_count, reuse_probe).to_skyrl()
-    # Marin derives the entrypoint from the plan; the recipe's declared value
-    # moves onto the role plan instead of staying in the recipe document.
-    declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
-    name = user_owned_name(f"checkpoints/snowball-head-probe/{arm}")
-    return skyrl_step(
-        SkyRLSpec(
-            name=name,
-            version=resolve_version(name, None),
-            config_yaml=yaml.safe_dump(document, sort_keys=False),
-            model=ArtifactHfModel(model, tokenizer, tokenizer_revision, relative_path=""),
-            train_data=(dataset,),
-            validation_data=(dataset,),
-            topology=SkyRLTopology(
-                num_nodes=plan.num_nodes,
-                gpus_per_node=GPUS_PER_NODE,
-                gpu_variant="H100",
-                role_plan=replace(plan, entrypoint=declared_entrypoint.value),
-            ),
-            retention=SkyRLRetentionPolicy(resume_checkpoint_count=1, temporary_storage_ttl_days=30),
-            seed=SEED,
-        ),
+    return head_probe_step(
+        snowball_recipe(arm, cp, prompt_count, reuse_probe),
+        plan,
         IrisSkyRLExecution(
             cluster=cluster,
             cluster_config=f"lib/iris/config/{cluster}.yaml",
@@ -200,7 +168,13 @@ def main(
             scheduling_timeout_seconds=6 * 60 * 60,
             required_env_vars=("MARIN_PREFIX",),
         ),
-        export_hf=False,
+        artifact_name=f"checkpoints/snowball-head-probe/{arm}",
+        gpu_variant="H100",
+        model=model,
+        tokenizer=tokenizer,
+        tokenizer_revision=tokenizer_revision,
+        dataset=dataset,
+        seed=SEED,
     )
 
 

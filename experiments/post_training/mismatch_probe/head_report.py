@@ -1,0 +1,242 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Shared analysis of the LM-head precision arms on frozen probe tokens.
+
+The Snowball and Mochi head probes run the same five arms (BF16 baseline,
+BF16 repeat, FP32 serving only, FP32 learner only, FP32 in both) over the
+same collected responses and captured routes. This module holds the archive
+checks and scoring those probes share; the per-model report CLIs import
+:func:`summarize` and pass their archive paths in arm order.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import NamedTuple
+
+import click
+import numpy as np
+
+from experiments.post_training.mismatch_probe.launch import HEAD_PRECISION
+from experiments.post_training.mismatch_probe.metrics import comparison_metrics, prompt_cluster_bootstrap
+from experiments.post_training.mismatch_probe.report import (
+    ArchiveData,
+    _comparison_rows,
+    _finite_json,
+    _route_counts,
+    load_archive,
+)
+
+REPLAY = "trainer@0:router_replay"
+SERVING = "vllm.rescore@0"
+METRICS = (
+    "tokens",
+    "abs_mean",
+    "abs_p99",
+    "k3",
+    "chosen_token_binary_kl",
+    "chosen_token_binary_kl_infinite_tokens",
+    "chosen_token_binary_kl_finite_mean",
+)
+
+
+class FrozenIdentity(NamedTuple):
+    """Fields two arm archives must match to be directly comparable."""
+
+    checkpoint_path: str
+    runtime_commit: str
+    probe_hash: str
+    tokenizer_fingerprint: str
+    starting_global_step: int
+    hardware_json: str
+    sample_ids: list
+    native_order: list
+    padded_rows: int
+    native_micro_batch_size: int
+
+
+def frozen_identity(archive: ArchiveData) -> FrozenIdentity:
+    manifest = archive.manifest
+    batch = json.loads(manifest.batch_layout_json)
+    return FrozenIdentity(
+        checkpoint_path=manifest.checkpoint_path,
+        runtime_commit=manifest.runtime_commit,
+        probe_hash=manifest.probe_hash,
+        tokenizer_fingerprint=manifest.tokenizer_fingerprint,
+        starting_global_step=manifest.starting_global_step,
+        hardware_json=manifest.hardware_json,
+        sample_ids=batch["sample_ids"],
+        native_order=batch["native_order"],
+        padded_rows=batch["padded_rows"],
+        native_micro_batch_size=batch["native_micro_batch_size"],
+    )
+
+
+def route_hash(archive: ArchiveData) -> str:
+    digest = hashlib.sha256()
+    for row in archive.probes:
+        if row.routed_experts is None:
+            raise ValueError(f"Missing captured routes for {row.sample_id}")
+        metadata = (row.sample_id, row.routed_experts_shape, row.routed_experts_dtype, row.route_valid_mask)
+        digest.update(json.dumps(metadata).encode())
+        digest.update(row.routed_experts)
+    return digest.hexdigest()
+
+
+def absolute_gap_sums(archive: ArchiveData) -> np.ndarray:
+    rows = _comparison_rows(archive.probes, archive.scores, REPLAY, SERVING)
+    return np.asarray(
+        [
+            np.abs(np.asarray(target, dtype=np.float64) - reference)[mask].sum()
+            for target, reference, mask in zip(rows.target, rows.reference, rows.masks, strict=True)
+        ]
+    )
+
+
+def repeat_metrics(baseline: ArchiveData, repeat: ArchiveData, scoring: str) -> dict:
+    original_rows = [baseline.scores[scoring][row.sample_id].logprobs for row in baseline.probes]
+    repeat_rows = [repeat.scores[scoring][row.sample_id].logprobs for row in baseline.probes]
+    scores = comparison_metrics(repeat_rows, original_rows, [row.loss_mask for row in baseline.probes])
+    summary = {metric: scores[metric] for metric in METRICS}
+    if scores["chosen_token_binary_kl_infinite_tokens"]:
+        support_examples = []
+        for row, original_scores, repeat_scores in zip(baseline.probes, original_rows, repeat_rows, strict=True):
+            for position, (original, repeated, valid) in enumerate(
+                zip(original_scores, repeat_scores, row.loss_mask, strict=True)
+            ):
+                # The reference assigns mass to other tokens and the target assigns none.
+                if valid and original < 0.0 and repeated == 0.0:
+                    support_examples.append(
+                        {
+                            "sample_id": row.sample_id,
+                            "response_position": position,
+                            "token_id": row.vllm_output_ids[position],
+                            "baseline_logprob": original,
+                            "repeat_logprob": repeated,
+                        }
+                    )
+            if len(support_examples) >= 10:
+                break
+        summary["binary_kl_support_examples"] = support_examples[:10]
+    return summary
+
+
+def _check_frozen_identity(baseline: ArchiveData, archive: ArchiveData, arm: str) -> None:
+    if frozen_identity(archive) != frozen_identity(baseline) or route_hash(archive) != route_hash(baseline):
+        raise ValueError(f"{arm} does not use the same checkpoint, runtime, layout, tokens and captured routes")
+
+
+def _check_reuse(baseline: ArchiveData, archive: ArchiveData, arm: str) -> None:
+    if arm != "bf16" and archive.manifest.source_probe_archive != baseline.manifest.archive:
+        raise ValueError(f"{arm} did not reuse the BF16 collector archive")
+
+
+def _check_scoring_only(archive: ArchiveData, arm: str) -> None:
+    if archive.manifest.scored_updates != [0] or archive.manifest.optimizer_steps_per_update != 0:
+        raise ValueError(f"{arm} is not a scoring-only run")
+
+
+def _check_token_ids(archive: ArchiveData, arm: str) -> None:
+    if any(
+        row.prompt_token_ids != row.trainer_prompt_ids or row.vllm_output_ids != row.trainer_input_ids
+        for row in archive.probes
+    ):
+        raise ValueError(f"{arm} has different token IDs in the trainer and vLLM")
+
+
+def _check_head_flags(archive: ArchiveData, arm: str) -> None:
+    config = json.loads(archive.manifest.config_json)
+    serving_head = config["generator"]["engine_init_kwargs"].get("hf_overrides", {}).get("head_dtype", "bfloat16")
+    learner_head = config["trainer"]["policy"]["megatron_config"].get("fp32_lm_head", False)
+    serving_fp32, learner_fp32 = HEAD_PRECISION[arm]
+    if serving_head != ("float32" if serving_fp32 else "bfloat16") or learner_head != learner_fp32:
+        raise ValueError(f"{arm} recorded the wrong head precision flags")
+
+
+def _check_routes(archive: ArchiveData, arm: str) -> None:
+    counts, matches = _route_counts(archive.probes, archive.scores[REPLAY])
+    if counts.sum() == 0 or counts.sum() != matches.sum():
+        raise ValueError(f"{arm} did not replay all captured routes on valid loss tokens")
+
+
+def arm_metrics(archive: ArchiveData) -> dict:
+    timing = json.loads(archive.manifest.timing_json)
+    scores = (
+        _comparison_rows(archive.probes, archive.scores, REPLAY, SERVING)
+        .metrics(list(range(len(archive.probes))))
+    )
+    counts, _ = _route_counts(archive.probes, archive.scores[REPLAY])
+    return {
+        "archive": archive.manifest.archive,
+        "config_sha256": hashlib.sha256(archive.manifest.config_json.encode()).hexdigest(),
+        "replayed_route_rows": int(counts.sum()),
+        **{metric: scores[metric] for metric in METRICS},
+        "serve_scored_tokens_per_second": scores["tokens"] / timing[f"{SERVING}/seconds"],
+        "trainer_scored_tokens_per_second": scores["tokens"] / timing[f"{REPLAY}/seconds"],
+    }
+
+
+def summarize(archives: dict[str, ArchiveData]) -> dict:
+    """Score all arms against the BF16 baseline and bootstrap gap reductions.
+
+    Every arm must have reused the BF16 collector archive, scored update 0
+    only, and replayed the same captured routes on the same tokens with the
+    head precision flags its arm name claims.
+    """
+    baseline = archives["bf16"]
+    result = {"probe_hash": baseline.manifest.probe_hash, "route_hash": route_hash(baseline), "arms": {}}
+    for arm, archive in archives.items():
+        _check_frozen_identity(baseline, archive, arm)
+        _check_reuse(baseline, archive, arm)
+        _check_scoring_only(archive, arm)
+        _check_token_ids(archive, arm)
+        _check_head_flags(archive, arm)
+        _check_routes(archive, arm)
+        result["arms"][arm] = arm_metrics(archive)
+    repeat = archives["bf16-repeat"]
+    result["bf16_repeat"] = {
+        "serve": repeat_metrics(baseline, repeat, SERVING),
+        "trainer": repeat_metrics(baseline, repeat, REPLAY),
+    }
+    if "both-fp32" in archives:
+        result["fp32_repeat"] = {
+            "serve": repeat_metrics(archives["vllm-fp32"], archives["both-fp32"], SERVING),
+            "trainer": repeat_metrics(archives["megatron-fp32"], archives["both-fp32"], REPLAY),
+        }
+
+    baseline_sums = absolute_gap_sums(baseline)
+    repeat_sums = absolute_gap_sums(repeat)
+    averaged_sums = (baseline_sums + repeat_sums) / 2
+    token_counts = np.asarray([sum(row.loss_mask) for row in baseline.probes])
+    prompt_ids = [row.prompt_id for row in baseline.probes]
+    result["paired_mean_gap_reduction"] = {}
+    for arm, archive in archives.items():
+        if arm == "bf16":
+            continue
+        # Positive means a smaller train-serve gap. Use the original BF16
+        # run as reference for the repeat contrast and both controls for FP32.
+        reduction = baseline_sums - repeat_sums if arm == "bf16-repeat" else averaged_sums - absolute_gap_sums(archive)
+
+        def paired_reduction(indices: list[int], reduction: np.ndarray = reduction) -> dict[str, float]:
+            return {"nats": float(reduction[indices].sum() / token_counts[indices].sum())}
+
+        paired = prompt_cluster_bootstrap(prompt_ids, paired_reduction, seed=baseline.manifest.bootstrap_seed)
+        result["paired_mean_gap_reduction"][arm] = {
+            "nats": paired.point["nats"],
+            "prompt_bootstrap_ci95": paired.intervals.get("nats"),
+        }
+    return _finite_json(result)
+
+
+@click.command(help=__doc__)
+@click.argument("archives", nargs=len(HEAD_PRECISION))
+def main(archives: tuple[str, ...]) -> None:
+    """Read archives in BF16, BF16 repeat, vLLM FP32, Megatron FP32, both FP32 order."""
+    loaded = {arm: load_archive(uri) for arm, uri in zip(HEAD_PRECISION, archives, strict=True)}
+    click.echo(json.dumps(summarize(loaded), indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

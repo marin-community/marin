@@ -28,7 +28,7 @@ from experiments.post_training.mismatch_probe.report import (
     render_markdown,
     write_plots,
 )
-from experiments.post_training.mismatch_probe.snowball_head_report import summarize
+from experiments.post_training.mismatch_probe.head_report import summarize
 
 
 def _archive(
