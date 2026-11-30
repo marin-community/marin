@@ -49,9 +49,8 @@ trials:
   commit: 92c962297e
   priority: interactive
 potential:
-  score: 5
-  rationale: 'No result yet: seed0 crashed in dropless eval at step 3029; repaired (scatter for full-width banks) and relaunched
-    as seed0-r1 → 5'
+  score: 7
+  rationale: −0.0192 at equal data (+6% s/step); equal-time run pending, ladder and MFU not run → 7
   model: claude-opus-5-5
   date: '2026-11-30'
-  inputs_digest: 3709a9030073
+  inputs_digest: 9125061c169b
