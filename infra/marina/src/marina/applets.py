@@ -368,6 +368,25 @@ def read_applet_package(payload: bytes) -> AppletPackage:
     return _validate_package_files(files)
 
 
+def package_bytes(package: AppletPackage) -> bytes:
+    """Serialize a validated package back to an applet tarball.
+
+    The archive is deterministic (sorted members, fixed metadata) so the same
+    package always travels as the same bytes; the package digest covers the
+    files, not the container, so both the store's stored bytes and this
+    reassembly validate to the registered digest.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for path, body in sorted(package.files.items()):
+            info = tarfile.TarInfo(path)
+            info.size = len(body)
+            info.mtime = 0
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
 def package_applet(app_dir: Path, *, extra_files: dict[str, bytes] | None = None) -> bytes:
     """Build a validated applet tarball, including optional generated files."""
     paths = [app_dir / APPLET_MANIFEST]

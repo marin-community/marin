@@ -67,6 +67,7 @@ from marina.applets import (
     InvalidQuery,
     PublishResult,
     QueryLimitExceeded,
+    package_bytes,
     read_applet_package,
     validate_backend_import,
 )
@@ -996,6 +997,29 @@ def create_app(config: MarinaConfig) -> ASGIApp:
                     for item in versions
                 ],
             }
+        )
+
+    @api.get("/api/marina/applets/{applet_id}/v/{version}/package")
+    @requires_auth
+    async def applet_package_revision(applet_id: uuid.UUID, version: int) -> Response:
+        """Serve one stored package revision as an applet tarball.
+
+        The store reassembles and validates the files itself, refusing bytes that
+        do not match the recorded package digest, so the response is exactly the
+        registered revision. The ETag carries that digest: a client that re-derives
+        the digest from the received bytes proves it holds the registered package.
+        """
+        if applet_store is None:
+            raise HTTPException(status_code=404, detail="applet not found")
+        try:
+            package = await run_in_threadpool(applet_store.package, applet_id, version)
+        except AppletNotFound as error:
+            raise HTTPException(status_code=404, detail="applet or revision not found") from error
+        payload = await run_in_threadpool(package_bytes, package)
+        return Response(
+            content=payload,
+            media_type="application/x-tar",
+            headers={"ETag": f'"{package.digest.hex()}"'},
         )
 
     @api.put("/api/marina/applets/{applet_id}/mode")
