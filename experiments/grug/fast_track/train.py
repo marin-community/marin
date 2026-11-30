@@ -415,8 +415,15 @@ def _to_dropless_local(
             banks.append(stack.stacked.mlp.expert_mlp)
         return banks
 
+    def bank_implementation(expert_mlp) -> MoeImplementation:
+        # A bank that writes a different width than it reads (``latent_out_full_final_layers``) runs on
+        # ``scatter``, the only dropless local backend that takes a rectangular ``w_down``.
+        if expert_mlp.w_down.shape[-1] != expert_mlp.w_up.shape[-2]:
+            return "scatter"
+        return implementation
+
     dropless = [
-        dataclasses.replace(expert_mlp, implementation=implementation, expert_chunks=1)
+        dataclasses.replace(expert_mlp, implementation=bank_implementation(expert_mlp), expert_chunks=1)
         for expert_mlp in stack_expert_mlps(model)
     ]
     return eqx.tree_at(stack_expert_mlps, model, dropless)
