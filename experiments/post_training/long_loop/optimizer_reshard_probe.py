@@ -90,6 +90,21 @@ def driver(args, worker_type):
             raise ValueError("Round-trip requires the matching sealed conversion receipt")
         if conversion["source_common_sha256"] != args.source_common_sha256:
             raise ValueError("Conversion used a different native checkpoint")
+    report = {
+        "phase": args.phase,
+        "source_checkpoint": args.source_checkpoint,
+        "source_common_sha256": args.source_common_sha256,
+        "converted_checkpoint": args.converted_checkpoint,
+        "source": os.environ["GIT_COMMIT"],
+        "step": args.step,
+        "stage": "initializing",
+        "passed": False,
+    }
+
+    def publish_progress(stage):
+        report["stage"] = stage
+        io.write_bytes_atomic(prefix_join(args.output_prefix, "progress.json"), json.dumps(report).encode())
+
     initialize_ray(cfg)
     try:
         placement = cfg.trainer.placement
@@ -112,63 +127,72 @@ def driver(args, worker_type):
         def call(method, *values, **kwargs):
             return ray.get(actors.async_run_ray_method("pass_through", method, *values, **kwargs))
 
+        def compare_phase(stage, snapshot):
+            results = call("compare_snapshot", snapshot)
+            report[stage] = results
+            publish_progress(stage)
+            failed = [result["rank"] for result in results if not result["exact"]]
+            if failed:
+                raise ValueError(f"{stage} exact equality failed on ranks {failed}")
+
         call("load_checkpoint", prefix_join(args.source_checkpoint, "policy"), load_training_state=True)
         call("snapshot_state", "original", args.step)
-        report = {
-            "phase": args.phase,
-            "source_checkpoint": args.source_checkpoint,
-            "source_common_sha256": args.source_common_sha256,
-            "converted_checkpoint": args.converted_checkpoint,
-            "source": os.environ["GIT_COMMIT"],
-            "step": args.step,
-            "policy_ranks": len(identities),
-            "identities": identities,
-        }
+        report.update(policy_ranks=len(identities), identities=identities)
+        publish_progress("original_loaded")
         if args.phase == "convert":
             if io.exists(prefix_join(args.converted_checkpoint, "policy")):
                 raise ValueError("Converted checkpoint already exists; never overwrite a previous attempt")
             report["memory"] = call("profile_train_memory")
-            report["guard_restored_state"] = call("compare_snapshot", "original")
+            compare_phase("guard_restored_state", "original")
             report["writes"] = call("save_resharded_checkpoint", prefix_join(args.converted_checkpoint, "policy"))
             report["data_state_sha256"] = preserved_data_state(
                 args.source_checkpoint,
                 args.converted_checkpoint,
                 publish=True,
             )
-        else:
+        elif args.phase == "roundtrip":
             report["data_state_sha256"] = preserved_data_state(
                 args.source_checkpoint,
                 args.converted_checkpoint,
                 publish=False,
             )
 
-        # This retained batch belongs to the stopped source run. Payloads are
-        # deserialized only by the regional diagnostic driver, never on the Mac.
-        fs, path = filesystem_for(args.batch_uri)
-        raw = fs.cat(path)
-        report["batch_sha256"] = hashlib.sha256(raw).hexdigest()
-        batch = pickle.loads(raw)
-        del raw
-        batch.metadata = {**batch.metadata, "global_step": args.step + 1}
-        started = time.monotonic()
-        outputs = ray.get(actors.async_run_ray_method("mesh", "ppo_train", batch))
-        report["next_update"] = applied_update_metrics(outputs)
-        report["update_seconds"] = time.monotonic() - started
-        call("snapshot_state", "reference_next", args.step + 1)
-        if args.phase == "roundtrip":
-            if report["batch_sha256"] != conversion["batch_sha256"]:
+        def frozen_update():
+            # Deserialize a fresh regional copy for every replay: no mutated
+            # driver batch or dispatch metadata may leak between the updates.
+            fs, path = filesystem_for(args.batch_uri)
+            raw = fs.cat(path)
+            digest = hashlib.sha256(raw).hexdigest()
+            if "batch_sha256" in report and digest != report["batch_sha256"]:
+                raise ValueError("Retained batch changed between replays")
+            if args.phase == "roundtrip" and digest != conversion["batch_sha256"]:
                 raise ValueError("Round-trip must use the identical frozen batch")
-            call("load_checkpoint", prefix_join(args.converted_checkpoint, "policy"), load_training_state=True)
-            report["roundtrip_before_update"] = call("compare_snapshot", "original")
+            report["batch_sha256"] = digest
+            batch = pickle.loads(raw)
+            del raw
+            batch.metadata = {**batch.metadata, "global_step": args.step + 1}
+            started = time.monotonic()
             outputs = ray.get(actors.async_run_ray_method("mesh", "ppo_train", batch))
-            report["roundtrip_update"] = applied_update_metrics(outputs)
-            report["roundtrip_after_update"] = call("compare_snapshot", "reference_next")
+            return applied_update_metrics(outputs), time.monotonic() - started
+
+        report["next_update"], report["update_seconds"] = frozen_update()
+        publish_progress("reference_update_completed")
+        call("snapshot_state", "reference_next", args.step + 1)
+        if args.phase in ("roundtrip", "repeat"):
+            checkpoint = args.source_checkpoint if args.phase == "repeat" else args.converted_checkpoint
+            call("load_checkpoint", prefix_join(checkpoint, "policy"), load_training_state=True)
+            compare_phase(args.phase + "_before_update", "original")
+            report[args.phase + "_update"], report[args.phase + "_update_seconds"] = frozen_update()
+            publish_progress(args.phase + "_update_completed")
+            compare_phase(args.phase + "_after_update", "reference_next")
         report["passed"] = True
+        publish_progress("completed")
         io.write_bytes_atomic(receipt_uri, json.dumps(report).encode())
         print(json.dumps({"passed": True, "phase": args.phase, "ranks": report["policy_ranks"]}), flush=True)
     except Exception:
         io.write_bytes_atomic(
-            prefix_join(args.output_prefix, "failure.json"), json.dumps({"traceback": traceback.format_exc()}).encode()
+            prefix_join(args.output_prefix, "failure.json"),
+            json.dumps({"traceback": traceback.format_exc(), "report": report}).encode(),
         )
         raise
     finally:
@@ -185,15 +209,17 @@ def main():
         "batch-uri",
         "source-checkpoint",
         "source-common-sha256",
-        "converted-checkpoint",
         "replay-manifest-uri",
         "replay-manifest-sha256",
     ):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--step", required=True, type=int)
-    parser.add_argument("--phase", required=True, choices=("convert", "roundtrip"))
+    parser.add_argument("--phase", required=True, choices=("convert", "roundtrip", "repeat"))
+    parser.add_argument("--converted-checkpoint")
     parser.add_argument("--conversion-receipt")
     args = parser.parse_args()
+    if args.phase != "repeat" and args.converted_checkpoint is None:
+        parser.error("--converted-checkpoint is required for conversion and round-trip")
     if args.driver:
         from experiments.post_training.long_loop.optimizer_reshard_worker import (  # noqa: PLC0415 - CUDA runtime
             ReshardWorker,
@@ -212,7 +238,6 @@ def main():
             "batch-uri",
             "source-checkpoint",
             "source-common-sha256",
-            "converted-checkpoint",
             "replay-manifest-uri",
             "replay-manifest-sha256",
             "step",
@@ -220,6 +245,8 @@ def main():
         )
         for item in ("--" + name, str(getattr(args, name.replace("-", "_"))))
     )
+    if args.converted_checkpoint is not None:
+        arguments += ("--converted-checkpoint", args.converted_checkpoint)
     if args.conversion_receipt is not None:
         arguments += ("--conversion-receipt", args.conversion_receipt)
     run_ray_probe_task(

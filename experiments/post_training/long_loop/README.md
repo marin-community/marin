@@ -1386,6 +1386,21 @@ full-matrix path instead names its masters and moments; the format setting
 alone does not prove or rule out compatibility. A continuation still requires
 a separately verified full-state conversion, never a new optimizer.
 
+`optimizer_reshard_probe --phase repeat` isolates update repeatability without
+resharding: load the original native checkpoint, run the frozen next batch,
+reload that same checkpoint, and run a fresh deserialization of that batch.
+The SHA256 must match on every replay. This PP16 diagnostic does not enable
+the memory-sizing guard or qualify PP16 for future max-length training.
+Use it before attributing a failed next-update comparison to resharding.
+
+The probe writes `progress.json` after each completed stage and embeds that
+report in `failure.json` on failure. Every rank reports its first mismatch in
+each component, including model weights, FP32 masters, moments, scheduler,
+standard RNG and the separate Megatron CUDA RNG tracker. Exact comparisons
+remain the gate; a matching checkpoint before the update does not establish
+that the subsequent update is reproducible. No success receipt is written
+when any component differs.
+
 For a qualified Megatron PPO recipe, set
 `trainer.policy.megatron_config.memory_profile.enabled: true` before launch.
 Declare `max_sequence_length`, `valid_token_counts` (which may be empty), and

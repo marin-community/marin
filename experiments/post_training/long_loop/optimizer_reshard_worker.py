@@ -8,9 +8,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 import torch
+from megatron.core.tensor_parallel.random import get_cuda_rng_tracker
 from skyrl_train.workers.megatron.megatron_worker import MegatronPolicyWorkerBase
 
-from experiments.post_training.long_loop.optimizer_reshard_state import compare_checkpoint_state
+from experiments.post_training.long_loop.optimizer_reshard_state import checkpoint_state_report
 
 
 class ReshardWorker(MegatronPolicyWorkerBase):
@@ -26,6 +27,7 @@ class ReshardWorker(MegatronPolicyWorkerBase):
             "masters": [parameter.detach() for parameter in self.optimizer.get_parameters()],
             "scheduler": self.scheduler.state_dict(),
             "rng": self.strategy.get_rng_state(),
+            "megatron_rng_tracker": get_cuda_rng_tracker().get_states(),
         }
 
     def snapshot_state(self, name: str, step: int) -> dict:
@@ -40,8 +42,8 @@ class ReshardWorker(MegatronPolicyWorkerBase):
         original = torch.load(
             Path(self.snapshot_directory.name) / f"{name}.pt", mmap=True, map_location="cpu", weights_only=False
         )
-        result = compare_checkpoint_state(self.checkpoint_state(), original)
-        return {"rank": self._rank, "exact": True, **asdict(result)}
+        result = checkpoint_state_report(self.checkpoint_state(), original)
+        return {"rank": self._rank, "exact": result.exact, **asdict(result)}
 
     def save_resharded_checkpoint(self, destination: str) -> dict:
         # MuonH uses named full-matrix state, not DistributedOptimizer's DP-local

@@ -11,7 +11,24 @@ import textwrap
 import pytest
 import torch
 
-from experiments.post_training.long_loop.optimizer_reshard_state import compare_checkpoint_state
+from experiments.post_training.long_loop.optimizer_reshard_state import checkpoint_state_report, compare_checkpoint_state
+
+
+def test_checkpoint_report_retains_model_and_moment_differences():
+    reference = {
+        "models": {"weight": torch.tensor([0.0009765625], dtype=torch.bfloat16)},
+        "optimizer": {"exp_avg": torch.tensor([0.25])},
+        "rng": {"cpu": torch.tensor([17], dtype=torch.uint8)},
+    }
+    observed = copy.deepcopy(reference)
+    observed["models"]["weight"] += 0.00000762939453125
+    observed["optimizer"]["exp_avg"].zero_()
+    result = checkpoint_state_report(observed, reference)
+    assert not result.exact
+    assert [difference.component for difference in result.differences] == ["models", "optimizer"]
+    assert "max_abs=7.62939453125e-06" in result.differences[0].error
+    assert "exp_avg" in result.differences[1].error
+    assert result.tensors == 1  # The RNG component still completed its exact comparison.
 
 
 def test_native_probe_cli_does_not_import_host_launch_dependencies():

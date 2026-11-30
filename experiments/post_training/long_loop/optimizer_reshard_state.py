@@ -18,6 +18,23 @@ class StateComparison:
     elements: int = 0
 
 
+@dataclass(frozen=True)
+class ComponentDifference:
+    component: str
+    error: str
+
+
+@dataclass(frozen=True)
+class CheckpointReport:
+    tensors: int
+    elements: int
+    differences: tuple[ComponentDifference, ...]
+
+    @property
+    def exact(self) -> bool:
+        return not self.differences
+
+
 def tensor_chunks(value: torch.Tensor):
     """Yield bounded views, including noncontiguous parameter tensors."""
     if value.numel() <= COMPARISON_ELEMENTS:
@@ -66,3 +83,21 @@ def compare_checkpoint_state(observed: object, expected: object, path: str = "st
         return StateComparison()
     children = [compare_checkpoint_state(left, right, name) for left, right, name in pairs]
     return StateComparison(sum(child.tensors for child in children), sum(child.elements for child in children))
+
+
+def checkpoint_state_report(observed: Mapping[str, object], expected: Mapping[str, object]) -> CheckpointReport:
+    """Compare every state component exactly, retaining one failure per component."""
+    if observed.keys() != expected.keys():
+        raise ValueError("Checkpoint component keys changed")
+    comparisons = []
+    differences = []
+    for component, reference in expected.items():
+        try:
+            comparisons.append(compare_checkpoint_state(observed[component], reference, f"state.{component}"))
+        except ValueError as error:
+            differences.append(ComponentDifference(component, str(error)))
+    return CheckpointReport(
+        sum(item.tensors for item in comparisons),
+        sum(item.elements for item in comparisons),
+        tuple(differences),
+    )
