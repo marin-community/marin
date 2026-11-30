@@ -17,6 +17,7 @@ from taskcompendium.source_fingerprints import DuplicateLabel, SourceFingerprint
 from experiments.post_training.task_curation.release_stages import __main__ as entrypoint
 from experiments.post_training.task_curation.release_stages import identity_backend_compose as compose
 from experiments.post_training.task_curation.release_stages import identity_overlap_refresh as refresh
+from experiments.post_training.task_curation.release_stages.graph import _stage_receipt
 from experiments.post_training.task_curation.release_stages.identity_overlap_refresh import (
     RECEIPT_REFERENCE,
     IdentityOverlapInputs,
@@ -162,6 +163,9 @@ def test_composition_requires_the_complete_refresh_and_archives_the_old_review(t
     reviews, _ = measure_requested_pairs(scope, _paths(tmp_path, scope.fingerprints), str(tmp_path / "neighbors"))
     _receipt(tmp_path, scope, reviews)
     binding = compose.run_pair_review_binding(inputs, dry_run=False, registry_reader=reader, feeds=())
+    envelope = _stage_receipt("identity_review_binding", binding, "receipt")
+    assert envelope.release_id == inputs.release_id
+    assert envelope.receipt == ArtifactRef.model_validate(binding["receipt"])
     selected = dataclasses.replace(inputs, pair_review_binding=ArtifactRef.model_validate(binding["receipt"]))
     proof = compose.run_identity_backend_compose(selected, dry_run=False, registry_reader=reader, feeds=())
     identity = json.loads(Path(proof["documents"]["identity_survey"]["uri"]).read_text())

@@ -394,7 +394,7 @@ def run_pair_review_binding(
             {"pairs": len(proof["scope"]["pairs"]), "dry_run": dry_run},
             alert_feeds,
         )
-        return proof
+        return {"release_id": inputs.release_id, **proof}
     except Exception as error:
         alerts.stage_failed(
             inputs.release_id, PAIR_BINDING_STAGE, {"error": str(error)[:500], "dry_run": dry_run}, alert_feeds
