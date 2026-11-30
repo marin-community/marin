@@ -43,7 +43,7 @@ def test_read_summary(tmp_path):
     ("state", "last_step", "ok"),
     [
         ("finished", 49, True),
-        ("running", 49, True),
+        ("running", 49, False),  # finish never reached W&B; history may be partial
         ("running", -1, False),  # run created, history never uploaded
         ("crashed", 13, False),  # upload stalled mid-run
     ],

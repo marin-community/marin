@@ -116,7 +116,8 @@ def check_wandb_history(path: str, min_steps: float) -> str | None:
 
     ``tracker_metrics.jsonl`` is written by the trainer, so it can pass while W&B holds
     no history. Polls for up to ``WANDB_HISTORY_WAIT_SECONDS`` for ingestion to catch up.
-    A crashed or failed run is a problem even with enough history.
+    Only a finished run passes: a run still running after the job exits, or one that
+    crashed, may hold partial history.
     """
     api = wandb.Api(timeout=60)
     deadline = time.monotonic() + WANDB_HISTORY_WAIT_SECONDS
@@ -126,7 +127,7 @@ def check_wandb_history(path: str, min_steps: float) -> str | None:
         except (wandb.errors.CommError, ValueError) as e:  # what wandb raises for a missing run
             return f"Could not read W&B run {path}: {e}"
         last_step = run.lastHistoryStep
-        if last_step >= min_steps and run.state not in ("crashed", "failed"):
+        if last_step >= min_steps and run.state == "finished":
             print(f"W&B run {path}: state={run.state}, last history step {last_step}")
             return None
         if time.monotonic() >= deadline:
