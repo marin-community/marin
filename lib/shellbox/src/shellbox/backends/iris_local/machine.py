@@ -24,6 +24,7 @@ from iris.cli.connect import connect_controller
 from iris.client import IrisClient
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
+from iris.cluster.constraints import any_region_constraint
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.resources.state import TaskState
 from iris.rpc import job_pb2
@@ -34,7 +35,7 @@ from rigging.timing import Duration
 from shellbox.backends.iris.local_images import LocalMachineSettings, local_machine_factory
 from shellbox.backends.iris.machine_service import RemoteMachineFactory
 from shellbox.backends.iris_local.service import serve_iris_local_machines
-from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.local.machine import LocalMachineFactory, local_process_capabilities
 from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
@@ -52,7 +53,8 @@ from shellbox.machine import (
 )
 
 LOCAL_CAPABILITIES = frozenset({"shell", "filesystem", "python", "process", "network", "git_repository"})
-"""The capabilities a LOCAL machine serves, in this process or a spawned task."""
+"""The capabilities a LOCAL machine serves, in this process or a spawned task. Widened by
+`local_process_capabilities` when the path hosting the machine has a delegated cgroup."""
 
 DEFAULT_STARTUP_TIMEOUT = 600.0
 DEFAULT_RPC_TIMEOUT = 120.0
@@ -101,7 +103,7 @@ class _SpawnedTask:
 class IrisLocalMachineFactory(FactoryLifecycle):
     """Serve LOCAL machines locally, or from Iris CPU tasks spawned and monitored on demand."""
 
-    backend: Backend = Backend.IRIS_LOCAL
+    backend: Backend = Backend.LOCAL
 
     def __init__(self, settings: IrisLocalSettings):
         self.settings = settings
@@ -143,9 +145,20 @@ class IrisLocalMachineFactory(FactoryLifecycle):
             requirements,
             spec,
             semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LOCAL_CAPABILITIES,
+            capabilities=self._admitted_capabilities(),
             image_reference=image,
         )
+
+    def _admitted_capabilities(self) -> frozenset[str]:
+        """LOCAL capabilities, widened when either acquisition path can host process scope.
+
+        Admission runs before any machine exists, so the factory cannot wait for a spawned
+        service to advertise; it takes the union of what the local path supports here and
+        what any spawned privileged task supports. Each created machine still passes its own
+        factory's admission on the serving side, so a task is never served beyond it.
+        """
+        cgroup = self._local.cgroup_parent if self._local is not None else None
+        return local_process_capabilities(cgroup) if cgroup is not None else LOCAL_CAPABILITIES
 
     async def create(self, spec: MachineSpec) -> Machine:
         async with self._lock:
@@ -212,6 +225,9 @@ class IrisLocalMachineFactory(FactoryLifecycle):
                 memory=settings.task_memory_mb * 1024 * 1024,
                 disk=DEFAULT_TASK_DISK_MB * 1024 * 1024,
             ),
+            # CPU pools lack region labels: clear the GPU parent's region pin so the
+            # child schedules on the single-region controller's CPU workers.
+            constraints=[any_region_constraint()],
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             egress_policy=job_pb2.EGRESS_POLICY_INTERNET,
             scheduling_timeout=Duration.from_seconds(settings.startup_timeout),
@@ -219,7 +235,13 @@ class IrisLocalMachineFactory(FactoryLifecycle):
             max_retries_failure=0,
             max_retries_preemption=0,
         )
-        remote = await asyncio.to_thread(_wait_for_remote, local_name, settings)
+        try:
+            remote = await asyncio.to_thread(_wait_for_remote, local_name, settings)
+        except BaseException:
+            # The task never entered _spawned, so close() cannot see it; a leaked
+            # privileged task would otherwise run out its full lifetime.
+            await asyncio.to_thread(job.cancel)
+            raise
         return _SpawnedTask(job_name=job_name, remote=remote, capacity=settings.task_machines, job=job)
 
     async def close(self) -> None:

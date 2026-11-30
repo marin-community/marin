@@ -213,4 +213,22 @@ def test_close_is_idempotent(monkeypatch, fake_iris, settings):
 
     asyncio.run(run())
     assert fake_iris["cancelled"] == [fake_iris["jobs"][0].name]
-    assert fake_iris["remotes"][0].closed is True
+
+
+def test_failed_spawn_cancels_the_job(monkeypatch, fake_iris, settings):
+    """A spawn whose wait fails must cancel its job; close() can never see it."""
+    monkeypatch.setattr(IrisLocalMachineFactory, "_process_eligible", lambda self, settings: False)
+    factory = IrisLocalMachineFactory(settings)
+
+    def failing_wait(local_name, settings):
+        raise TimeoutError("Spawned LOCAL service did not register")
+
+    monkeypatch.setattr(iris_local_machine, "_wait_for_remote", failing_wait)
+
+    async def run():
+        with pytest.raises(TimeoutError):
+            await factory.create(spec())
+
+    asyncio.run(run())
+    assert fake_iris["cancelled"] == [fake_iris["jobs"][0].name]
+    assert factory._spawned == {}

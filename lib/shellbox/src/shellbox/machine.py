@@ -26,7 +26,6 @@ class Backend(StrEnum):
     SHELLSIM = "shellsim"
     DAYTONA = "daytona"
     LOCAL = "local"
-    IRIS_LOCAL = "iris_local"
 
 
 class CommandSemantics(StrEnum):

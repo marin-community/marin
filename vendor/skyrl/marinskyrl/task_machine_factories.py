@@ -3,12 +3,13 @@
 import os
 import shutil
 
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.backends.iris_local import IrisLocalMachineFactory, IrisLocalSettings
 from shellbox.machine import Backend, MachineFactory
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 
@@ -30,7 +31,7 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         factories[Backend.LOCAL] = LocalMachineFactory()
     if task_sessions.get("iris_local") is not None:
         settings = IrisLocalSettings.model_validate(OmegaConf.to_container(task_sessions.iris_local, resolve=True))
-        factories[Backend.IRIS_LOCAL] = IrisLocalMachineFactory(settings)
+        factories[Backend.LOCAL] = IrisLocalMachineFactory(settings)
     daytona = task_sessions.get("daytona")
     if daytona is not None:
         api_key = os.environ[daytona.api_key_env]
