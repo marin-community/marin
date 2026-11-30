@@ -5,6 +5,7 @@
 
 import argparse
 import json
+from collections.abc import Mapping
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -37,6 +38,7 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_bundle_allowed,
     verify_source_witness,
 )
+from experiments.post_training.task_curation.ingest_stages.improve_plan import ImprovementPlan, improve_plan
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.ingest_stages.lexical import lexical_stage
 from experiments.post_training.task_curation.ingest_stages.licensing import license_stage
@@ -57,7 +59,7 @@ from experiments.post_training.task_curation.ingest_stages.requester import (
 )
 from experiments.post_training.task_curation.ingest_stages.upstream import stage_upstream
 from experiments.post_training.task_curation.local import artifact_prefix
-from experiments.post_training.task_curation.release_stages.manifest import read_ref
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.remediation_publish import retention_repo
 
 MODULE = "experiments.post_training.task_curation.ingest_stages.worker"
@@ -103,6 +105,37 @@ def production_handlers(requester: Requester) -> dict[IngestStage, StageHandler]
     }
 
 
+def improve_handlers(
+    plan: ImprovementPlan, generic: Mapping[IngestStage, StageHandler]
+) -> dict[IngestStage, StageHandler]:
+    """Improve runs the same sealed stages under its plan.
+
+    Stages at or after the plan's re-entry point re-measure through the generic handlers;
+    earlier stages must run as carry-forward verifiers over the parent release's sealed
+    receipts, and the declare stage must seal the conservation equation and the
+    improvement record. Neither exists yet, so those stages fail closed rather than run
+    ingest work an improve execution must not do.
+    """
+
+    def refuse(stage: IngestStage) -> StageHandler:
+        def run(job: StageJob) -> dict[str, ArtifactRef]:
+            raise ValueError(
+                f"the improve plan carries {stage.value} forward; its carry-forward verifier "
+                "or the conservation declare body is not implemented, so the execution fails closed"
+            )
+
+        return run
+
+    return {
+        stage: (
+            generic[stage]
+            if plan.re_measures(stage) and stage is not IngestStage.DECLARE
+            else (generic[stage] if stage is IngestStage.CLAIM else refuse(stage))
+        )
+        for stage in IngestStage
+    }
+
+
 def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Path) -> dict:
     execution = request.execution
     if request.phase is WorkerPhase.PUBLICATION:
@@ -125,15 +158,19 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     require_starting_state(execution.policy, declarations)
     load_converter(execution.policy.converter_module)
     qc_cluster = sample_root_cluster(repo_root, local_reviewer(SAMPLE_REVIEWER_VERSION))
+    improve = improve_plan(execution.policy) if execution.policy.mode is IngestMode.IMPROVE else None
     with requests.Session() as session:
         requester = Requester(session) if request.phase is WorkerPhase.PREFLIGHT else authenticated_requester(session)
-        graph = ingest_graph(execution, production_handlers(requester))
+        graph = ingest_graph(
+            execution,
+            improve_handlers(improve, production_handlers(requester)) if improve else production_handlers(requester),
+        )
         plan = [
             {"stage": stage.value, "fingerprint": node.fingerprint()}
             for stage, node in zip(IngestStage, graph.nodes, strict=True)
         ]
         if request.phase is WorkerPhase.PREFLIGHT:
-            return {
+            result = {
                 "phase": request.phase.value,
                 "execution_sha256": canonical_sha256(execution.identity()),
                 "qc_cluster": qc_cluster,
@@ -142,6 +179,9 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
                 "publication_repo": publication_repo,
                 "stages": plan,
             }
+            if improve is not None:
+                result["improve_plan"] = improve.model_dump(mode="json")
+            return result
         assert_bundle_allowed(
             repo_root,
             execution.policy,
