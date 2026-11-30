@@ -15,6 +15,8 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     get_metrics_from_trajectory_batch,
     get_rollout_metrics,
     get_trajectory_passes,
+    episode_termination,
+    termination_rate_metrics,
     task_timing_metrics,
 )
 from skyrl_train.trajectory_runners.base import TrajectoryBatch
@@ -287,6 +289,16 @@ def calculate_per_dataset_metrics(
             eval_metrics[f"eval/{sanitized_data_source}/verifier_score_coverage"] = coverage
             if average is not None:
                 eval_metrics[f"eval/{sanitized_data_source}/avg_verifier_score"] = average
+        # Budget exhaustion is neither a wrong answer nor infrastructure; report
+        # its rate per source so exhausted-budget zeros stay distinguishable
+        # from model error (#12518).
+        terminations = [episode_termination(stop) for stop in (subset_trajectory_batch.get("stop_reasons") or [])]
+        eval_metrics.update(
+            {
+                f"eval/{sanitized_data_source}/{key}": value
+                for key, value in termination_rate_metrics(terminations).items()
+            }
+        )
         eval_metrics.update(
             {
                 f"eval/{sanitized_data_source}/{key}": value
@@ -349,6 +361,11 @@ def dump_per_dataset_eval_results(
                     "messages": (trajectory_batch.get("evidence_messages") or [None] * len(input_prompts))[i],
                     "score": trajectory_batch["rewards"][i],
                     "stop_reason": trajectory_batch.get("stop_reasons", [None] * len(input_prompts))[i],
+                    # Typed termination policy: task_complete, turn_cap, token_cap,
+                    # budget_exhausted, error, or unknown (#12518).
+                    "episode_termination": episode_termination(
+                        trajectory_batch.get("stop_reasons", [None] * len(input_prompts))[i]
+                    ).value,
                     "exception_type": (trajectory_batch.get("exception_types") or [None] * len(input_prompts))[i],
                     "error_treatment": (trajectory_batch.get("error_treatments") or [None] * len(input_prompts))[i],
                     "server_error": (trajectory_batch.get("server_errors") or [None] * len(input_prompts))[i],

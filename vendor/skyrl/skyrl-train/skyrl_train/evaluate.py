@@ -27,10 +27,12 @@ from marinskyrl.resource_locator import join_resource_path
 
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
+    episode_termination,
     get_metrics_from_trajectory_batch,
     get_trajectory_passes,
     normalized_verifier_scores,
     prepare_trajectory_request,
+    termination_rate_metrics,
     verifier_score_summary,
 )
 from skyrl_train.trajectory_runners.base import (
@@ -277,6 +279,14 @@ def _calculate_eval_metrics(
         metrics["eval/all/verifier_score_coverage"] = coverage
         if average is not None:
             metrics["eval/all/avg_verifier_score"] = average
+    metrics.update(
+        {
+            f"eval/all/{key}": value
+            for key, value in termination_rate_metrics(
+                [episode_termination(stop) for stop in (batch.get("stop_reasons") or [])]
+            ).items()
+        }
+    )
     metrics.update({f"eval/all/{key}": value for key, value in evaluation_response_metrics(batch).items()})
     metrics.update(
         {

@@ -63,6 +63,55 @@ class TitoFullDeclineReason(StrEnum):
     COMPLETION_REGION_MISMATCH = "completion_region_mismatch"
 
 
+class EpisodeTermination(StrEnum):
+    """Why an episode ended, independent of its task verdict.
+
+    Budget exhaustion (``total_turn_timeout``, ``budget_reached``) is its own
+    typed outcome: neither a wrong answer nor infrastructure, so its zero scores
+    must be reportable separately from model error (#12518).
+    """
+
+    TASK_COMPLETE = "task_complete"
+    TURN_CAP = "turn_cap"
+    TOKEN_CAP = "token_cap"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    ERROR = "error"
+    UNKNOWN = "unknown"
+
+
+_TERMINATION_BY_STOP_REASON = {
+    "stop": EpisodeTermination.TASK_COMPLETE,
+    "complete": EpisodeTermination.TASK_COMPLETE,
+    "end_turn": EpisodeTermination.TASK_COMPLETE,
+    "eos": EpisodeTermination.TASK_COMPLETE,
+    "max_turns": EpisodeTermination.TURN_CAP,
+    "length": EpisodeTermination.TOKEN_CAP,
+    "total_turn_timeout": EpisodeTermination.BUDGET_EXHAUSTED,
+    "budget_reached": EpisodeTermination.BUDGET_EXHAUSTED,
+    "error": EpisodeTermination.ERROR,
+}
+
+
+def episode_termination(stop_reason: str | None) -> EpisodeTermination:
+    """Classify one episode's terminal stop reason into the typed policy."""
+    if stop_reason is None:
+        return EpisodeTermination.UNKNOWN
+    return _TERMINATION_BY_STOP_REASON.get(stop_reason, EpisodeTermination.UNKNOWN)
+
+
+def termination_rate_metrics(terminations: Sequence[EpisodeTermination]) -> dict[str, float]:
+    """Per-termination counts and fractions; every episode contributes a row."""
+    count = len(terminations)
+    if not count:
+        return {}
+    metrics: dict[str, float] = {}
+    for termination in EpisodeTermination:
+        matched = sum(value is termination for value in terminations)
+        metrics[f"termination/{termination.value}_count"] = float(matched)
+        metrics[f"termination/{termination.value}_fraction"] = matched / count
+    return metrics
+
+
 def get_metrics_from_trajectory_batch(
     trajectory_batch: TrajectoryBatch, uids: List[str], *, scored_only: bool = True
 ) -> Tuple[float | None, float | None]:
