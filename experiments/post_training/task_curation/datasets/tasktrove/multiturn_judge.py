@@ -48,6 +48,9 @@ CHECKLIST_QUESTION = (
 JUDGE_FILES = ("tests/judge.toml", "tests/semantic_criteria.json")
 """The archived verifier files a multiturn judge repair re-declares on."""
 
+CONTEXT_CHAR_LIMIT = 150_000
+"""The judge's transcript budget; the archive's longest transcript has 142,554 characters."""
+
 DECLARED_AGGREGATION = "all_criteria_must_pass"
 """The only rubric aggregation the repair implements: every criterion must hold.
 
@@ -63,12 +66,22 @@ def multiturn_checklist_task(
 
     The archived verifier package carries the judge configuration, the semantic criteria and
     the multiturn transcript; the prompt embeds the transcript and delivers to the response
-    file. Returns an ``ImportRejection`` when the package lacks its judge files, the criteria
-    are not YES/NO questions over a nonempty transcript, or the prompt's delivery or embedded
-    transcript cannot be rewritten exactly. ``environment`` selects grading in a fresh machine
-    that exports the judge endpoint; ``None`` grades in process.
+    file. Returns an ``ImportRejection`` when the archive grades through a deterministic gate,
+    the package lacks its judge files, the criteria are not YES/NO questions over a nonempty
+    transcript that fits the judge's context, every criterion expects NO, or the prompt's
+    delivery or embedded transcript cannot be rewritten exactly. ``environment`` selects
+    grading in a fresh machine that exports the judge endpoint; ``None`` grades in process.
     """
     verifier_paths = {resource.path for resource in task.resources.verifier}
+    if "tests/deterministic_criteria.json" in verifier_paths:
+        # The archive's test.sh runs tests/deterministic_gate before the judge and scores a
+        # failed gate 0. The gate's criteria are not among the semantic criteria the judge
+        # sees, so a gated row stays out of this repair with this record.
+        return source_defect(
+            "deterministic_variant",
+            "The archive grades through the deterministic gate (tests/deterministic_criteria.json + "
+            "tests/deterministic_gate), which the multiturn judge repair does not run",
+        )
     files = {}
     for resource in task.resources.verifier:
         path = resource.path
@@ -76,16 +89,6 @@ def multiturn_checklist_task(
             files[path] = resource_bytes(resource)
     verifier_path = next((path for path in files if path.endswith("verifier_data.json")), None)
     if "tests/judge.toml" not in files or verifier_path is None or "tests/semantic_criteria.json" not in files:
-        if "tests/deterministic_criteria.json" in verifier_paths:
-            # The singleton deterministic-gated variant: its original harness grades it
-            # without the judge, so it is not a defect — it is outside this repair's
-            # judge-variant scope, and it stays out of the published population with
-            # this record.
-            return source_defect(
-                "deterministic_variant",
-                "The archive grades through the deterministic gate (tests/deterministic_criteria.json + "
-                "tests/deterministic_gate); the multiturn judge repair covers only the LLM-judge variant",
-            )
         return unsupported("missing_judge_package", "The archived verifier package lacks the judge files")
     if "metadata.json" not in files:
         return unsupported("missing_metadata", "The archived package's metadata.json is required")
@@ -107,6 +110,11 @@ def multiturn_checklist_task(
     conversation = data.get("conversation")
     if not isinstance(conversation, str) or not conversation.strip():
         return source_defect("missing_conversation", "The multiturn transcript is required")
+    if len(conversation) > CONTEXT_CHAR_LIMIT:
+        return unsupported(
+            "transcript_over_context_limit",
+            f"The transcript has {len(conversation)} characters; the judge reads at most {CONTEXT_CHAR_LIMIT}",
+        )
     requirements = tuple(
         (entry["question"], entry["expected"])
         for entry in criteria_doc
@@ -117,9 +125,14 @@ def multiturn_checklist_task(
     )
     if not requirements or len(requirements) != len(criteria_doc):
         return unsupported("invalid_criteria", "Every semantic criterion needs a question and a YES/NO expected verdict")
+    if all(expected == "NO" for _, expected in requirements):
+        return source_defect(
+            "no_positive_criterion",
+            "Every semantic criterion expects NO, so the rubric mostly checks for mistakes an empty reply cannot make",
+        )
     # The source's declared aggregation is all_criteria_must_pass: the judge grades ONE
     # holistic requirement — every criterion must hold — so a vacuous pass on a negative
-    # criterion can never outweigh a failed positive one, and an empty reply scores 0.
+    # criterion can never outweigh a failed positive one.
     conjunction = "\n".join(
         f"{index}. {question} Required verdict: {expected}."
         for index, (question, expected) in enumerate(requirements, 1)
@@ -142,6 +155,7 @@ def multiturn_checklist_task(
         criteria=criteria,
         question=CHECKLIST_QUESTION,
         context=CONVERSATION_CONTEXT,
+        context_char_limit=CONTEXT_CHAR_LIMIT,
         # The grading controls require a judge-graded task's empty control to reach the
         # judge for a remote verdict: a local zero gate refuses the control.
         empty_output=EmptyOutputPolicy.GRADE,

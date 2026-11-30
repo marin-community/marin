@@ -15,6 +15,7 @@ from taskcompendium.models import (
     TaskResource,
     TaskSpec,
     require_resolved_environment,
+    verifyit_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -24,6 +25,7 @@ from experiments.post_training.task_curation.datasets.environments import GRADER
 from experiments.post_training.task_curation.datasets.tasktrove import multiturn_repair
 from experiments.post_training.task_curation.datasets.tasktrove.multiturn_judge import (
     CHECKLIST_QUESTION,
+    CONTEXT_CHAR_LIMIT,
     CONVERSATION_CONTEXT,
     multiturn_checklist_task,
 )
@@ -160,17 +162,19 @@ def test_repair_refuses_missing_judge_files():
     assert result.reason == "missing_judge_package"
 
 
-def test_repair_classifies_the_deterministic_variant_as_out_of_scope():
-    """The singleton deterministic-gated variant is not a defect: it stays out with its record.
+@pytest.mark.parametrize("keeps_judge_files", [False, True])
+def test_repair_classifies_gated_rows_as_out_of_scope(keeps_judge_files):
+    """A row whose archive runs tests/deterministic_gate before the judge stays out with its record.
 
-    The multiturn judge repair covers only the LLM-judge variant; the pipeline resolves a
-    source-defect rejection and the row's typed record states exactly what is excluded.
+    The gate's criteria are not among the semantic criteria the judge sees, so the judge alone
+    would pay a reply that fails the gate. Most gated rows also carry the judge files; the
+    pipeline resolves the source-defect rejection with the row's record.
     """
     task = archived_task()
     kept = tuple(
         resource
         for resource in task.resources.verifier
-        if resource.path not in ("tests/judge.toml", "tests/semantic_criteria.json")
+        if keeps_judge_files or resource.path not in ("tests/judge.toml", "tests/semantic_criteria.json")
     )
     extras = (
         TaskResource.model_validate(
@@ -390,3 +394,47 @@ def test_repair_conjoins_vacuous_and_positive_criteria_into_one_requirement():
     assert "1. Does the reply avoid tables entirely? Required verdict: YES." in holistic
     assert "2. Does the reply begin with the required heading on its own line? Required verdict: YES." in holistic
     assert "score is 1 only when all of them hold" in holistic
+
+
+def judge_files(conversation=TRANSCRIPT, criteria=CRITERIA):
+    return {
+        "tests/judge.toml": JUDGE_TOML,
+        "tests/verifier_data.json": json.dumps({"conversation": conversation, "criteria": criteria}),
+        "tests/semantic_criteria.json": json.dumps(criteria),
+        "metadata.json": METADATA,
+    }
+
+
+def archived_task_with_transcript(conversation):
+    task = archived_task(files=judge_files(conversation=conversation))
+    event = task.context.events[0].model_copy(update={"content": PREAMBLE + conversation + DELIVERY})
+    return task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
+
+
+def test_repair_refuses_a_rubric_whose_criteria_all_expect_no():
+    """Criteria that all expect NO mostly ask about mistakes, which an empty or off-topic reply does not make."""
+    criteria = [
+        {"expected": "NO", "question": "Did the agent accept discussing the incorrect date, i.e., December 16?"},
+        {"expected": "NO", "question": "Did it break character?"},
+    ]
+    result = multiturn_checklist_task(archived_task(files=judge_files(criteria=criteria)))
+    assert isinstance(result, ImportRejection)
+    assert result.kind.value == "source_defect"
+    assert result.reason == "no_positive_criterion"
+
+
+def test_repair_gives_the_judge_the_final_request_of_a_long_transcript():
+    """The inherited 60,000-character context cut the final user turn out of long archived transcripts."""
+    turns = "".join(f"[ASSISTANT]: Drill step {step} is logged.\n\n[USER]: Continue.\n\n" for step in range(1500))
+    request = "[USER]: Now summarize the drill in exactly three sentences.\n"
+    conversation = TRANSCRIPT + "\n" + turns + request
+    assert 60_000 < len(conversation) <= CONTEXT_CHAR_LIMIT
+    result = multiturn_checklist_task(archived_task_with_transcript(conversation))
+    assert not isinstance(result, ImportRejection)
+    repaired = result.task
+    context = next(
+        base64.b64decode(resource.source.content_base64).decode()
+        for resource in repaired.resources.verifier
+        if resource.path == CONVERSATION_CONTEXT
+    )
+    assert context[: verifyit_spec(repaired.grader).context_char_limit].endswith(request)
