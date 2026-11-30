@@ -68,9 +68,9 @@ def capture_cuda_failure(output_prefix, local_directory, *, rank, phase):
         torch.cuda.memory._record_memory_history(enabled=None)
 
 
-def compare_projection(hidden, weight, targets, project, *, temperature, fused):
+def compare_projection(hidden, weight, targets, project, *, chunk_size, temperature, fused):
     """Compare values and native fp32 weight gradients on actual decoder states."""
-    hidden = hidden.detach()[:128].clone()
+    hidden = hidden.detach()[: 2 * chunk_size + 1].clone()
     targets = targets[: hidden.shape[0]]
     coefficients = torch.linspace(-1, 1, hidden.shape[0], device=hidden.device)
     reference_weight = torch.nn.Parameter(weight.detach().clone())
@@ -98,7 +98,7 @@ def compare_projection(hidden, weight, targets, project, *, temperature, fused):
             test_weight,
             targets,
             project=project,
-            chunk_size=31,
+            chunk_size=chunk_size,
             temperature=temperature,
             entropy_gradient=True,
             fused_weight_gradient=fused,
@@ -111,16 +111,29 @@ def compare_projection(hidden, weight, targets, project, *, temperature, fused):
     tolerance = torch.finfo(torch.bfloat16).eps if hidden.dtype == torch.bfloat16 else 3e-6
     torch.testing.assert_close(actual.detach().cpu(), expected_values, rtol=tolerance, atol=tolerance)
     metrics = {"value_max_abs": (actual.detach().cpu() - expected_values).abs().max().item()}
+    failures = []
     for name, observed, expected in (
         ("hidden_gradient", actual_hidden, expected_hidden),
         ("weight_gradient", actual_weight, expected_weight),
     ):
         relative = (observed.float() - expected.float()).norm() / expected.float().norm().clamp_min(1e-20)
-        if relative.item() > tolerance:
-            raise ValueError(f"Projection {name} relative L2 {relative.item()} exceeds {tolerance}")
         metrics[name + "_relative_l2"] = relative.item()
         metrics[name + "_max_abs"] = (observed.float() - expected.float()).abs().max().item()
-    return {"passed": True, "tokens": hidden.shape[0], "tolerance": tolerance, "fused_main_gradient": fused, **metrics}
+        metrics[name + "_reference_norm"] = expected.float().norm().item()
+        metrics[name + "_observed_norm"] = observed.float().norm().item()
+        if not math.isfinite(relative.item()) or relative.item() > tolerance:
+            failures.append(name)
+    report = {
+        "passed": not failures,
+        "tokens": hidden.shape[0],
+        "chunk_size": chunk_size,
+        "tolerance": tolerance,
+        "fused_main_gradient": fused,
+        **metrics,
+    }
+    if failures:
+        raise ValueError(f"Projection numerical qualification failed: {json.dumps(report)}")
+    return report
 
 
 def applied_update_metrics(outputs):
