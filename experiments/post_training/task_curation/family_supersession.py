@@ -101,9 +101,25 @@ def validate_supersession(record: FamilySupersession) -> None:
         != {record.source_id}
         or (upstream.repository, upstream.revision) != predecessor
         or (publication.plan.source_dataset_id, publication.plan.source_revision) != predecessor
-        or (old.publication.plan.source_dataset_id, old.publication.plan.source_revision) != predecessor
         or (old.publication.repo, old.publication.revision) != (record.old_output_repository, record.old_output_revision)
         or (publication.repo, publication.revision) != (record.repair_output_repository, record.repair_output_revision)
+    ):
+        raise ValueError("Family supersession differs from the full source, input or output receipt lineage")
+    # The OLD release's plan provenance ties to the predecessor only for a
+    # COMMON-INPUT repair (the old release's plan names the same dataset as the
+    # new upstream, so a forged same-dataset revision still rejects). A taskspec
+    # requalification is a REPIN — the admission's upstream moves to the
+    # repinned dataset, so the superseded release's plan points at the original
+    # cohort by design (the junit-v6 repin measured the 20261112 cohort against
+    # the 20261124g taskspec pin). The old receipt's identity is pinned to the
+    # record's source by the set check above either way.
+    if (
+        old.publication.plan.source_dataset_id == upstream.repository
+        and (
+            old.publication.plan.source_dataset_id,
+            old.publication.plan.source_revision,
+        )
+        != predecessor
     ):
         raise ValueError("Family supersession differs from the full source, input or output receipt lineage")
 

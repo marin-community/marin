@@ -225,6 +225,47 @@ def common_input_record(repair_commit):
     return checkout, admission, old, record, objects
 
 
+def test_repin_repair_supersedes_a_release_from_the_original_cohort(repair_commit):
+    """A taskspec requalification is a REPIN: the superseded release's plan points
+    at the original cohort by design, and the validation must not tie the old
+    release's plan provenance to the repinned upstream (the junit-v6 repin
+    measured the 20261112 cohort against the 20261124g taskspec pin and died on
+    exactly this comparison).
+    """
+    checkout, admission, _, pointer = repair_commit
+    objects = checkout.parent / "objects"
+    publication = admission.retained.publication
+    raw = admission.retained.model_dump_json().replace(publication.revision, "8" * 40)
+    raw = raw.replace(publication.plan.source_dataset_id, "open-athena/task-trove-origin-cohort-20261112")
+    raw = raw.replace(publication.plan.source_revision, "5" * 40)
+    old = RetainedReleaseReceipt.model_validate_json(raw)
+    payload = json.dumps({admission.source_id: old.model_dump(mode="json")}).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    (objects / (digest + ".json")).write_bytes(payload)
+    old_ref = RegistryReference(repo="fixture/registry", revision="b" * 40, path=digest + ".json", sha256=digest)
+    record = FamilySupersession(
+        source_id=admission.source_id,
+        ruling_message_id="1" * 32,
+        repair_admission=RegistryReference.model_validate_json(pointer.read_bytes()),
+        retained_receipt=old_ref,
+        predecessor_repository=admission.policy.upstream.repository,
+        predecessor_revision=admission.policy.upstream.revision,
+        old_output_repository=old.publication.repo,
+        old_output_revision=old.publication.revision,
+        repair_output_repository=publication.repo,
+        repair_output_revision=publication.revision,
+        archived_pins=(
+            SupersededPin(
+                family="retained release receipts",
+                dataset_id=old.publication.repo,
+                dataset_revision=old.publication.revision,
+                converter_version=None,
+            ),
+        ),
+    )
+    validate_supersession(record)
+
+
 def test_common_input_archives_only_committed_exact_family_pins(common_input_record):
     checkout, admission, old, record, objects = common_input_record
     old_bytes = (objects / record.retained_receipt.path).read_bytes()
