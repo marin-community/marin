@@ -28,8 +28,6 @@ WORKER_PYTHON_VERSION = "3.12"
 DEFAULT_CUDA_VLLM_VERSION = "0.25.1"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
-VLLM_MASTER_ADDRESS_FLAG = "--master-addr"
-VLLM_DATA_PARALLEL_ADDRESS_FLAG = "--data-parallel-address"
 VLLM_TOPOLOGY_ALIASES = {
     "-tp": "--tensor-parallel-size",
     "-pp": "--pipeline-parallel-size",
@@ -37,7 +35,7 @@ VLLM_TOPOLOGY_ALIASES = {
     "-dpl": "--data-parallel-size-local",
     "-dpn": "--data-parallel-rank",
     "-dpr": "--data-parallel-start-rank",
-    "-dpa": VLLM_DATA_PARALLEL_ADDRESS_FLAG,
+    "-dpa": "--data-parallel-address",
     "-dpp": "--data-parallel-rpc-port",
     "-dpb": "--data-parallel-backend",
     "-n": "--nnodes",
@@ -53,7 +51,7 @@ VLLM_TOPOLOGY_OPTIONS = frozenset(
         "--data-parallel-size-local",
         "--data-parallel-rank",
         "--data-parallel-start-rank",
-        VLLM_DATA_PARALLEL_ADDRESS_FLAG,
+        "--data-parallel-address",
         "--data-parallel-rpc-port",
         "--data-parallel-backend",
         "--data-parallel-hybrid-lb",
@@ -61,7 +59,7 @@ VLLM_TOPOLOGY_OPTIONS = frozenset(
         "--data-parallel-multi-port-external-lb",
         "--nnodes",
         "--node-rank",
-        VLLM_MASTER_ADDRESS_FLAG,
+        "--master-addr",
         "--master-port",
         "--device-ids",
         "--headless",

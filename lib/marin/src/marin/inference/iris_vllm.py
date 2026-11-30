@@ -23,7 +23,7 @@ from iris.rpc.errors import is_retryable_error
 from rigging.network import interface_for_ipv4
 from rigging.timing import Duration, ExponentialBackoff
 
-from marin.inference.config import VLLM_DATA_PARALLEL_ADDRESS_FLAG, VLLM_MASTER_ADDRESS_FLAG, ServingGeometry
+from marin.inference.config import ServingGeometry
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +289,7 @@ def _build_task_launch(
         str(job_info.num_tasks),
         "--node-rank",
         str(job_info.task_index),
-        VLLM_MASTER_ADDRESS_FLAG,
+        "--master-addr",
         master_addr,
         "--master-port",
         str(_MASTER_PORT),
@@ -301,7 +301,7 @@ def _build_task_launch(
         # start-rank unset keeps rank zero's internal load balancer global.
         args = (
             *args,
-            VLLM_DATA_PARALLEL_ADDRESS_FLAG,
+            "--data-parallel-address",
             master_addr,
             "--data-parallel-rpc-port",
             str(_MASTER_PORT + 1),

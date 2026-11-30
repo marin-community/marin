@@ -23,12 +23,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.execution.fingerprint import canonical_json
-from marin.inference.config import (
-    VLLM_DATA_PARALLEL_ADDRESS_FLAG,
-    VLLM_MASTER_ADDRESS_FLAG,
-    VllmCompilationCacheMode,
-    normalize_vllm_option,
-)
+from marin.inference.config import VllmCompilationCacheMode, normalize_vllm_option
 from marin.profiling.trace_summary import sha256_for_path
 
 logger = logging.getLogger(__name__)
@@ -167,7 +162,7 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
         name, separator, _ = argument.partition("=")
-        if normalize_vllm_option(name) in (VLLM_MASTER_ADDRESS_FLAG, VLLM_DATA_PARALLEL_ADDRESS_FLAG):
+        if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
             index += 1 if separator else 2
             continue
         if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):
