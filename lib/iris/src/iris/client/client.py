@@ -987,8 +987,10 @@ class IrisClient:
                 under ALLOWLIST, so a launcher can declare them on every
                 cluster. An explicit ``egress_policy`` must be ALLOWLIST.
             tags: What the job is for (category, description, GitHub issue), for
-                compute accounting. On a child job, each unset field comes from
-                the parent.
+                compute accounting. ``gh_issue`` must be the issue URL,
+                ``https://github.com/<owner>/<repo>/issues/<n>``, with the
+                owner and repository in lowercase. On a child
+                job, each unset field comes from the parent.
 
         Returns:
             Job handle for the submitted job

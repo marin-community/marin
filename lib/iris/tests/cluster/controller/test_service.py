@@ -285,6 +285,43 @@ def test_a_job_with_one_tag_rebuilds_with_only_that_tag_set(service, state, tags
     assert status.request.tags == tags
 
 
+@pytest.mark.parametrize(
+    "gh_issue",
+    [
+        "#1234",
+        "https://github.com/marin-community/marin/pull/1",
+        "marin-community/marin#1",
+        f"https://github.com/marin-community/{'r' * 101}/issues/1",
+        f"https://github.com/{'o' * 40}/marin/issues/1",
+        "https://github.com/Marin-Community/marin/issues/1",
+        "https://github.com/../../issues/1",
+        "https://github.com/marin-community/./issues/1",
+        "https://github.com/marin-community/marin/issues/1/",
+        "https://github.com/marin-community/marin/issues/1#issuecomment-2",
+        "https://github.com/marin-community/marin/issues/0",
+    ],
+    ids=[
+        "hash-only",
+        "pull-url",
+        "short-form",
+        "repo-over-100-characters",
+        "owner-over-39-characters",
+        "mixed-case",
+        "dot-segments",
+        "dot-repo",
+        "trailing-slash",
+        "fragment",
+        "issue-zero",
+    ],
+)
+def test_launch_job_rejects_a_github_issue_that_is_not_an_issue_url(service, state, gh_issue):
+    request = make_job_request("bad-issue")
+    request.tags.gh_issue = gh_issue
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(request, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
 def test_launch_job_rejects_band_above_the_user_cap(service, state):
     """An explicit band above the user's cap is refused."""
     _cap_user_at(state, job_pb2.PRIORITY_BAND_BATCH)

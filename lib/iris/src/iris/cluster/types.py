@@ -14,6 +14,7 @@ Wire-format types (ResourceSpecProto, JobStatus, etc.) are defined in cluster.pr
 
 import functools
 import hashlib
+import re
 import sys
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -133,8 +134,31 @@ a peer only if that peer's policy names it explicitly."""
 
 # Longest JobTags.description the controller accepts.
 MAX_JOB_DESCRIPTION_CHARS = 1000
-# Longest JobTags.gh_issue the controller accepts.
-MAX_JOB_GH_ISSUE_CHARS = 1000
+# GitHub caps an owner (user or organization) name at 39 letters, digits and
+# hyphens, and a repository name at 100 characters other than "." and ".."; ten
+# digits bound the issue number. Owner and repository names are
+# case-insensitive on GitHub, so the stored form is lowercase: one value per issue.
+_GH_REPO = r"[a-z0-9-]{1,39}/(?!\.\.?[/#])[a-z0-9_.-]{1,100}"
+_GH_ISSUE_NUMBER = r"[1-9][0-9]{0,9}"
+# The only JobTags.gh_issue form the controller accepts.
+GH_ISSUE_URL = re.compile(rf"https://github\.com/{_GH_REPO}/issues/{_GH_ISSUE_NUMBER}")
+_GH_ISSUE_SHORT = re.compile(rf"({_GH_REPO})#({_GH_ISSUE_NUMBER})")
+_GH_URL_PREFIX = "https://github.com/"
+
+
+def gh_issue_url(text: str) -> str:
+    """The lowercase issue URL for ``https://github.com/<owner>/<repo>/issues/<n>`` or ``<owner>/<repo>#<n>``."""
+    if text.startswith(_GH_URL_PREFIX):
+        url = _GH_URL_PREFIX + text.removeprefix(_GH_URL_PREFIX).lower()
+        if GH_ISSUE_URL.fullmatch(url):
+            return url
+    short = _GH_ISSUE_SHORT.fullmatch(text.lower())
+    if short is None:
+        raise ValueError(
+            f"{text!r} is not a GitHub issue: use https://github.com/<owner>/<repo>/issues/<n> or <owner>/<repo>#<n>"
+        )
+    return f"https://github.com/{short.group(1)}/issues/{short.group(2)}"
+
 
 JOB_CATEGORY_NAMES: dict[int, str] = {
     number: name.removeprefix("JOB_CATEGORY_").lower().replace("_", "-")

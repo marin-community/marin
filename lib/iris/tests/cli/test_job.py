@@ -80,6 +80,19 @@ def test_job_run_sends_tags_only_when_given(recorded_job_submissions):
     ]
 
 
+def test_job_run_stores_a_short_github_issue_as_its_url(recorded_job_submissions):
+    assert _run_cli(["--tracking-gh-issue", "Marin-Community/marin#7"]).exit_code == 0
+    assert _run_cli(["--tracking-gh-issue", "https://github.com/Marin-Community/Marin/issues/7"]).exit_code == 0
+    stored = [s["tags"].gh_issue for s in recorded_job_submissions]
+    assert stored == ["https://github.com/marin-community/marin/issues/7"] * 2
+
+
+def test_job_run_refuses_a_github_issue_in_another_form_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-gh-issue", "#7"])
+    assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
 def test_job_run_refuses_a_category_outside_the_list_before_submitting(recorded_job_submissions):
     result = _run_cli(["--tracking-category", "post-training"])
     assert result.exit_code == 2

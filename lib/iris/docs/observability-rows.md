@@ -159,7 +159,8 @@ ORDER BY accelerator_hours DESC;
 
 `iris.controller_db__job_config.tags` holds the job's tags as a JSON object
 (keys `category`, `description` and `gh_issue`; `json_get(tags, 'category')`),
-copied as written with the category as its lowercase name (`pre-training`), or NULL for an untagged job; jobs submitted before tags existed are
+copied as written with the category as its lowercase name (`pre-training`) and
+`gh_issue` as the issue URL (`https://github.com/<owner>/<repo>/issues/<n>`), or NULL for an untagged job; jobs submitted before tags existed are
 untagged.
 
 `error` is not truncated, but token-like strings in it are redacted (see

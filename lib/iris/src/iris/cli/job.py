@@ -52,12 +52,12 @@ from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     JOB_CATEGORIES,
     MAX_JOB_DESCRIPTION_CHARS,
-    MAX_JOB_GH_ISSUE_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
     JobName,
     ResourceSpec,
+    gh_issue_url,
     gpu_device,
     tpu_device,
 )
@@ -239,6 +239,15 @@ def _validate_egress_allow(ctx: click.Context, param: click.Parameter, value: tu
     except ValueError as e:
         raise click.BadParameter(str(e)) from e
     return value
+
+
+def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return gh_issue_url(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from e
 
 
 def _find_closest(value: str, known: set[str]) -> str | None:
@@ -1076,8 +1085,9 @@ Examples:
     "--tracking-gh-issue",
     type=str,
     default=None,
-    help=f"Job tag: the GitHub issue the job is for, as its URL, up to {MAX_JOB_GH_ISSUE_CHARS} characters. "
-    "Child jobs inherit it. " + _JOB_TAG_RETENTION,
+    callback=_normalize_gh_issue,
+    help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
+    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _JOB_TAG_RETENTION,
 )
 @click.option(
     "--description",
