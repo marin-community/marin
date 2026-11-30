@@ -212,6 +212,8 @@ class HarborRepoSource:
     revision: str
     read: FileReader
     root: str = field(default="", metadata={"fingerprint_omit_value": ""})
+    recursive: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    split: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
@@ -781,7 +783,14 @@ def download_source(request: DownloadRequest, *, campaign: CampaignRuntime) -> N
                 source.prepare(task.destination_path, campaign.context)
         return
     if isinstance(source, HarborRepoSource):
-        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path), root=source.root)
+        stage_repository_packages(
+            source.repo,
+            source.revision,
+            StoragePath(request.output_path),
+            root=source.root,
+            recursive=source.recursive,
+            split=source.split,
+        )
         return
     if isinstance(source, HarborHubSource):
         acquire_release(f"{source.name}@{source.revision}", StoragePath(request.output_path), ())

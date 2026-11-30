@@ -7,6 +7,7 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     nemo_tool_calls,
+    practice,
     structure_closure,
     thoughtcrime,
     unconverted,
@@ -73,6 +74,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),
+        *practice.sources(),
         *campaign_releases.sources(),
         *unconverted.sources(),
     ]

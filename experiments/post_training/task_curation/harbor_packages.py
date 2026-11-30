@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import io
 import tarfile
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,19 +51,46 @@ def package_archive(directory: Path) -> bytes:
     return buffer.getvalue()
 
 
-def stage_repository_packages(repo: str, revision: str, output: StoragePath, *, root: str = "") -> None:
-    """Archive packages directly under ``root`` of a pinned Hugging Face repository.
+def _package_split(directory: Path) -> str | None:
+    """Return ``[metadata].split`` from ``task.toml`` when declared as a string."""
+    metadata = tomllib.loads((directory / TASK_CONFIG).read_text()).get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("split"), str):
+        return metadata["split"]
+    return None
 
-    A directory is a package when it holds ``task.toml``.
+
+def stage_repository_packages(
+    repo: str,
+    revision: str,
+    output: StoragePath,
+    *,
+    root: str = "",
+    recursive: bool = False,
+    split: str | None = None,
+) -> None:
+    """Archive packages under ``root`` of a pinned Hugging Face repository.
+
+    A directory is a package when it holds ``task.toml``. By default only directories directly under
+    ``root`` are scanned; set ``recursive=True`` for repositories grouped by subset/environment
+    subdirectories. When ``split`` is set, only packages whose ``task.toml`` declares
+    ``[metadata].split == split`` are staged.
     """
     with TemporaryDirectory(prefix="harbor-repository-") as directory:
         snapshot = Path(snapshot_download(repo, repo_type="dataset", revision=revision, local_dir=directory))
         package_root = (snapshot / root).resolve()
         if not package_root.is_relative_to(snapshot.resolve()):
             raise ValueError(f"Package root escapes the repository: {root!r}")
-        packages = sorted(path.parent for path in package_root.glob(f"*/{TASK_CONFIG}"))
+        matches = package_root.rglob(TASK_CONFIG) if recursive else package_root.glob(f"*/{TASK_CONFIG}")
+        packages = sorted(path.parent for path in matches)
+        if split is not None:
+            packages = [package for package in packages if _package_split(package) == split]
         if not packages:
             raise ValueError(f"{repo}@{revision} has no Harbor packages")
+        seen: set[str] = set()
+        for package in packages:
+            if package.name in seen:
+                raise ValueError(f"{repo}@{revision} has duplicate Harbor package name {package.name!r}")
+            seen.add(package.name)
         write_package_archives(packages, output)
 
 

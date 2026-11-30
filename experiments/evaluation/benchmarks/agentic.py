@@ -189,6 +189,20 @@ SIMPLEQA_AGENT = HarborDataset(
     rule=simpleqa_answer,
     requires_judge=True,
 )
+PRACTICE = HarborDataset(
+    recipe="practice",
+    benchmark="practice",
+    title="Practice (non-coding Harbor eval)",
+    source=huggingface_packages(
+        "RenaissanceLabsEU/practice",
+        "cbbfd5148c6a87084b39a845e63004b528509057",
+        root="tasks",
+        recursive=True,
+        split="eval",
+    ),
+    version=VERSION,
+    count=528,
+)
 TERMINAL_BENCH_2_1 = HarborDataset(
     recipe="terminal-bench-2.1",
     benchmark="terminal-bench-2.1",
@@ -456,6 +470,7 @@ TERMINUS_DATASETS = (
     MEDAGENTBENCH,
     AIME_AGENT,
     SIMPLEQA_AGENT,
+    PRACTICE,
 )
 """Datasets whose Harbor policies run Terminus 2 with Harbor's default token limits."""
 HARBOR_DATASETS = {

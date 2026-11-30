@@ -23,7 +23,7 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, R
 
 import experiments.evaluation.benchmarks.harbor as harbor_module
 import experiments.post_training.task_curation.harbor_packages as packages_module
-from experiments.evaluation.benchmarks.agentic import BIXBENCH, FINANCEAGENT
+from experiments.evaluation.benchmarks.agentic import BIXBENCH, FINANCEAGENT, PRACTICE
 from experiments.evaluation.benchmarks.harbor import (
     NODE_VERSION,
     HarborConversion,
@@ -36,6 +36,7 @@ from experiments.evaluation.benchmarks.harbor import (
     package_tests,
     pi_install,
 )
+from experiments.post_training.task_curation.datasets import practice as practice_dataset
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -319,3 +320,77 @@ def test_a_package_edit_must_match_its_file_exactly_once(tmp_path, text):
 
     with pytest.raises(ValueError, match="exactly once"):
         edit_package(tmp_path, (PackageEdit("tool.py", text, "new"),))
+
+
+def test_stage_repository_packages_supports_recursive_discovery_and_split_filtering(tmp_path, monkeypatch):
+    repository = tmp_path / "repository"
+    write_package(
+        repository / "tasks" / "env-a" / "task-eval-1",
+        '[metadata]\nsplit = "eval"\n[environment]\nallow_internet = false\n',
+    )
+    write_package(
+        repository / "tasks" / "env-a" / "task-train-1",
+        '[metadata]\nsplit = "train"\n[environment]\nallow_internet = false\n',
+    )
+    write_package(
+        repository / "tasks" / "env-b" / "task-eval-2",
+        '[metadata]\nsplit = "eval"\n[environment]\nallow_internet = false\n',
+    )
+
+    def snapshot(repo, *, repo_type, revision, local_dir):
+        shutil.copytree(repository, local_dir, dirs_exist_ok=True)
+        return local_dir
+
+    monkeypatch.setattr(packages_module, "snapshot_download", snapshot)
+
+    eval_out = tmp_path / "staged-eval"
+    stage_repository_packages(
+        "org/practice", REVISION, StoragePath(str(eval_out)), root="tasks", recursive=True, split="eval"
+    )
+    assert sorted(p.name for p in (eval_out / "tasks").glob("*.tar.gz")) == [
+        "task-eval-1.tar.gz",
+        "task-eval-2.tar.gz",
+    ]
+
+    train_out = tmp_path / "staged-train"
+    stage_repository_packages(
+        "org/practice", REVISION, StoragePath(str(train_out)), root="tasks", recursive=True, split="train"
+    )
+    assert sorted(p.name for p in (train_out / "tasks").glob("*.tar.gz")) == ["task-train-1.tar.gz"]
+
+    write_package(
+        repository / "tasks" / "env-b" / "task-train-1",
+        '[metadata]\nsplit = "train"\n[environment]\nallow_internet = false\n',
+    )
+    with pytest.raises(ValueError, match="duplicate Harbor package name"):
+        stage_repository_packages(
+            "org/practice", REVISION, StoragePath(str(tmp_path / "dup")), root="tasks", recursive=True, split="train"
+        )
+
+
+def test_practice_eval_and_train_sources_lower_a_python_slim_harbor_package(tmp_path):
+    pkg = tmp_path / "argument-check-consistency-d1-t0000"
+    write_package(
+        pkg,
+        'version = "1.0"\n[metadata]\ncategory = "argument-check"\ndifficulty = "easy"\nsplit = "train"\n'
+        "[verifier]\ntimeout_sec = 120.0\n[agent]\ntimeout_sec = 900.0\n[environment]\nallow_internet = false\n",
+    )
+    (pkg / "environment").mkdir()
+    (pkg / "environment" / "Dockerfile").write_text("FROM python:3.12-slim\nWORKDIR /app\n")
+    row = RawRow(
+        pkg.name,
+        Source(dataset="RenaissanceLabsEU/practice", revision=REVISION, row=pkg.name, importer_revision="1"),
+        {"name": pkg.name, "archive": package_archive(pkg)},
+    )
+
+    task = practice_dataset.convert_practice_package(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert task.tags == ("agentic", "multi-turn", "non-coding")
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    files = {resource.path: base64.b64decode(resource.source.content_base64).decode() for resource in build.files}
+    assert f"FROM python:3.12-slim@{image_lock('practice')['python:3.12-slim']}" in files["Dockerfile"]
+    assert PRACTICE.count == 528
+    [train_source] = practice_dataset.sources()
+    assert train_source.info.count == 1848
