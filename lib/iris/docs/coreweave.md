@@ -97,8 +97,14 @@ allocatable capacity, scheduling, and Pod state; hardware history remains in
 `telemetry_v1`. `K8sTaskProvider.schedule()` and `autoscale()` are no-ops.
 Capacity and task state come from Kubernetes nodes, Pods, and Kueue workloads.
 
-GPU Pods request `nvidia.com/gpu`. On clusters with `host_network: true`, they
-also request `rdma/ib` and use `ClusterFirstWithHostNet`. H100 nodes on
+GPU Pods request `nvidia.com/gpu`. For privileged GPU tasks, Iris reads the
+NVIDIA device plugin's allocation and uses `nvidia-smi` to set
+`CUDA_VISIBLE_DEVICES` in PCI bus order before setup and the task command run.
+Startup fails if Iris cannot match the allocation to the requested number of
+GPUs. Privileged processes retain host device access even with this CUDA mask.
+
+On clusters with `host_network: true`, GPU Pods also request `rdma/ib` and use
+`ClusterFirstWithHostNet`. H100 nodes on
 `cw-us-east-02a` and `cw-rno2a` and GB200 nodes on `cw-us-east-08a` also carry a
 front-end Ethernet NIC whose RoCE functions (`mlx5_0`–`mlx5_8`) a pod sees beside
 the InfiniBand rails (`ibp0`–`ibp7` on H100, `ibp0`–`ibp3` on GB200) when it runs
@@ -514,11 +520,20 @@ Credentials have separate owners and scopes:
 | --- | --- |
 | `~/.kube/coreweave-iris` | Operator access to CKS. It is not copied into Pods. |
 | Checkout-local `.marin.yaml` or explicit job environment | Nonsecret job configuration. |
-| Operator `CW_KEY_ID` and `CW_KEY_SECRET` | Input used when deploying the cluster-managed object-storage Secret. |
+| `controller.coreweave.storage_credentials_ref` | Secret Manager version resolved by the deploy operator and projected into the infrastructure storage Secret. |
 | `iris-storage-secrets` Secret | Operator object-storage access for the controller and node health agents alone. |
 | Per-attempt Secret | Submitted and inherited application secrets, including personal CoreWeave keys. The output uploader mounts only the derived storage file. |
 | `iris-controller-secrets` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
+
+Production CoreWeave controller deploys use Application Default Credentials to resolve
+the configured Secret Manager version. The payload is one JSON object with
+`CW_KEY_ID` and `CW_KEY_SECRET`. For a rotation, validate a new pair against the
+controller-state, bundle, and node-health paths, store both values in a new
+version, and update the pinned version before the next controller rollout.
+Development configs can supply the pair through the operator's Rigging secret
+files or environment. The West 04a CI workflows supply the pair through their
+environment.
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
 submissions and commands from another directory must pass checkout-local values
