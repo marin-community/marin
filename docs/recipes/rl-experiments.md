@@ -355,7 +355,7 @@ under the preset's output root.
 2. From the repository root, run the native launcher checks for Snowball presets.
 
    ```bash
-   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl_presets.py::test_snowball_plans_generation_and_training_launches
+   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
 3. The SkyRL nightly workflow on main runs each gated preset with its default inputs. A version

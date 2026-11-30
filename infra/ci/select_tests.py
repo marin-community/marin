@@ -100,7 +100,6 @@ MARIN_NATIVE_CONFIG_TESTS = {
         "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
     ),
     "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_presets.py": _SKYRL_SOURCES,
     "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
     "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
     "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
