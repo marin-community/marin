@@ -3,11 +3,14 @@
 
 """Round-trip unit test for standalone June/MI355X -> HuggingFace BF16 export."""
 
+import argparse
 import json
 
+import draccus
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 import safetensors
 from haliax.partitioning import set_mesh
 from levanter.checkpoint import save_checkpoint
@@ -91,12 +94,10 @@ def test_export_june_checkpoint_without_executor_info_applies_qb_betas_and_bf16(
         )
 
 
-def test_resolve_vendored_config_from_standalone_json(tmp_path):
-    cfg = _tiny_vendored_config()
+def _parse_standalone_args(tmp_path, model_config: dict) -> argparse.Namespace:
     cfg_path = tmp_path / "model_config.json"
-    cfg_path.write_text(json.dumps({"vocab_size": cfg.vocab_size, "hidden_dim": cfg.hidden_dim, "num_layers": 2}))
-
-    args = build_parser().parse_args(
+    cfg_path.write_text(json.dumps(model_config))
+    return build_parser().parse_args(
         [
             "--checkpoint-path",
             str(tmp_path / "ckpt"),
@@ -104,9 +105,20 @@ def test_resolve_vendored_config_from_standalone_json(tmp_path):
             str(tmp_path / "out"),
             "--model-config-json",
             str(cfg_path),
+            "--tokenizer",
+            "test-tokenizer",
         ]
     )
-    resolved, _ = resolve_config_and_tokenizer(args)
-    assert resolved.vocab_size == 64
-    assert resolved.hidden_dim == 32
-    assert resolved.num_layers == 2
+
+
+def test_standalone_json_must_cover_every_config_field(tmp_path):
+    cfg = _tiny_vendored_config()
+    full = draccus.encode(cfg)
+
+    resolved, tokenizer = resolve_config_and_tokenizer(_parse_standalone_args(tmp_path, full))
+    assert resolved == cfg
+    assert tokenizer == "test-tokenizer"
+
+    partial = {name: value for name, value in full.items() if name != "qk_mult"}
+    with pytest.raises(ValueError, match="qk_mult"):
+        resolve_config_and_tokenizer(_parse_standalone_args(tmp_path, partial))

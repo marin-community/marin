@@ -32,7 +32,6 @@ from experiments.grug.moe.model import GrugModelConfig, Transformer
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig as VendoredGrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransformer
 from experiments.june_tpu_67b_a2b.moe.train import _apply_qb_betas
-from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -182,9 +181,15 @@ def resolve_config_and_tokenizer(args: argparse.Namespace) -> tuple[VendoredGrug
         tokenizer_name = args.tokenizer or info["config"]["data"]["tokenizer"]
         return cfg, tokenizer_name
     if args.model_config_json is not None:
+        # Defaults for fields such as qk_mult or rope.theta reach config.json without changing parameter shapes,
+        # so a partial JSON would export a model that runs differently from the checkpoint.
         raw = json.loads(StoragePath(args.model_config_json).read_text())
-        cfg = draccus.decode(VendoredGrugModelConfig, raw)
-        return cfg, args.tokenizer or marin_tokenizer
+        missing = sorted({field.name for field in dataclasses.fields(VendoredGrugModelConfig)} - raw.keys())
+        if missing:
+            raise ValueError(f"--model-config-json is missing GrugModelConfig fields: {missing}")
+        if args.tokenizer is None:
+            raise ValueError("--model-config-json requires --tokenizer")
+        return draccus.decode(VendoredGrugModelConfig, raw), args.tokenizer
     raise ValueError("Specify one of --executor-info or --model-config-json")
 
 
