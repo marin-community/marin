@@ -107,7 +107,8 @@ _SFT_FORMAT = {
 }
 
 
-def _publish_data_manifest(*, output: str, sha256: str, bucket: str = _DATA_BUCKET) -> None:
+def _mixture_manifest(*, sha256: str, bucket: str) -> bytes:
+    """Build the pinned mixture manifest with its object paths moved to ``bucket``."""
     sources = Path(__file__).with_name("snowball_sft_data")
     data = yaml.safe_load((sources / "sft-data.yaml").read_text())["data"]
     data["components"] = json.loads((sources / "sft-components.json").read_text())
@@ -124,17 +125,28 @@ def _publish_data_manifest(*, output: str, sha256: str, bucket: str = _DATA_BUCK
     # A regional copy keeps every object path and changes only the bucket.
     if bucket.endswith("/"):
         raise ValueError(f"bucket must not end with '/': {bucket}")
-    contents = contents.replace(f"{_DATA_BUCKET}/".encode(), f"{bucket}/".encode())
-    # Levanter reads every cache from the catalog's cache_dir, not from the component paths above.
-    catalog_path = json.loads(contents)["cache_catalog"]
+    return contents.replace(f"{_DATA_BUCKET}/".encode(), f"{bucket}/".encode())
+
+
+def _check_catalog_bucket(catalog_path: str, bucket: str) -> None:
+    """Refuse a cache catalog that lists a cache outside ``bucket``.
+
+    Levanter reads every cache from the catalog's cache_dir, not from the manifest's component paths.
+    """
+    root = StoragePath(bucket)
     outside = sorted(
         entry.cache_dir
         for entries in CacheCatalog.load(catalog_path).splits.values()
         for entry in entries.values()
-        if not entry.cache_dir.startswith(f"{bucket}/")
+        if not StoragePath(entry.cache_dir).is_relative_to(root)
     )
     if outside:
         raise ValueError(f"{catalog_path} reads {len(outside)} caches outside {bucket}, including {outside[0]}")
+
+
+def _publish_data_manifest(*, output: str, sha256: str, bucket: str = _DATA_BUCKET) -> None:
+    contents = _mixture_manifest(sha256=sha256, bucket=bucket)
+    _check_catalog_bucket(json.loads(contents)["cache_catalog"], bucket)
     directory = StoragePath(output)
     directory.mkdirs()
     (directory / _MANIFEST).write_bytes(contents)
@@ -166,11 +178,12 @@ MIXTURE_SPEC = replace(
 _RNO_CLUSTER = "cw-rno2a"
 _RNO_BUCKET = "s3://marin-us-east-08a"
 _RNO_NAME = f"{_MIXTURE_NAME}-rno2a"
+_RNO_VERSION = "2026.11.20.1"
 _RNO_TOKENIZER = prefix_join(_RNO_BUCKET, _TOKENIZER_KEY)
 _RNO_DATA = apply(
     f"documents/snowball/{_RNO_NAME}",
     _publish_data_manifest,
-    version="2026.11.20.1",
+    version=_RNO_VERSION,
     output=OUT,
     sha256=_MANIFEST_SHA256,
     bucket=_RNO_BUCKET,
@@ -180,7 +193,7 @@ _MIXTURE_RNO2A = SFTPreset(
     replace(
         MIXTURE_SPEC,
         name=f"checkpoints/snowball/{_RNO_NAME}",
-        version="2026.11.20.1",
+        version=_RNO_VERSION,
         model=replace(MIXTURE_SPEC.model, tokenizer_path=_RNO_TOKENIZER),
         prepared_data=PreparedData(_RNO_DATA, _MANIFEST, _RNO_TOKENIZER),
     ),
