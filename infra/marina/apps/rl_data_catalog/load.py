@@ -887,7 +887,11 @@ def load_catalog(
     if compatibility_probe is not None:
         # Before the seal: a failed candidate stays resumable, and nothing about the
         # load is committed as sealed until the released package can serve it.
-        compatibility_probe(load_id, snapshot.snapshot_id)
+        probe_result = compatibility_probe(load_id, snapshot.snapshot_id)
+        if not isinstance(probe_result, dict):
+            raise ValueError("the released-factory probe must return its provenance record")
+    else:
+        probe_result = None
     execute(
         "INSERT INTO atlas_lifecycle_loads(load_id,input_sha256) VALUES (:load_id,:input_sha256) "
         "ON CONFLICT (load_id) DO NOTHING",
@@ -924,6 +928,7 @@ def load_catalog(
         "lifecycle_counts": lifecycle_readback["counts"],
         "full_reviews": full_counts,
         "grading_evidence_rebound": sorted(grading_evidence_rebound),
+        "compatibility_probe": probe_result,
         **packet_sizes,
         "sql_requests": requests,
         "seconds": time.monotonic() - started,

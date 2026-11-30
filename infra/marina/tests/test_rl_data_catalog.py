@@ -1886,7 +1886,7 @@ def test_release_load_keeps_unpopulated_excluded_inventory_without_fingerprint(
         query_factory=lambda: catalog_query,
         retain=lambda *args: {},
         coverage_publisher=lambda *args: {},
-        compatibility_probe_factory=lambda query, publication: (lambda load_id, snapshot_id: {"served_sources": 2}),
+        compatibility_probe_factory=lambda query, **_: (lambda load_id, snapshot_id: {"served_sources": 2}),
         hosted_smoke=lambda payload: {"served_sources": 2, "snapshot_id": payload["snapshot_id"]},
         feeds=(tmp_path / "alerts.jsonl",),
     )

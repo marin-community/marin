@@ -193,3 +193,21 @@ def open_paced_query(service_url: str, applet_id: str, control: RetryControl) ->
     bearer_token(provider)
     inner = load_module.applet_query(service_url, applet_id, session=session, token_provider=provider)
     return PacedQuery(inner, control)
+
+
+def open_read_only_paced_query(service_url: str, applet_id: str, control: RetryControl) -> PacedQuery:
+    """Open one paced applet query client that Postgres itself keeps read-only.
+
+    The catalog-load probe serves the staged load through this client before the
+    lifecycle seal: the server executes every statement on a reader-role engine
+    whose transactions are read-only, and the client refuses any response the
+    server did not execute read-only, so version skew cannot silently downgrade
+    the transport. The writer client above stays untouched for the load itself.
+    """
+    socket.getaddrinfo = _ipv4_getaddrinfo
+    urllib3_connection.allowed_gai_family = lambda: socket.AF_INET
+    session = requests.Session()
+    provider = marina_token_provider()
+    bearer_token(provider)
+    inner = load_module.applet_query(service_url, applet_id, session=session, token_provider=provider, read_only=True)
+    return PacedQuery(inner, control)

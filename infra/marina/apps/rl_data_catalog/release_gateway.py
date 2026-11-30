@@ -54,10 +54,11 @@ def pin_target_load(sql: str) -> str:
 def require_read_only(sql: str) -> str:
     """Reject anything that is not one plain read statement.
 
-    This is the transport's contract, not its security boundary. The boundary is
-    the engine behind the transport: the released-factory probe runs on a
-    Postgres read-only transaction engine, so even a statement the textual
-    checks miss cannot write.
+    This is the gateway's shape contract, not its security boundary. The boundary
+    is the transport behind it: the released-factory probe runs on Marina's
+    read-only applet query mode — a reader-role engine whose transactions
+    Postgres itself keeps read-only — so even a statement these textual checks
+    miss cannot write.
     """
     statement = sql.strip()
     if ";" in statement.rstrip(";"):
@@ -243,17 +244,6 @@ class ReleasedFactoryProbe:
         remove_backend_revision(self.applet_id, self.version, self.package.digest)
 
 
-def released_package(store: Any, applet_id: UUID, version: int) -> Any:
-    """Fetch one immutable package revision from Marina's registry.
-
-    The store reads the package bytes and their recorded digest itself; a stored
-    package whose bytes do not match its recorded digest raises inside
-    ``AppletStore.package``. Never read a package from a release receipt's
-    staging directory — that path only exists on the machine that built it.
-    """
-    return store.package(applet_id, version)
-
-
 def probe_released_compatibility(
     query: AppletQuery,
     target_load_id: str,
@@ -313,6 +303,6 @@ def probe_released_compatibility(
         "target_load_id": target_load_id,
         "snapshot_id": expected_snapshot_id,
         "served_sources": len(table.get("sources", [])),
-        "served_counts": table.get("counts", {}),
+        "served_counts": statuses.get("counts", {}),
         "sql_writes": 0,
     }

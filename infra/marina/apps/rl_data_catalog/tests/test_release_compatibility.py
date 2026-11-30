@@ -14,6 +14,7 @@ without the field reproduces the exact rejection the hosted revision showed.
 import json
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
@@ -21,12 +22,36 @@ import pytest
 from fastapi.testclient import TestClient
 from finestore.rl.curation import CurationCatalog, LexicalContaminationEvidence
 from finestore.rl.lifecycle import LifecycleRow
-from marina.applets import AppletServices, package_applet, read_applet_package
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+    PendingStage,
+)
+from marina.applets import (
+    AppletServices,
+    AppletStore,
+    package_applet,
+    read_applet_package,
+)
 from marina.client import MarinaRequestError
+from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
+from marina.db import UrlDatabase, grant_read_on_connection
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 from experiments.post_training.task_curation.release_stages import probe_released_factory as released_probe_module
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.published_release import (
+    CanonicalEvidence,
+    PublicationChecks,
+    PublicEvidence,
+    PublicLocation,
+    PublishedCut,
+    PublishedRelease,
+)
 from experiments.post_training.task_curation.tests.admission_fixtures import load_fixture_catalog
 from infra.marina.apps.rl_data_catalog.release_gateway import (
     GatewayConnection,
@@ -124,7 +149,15 @@ def _query_for(engine, schema):
 
 
 def _stage_two_loads(query) -> None:
-    """One prior selected load and one staged target load, exactly like a release."""
+    """One prior selected load and one staged target load, exactly like a release.
+
+    The staged target carries the full lifecycle-mixed population the release
+    serves: one Available source with the typed receipt the frozen v45 factory
+    rejects, one legitimate Pending source (typed stage, owned), and one
+    claim-only Excluded source (base row with typed Reasons, no declaration) —
+    the shapes the outage-reproduction probe must serve without relabeling any
+    of them.
+    """
     for load in (PRIOR_LOAD, TARGET_LOAD):
         query(
             "INSERT INTO atlas_loads(load_id,catalog_root,snapshot_id,created_at) "
@@ -141,6 +174,34 @@ def _stage_two_loads(query) -> None:
         "INSERT INTO atlas_source_lifecycle(load_id,id,status,stage,record) VALUES "
         f"('{TARGET_LOAD}','{lifecycle.id}','Available',NULL,CAST(:record AS JSONB))",
         {"record": json.dumps(lifecycle.storage_row()["record"])},
+    )
+    pending = LifecycleRow(
+        id="Marin:pending",
+        display_name="Marin · pending",
+        status="Pending",
+        stage=PendingStage.MEASUREMENTS_PENDING,
+        owner="fixture-owner",
+    )
+    query(
+        "INSERT INTO atlas_source_lifecycle(load_id,id,status,stage,record) VALUES "
+        f"('{TARGET_LOAD}','{pending.id}','Pending','{pending.stage.value}',CAST(:record AS JSONB))",
+        {"record": json.dumps(pending.storage_row()["record"])},
+    )
+    excluded = LifecycleRow(
+        id="Marin:excluded",
+        display_name="Marin · excluded",
+        status="Excluded",
+        exclusion_claims=(
+            ExclusionClaim(
+                reason=ExclusionReason.CONSUMER_REJECTED,
+                evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="fixture exclusion ruling"),
+            ),
+        ),
+    )
+    query(
+        "INSERT INTO atlas_source_lifecycle(load_id,id,status,stage,record) VALUES "
+        f"('{TARGET_LOAD}','{excluded.id}','Excluded',NULL,CAST(:record AS JSONB))",
+        {"record": json.dumps(excluded.storage_row()["record"])},
     )
     query(
         "INSERT INTO atlas_source_count_evidence(load_id,id,record) VALUES "
@@ -214,7 +275,7 @@ def test_maintained_factory_serves_the_staged_target_load(staged_database):
     client = TestClient(create_api(cast(AppletServices, services)))
     try:
         statuses = client.get("/source-statuses").json()
-        assert statuses["counts"] == {"Available": 1, "Pending": 0, "Excluded": 0, "Deprecated": 0}
+        assert statuses["counts"] == {"Available": 1, "Pending": 1, "Excluded": 1, "Deprecated": 0}
         assert client.get("/sources?projection=table").status_code == 200
         assert client.get("/sources").status_code == 200
         assert client.get("/taxonomy").status_code == 200
@@ -255,6 +316,60 @@ def test_transport_rejects_writable_ctes_and_multi_statement_sql():
     ):
         with pytest.raises(ValueError, match=r"cannot mutate|one statement"):
             require_read_only(sql)
+
+
+def test_read_only_transport_refuses_server_side_writes_the_gateway_cannot_see(tmp_path, database_url):
+    """A SELECT calling a SECURITY DEFINER writing function is refused by Postgres itself.
+
+    The gateway's textual checks are the shape contract, not the security
+    boundary: this runs the probe's read path through Marina's read-only applet
+    query mode against a real database where a writing function exists, and the
+    read-only transaction mode — not any prefix check — refuses it.
+    """
+    database = UrlDatabase(database_url)
+    store = AppletStore(database)
+    admin = create_engine(database_url)
+    try:
+        ensure_applet_provisioning(store.engine)
+        store.migrate()
+        package = read_applet_package(package_applet(_released_app_dir(tmp_path / "ro-probe", frozen=False)))
+        declared = UUID(package.manifest.applet_id)
+        applet_id = store.publish(package, "probe-test", declared).applet_id
+        # Stage the fixture population through a direct admin connection (the paced
+        # writer transport rejects raw DDL), then plant a SECURITY DEFINER function
+        # that writes: a plain SELECT can call it.
+        schema = store.schema(applet_id)
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}", public')
+            for statement in SCHEMA_SQL.split(";"):
+                if statement.strip():
+                    connection.execute(text(statement))
+            for load in (PRIOR_LOAD, TARGET_LOAD):
+                connection.execute(
+                    text(
+                        "INSERT INTO atlas_loads(load_id,catalog_root,snapshot_id,created_at) "
+                        "VALUES (:load,'fixture','snapshot-'||:load,NOW())"
+                    ),
+                    {"load": load},
+                )
+            connection.execute(text("UPDATE atlas_current SET load_id=:load WHERE name='latest'"), {"load": PRIOR_LOAD})
+            connection.execute(
+                text(
+                    "CREATE OR REPLACE FUNCTION move_selection() RETURNS void LANGUAGE SQL SECURITY DEFINER AS "
+                    "$$ UPDATE atlas_current SET load_id = 'smuggled' WHERE name = 'latest' $$"
+                )
+            )
+            # The reader grants ran at publish time, before these tables existed; the
+            # admin connection re-grants so the read-only engine reads what it staged.
+            grant_read_on_connection(connection, schema, APPLET_READER_ROLE)
+
+        with pytest.raises(DBAPIError, match="read-only transaction"):
+            store.query(applet_id, "SELECT move_selection()", {}, read_only=True)
+        rows = store.query(applet_id, "SELECT load_id FROM atlas_current WHERE name='latest'", {}, read_only=True)
+        assert rows["rows"] == [{"load_id": PRIOR_LOAD}], "the smuggled write must not have landed"
+    finally:
+        store.close()
+        admin.dispose()
 
 
 def test_pinning_never_touches_similar_relations():
@@ -405,6 +520,8 @@ def test_probe_reproduces_the_v45_outage_and_blocks_selection(tmp_path, staged_d
         expected_snapshot_id=f"snapshot-{TARGET_LOAD}",
     )
     assert served["served_sources"] == 1
+    # The minimal released package serves only the intersection shape: counts
+    # newer factories add are not required, exactly as the probe contract reads.
     assert served["served_counts"] == {}
     selected = staged_database("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
     assert selected == [{"load_id": PRIOR_LOAD}]
@@ -511,17 +628,45 @@ def test_passing_probe_seals_and_selects_the_load(database_url):
         engine.dispose()
 
 
-def _publication_document() -> dict:
-    """A publication binding the preview applet at a concrete hosted revision."""
-    return {
-        "public": {
-            "location": {
-                "root": "https://atlas.example.test",
-                "revision": 46,
-                "applet_id": "c9742a15-fb46-4d56-bc88-aa916351ebd3",
-            }
-        }
-    }
+def _published_cut() -> "PublishedCut":
+    """A selected publication binding the preview applet at a concrete hosted revision."""
+    release = PublishedRelease(
+        release_id="r-fixture",
+        source_revision="rev-1",
+        code_revision="rev-1",
+        catalog_load_id=TARGET_LOAD,
+        catalog_root="/tmp/catalog",
+        curriculum_load_id="curriculum",
+        snapshot_id="snapshot-target",
+        lifecycle_schema_version=0,
+        canonical=CanonicalEvidence(
+            declarations=ArtifactRef(uri="s3://fixture/declarations.json", sha256="1" * 64),
+            census=ArtifactRef(uri="s3://fixture/census.json", sha256="2" * 64),
+            source_counts=ArtifactRef(uri="s3://fixture/counts.json", sha256="3" * 64),
+            identity=ArtifactRef(uri="s3://fixture/identity.json", sha256="4" * 64),
+            backend=ArtifactRef(uri="s3://fixture/backend.json", sha256="5" * 64),
+            composed_release=ArtifactRef(uri="s3://fixture/composed.json", sha256="6" * 64),
+            composed_coverage=ArtifactRef(uri="s3://fixture/coverage.json", sha256="7" * 64),
+        ),
+        public=PublicEvidence(
+            location=PublicLocation(
+                root="https://atlas.example.test",
+                revision=46,
+                applet_id="c9742a15-fb46-4d56-bc88-aa916351ebd3",
+            ),
+            provenance=ArtifactRef(uri="s3://fixture/provenance.json", sha256="a" * 64),
+        ),
+        checks=PublicationChecks(
+            preflight=ArtifactRef(uri="s3://fixture/preflight.json", sha256="8" * 64),
+            hosted=ArtifactRef(uri="s3://fixture/hosted.json", sha256="9" * 64),
+            strict_after=ArtifactRef(uri="s3://fixture/strict.json", sha256="a" * 64),
+            postpublish=ArtifactRef(uri="s3://fixture/postpublish.json", sha256="b" * 64),
+            exposure=ArtifactRef(uri="s3://fixture/exposure.json", sha256="c" * 64),
+        ),
+        package=ArtifactRef(uri="s3://fixture/package-receipt.json", sha256="d" * 64),
+        published_at="2026-11-30T12:00:00+00:00",
+    )
+    return PublishedCut(reference=ArtifactRef(uri="s3://fixture/published.json", sha256="b" * 64), release=release)
 
 
 def test_hosted_smoke_fails_explicitly_when_the_hosted_revision_cannot_serve(monkeypatch):
@@ -540,14 +685,48 @@ def test_hosted_smoke_fails_explicitly_when_the_hosted_revision_cannot_serve(mon
         return {"sources": [{"id": "Marin:fixture"}], "snapshot_id": "snapshot-target"}
 
     monkeypatch.setattr(released_probe_module, "marina_request", refuse)
+    monkeypatch.setattr(
+        released_probe_module,
+        "anonymous_hosted_get",
+        lambda root, path: SimpleNamespace(status_code=200, text='{"sources": []}'),
+    )
     with pytest.raises(ValueError, match="hosted catalog smoke failed after selection"):
         released_probe_module.verify_hosted_catalog(
-            _publication_document(),
+            _published_cut(),
             "c9742a15-fb46-4d56-bc88-aa916351ebd3",
             service_url="https://marina.example.test",
             snapshot_id="snapshot-target",
         )
     assert any("sources" in path for path in fetched), "the smoke must actually read the hosted routes"
+
+
+def test_hosted_smoke_requires_an_exact_200_for_the_anonymous_oracle_inventory(monkeypatch):
+    """The oracle inventory is a static public asset: anonymous GET must answer exactly 200."""
+    monkeypatch.setattr(
+        released_probe_module,
+        "app_details",
+        lambda service_url, applet_id, session: {"current_version": 46, "mode": "public"},
+    )
+    monkeypatch.setattr(
+        released_probe_module,
+        "marina_request",
+        lambda root, method, path, **kwargs: {
+            "sources": [{"id": "Marin:fixture"}],
+            "snapshot_id": "snapshot-target",
+        },
+    )
+    monkeypatch.setattr(
+        released_probe_module,
+        "anonymous_hosted_get",
+        lambda root, path: SimpleNamespace(status_code=404, text="not found"),
+    )
+    with pytest.raises(ValueError, match=r"oracle-inventory.*anonymous HTTP 404"):
+        released_probe_module.verify_hosted_catalog(
+            _published_cut(),
+            "c9742a15-fb46-4d56-bc88-aa916351ebd3",
+            service_url="https://marina.example.test",
+            snapshot_id="snapshot-target",
+        )
 
 
 def test_hosted_smoke_records_the_served_state_on_success(monkeypatch):
@@ -564,8 +743,13 @@ def test_hosted_smoke_records_the_served_state_on_success(monkeypatch):
         return {"sources": [{"id": "Marin:fixture"}, {"id": "Marin:other"}], "snapshot_id": "snapshot-target"}
 
     monkeypatch.setattr(released_probe_module, "marina_request", serve)
+    monkeypatch.setattr(
+        released_probe_module,
+        "anonymous_hosted_get",
+        lambda root, path: SimpleNamespace(status_code=200, text='{"sources": ["Marin:fixture"]}'),
+    )
     summary = released_probe_module.verify_hosted_catalog(
-        _publication_document(),
+        _published_cut(),
         "c9742a15-fb46-4d56-bc88-aa916351ebd3",
         service_url="https://marina.example.test",
         snapshot_id="snapshot-target",
@@ -574,3 +758,4 @@ def test_hosted_smoke_records_the_served_state_on_success(monkeypatch):
     assert summary["snapshot_id"] == "snapshot-target"
     assert summary["served_sources"] == 2
     assert summary["routes"] == list(released_probe_module.HOSTED_ROUTES)
+    assert summary["oracle_inventory"] == "measurements/oracle-inventory.json"
