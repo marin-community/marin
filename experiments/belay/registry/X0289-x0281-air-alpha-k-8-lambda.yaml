@@ -4,7 +4,7 @@ name: X0281 + AIR alpha K/8, lambda_t cap 0.3
 category: Training dynamics and schedules
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: competitive-d768
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7266968728
@@ -33,3 +33,10 @@ trials:
   commit: 6f357d8a09
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5971
+  delta:
+  - -0.015
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: 0%
