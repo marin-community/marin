@@ -37,7 +37,7 @@ from iris.client.workload import (
     TaskStatus,
 )
 from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
-from iris.cluster.federation.peer import federated_exec_timeout
+from iris.cluster.federation.peer import DEFAULT_EXEC_TIMEOUT_SECONDS, federated_exec_timeout
 from iris.cluster.stats.tables import TASK_EVENT_NAMESPACE
 from iris.cluster.types import JobName, TaskAttempt
 from iris.resources.state import TERMINAL_TASK_STATES, TaskState
@@ -531,8 +531,9 @@ def task_profile(
     "--timeout",
     "timeout_seconds",
     type=int,
-    default=60,
-    help="Command timeout in seconds (default: 60, -1 to use backend limits)",
+    default=DEFAULT_EXEC_TIMEOUT_SECONDS,
+    show_default=True,
+    help="Command timeout in seconds. Use -1 to rely on backend limits.",
 )
 @click.pass_context
 def task_exec(ctx, task_id: str, command: tuple[str, ...], timeout_seconds: int):

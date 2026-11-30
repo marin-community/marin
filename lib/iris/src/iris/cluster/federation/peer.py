@@ -48,7 +48,7 @@ _HEARTBEAT_TIMEOUT_MS = 10_000
 # controller hop, so the parent waits out the peer rather than timing out first.
 _PROFILE_PROXY_TIMEOUT_MARGIN_MS = 60_000
 _EXEC_PROXY_TIMEOUT_MARGIN = Duration.from_seconds(60)
-_DEFAULT_EXEC_TIMEOUT_SECONDS = 60
+DEFAULT_EXEC_TIMEOUT_SECONDS = 60
 # Process status has no duration; the peer's own worker/pod hop is bounded (a worker
 # forward caps at ~10s, a kubectl-exec /proc read is quick), so give the parent->peer
 # hop that budget plus margin to outlast the peer rather than time out first.
@@ -63,7 +63,7 @@ def federated_exec_timeout(timeout_seconds: int) -> Duration:
     command_budget = (
         EXEC_IN_CONTAINER_MAX_TIMEOUT
         if timeout_seconds < 0
-        else Duration.from_seconds(timeout_seconds or _DEFAULT_EXEC_TIMEOUT_SECONDS)
+        else Duration.from_seconds(timeout_seconds or DEFAULT_EXEC_TIMEOUT_SECONDS)
     )
     return command_budget + _EXEC_PROXY_TIMEOUT_MARGIN
 

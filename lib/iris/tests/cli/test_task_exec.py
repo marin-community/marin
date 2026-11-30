@@ -18,7 +18,7 @@ from rigging.timing import Duration
 def test_task_exec_waits_for_command_result(monkeypatch, timeout_seconds, command_timeout, response_delay):
     received_timeouts = []
 
-    def post(_self, *, url, headers, content, timeout):
+    def post(_self, *, headers, content, timeout, **_):
         request = controller_pb2.Controller.ExecInContainerRequest.FromString(content)
         received_timeouts.append(request.timeout_seconds)
         transport_timeout = Duration.from_seconds(timeout)
