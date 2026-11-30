@@ -25,16 +25,22 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_s
 REGISTRY_DIRECTORY = Path("experiments/post_training/task_curation")
 FINGERPRINT_POINTER = REGISTRY_DIRECTORY / "source_fingerprint_index.json"
 LOCATOR_POINTER = REGISTRY_DIRECTORY / "source_population_locators.json"
+DEDUP_POINTER = REGISTRY_DIRECTORY / "datasets/within_source_dedup.json"
 OBJECT_DIRECTORY = REGISTRY_DIRECTORY / "registry-objects"
 
 
 class RegistryPointers(BaseModel):
-    """The index and locators selected together by one repository commit."""
+    """The index, locators and dedup receipts selected together by one repository commit.
+
+    ``dedup`` is optional for readers of older commits whose pointer set predates
+    the dedup registration; the landing flow stages it on every new proposal.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     fingerprints: RegistryReference
     locators: RegistryReference
+    dedup: RegistryReference | None = None
 
 
 class RegistryUpdate(BaseModel):
@@ -52,6 +58,7 @@ def pointers_at_revision(checkout: Path, revision: str) -> RegistryPointers:
     return RegistryPointers(
         fingerprints=RegistryReference.model_validate_json(git_file(checkout, revision, FINGERPRINT_POINTER)),
         locators=RegistryReference.model_validate_json(git_file(checkout, revision, LOCATOR_POINTER)),
+        dedup=RegistryReference.model_validate_json(git_file(checkout, revision, DEDUP_POINTER)),
     )
 
 
@@ -102,6 +109,14 @@ def verify_update(update: RegistryUpdate) -> None:
     new_locations = PopulationLocations.model_validate(read_registry_document(update.proposed.locators))
     require_preserved_entries(old_locations.files, new_locations.files, "file locator")
     require_preserved_entries(old_locations.prepared, new_locations.prepared, "prepared population")
+    if update.expected.dedup is not None and update.proposed.dedup is not None:
+        if update.proposed.dedup.repo != update.expected.dedup.repo:
+            raise ValueError("registry update cannot change the archive repository")
+        if update.proposed.dedup.path != (OBJECT_DIRECTORY / f"{update.proposed.dedup.sha256}.json").as_posix():
+            raise ValueError("registry update must reference content-addressed documents")
+        old_dedup = read_registry_document(update.expected.dedup)
+        new_dedup = read_registry_document(update.proposed.dedup)
+        require_preserved_entries(old_dedup, new_dedup, "dedup receipt")
 
 
 def publish_update(
@@ -110,12 +125,18 @@ def publish_update(
     locators: PopulationLocations,
     *,
     registry_head: str,
+    dedup_rows: dict[str, dict] | None = None,
 ) -> RegistryUpdate:
     """Append merged content-addressed documents without changing Git pointers.
 
     The caller measures the current archive head. The existing registry writer's
     parent-commit check refuses an archive race; the caller refreshes and retries.
     Git selection changes only through a separately committed landing proposal.
+
+    ``dedup_rows`` carries the repair execution's fresh dedup receipts keyed by
+    canonical source id: the dedup document's new revision merges them over the
+    registered rows and the proposed pointers carry the new revision. A caller
+    without dedup rows keeps the expected dedup pointer unchanged.
     """
     if expected.fingerprints.repo != expected.locators.repo:
         raise ValueError("fingerprints and locators must share an archive repository")
@@ -126,10 +147,13 @@ def publish_update(
         files={**old_locations.files, **locators.files},
         prepared={**old_locations.prepared, **locators.prepared},
     )
-    documents = (
+    documents = [
         {key: reference.model_dump(mode="json") for key, reference in merged.items()},
         merged_locations.model_dump(mode="json"),
-    )
+    ]
+    if dedup_rows and expected.dedup is not None:
+        old_dedup = read_registry_document(expected.dedup)
+        documents.append({**old_dedup, **dedup_rows})
     with TemporaryDirectory(prefix="atlas-ingest-registry-") as temporary:
         root = Path(temporary)
         staged = root / "staged"
@@ -170,7 +194,11 @@ def publish_update(
             )
             for index, name in missing:
                 published[index] = RegistryReference.model_validate_json((references / name).read_bytes())
-        proposed = RegistryPointers(fingerprints=published[0], locators=published[1])
+        proposed = RegistryPointers(
+            fingerprints=published[0],
+            locators=published[1],
+            dedup=published[2] if dedup_rows and expected.dedup is not None else expected.dedup,
+        )
     update = RegistryUpdate(expected=expected, proposed=proposed)
     verify_update(update)
     return update
