@@ -83,6 +83,8 @@ class ExecutionBindingInputs:
     region_prefix: str
     expected_source_count: int
     expected_task_count: int
+    selection_root: str | None = None
+    require_cpu_completion: bool = False
 
 
 def shared_cache_root(region_prefix: str, spec: EmbeddingSpec) -> str:
@@ -678,8 +680,10 @@ def execution_binding(config: ExecutionBindingInputs, *, dry_run: bool = False) 
     plan_ref = config.plan
     corpus_ref = config.corpus
     path = StoragePath(config.output_root)
-    pointer = path / SELECTION_REFERENCE
+    pointer = StoragePath(config.selection_root or config.output_root) / SELECTION_REFERENCE
     if not pointer.exists():
+        if config.require_cpu_completion:
+            raise ValueError("Policy continuation requires the complete CPU selection proof")
         plan = read_ref(plan_ref)
         spec = harrier_embedding_spec()
         root = shared_cache_root(plan["region_prefix"], spec)
@@ -708,9 +712,11 @@ def execution_binding(config: ExecutionBindingInputs, *, dry_run: bool = False) 
         inputs.plan != plan_ref
         or inputs.corpus != corpus_ref
         or selected.inventory != verified.reference
-        or inputs.artifact_root != config.output_root
+        or inputs.artifact_root != (config.selection_root or config.output_root)
     ):
         raise ValueError("Embedding runtime selection belongs to another frozen plan or inventory")
+    if config.require_cpu_completion and selected.cpu_completion is None:
+        raise ValueError("Policy continuation lacks its full exact-key CPU completion")
     if selected.cpu_completion is not None:
         completion = read_ref(selected.cpu_completion)
         if (

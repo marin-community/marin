@@ -87,6 +87,7 @@ class IdentityBackendComposeInputs:
     removed_sources: tuple[str, ...] = ()
     release_plan: ArtifactRef | None = None
     pair_review_binding: ArtifactRef | None = None
+    policy_recut: ArtifactRef | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -365,12 +366,32 @@ def required_overlap_scope(
         if fingerprint is None:
             raise ValueError(f"Refresh source has no population fingerprint: {key}")
         selected[key] = fingerprint
+    measurement_plan = inputs.release_plan
+    measurement_root = inputs.output_root
+    if inputs.policy_recut is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+            derive_document,
+            verified,
+        )
+
+        cut, parent, _ = verified(inputs.policy_recut)
+        publication = derive_document(inputs.policy_recut)
+        if (
+            read_ref(inputs.release_plan) != publication
+            or tuple(parent["targets"]) != inputs.targets
+            or parent["source_revision"] != inputs.source_revision
+            or tuple(publication["removed_sources"]) != inputs.removed_sources
+            or cut.registry_index != inputs.registry_index
+        ):
+            raise ValueError("Reused overlap measurements do not bind this policy re-cut")
+        measurement_plan = cut.parent
+        measurement_root = str(StoragePath(parent["release_root"]) / "identity-backend")
     return IdentityOverlapScope(
-        plan=inputs.release_plan,
+        plan=measurement_plan,
         release_id=inputs.release_id,
         snapshot_id=inputs.snapshot_id,
         source_revision=inputs.source_revision,
-        output_root=inputs.output_root,
+        output_root=measurement_root,
         pairs=selection.missing,
         fingerprints=selected,
     )
@@ -408,11 +429,16 @@ def _pair_review_binding(
     scope = required_overlap_scope(inputs, registry_reader)
     survey = None
     if scope.pairs:
-        survey, _ = verified_refresh(scope, refresh_root(inputs.output_root))
+        survey, _ = verified_refresh(scope, refresh_root(scope.output_root))
     document = {
         "kind": "atlas-identity-pair-binding-v1",
         "scope": scope.model_dump(mode="json"),
         "survey": survey.model_dump(mode="json") if survey is not None else None,
+        **(
+            {"publication_plan": inputs.release_plan.model_dump(mode="json")}
+            if inputs.policy_recut and inputs.release_plan
+            else {}
+        ),
     }
     if dry_run:
         return {**document, "dry_run": True}
@@ -429,13 +455,17 @@ def _bound_review_candidates(
     if binding["kind"] != "atlas-identity-pair-binding-v1":
         raise ValueError("Invalid identity pair binding")
     scope = required_overlap_scope(inputs, reader)
+    if inputs.policy_recut is not None and binding.get("publication_plan") != inputs.release_plan.model_dump(
+        mode="json"
+    ):
+        raise ValueError("Pair binding belongs to another publication cut")
     if IdentityOverlapScope.model_validate(binding["scope"]) != scope:
         raise ValueError("Identity pair binding belongs to another frozen scope")
     if not scope.pairs:
         if binding["survey"] is not None:
             raise ValueError("Unexpected refreshed reviews for an empty scope")
         return ()
-    reference, reviews = verified_refresh(scope, refresh_root(inputs.output_root))
+    reference, reviews = verified_refresh(scope, refresh_root(scope.output_root))
     if ArtifactRef.model_validate(binding["survey"]) != reference:
         raise ValueError("Identity binding survey changed after verification")
     return tuple(

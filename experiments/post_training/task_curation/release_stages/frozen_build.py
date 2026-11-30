@@ -123,5 +123,21 @@ def measure_frozen(scope: BuildExecutionScope, release_id: str, evidence: Artifa
         producer_revision=producer,
         declarations_sha256=canonical_sha256(document["frozen_declarations"]),
     ).model_dump(mode="json")
+    if plan.get("policy_recut") is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+            overlay_catalog,
+            verified,
+        )
+
+        cut, _, _ = verified(ArtifactRef.model_validate(plan["policy_recut"]))
+        declared = overlay_catalog(cut, document["frozen_declarations"])
+        evidence_document = document["drift"]["current_evidence"]
+        report = measure_drift(declared, DriftEvidence.model_validate(evidence_document)).model_copy(
+            update={"current_evidence": evidence_document}
+        )
+        document["frozen_declarations"] = declared
+        document["frozen_scope"]["declarations_sha256"] = canonical_sha256(declared)
+        document["drift"] = report.model_dump(mode="json")
+        document["blocked"] = report.blocked
     validate_scope(document, scope, producer)
     return document

@@ -137,6 +137,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
+from experiments.post_training.task_curation.release_stages import policy_recut as policy_recut_stage
 from experiments.post_training.task_curation.release_stages import publication_census as publication_census_stage
 from experiments.post_training.task_curation.release_stages import published_release as published_release_stage
 from experiments.post_training.task_curation.release_stages import (
@@ -310,6 +311,7 @@ class ReleasePlan(BaseModel):
     drift_evidence: ArtifactRef | None = None
     lifecycle_inventory: tuple[LifecycleRow, ...] = ()
     refresh_rules: tuple[SourceRefreshRule, ...] = ()
+    policy_recut: ArtifactRef | None = None
 
     def validate_shape(self) -> None:
         """Refuse a plan that cannot drive the graph."""
@@ -374,6 +376,8 @@ def _plan_document_data(plan: ReleasePlan) -> dict:
         data.pop("lifecycle_inventory", None)
     if not plan.refresh_rules:
         data.pop("refresh_rules", None)
+    if plan.policy_recut is None:
+        data.pop("policy_recut", None)
     if not plan.drift_demotions:
         data.pop("drift_demotions", None)
     if plan.drift_evidence is None:
@@ -396,6 +400,7 @@ def load_plan(path: Path | str) -> ReleasePlan:
     """
     source = str(path)
     text = StoragePath(source).read_text() if "://" in source else Path(source).read_text(encoding="utf-8")
+    policy_recut_stage.validate_document(json.loads(text))
     plan = ReleasePlan.model_validate_json(text)
     registry = json.loads(DIFFICULTY_SNAPSHOTS.read_text())
     bound = registry.get(plan.release_id)
@@ -1664,11 +1669,15 @@ def _fresh_corpus_expectation(plan: ReleasePlan, census_proof: dict) -> dict:
 
 
 def _embedding_execution_step(
-    plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep, plan_handle: ArtifactStep
+    plan: ReleasePlan,
+    corpus: ArtifactStep,
+    census: ArtifactStep,
+    plan_handle: ArtifactStep,
+    data_parent: ReleasePlan | None = None,
 ) -> ArtifactStep:
     def build_inputs(ctx: StepContext) -> dict:
         document = ctx.resolved(plan_handle)
-        return {
+        result = {
             "release_id": plan.release_id,
             "plan": {"uri": document.uri, "sha256": document.sha256},
             "corpus": _resolved_proof(ctx, corpus)["corpus"],
@@ -1676,6 +1685,14 @@ def _embedding_execution_step(
             "region_prefix": plan.region_prefix,
             **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
         }
+        if data_parent is not None:
+            cut, _, _ = policy_recut_stage.verified(plan.policy_recut)
+            result.update(
+                plan=cut.parent.model_dump(mode="json"),
+                selection_root=stage_output_root(data_parent, "embedding-execution"),
+                require_cpu_completion=True,
+            )
+        return result
 
     return _stage_step(
         plan,
@@ -1703,7 +1720,11 @@ def _embed_dispatch(config: dict) -> StageDispatch:
 
 
 def _embed_step(
-    plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep, execution: ArtifactStep
+    plan: ReleasePlan,
+    corpus: ArtifactStep,
+    census: ArtifactStep,
+    execution: ArtifactStep,
+    data_parent: ReleasePlan | None = None,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["embed"]
     identity = _identity_fields(
@@ -1716,7 +1737,7 @@ def _embed_step(
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
             "corpus": _resolved_proof(ctx, corpus)["corpus"],
-            "artifact_root": stage_output_root(plan, "embed"),
+            "artifact_root": stage_output_root(data_parent or plan, "embed"),
             "cache_root": selected["cache_root"],
             "cache_read_roots": selected["cache_read_roots"],
             "execution": _resolved_receipt(ctx, execution),
@@ -1824,7 +1845,7 @@ def _identity_compose_inputs(
     plan: ReleasePlan, ctx: StepContext, backend: ArtifactStep, plan_handle: ArtifactStep
 ) -> dict:
     document = ctx.resolved(plan_handle)
-    return {
+    result = {
         "release_id": plan.release_id,
         "snapshot_id": plan.snapshot_id,
         "source_revision": plan.source_revision,
@@ -1838,6 +1859,9 @@ def _identity_compose_inputs(
         "expected_target_count": len(plan.targets),
         "release_plan": {"uri": document.uri, "sha256": document.sha256},
     }
+    if plan.policy_recut is not None:
+        result["policy_recut"] = plan.policy_recut.model_dump(mode="json")
+    return result
 
 
 def _identity_review_binding_step(plan: ReleasePlan, backend: ArtifactStep, plan_handle: ArtifactStep) -> ArtifactStep:
@@ -2089,6 +2113,7 @@ def _snapshot_publication_step(
             "drift_demotions": plan.drift_demotions,
             "refresh_rules": plan.refresh_rules,
             "catalog_source_ids": tuple(row.id for row in plan.lifecycle_inventory),
+            **({"policy_recut": plan.policy_recut.model_dump(mode="json")} if plan.policy_recut else {}),
         }
 
     return _stage_step(
@@ -2785,6 +2810,69 @@ def _publication_census_step(
     )
 
 
+def _policy_projection_step(
+    plan: ReleasePlan, plan_handle: ArtifactStep, node: str, *, census_projection: bool = False
+) -> ArtifactStep:
+    if plan.policy_recut is None:
+        raise ValueError("Policy projection requires its sealed decision")
+    reference = plan.policy_recut
+
+    def run(_config: dict) -> StageReceipt:
+        proof = policy_recut_stage.seal_projection(
+            reference, output_root=stage_output_root(plan, node), census=census_projection
+        )
+        result = _stage_receipt(node, proof, "receipt" if census_projection else "declarations")
+        _seal_document(
+            f"{plan.release_root}/graph/{node}.json",
+            {
+                "kind": GRAPH_RECEIPT_KIND,
+                "node": node,
+                "release_id": plan.release_id,
+                "receipt": result.receipt.model_dump(mode="json"),
+                "proof": proof,
+            },
+        )
+        return result
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {"policy": reference.model_dump(mode="json"), "node": node},
+        deps=(plan_handle,),
+    )
+
+
+def _policy_data_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
+    if plan.policy_recut is None:
+        raise ValueError("Data reuse requires its sealed decision")
+    cut, _, _ = policy_recut_stage.verified(plan.policy_recut)
+    reference = cut.data_graph[node]
+
+    def run(_config: dict) -> StageReceipt:
+        doc = policy_recut_stage.graph_proof(reference, node, plan.release_id)
+        _seal_document(f"{plan.release_root}/graph/{node}.json", doc)
+        return StageReceipt(
+            stage=node,
+            release_id=plan.release_id,
+            receipt=ArtifactRef.model_validate(doc["receipt"]),
+            proof=doc["proof"],
+        )
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {
+            "policy": cut.model_dump(mode="json"),
+            "parent_graph": reference.model_dump(mode="json"),
+        },
+        deps=(plan_handle,),
+    )
+
+
 def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None) -> ReleaseGraph:
     """Build the full release graph for one sealed plan; constructs handles only.
 
@@ -2801,11 +2889,30 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
         stages[node] = handle
         return handle
 
-    declarations = stage("declarations", _declarations_step(plan, plan_handle))
+    data_parent = None
+    if plan.policy_recut is not None:
+        _cut, parent_document, _ = policy_recut_stage.verified(plan.policy_recut)
+        data_parent = ReleasePlan.model_validate(parent_document)
+
+    declarations = stage(
+        "declarations",
+        (
+            _policy_projection_step(plan, plan_handle, "declarations")
+            if data_parent
+            else _declarations_step(plan, plan_handle)
+        ),
+    )
     stage("main_source_sync", _main_source_sync_step(plan, declarations))
     stage("main_grader_drift", _main_grader_drift_step(plan, declarations))
     census_inputs = stage("census_inputs", _census_inputs_step(plan, declarations))
-    backend_validation = stage("backend_validation", _backend_validation_step(plan, census_inputs))
+    backend_validation = stage(
+        "backend_validation",
+        (
+            _policy_data_step(plan, plan_handle, "backend_validation")
+            if data_parent
+            else _backend_validation_step(plan, census_inputs)
+        ),
+    )
     review_binding = stage(
         "identity_review_binding", _identity_review_binding_step(plan, backend_validation, plan_handle)
     )
@@ -2813,14 +2920,33 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
         "identity_backend_compose", _identity_backend_compose_step(plan, backend_validation, plan_handle, review_binding)
     )
     admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
-    census = stage("census", _census_step(plan, census_inputs))
+    census = stage(
+        "census",
+        (
+            _policy_projection_step(plan, plan_handle, "census", census_projection=True)
+            if data_parent
+            else _census_step(plan, census_inputs)
+        ),
+    )
     publication_census = (
         stage("publication_census", _publication_census_step(plan, declarations, census)) if plan.recut else census
     )
-    contracts = stage("contract_census", _contract_census_step(plan, census))
-    corpus = stage("corpus_assembly", _corpus_assembly_step(plan, census_inputs, census))
-    embedding_execution = stage("embedding_execution", _embedding_execution_step(plan, corpus, census, plan_handle))
-    embed = stage("embed", _embed_step(plan, corpus, census, embedding_execution))
+    contracts = stage(
+        "contract_census",
+        _policy_data_step(plan, plan_handle, "contract_census") if data_parent else _contract_census_step(plan, census),
+    )
+    corpus = stage(
+        "corpus_assembly",
+        (
+            _policy_data_step(plan, plan_handle, "corpus_assembly")
+            if data_parent
+            else _corpus_assembly_step(plan, census_inputs, census)
+        ),
+    )
+    embedding_execution = stage(
+        "embedding_execution", _embedding_execution_step(plan, corpus, census, plan_handle, data_parent)
+    )
+    embed = stage("embed", _embed_step(plan, corpus, census, embedding_execution, data_parent))
     compose_manifest = stage("compose_manifest", _compose_manifest_step(plan, declarations, embed, contracts))
     compose = stage("curriculum_compose", _curriculum_compose_step(plan, compose_manifest, census))
     region_handles = tuple(

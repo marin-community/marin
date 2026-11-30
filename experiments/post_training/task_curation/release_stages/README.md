@@ -271,6 +271,25 @@ Use the regional root's artifact prefix (for example, the regional bucket's
 `marin` directory) so the completed upstream artifacts remain cached. This is
 the same maintained graph and plan; no stage inputs are reconstructed by hand.
 
+A ruled duplicate exclusion after the data freeze uses `policy-recut`. Its typed
+decision names both original pins, the full-population identity receipt and the
+ruling. The command verifies the parent plan, frozen catalog and data receipts,
+then derives a new immutable plan and load IDs. It changes only the recorded
+lifecycle decision and publication projection; the data revision, fresh targets,
+corpus and exact CPU embedding inputs remain pinned to the parent execution.
+It performs no SQL writes and submits no job. Review the emitted plan SHA,
+decision receipt and conservation before submitting the registered continuation.
+
+```bash
+uv run atlas-release --version <release-id> --plan <parent-plan-uri> \
+  policy-recut --decision <typed-decision.json> --output-ref <new-plan-ref.json>
+```
+
+The re-cut refuses foreign pins, changed measurements or data stages, and a missing
+CPU completion proof. Its declaration and census preflights run the actual
+projection in memory. Snapshot publication uses the frozen catalog declarations;
+post-cut admissions wait for the next release.
+
 Snapshot publication requires identity fingerprints for every declared population.
 An `Excluded` inventory entry without an `actor_census_input` may have no
 fingerprint. All other missing fingerprints, unknown source IDs, backend coverage

@@ -69,6 +69,7 @@ class SnapshotPublicationInputs:
     drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
     refresh_rules: tuple[SourceRefreshRule, ...] = ()
     catalog_source_ids: tuple[str, ...] = ()
+    policy_recut: ArtifactRef | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -153,11 +154,44 @@ class _CarriedDeclarationSource:
 
 def verify_current_declarations(inputs: SnapshotPublicationInputs) -> dict[str, dict]:
     """Current declarations must cover exactly the release population with no drift."""
+    if inputs.policy_recut is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import payload  # noqa: PLC0415
+
+        current = payload(inputs.policy_recut)
+        if len(current) != inputs.expected_source_count:
+            raise ValueError("Policy snapshot source count differs from its frozen payload")
+        return current
     sources = apply_demotions(all_sources(), inputs.drift_demotions)
     current = payload_declarations(lambda: sources)
     if len(current) != inputs.expected_source_count:
         raise ValueError(f"{len(current)} current declarations, expected {inputs.expected_source_count}")
     return current
+
+
+def frozen_publication_sources(inputs: SnapshotPublicationInputs, live_sources: dict) -> list:
+    """Resolve source identity only; declarations come from the sealed cut."""
+    if inputs.policy_recut is None:
+        raise ValueError("Frozen publication requires its policy decision")
+    sources = []
+    from finestore.rl.curation import QualifiedSourceDeclaration  # noqa: PLC0415
+
+    from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+        catalog_projection,
+        verified,
+    )
+
+    _cut, parent, _ = verified(inputs.policy_recut)
+    if parent["source_revision"] != inputs.source_revision:
+        raise ValueError("Policy snapshot source execution changed")
+    frozen = catalog_projection(inputs.policy_recut)
+    by_id = {canonical_source_id(source.info.id): source for source in live_sources.values()}
+    missing = set(frozen) - by_id.keys()
+    if missing:
+        raise ValueError(f"Frozen snapshot sources cannot resolve their identity: {sorted(missing)}")
+    for source_id, row in sorted(frozen.items()):
+        model = QualifiedSourceDeclaration if "actor_census_input" in row else SourceDeclaration
+        sources.append(_CarriedDeclarationSource(by_id[source_id], model.model_validate(row)))
+    return sources
 
 
 def carry_deliberate_exclusions(
@@ -305,7 +339,10 @@ def run_snapshot_publication(
         # The publication writes the carried declarations: an excluded source's served
         # row publishes verbatim, not the frozen layer's re-pin.
         sources = []
-        for source in all_sources().values():
+        live_sources = all_sources()
+        if inputs.policy_recut is not None:
+            sources = frozen_publication_sources(inputs, live_sources)
+        for source in (() if inputs.policy_recut else live_sources.values()):
             source_id = canonical_source_id(source.info.id)
             if source_id in inputs.deliberate_exclusions and source_id in current:
                 sources.append(

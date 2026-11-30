@@ -80,6 +80,7 @@ from experiments.post_training.task_curation.release_stages import (
     guard,
     identity_backend_compose,
     identity_overlap_refresh,
+    policy_recut,
     preflight_slices,
     publication_census,
     published_release,
@@ -587,6 +588,83 @@ def mode_identity_exact(args) -> int:
         print("MEASURED_EXACT_IDENTITY " + exact_identity.run_exact(reference, repo_root=REPO_ROOT).model_dump_json())
         return 0
     return _submit_exact_identity(args, inputs, reference)
+
+
+def mode_policy_recut(args) -> int:
+    """Derive and seal a policy-only publication; never submit or select a load."""
+    from experiments.post_training.task_curation.release_stages.frozen_build import measure_frozen  # noqa: PLC0415
+    from experiments.post_training.task_curation.release_stages.manifest import seal_json  # noqa: PLC0415
+    from experiments.post_training.task_curation.release_stages.plan_derivation import (  # noqa: PLC0415
+        _freeze_artifact_version,
+    )
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        require_clean_landed_checkout,
+    )
+
+    configure_coreweave_s3()
+    parent = _plan_document(args)
+    revision = require_clean_landed_checkout()
+    version = _freeze_artifact_version(REPO_ROOT, revision)
+    decision = policy_recut.DuplicateDecision.model_validate_json(args.decision.read_text())
+    raw_parent = policy_recut.reference_at(args.plan)
+    parent_document = read_ref(raw_parent)
+    root = str(StoragePath(parent.region_prefix) / "preview-release" / f"{parent.release_id}-{version}")
+    assessment = measure_frozen(
+        BuildExecutionScope(plan_uri=args.plan, data_revision=parent.source_revision),
+        parent.release_id,
+        parent.drift_evidence,
+        REPO_ROOT,
+    )
+    if assessment["blocked"]:
+        raise ValueError("Frozen parent admission is blocked; a policy re-cut cannot route around it")
+    frozen = seal_json(
+        str(StoragePath(root) / "policy-recut" / "frozen-catalog.json"), assessment["frozen_declarations"]
+    )
+    query = open_paced_query(parent.service.service_url, parent.service.applet_id, RetryControl())
+    panels = query(
+        "SELECT source_id FROM atlas_review_current WHERE load_id=:load ORDER BY source_id",
+        {"load": parent.prior.load_id},
+    )["rows"]
+    data = {
+        node: policy_recut.graph_reference(parent_document, node)
+        for node in ("backend_validation", "contract_census", "corpus_assembly")
+    }
+    census_graph = policy_recut.graph_proof(
+        policy_recut.graph_reference(parent_document, "census"), "census", parent.release_id
+    )
+    cut = policy_recut.PolicyRecut(
+        parent=raw_parent,
+        decision=decision,
+        artifact_version=version,
+        parent_declarations=policy_recut.reference_at(
+            str(StoragePath(parent.release_root) / "declarations" / "declarations.json")
+        ),
+        parent_census=ArtifactRef.model_validate(census_graph["receipt"]),
+        frozen_catalog=frozen,
+        registry_index=policy_recut.stage_registry(parent_document, str(StoragePath(root) / "policy-recut"), REPO_ROOT),
+        data_graph=data,
+        prior_panel_source_ids=tuple(row["source_id"] for row in panels),
+    )
+    cut_ref = seal_json(str(StoragePath(root) / "policy-recut" / "decision.json"), cut.model_dump(mode="json"))
+    document = policy_recut.derive_document(cut_ref)
+    derived = ReleasePlan.model_validate(document)
+    derived.validate_shape()
+    result = seal_json(str(StoragePath(root) / "release-plan.json"), document)
+    args.output_ref.write_text(result.model_dump_json() + "\n")
+    print(
+        "DERIVED_POLICY_RECUT "
+        + json.dumps(
+            {
+                "plan": result.model_dump(mode="json"),
+                "decision": cut_ref.model_dump(mode="json"),
+                "tasks": derived.expected_population_tasks,
+                "sources": derived.expected_source_count,
+                "sql_writes": 0,
+                "submitted": False,
+            }
+        )
+    )
+    return 0
 
 
 def _prepare_cpu_embedding(args) -> int:
@@ -1152,6 +1230,7 @@ def _submit_root(args) -> int:
 
 
 MODES = (
+    "policy-recut",
     "identity-exact",
     "embedding-cpu",
     "embedding-execution",
@@ -1264,6 +1343,12 @@ def build_parser() -> argparse.ArgumentParser:
     exact_parser.add_argument("--job-name")
     exact_parser.add_argument("--output-ref", type=Path)
 
+    recut_parser = modes.add_parser(
+        "policy-recut", help="Derive a new immutable publication from a ruled duplicate decision"
+    )
+    recut_parser.add_argument("--decision", type=Path, required=True)
+    recut_parser.add_argument("--output-ref", type=Path, required=True)
+
     cpu_parser = modes.add_parser("embedding-cpu", help="Fill exact CPU caches with registered partition shards")
     cpu_parser.add_argument(
         "--action",
@@ -1359,6 +1444,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "embedding-execution": mode_embedding_execution,
         "identity-exact": mode_identity_exact,
+        "policy-recut": mode_policy_recut,
         "embedding-cpu": mode_embedding_cpu,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,

@@ -222,6 +222,24 @@ def test_inventory_counts_exact_reuse_and_binds_a_complete_cpu_panel(tmp_path, f
         execution.execution_binding(replace(binding, plan=inputs.prior_plan), dry_run=True)
 
 
+def test_policy_recut_requires_completed_cpu_selection_from_the_exact_data_execution(tmp_path, frozen_inputs):
+    inputs, reference, binding = frozen_inputs
+    continued = replace(
+        binding,
+        output_root=str(tmp_path / "new-publication"),
+        selection_root=inputs.artifact_root,
+        require_cpu_completion=True,
+    )
+    with pytest.raises(ValueError, match="complete CPU selection proof"):
+        execution.execution_binding(continued, dry_run=True)
+    execution.run_inventory(reference, repo_root=tmp_path)
+    execution.select_cpu(reference)
+    with pytest.raises(ValueError, match="full exact-key CPU completion"):
+        execution.execution_binding(continued, dry_run=True)
+    with pytest.raises(ValueError, match="another frozen plan"):
+        execution.execution_binding(replace(continued, plan=inputs.prior_plan), dry_run=True)
+
+
 def test_failed_strict_parity_cannot_select_an_accelerator(tmp_path, frozen_inputs, monkeypatch):
     inputs, reference, _ = frozen_inputs
     execution.run_inventory(reference, repo_root=tmp_path)

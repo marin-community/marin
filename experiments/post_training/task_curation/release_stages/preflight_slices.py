@@ -214,6 +214,8 @@ def _slice_declarations_ref(plan: ReleasePlan) -> ArtifactRef:
     coordinator's re-bindings land there); the slices review that document, not
     a separate ungated read that would carry stale bindings.
     """
+    if plan.policy_recut is not None:
+        return ArtifactRef(**_graph_receipt_receipt(plan, "declarations"))
     return ArtifactRef(**plan.pins.prior_declarations.model_dump(mode="json"))
 
 
@@ -242,7 +244,12 @@ def _graph_receipt_receipt(plan: ReleasePlan, node: str) -> dict:
 
 def _census_inputs_document(plan: ReleasePlan, source: str) -> tuple[str, str]:
     """Seal the one-source census-inputs document into the source's slice root."""
-    document = _declarations_document()
+    if plan.policy_recut is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import payload  # noqa: PLC0415
+
+        document = payload(plan.policy_recut)
+    else:
+        document = _declarations_document()
     if source not in document:
         raise ValueError(f"declared source {source!r} is missing from the current declaration set")
     proof = _seal_census_inputs(
@@ -292,6 +299,8 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         "applet_id": plan.service.applet_id,
         "applet_origin": plan.service.applet_origin,
     }
+    if plan.policy_recut is not None:
+        inputs["policy_recut"] = plan.policy_recut.model_dump(mode="json")
     if source is not None:
         inputs["only"] = source
         inputs["population"] = plan.populations[source]
@@ -333,6 +342,34 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
     root = slice_root(plan)
     source = selection.resolved_source(plan)
     source_root = source_slice_root(plan, source)
+
+    if plan.policy_recut is not None and node in {"declarations", "census", "backend_validation", "corpus_assembly"}:
+        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+            graph_proof,
+            projection_document,
+            verified,
+        )
+
+        def verify_policy() -> dict:
+            cut, _, _ = verified(plan.policy_recut)
+            if node in {"declarations", "census"}:
+                document = projection_document(plan.policy_recut, census=node == "census")
+                return {
+                    "mode": "verified-policy-projection",
+                    "source_count": document["sources"] if node == "census" else len(document),
+                    "sql_writes": 0,
+                    "source_commands": 0,
+                }
+            document = graph_proof(cut.data_graph[node], node, plan.release_id)
+            return {
+                "mode": "verified-exact-input-reuse",
+                "parent_graph": cut.data_graph[node].model_dump(mode="json"),
+                "receipt": document["receipt"],
+                "sql_writes": 0,
+                "source_commands": 0,
+            }
+
+        return verify_policy
 
     if node == "declarations":
 
@@ -662,6 +699,7 @@ def _snapshot_publication_witness(plan: ReleasePlan, selection: SliceSelection) 
         drift_demotions=plan.drift_demotions,
         refresh_rules=plan.refresh_rules,
         catalog_source_ids=tuple(row.id for row in plan.lifecycle_inventory),
+        policy_recut=plan.policy_recut,
         expected_source_count=plan.expected_source_count,
         expected_contract_count=plan.expected_contract_count,
         expected_contract_tasks=plan.expected_contract_tasks,
