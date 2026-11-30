@@ -5,6 +5,7 @@
 
 import pytest
 
+from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.improve_plan import (
     ALLOWED_FIELD_PREFIXES,
     ImprovementPlan,
@@ -13,14 +14,15 @@ from experiments.post_training.task_curation.ingest_stages.improve_plan import (
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     ImprovementChange,
     IngestConfig,
+    IngestStage,
 )
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
-from experiments.post_training.task_curation.ingest_stages.worker import improve_handlers
+from experiments.post_training.task_curation.ingest_stages.worker import execution_handlers
 
 REVISION = "0" * 40
+SHA = "0" * 64
 
 
-def config(changes: tuple[str, ...], mode: str = "improve", **overrides) -> dict:
+def config(changes: tuple[str, ...], mode: str = "improve", carry: dict | None = None, **overrides) -> dict:
     payload = {
         "source_id": "RST:laion/rts-1k-rootless-apptainer",
         "upstream": {"repository": "a/b", "revision": REVISION, "path": "."},
@@ -33,6 +35,8 @@ def config(changes: tuple[str, ...], mode: str = "improve", **overrides) -> dict
         payload["improvement"] = {"changes": list(changes), "evidence": f"hf://datasets/a/b@{REVISION}/record.json"}
         if "environment-rebuild" in changes:
             payload["improvement"]["build_context_root"] = "s3://bucket/contexts/"
+    if carry is not None:
+        payload["carry_forward"] = {"receipts": carry}
     payload.update(overrides)
     return payload
 
@@ -75,10 +79,11 @@ def test_re_measures_boundaries() -> None:
     assert census_plan.re_measures(IngestStage.CENSUS)
 
 
-def test_improve_handlers_refuse_pre_reentry_and_declare() -> None:
-    plan = improve_plan(IngestConfig.model_validate(config(("environment-rebuild",))))
+def test_execution_handlers_refuse_pre_reentry_and_declare() -> None:
+    policy = IngestConfig.model_validate(config(("environment-rebuild",)))
+    plan = improve_plan(policy)
     generic = {stage: lambda job: {"out": None} for stage in IngestStage}
-    handlers = improve_handlers(plan, generic)
+    handlers = execution_handlers(policy, plan, generic)
     with pytest.raises(ValueError, match="carries license forward"):
         handlers[IngestStage.LICENSE](None)
     with pytest.raises(ValueError, match="carries stage-upstream forward"):
@@ -93,12 +98,34 @@ def test_improve_handlers_refuse_pre_reentry_and_declare() -> None:
     assert isinstance(plan, ImprovementPlan)
 
 
-def test_improve_handlers_guard_census_reentry_classes() -> None:
-    plan = improve_plan(IngestConfig.model_validate(config(("binding-reconciliation",))))
+def test_execution_handlers_guard_census_reentry_classes() -> None:
+    policy = IngestConfig.model_validate(config(("binding-reconciliation",)))
+    plan = improve_plan(policy)
     generic = {stage: lambda job: {"out": None} for stage in IngestStage}
-    handlers = improve_handlers(plan, generic)
+    handlers = execution_handlers(policy, plan, generic)
     with pytest.raises(ValueError, match="carries convert forward"):
         handlers[IngestStage.CONVERT](None)
     assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
     with pytest.raises(ValueError, match="conservation declare body"):
         handlers[IngestStage.DECLARE](None)
+
+
+def test_execution_handlers_select_the_carry_verifier_in_every_mode() -> None:
+    """A covered stage runs the shared carry-forward verifier for ingest, repair and
+    improve alike; uncovered stages keep each workflow's own behavior."""
+    generic = {stage: lambda job: {"out": None} for stage in IngestStage}
+    carry = {"license": [{"uri": "s3://bucket/receipt.json", "sha256": SHA}]}
+
+    for mode in ("ingest", "repair"):
+        plain = IngestConfig.model_validate(config(("ruled-row-exclusion",), mode=mode))
+        handlers = execution_handlers(plain, None, generic)
+        assert handlers[IngestStage.LICENSE] is generic[IngestStage.LICENSE]
+        covered = IngestConfig.model_validate(config(("ruled-row-exclusion",), mode=mode, carry=carry))
+        handlers = execution_handlers(covered, None, generic)
+        assert handlers[IngestStage.LICENSE] is carry_forward_stage
+        assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
+    policy = IngestConfig.model_validate(config(("environment-rebuild",), carry=carry))
+    handlers = execution_handlers(policy, improve_plan(policy), generic)
+    assert handlers[IngestStage.LICENSE] is carry_forward_stage
+    with pytest.raises(ValueError, match="carries stage-upstream forward"):
+        handlers[IngestStage.STAGE_UPSTREAM](None)

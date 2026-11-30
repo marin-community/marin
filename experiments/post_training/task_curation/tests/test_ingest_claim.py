@@ -16,9 +16,9 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, execute_stage
-from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.queue import claim_queue, select_queue
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageInputs, load_receipt
+from experiments.post_training.task_curation.ingest_stages.receipts import StageInputs, load_receipt
 from experiments.post_training.task_curation.ingest_stages.requester import (
     Pickup,
     PickupAction,

@@ -11,8 +11,9 @@ import pytest
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.conversion import ConvertedPopulation, convert_stage
 from experiments.post_training.task_curation.ingest_stages.graph import execute_stage
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
 from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, load_receipt
+from experiments.post_training.task_curation.ingest_stages.receipts import load_receipt
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus, SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.tests.ingest_fixtures import next_job

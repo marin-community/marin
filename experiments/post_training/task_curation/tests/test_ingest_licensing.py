@@ -21,7 +21,7 @@ from experiments.post_training.task_curation.ingest_stages.graph import (
     ingest_graph,
     run_ingest_graph,
 )
-from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.licensing import (
     LicenseAssessment,
     LicenseBlocked,
@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.ingest_stages.licensing import (
     capture_license_context,
     license_stage,
 )
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageInputs, load_receipt
+from experiments.post_training.task_curation.ingest_stages.receipts import StageInputs, load_receipt
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from infra.marina.apps.rl_data_catalog.server import licensing

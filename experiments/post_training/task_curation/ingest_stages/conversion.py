@@ -34,9 +34,9 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     publish_with_builder,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode, IngestStage
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
-from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, IngestStage, verify_evidence
+from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, verify_evidence
 from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream, UpstreamInventory
 from experiments.post_training.task_curation.local import artifact_prefix, local_client
 from experiments.post_training.task_curation.pipeline import environment_requirements

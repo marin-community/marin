@@ -14,8 +14,8 @@ from experiments.post_training.task_curation.ingest_stages.graph import (
     ingest_graph,
     run_ingest_graph,
 )
-from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"

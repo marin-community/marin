@@ -3,7 +3,6 @@
 
 """Stage evidence bound to source policy, landed code and upstream receipts."""
 
-from enum import StrEnum
 
 from marin.execution.artifact import Artifact
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,25 +11,11 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.ingest_stages.ingest_config import GIT_REVISION
+from experiments.post_training.task_curation.ingest_stages.ingest_config import GIT_REVISION, IngestStage
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from infra.marina.apps.rl_data_catalog.server.source_identity import SourceId
 
 SHA256 = r"^[0-9a-f]{64}$"
-
-
-class IngestStage(StrEnum):
-    CLAIM = "claim"
-    LICENSE = "license"
-    STAGE_UPSTREAM = "stage-upstream"
-    CONVERT = "convert"
-    DEDUP = "dedup"
-    CENSUS = "census"
-    FINGERPRINT_OVERLAP = "fingerprint-overlap"
-    BACKEND_ORACLE = "backend-oracle"
-    LEXICAL = "lexical"
-    SAMPLE_QC = "sample-qc"
-    DECLARE = "declare"
 
 
 class StageInputs(BaseModel):

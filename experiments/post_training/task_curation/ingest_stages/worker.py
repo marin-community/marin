@@ -22,6 +22,7 @@ from taskcompendium.runtime.local import local_factory
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION, local_reviewer
 from experiments.post_training.task_curation.ingest_stages.backend import backend_oracle_stage
+from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
@@ -39,7 +40,7 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     verify_source_witness,
 )
 from experiments.post_training.task_curation.ingest_stages.improve_plan import ImprovementPlan, improve_plan
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode, IngestStage
 from experiments.post_training.task_curation.ingest_stages.lexical import lexical_stage
 from experiments.post_training.task_curation.ingest_stages.licensing import license_stage
 from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
@@ -51,7 +52,6 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_qc_stage,
     sample_root_cluster,
 )
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.ingest_stages.requester import (
     Requester,
     authenticated_requester,
@@ -105,17 +105,18 @@ def production_handlers(requester: Requester) -> dict[IngestStage, StageHandler]
     }
 
 
-def improve_handlers(
-    plan: ImprovementPlan, generic: Mapping[IngestStage, StageHandler]
+def execution_handlers(
+    policy: IngestConfig, plan: ImprovementPlan | None, generic: Mapping[IngestStage, StageHandler]
 ) -> dict[IngestStage, StageHandler]:
-    """Improve runs the same sealed stages under its plan.
+    """Select each stage's handler for one execution.
 
-    Stages at or after the plan's re-entry point re-measure through the generic handlers;
-    earlier stages must run as carry-forward verifiers over the parent release's sealed
-    receipts, and the declare stage must seal the conservation equation and the
-    improvement record. Neither exists yet, so those stages fail closed rather than run
-    ingest work an improve execution must not do.
+    A stage the config's carry-forward input covers runs the shared carry-forward
+    verifier in every workflow. Improve keeps its fail-closed guards: uncovered stages
+    before the plan's re-entry point and the declare stage must not run ingest work —
+    the carry verifiers bind the parent receipts, and the conservation declare body is
+    still to land.
     """
+    covered = set(policy.carry_forward.receipts) if policy.carry_forward is not None else set()
 
     def refuse(stage: IngestStage) -> StageHandler:
         def run(job: StageJob) -> dict[str, ArtifactRef]:
@@ -126,14 +127,20 @@ def improve_handlers(
 
         return run
 
-    return {
-        stage: (
-            generic[stage]
-            if plan.re_measures(stage) and stage is not IngestStage.DECLARE
-            else (generic[stage] if stage is IngestStage.CLAIM else refuse(stage))
-        )
-        for stage in IngestStage
-    }
+    handlers: dict[IngestStage, StageHandler] = {}
+    for stage in IngestStage:
+        if stage in covered:
+            handlers[stage] = carry_forward_stage
+        elif (
+            policy.mode is IngestMode.IMPROVE
+            and plan is not None
+            and stage is not IngestStage.CLAIM
+            and (not plan.re_measures(stage) or stage is IngestStage.DECLARE)
+        ):
+            handlers[stage] = refuse(stage)
+        else:
+            handlers[stage] = generic[stage]
+    return handlers
 
 
 def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Path) -> dict:
@@ -161,10 +168,7 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     improve = improve_plan(execution.policy) if execution.policy.mode is IngestMode.IMPROVE else None
     with requests.Session() as session:
         requester = Requester(session) if request.phase is WorkerPhase.PREFLIGHT else authenticated_requester(session)
-        graph = ingest_graph(
-            execution,
-            improve_handlers(improve, production_handlers(requester)) if improve else production_handlers(requester),
-        )
+        graph = ingest_graph(execution, execution_handlers(execution.policy, improve, production_handlers(requester)))
         plan = [
             {"stage": stage.value, "fingerprint": node.fingerprint()}
             for stage, node in zip(IngestStage, graph.nodes, strict=True)

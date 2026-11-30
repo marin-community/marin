@@ -13,8 +13,9 @@ from taskcompendium.evaluation.corpus import file_sha256
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.conversion import ConvertedPopulation
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
-from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, IngestStage, verify_evidence
+from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, verify_evidence
 from experiments.post_training.task_curation.intake_population import QuickPopulationConfig, normalize_quick
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus, SourceTextPopulation
 from experiments.post_training.task_curation.published_census import CensusConfig, measure_population

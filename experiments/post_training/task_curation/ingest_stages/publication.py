@@ -47,14 +47,14 @@ from experiments.post_training.task_curation.census_binding import (
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission, qualified_source
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestStage
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.overlap import baseline_survey, review_population
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
 from experiments.post_training.task_curation.ingest_stages.qc import QCOutcome
 from experiments.post_training.task_curation.ingest_stages.raw_archive import raw_archive
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, verify_evidence
+from experiments.post_training.task_curation.ingest_stages.receipts import verify_evidence
 from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
 from experiments.post_training.task_curation.ingest_stages.upstream import UpstreamInventory
 from experiments.post_training.task_curation.lexical_artifacts import (

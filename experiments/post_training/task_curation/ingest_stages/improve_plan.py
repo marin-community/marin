@@ -10,8 +10,8 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
     ImprovementChange,
     IngestConfig,
     IngestMode,
+    IngestStage,
 )
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 
 REENTRY_STAGES: dict[ImprovementChange, IngestStage] = {
     ImprovementChange.ENVIRONMENT_REBUILD: IngestStage.CONVERT,

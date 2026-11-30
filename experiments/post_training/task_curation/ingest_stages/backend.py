@@ -58,8 +58,8 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     rewrite_baked,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.pipeline import CampaignMachines
 from experiments.post_training.task_curation.published_census import population_rows

@@ -19,8 +19,8 @@ from experiments.post_training.task_curation.admission_inventory import inventor
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.full_qc import SAMPLE_REVIEWER_VERSION
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref

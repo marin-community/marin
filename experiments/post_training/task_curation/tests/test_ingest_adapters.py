@@ -50,7 +50,7 @@ from experiments.post_training.task_curation.datasets.terminus_pivot import CONT
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, qualification_run, submission
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.overlap import review_population
 from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
 from experiments.post_training.task_curation.ingest_stages.publication import retention_plan, source_conversion
@@ -60,7 +60,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_qc_stage,
 )
 from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage, StageReceipt, seal_receipt
+from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt, seal_receipt
 from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import (

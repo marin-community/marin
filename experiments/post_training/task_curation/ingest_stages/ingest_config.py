@@ -14,6 +14,7 @@ from taskcompendium.pipeline.models import IntendedUse
 from infra.marina.apps.rl_data_catalog.server.source_identity import SourceId
 
 GIT_REVISION = r"^[0-9a-f]{40}$"
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
 
 class IngestMode(StrEnum):
@@ -68,6 +69,53 @@ class Improvement(BaseModel):
         return self
 
 
+class IngestStage(StrEnum):
+    """The sealed artifact graph's ordered stages."""
+
+    CLAIM = "claim"
+    LICENSE = "license"
+    STAGE_UPSTREAM = "stage-upstream"
+    CONVERT = "convert"
+    DEDUP = "dedup"
+    CENSUS = "census"
+    FINGERPRINT_OVERLAP = "fingerprint-overlap"
+    BACKEND_ORACLE = "backend-oracle"
+    LEXICAL = "lexical"
+    SAMPLE_QC = "sample-qc"
+    DECLARE = "declare"
+
+
+class CarriedReceipt(BaseModel):
+    """One sealed parent receipt carried into a covered stage, bound by URI and sha256."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    uri: str = Field(min_length=1)
+    sha256: str = Field(pattern=SHA256_PATTERN)
+
+
+class CarryForward(BaseModel):
+    """The typed carry-forward input: sealed receipts listed per covered stage.
+
+    A covered stage runs as a carry-forward verifier: it binds each listed receipt by
+    exact-input digest — the receipt's recorded inputs (stage, source identity, artifact
+    digests) must be exactly provided by this execution — and fails closed on any
+    mismatch. Usable by atlas-ingest, atlas-repair and atlas-improve alike.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    receipts: dict[IngestStage, tuple[CarriedReceipt, ...]] = Field(min_length=1)
+
+    @field_validator("receipts")
+    @classmethod
+    def covered_stages_have_receipts(cls, value: dict[IngestStage, tuple[CarriedReceipt, ...]]):
+        for stage, receipts in value.items():
+            if not receipts:
+                raise ValueError(f"the carry-forward input lists no receipt for covered stage {stage.value}")
+        return value
+
+
 class UpstreamPin(BaseModel):
     """An immutable HF repository revision and its source file or folder."""
 
@@ -101,6 +149,7 @@ class IngestConfig(BaseModel):
     # content must not drift its digest, or executions sealed before the field existed
     # resume at roots that no longer compute (the multiturnchat run #9 resume).
     improvement: Improvement | None = Field(default=None, exclude_if=lambda value: value is None)
+    carry_forward: CarryForward | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("converter_module")
     @classmethod

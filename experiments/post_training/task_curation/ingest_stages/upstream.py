@@ -22,10 +22,10 @@ from taskcompendium.evaluation.corpus import file_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import UpstreamPin
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, UpstreamPin
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment, LicenseDisposition
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
-from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, IngestStage
+from experiments.post_training.task_curation.ingest_stages.receipts import SHA256
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from infra.marina.apps.rl_data_catalog.server.source_identity import SourceId
 

@@ -18,12 +18,12 @@ from taskcompendium.source_fingerprints import DuplicateLabel, SourceIdentitySur
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.population import (
     PopulationFingerprint,
     fingerprint_population,
 )
-from experiments.post_training.task_curation.ingest_stages.receipts import IngestStage
 from experiments.post_training.task_curation.ingest_stages.registry_update import RegistryPointers, read_fingerprints
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus
 from experiments.post_training.task_curation.registry import read_registry_document
