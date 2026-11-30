@@ -5,6 +5,7 @@
 
 import shutil
 import tempfile
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -443,6 +444,14 @@ def submit_direct_job(
 # =============================================================================
 # DB query helpers (shared across test_scheduler, test_transitions, etc.)
 # =============================================================================
+
+
+def make_durable_job_request(name: str = "durable", replicas: int = 1) -> controller_pb2.Controller.LaunchJobRequest:
+    """Build a direct request under the durable UUID and ERROR admission contract."""
+    request = make_direct_job_request(name, replicas=replicas)
+    request.submission_id = uuid.uuid4().hex
+    request.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
+    return request
 
 
 def query_task(state: ControllerTestState, task_id: JobName):

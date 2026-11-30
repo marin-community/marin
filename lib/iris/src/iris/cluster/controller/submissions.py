@@ -21,7 +21,7 @@ from iris.rpc import controller_pb2, job_pb2
 
 
 def prepare_submission(request: controller_pb2.Controller.LaunchJobRequest) -> SubmissionIdentity:
-    """Hash the submitted spec before admission resolves runtime defaults."""
+    """Require a UUID and ERROR policy, then identify the authenticated caller and input."""
     try:
         request_id = uuid.UUID(request.submission_id).hex
     except ValueError as exc:

@@ -41,8 +41,8 @@ def validate_receipt(
     request: controller_pb2.Controller.LaunchJobRequest,
     receipt: controller_pb2.Controller.SubmissionReceipt,
 ) -> None:
-    """Reject a response that does not acknowledge this exact submission."""
-    if receipt.request_id != uuid.UUID(request.submission_id).hex:
+    """Validate receipt identities, treating the server digest as opaque."""
+    if receipt.request_id != uuid.UUID(request.submission_id).hex or not receipt.request_sha256:
         raise ValueError("Submission receipt does not match the request")
     uuid.UUID(receipt.admission_id)
     if JobName.from_wire(receipt.job_id) != JobName.from_wire(request.name) or receipt.submitted_at_ms <= 0:
