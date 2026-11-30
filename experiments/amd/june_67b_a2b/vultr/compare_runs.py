@@ -81,6 +81,11 @@ def main() -> None:
     for entry in a_relogged[:10]:
         print(f"  step {entry[0]} {entry[1]}: first {entry[2]!r} after restart {entry[3]!r}")
     differ |= bool(mismatched) or bool(a_relogged)
+    if not common or set(a) != set(b):
+        print(
+            f"runs logged different steps: only a {sorted(set(a) - set(b))[:10]}, only b {sorted(set(b) - set(a))[:10]}"
+        )
+        differ = True
 
     for path_a, path_b in zip(args.ckpt_a, args.ckpt_b, strict=True):
         arrays_a, arrays_b = checkpoint_arrays(path_a), checkpoint_arrays(path_b)
