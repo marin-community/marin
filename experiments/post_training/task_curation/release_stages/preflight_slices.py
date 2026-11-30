@@ -60,7 +60,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     identity_backend_compose as identity_backend_compose_stage,
 )
-from experiments.post_training.task_curation.release_stages import paced_query
+from experiments.post_training.task_curation.release_stages import metadata_continuation, paced_query, policy_recut
 from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
@@ -316,11 +316,19 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["runtime_defaults"] = plan.validation_runtime_defaults
     if node in ("identity_backend_compose", "identity_review_binding"):
         inputs["identity_inputs"] = graph_stage_config(plan, node)
-        inputs["pins"] = {
-            name: _ref_dict(getattr(plan.pins, name)) for name in ("prior_identity", "prior_backend", "registry_index")
-        }
-        inputs["targets"] = list(plan.targets)
-        inputs["fresh_backend_receipt"] = _graph_receipt_receipt(plan, "backend_validation")
+        continuation = policy_recut.verified(plan.policy_recut).cut.continuation if plan.policy_recut else None
+        if continuation is not None:
+            projection = metadata_continuation.MetadataProjectionInputs.model_validate(inputs["identity_inputs"])
+            if projection.node != node or projection.continuation != continuation:
+                raise ValueError("Identity preflight configuration differs from the frozen continuation")
+            inputs["identity_inputs"] = projection.model_dump(mode="json")
+        else:
+            inputs["pins"] = {
+                name: _ref_dict(getattr(plan.pins, name))
+                for name in ("prior_identity", "prior_backend", "registry_index")
+            }
+            inputs["targets"] = list(plan.targets)
+            inputs["fresh_backend_receipt"] = _graph_receipt_receipt(plan, "backend_validation")
     if node == "admission_check":
         inputs["backend"] = _graph_receipt_document(plan, "identity_backend_compose", "proof.documents.backend_map")
     if node == "qc_browse_plan":
@@ -858,7 +866,7 @@ def ensure_preflight(
         return existing
     return preflight_module.run_preflight(
         node,
-        module_path(node),
+        module_path(node, inputs=inputs),
         inputs,
         output_root=root,
         repo_root=repo_root,
@@ -866,8 +874,13 @@ def ensure_preflight(
     )
 
 
-def module_path(node: str) -> str:
+def module_path(node: str, *, inputs: dict | None = None) -> str:
     """The module file path the preflight type-checks for one node."""
+    if node in ("identity_backend_compose", "identity_review_binding") and inputs is not None:
+        identity_inputs = inputs.get("identity_inputs", {})
+        if "continuation" in identity_inputs:
+            metadata_continuation.MetadataProjectionInputs.model_validate(identity_inputs)
+            return "experiments/post_training/task_curation/release_stages/metadata_continuation.py"
     if node in ("census_inputs", "compose_manifest"):
         # The configuration-document nodes seal through the graph's helpers.
         return "experiments/post_training/task_curation/release_stages/graph.py"

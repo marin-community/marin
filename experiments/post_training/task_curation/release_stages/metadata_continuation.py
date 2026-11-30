@@ -16,6 +16,13 @@ from taskcompendium.source_fingerprints import SourceIdentitySurvey
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 
+class MetadataProjectionInputs(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    continuation: ArtifactRef
+    node: Literal["identity_backend_compose", "identity_review_binding"]
+
+
 class MetadataContinuation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

@@ -9,8 +9,44 @@ from types import SimpleNamespace
 import pytest
 
 from experiments.post_training.task_curation.release_stages import metadata_continuation as continuation
-from experiments.post_training.task_curation.release_stages import policy_recut
+from experiments.post_training.task_curation.release_stages import policy_recut, preflight_slices
 from experiments.post_training.task_curation.release_stages.manifest import read_ref, seal_json
+from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
+
+
+@pytest.mark.parametrize("node", ["identity_backend_compose", "identity_review_binding"])
+def test_continuation_preflight_binds_actual_projection_without_fresh_backend(tmp_path, monkeypatch, node):
+    reference = seal_json(str(tmp_path / "continuation.json"), {"sealed": "continuation"})
+    plan = fixture_plan(policy_recut=reference)
+    monkeypatch.setattr(
+        policy_recut, "verified", lambda ref: SimpleNamespace(cut=SimpleNamespace(continuation=reference))
+    )
+    config = {"continuation": reference.model_dump(mode="json"), "node": node}
+    monkeypatch.setattr(preflight_slices, "graph_stage_config", lambda plan, stage: config)
+
+    def forbidden_backend(*args):
+        raise AssertionError("The continuation must use its sealed base, not a nonexistent fresh backend stage")
+
+    monkeypatch.setattr(preflight_slices, "_graph_receipt_receipt", forbidden_backend)
+    inputs = preflight_slices.slice_inputs(node, plan, preflight_slices.SliceSelection())
+    assert inputs["identity_inputs"] == config
+    assert "fresh_backend_receipt" not in inputs
+    assert preflight_slices.module_path(node, inputs=inputs).endswith("/metadata_continuation.py")
+    config["node"] = "identity_review_binding" if node == "identity_backend_compose" else "identity_backend_compose"
+    with pytest.raises(ValueError, match="differs from the frozen continuation"):
+        preflight_slices.slice_inputs(node, plan, preflight_slices.SliceSelection())
+
+
+def test_ordinary_identity_preflight_still_requires_fresh_backend(monkeypatch):
+    monkeypatch.setattr(preflight_slices, "graph_stage_config", lambda plan, stage: {})
+
+    def missing_backend(plan, node):
+        assert node == "backend_validation"
+        raise ValueError("backend has not run")
+
+    monkeypatch.setattr(preflight_slices, "_graph_receipt_receipt", missing_backend)
+    with pytest.raises(ValueError, match="backend has not run"):
+        preflight_slices.slice_inputs("identity_backend_compose", fixture_plan(), preflight_slices.SliceSelection())
 
 
 @pytest.fixture
