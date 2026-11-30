@@ -18,7 +18,7 @@ import psutil
 
 
 def sample_client(process: subprocess.Popen, output: Path, stopped: threading.Event) -> None:
-    """Retain client-tree CPU and memory samples across the measured window."""
+    """Sample CPU and memory for the client process tree until it stops."""
     with output.open("w") as stream:
         while not stopped.is_set():
             cpu = 0.0

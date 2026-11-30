@@ -13,6 +13,7 @@ from rigging import telemetry
 from rigging.telemetry.serialization import EventBody
 
 from experiments.evaluation.knotmeter.artifacts import (
+    CLIENT_RESOURCE_SAMPLES_RELATIVE_PATH,
     PROFILE_EXPORT_RELATIVE_PATH,
     read_record,
     retain_profile_results,
@@ -41,6 +42,9 @@ def _record_profile_metrics(output: Path, results_uri: str, archive_sha256: str)
         value = export.get(metric, {}).get(statistic)
         if isinstance(value, (int, float)):
             metrics[field] = value
+    if "request_error_percent" not in metrics and export.get("error_summary") == []:
+        if export.get("request_count", {}).get("avg", 0) > 0:
+            metrics["request_error_percent"] = 0.0
     logger.info("AgentX profile metrics %s", json.dumps(metrics, sort_keys=True))
     telemetry.event("agentx.profile.metrics", EventBody(metrics))
 
@@ -75,7 +79,7 @@ def main() -> None:
         workload_environment(bundle, series),
         args.output / "agentx.log",
         timeout=series["warmup_grace_period"] + series["duration"] + 300,
-        sample=args.output / "client-resource-samples.jsonl",
+        sample=args.output / CLIENT_RESOURCE_SAMPLES_RELATIVE_PATH,
     )
     results_uri = args.results_store or str(args.output / "results.finestore")
     retain_profile_results(args.output, results_uri)

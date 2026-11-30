@@ -105,7 +105,10 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
     pointer = prefix_join(root, key, MANIFEST_DIRECTORY)
     bundle = work / "bundle"
     try:
-        receipt = read_record(pointer)
+        try:
+            receipt = read_record(pointer)
+        except FileNotFoundError:
+            receipt = read_record(prefix_join(root, key, WORKLOAD_RECEIPT))
         if receipt["recipe"] != recipe:
             raise ValueError("Prepared workload pointer differs from its recipe")
         logger.info("AgentX workload cache HIT: %s", pointer)

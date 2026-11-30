@@ -118,7 +118,7 @@ def copy(source_url: str, destination_url: str, *, recursive: bool = False, no_c
 
 
 def copy_atomic(source_url: str, destination_url: str) -> None:
-    """Stream a file to a temporary sibling before publishing the exact destination path."""
+    """Copy a single file to the exact destination, publishing it only after the transfer succeeds."""
     source_fs, source_path = filesystem_for(source_url)
     destination_fs, destination_path = filesystem_for(destination_url)
     source = TransferLocation(source_url, source_fs, source_path)

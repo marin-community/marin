@@ -18,6 +18,7 @@ from rigging.filesystem.transfer import copy_atomic
 
 PROFILE_EXPORT_RELATIVE_PATH = Path("aiperf_artifacts/profile_export_aiperf.json")
 SERVER_METRICS_RELATIVE_PATH = Path("aiperf_artifacts/server_metrics_export.json")
+CLIENT_RESOURCE_SAMPLES_RELATIVE_PATH = Path("client-resource-samples.jsonl")
 WORKLOAD_RECEIPT = "workload.json"
 MANIFEST_DIRECTORY = "manifest.finestore"
 _MAX_RETAINED_FILE_BYTES = 8 * 1024 * 1024
@@ -51,7 +52,7 @@ def unpack(archive: Path, destination: Path) -> None:
 
 
 def retain_artifacts(artifacts: Path, bundle: Path, prefix: str, *, name: str) -> tuple[str, str]:
-    """Archive output under its checksum so earlier result descriptors remain readable."""
+    """Publish a checksum-addressed archive and return its URI and SHA-256."""
     with bundle.open("wb") as encoded, zstandard.ZstdCompressor().stream_writer(encoded) as compressed:
         with tarfile.open(fileobj=compressed, mode="w|") as contents:
             contents.add(artifacts, arcname=".")
@@ -67,7 +68,7 @@ def retain_profile_results(output: Path, uri: str) -> None:
         for relative in (
             PROFILE_EXPORT_RELATIVE_PATH,
             SERVER_METRICS_RELATIVE_PATH,
-            Path("client-resource-samples.jsonl"),
+            CLIENT_RESOURCE_SAMPLES_RELATIVE_PATH,
         ):
             path = output / relative
             if not path.is_file():
