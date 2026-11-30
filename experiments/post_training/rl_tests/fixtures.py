@@ -416,7 +416,7 @@ def evaluation_task_rows(
     ]
 
 
-def recorded_runs(selection, tmp_path, monkeypatch, request):
+def recorded_runs(selection, tmp_path, monkeypatch, request, native_compositions):
     indexed_controls: dict[tuple[str, str], AttemptSummary] = {}
     base_versions: dict[str, str] = {}
     monkeypatch.setattr(rl_index, "list_attempts", lambda _url=None: list(indexed_controls.values()))
@@ -475,35 +475,28 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
     monkeypatch.setattr(adapter, "connect_controller", endpoint)
     monkeypatch.setattr(adapter, "rpc_client", rpc)
 
-    templates = {}
-
     def composed(preset, inputs, model):
-        # The synthetic launch only uses the RunInputs fields passed to run_spec below.
-        key = (model, repr(preset), inputs.model_dump_json(include={"tasks", "init", "settings"}))
-        if key not in templates:
-            source_prefix = tmp_path / "composed" / str(len(templates))
-            spec = recipe.run_spec(
-                preset,
-                name="fixture",
-                tasks=recipe.selection_artifact(inputs.tasks) if inputs.tasks else None,
-                init=recipe.model_from_reference(inputs.init) if inputs.init else None,
-                settings=inputs.settings,
-                model_name=model,
-            )
-            step = recipe.run_step(preset, spec)
-            source_root = Path(step.path(str(source_prefix)))
-            source_root.mkdir(parents=True)
-            document = source_root / "launch.yaml"
-            context = StepContext.for_run(
-                str(source_root),
-                recipe.artifact_prefix(preset.recipe.layout.cluster),
-                runtime_args=step.runtime_args,
-                deps=step.deps,
-            )
-            document.write_text(step.build_config(context).launch_config_yaml)
-            config = gate.compose_configs([str(document)])[0]
-            templates[key] = (source_root, config)
-        return templates[key]
+        spec = recipe.run_spec(
+            preset,
+            name="fixture",
+            tasks=recipe.selection_artifact(inputs.tasks) if inputs.tasks else None,
+            init=recipe.model_from_reference(inputs.init) if inputs.init else None,
+            settings=inputs.settings,
+            model_name=model,
+        )
+        step = recipe.run_step(preset, spec)
+        # The launch document embeds this path, so keep it stable across records.
+        source_root = Path(step.path(str(tmp_path / "composed")))
+        context = StepContext.for_run(
+            str(source_root),
+            recipe.artifact_prefix(preset.recipe.layout.cluster),
+            runtime_args=step.runtime_args,
+            deps=step.deps,
+        )
+        source_root.mkdir(parents=True, exist_ok=True)
+        document = source_root / "launch.yaml"
+        document.write_text(step.build_config(context).launch_config_yaml)
+        return source_root, native_compositions([str(document)])[0]
 
     def write(
         preset_name: str,
