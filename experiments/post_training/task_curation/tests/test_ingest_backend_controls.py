@@ -44,6 +44,10 @@ from experiments.post_training.task_curation.acceptance_controls import (
     TaskMachineControls,
     TaskMachineUnavailable,
 )
+from experiments.post_training.task_curation.difficulty_config import (
+    SUBSTITUTE_JUDGE_MODEL,
+    TOGETHER_BASE_URL,
+)
 from experiments.post_training.task_curation.ingest_stages import backend
 from experiments.post_training.task_curation.ingest_stages.backend import (
     grader_collects_from_task,
@@ -280,13 +284,23 @@ def test_the_negative_control_honors_the_binding_declared_invalid_submission():
     assert {check.check: check.status for check in checks} == {"negative": CheckStatus.PASS}
 
 
-def test_control_host_environment_resolves_the_bundle_secret(monkeypatch):
-    """The controls' grader env resolves against the forwarded worker-secret
-    bundle (the Iris worker's os.environ lacks the forwarded secrets)."""
-    monkeypatch.setattr(backend, "get_secret", lambda name: {"TOGETHER_API_KEY": "bundle-key"}.get(name))
-    assert backend.control_host_environment() == {"TOGETHER_API_KEY": "bundle-key"}
+def test_control_host_environment_routes_the_bundle_secret(monkeypatch):
+    """The controls' grader env routes the served Together judge under the task-declared
+    names (the source-judge-substitution ruling, 2026-11-23): the forwarded worker-secret
+    bundle supplies the key; the substitution supplies the endpoint and model."""
+    monkeypatch.setattr(backend, "get_secret", lambda name: "bundle-key")
+    assert backend.control_host_environment() == {
+        "OPENAI_BASE_URL": TOGETHER_BASE_URL,
+        "JUDGE_MODEL": SUBSTITUTE_JUDGE_MODEL,
+        "OPENAI_API_KEY": "bundle-key",
+    }
     monkeypatch.setattr(backend, "get_secret", lambda name: None)
-    assert backend.control_host_environment() == {}
+    # The routing stays declared without the grant: the grader's own key resolution fails
+    # closed when a task-declared env needs the missing bundle secret.
+    assert backend.control_host_environment() == {
+        "OPENAI_BASE_URL": TOGETHER_BASE_URL,
+        "JUDGE_MODEL": SUBSTITUTE_JUDGE_MODEL,
+    }
 
 
 def test_control_grading_passes_the_bundle_environment(monkeypatch):

@@ -60,13 +60,19 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     rewrite_baked,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.improve_diff import release_rows
+from experiments.post_training.task_curation.ingest_stages.improve_carry import (
+    ControlCarry,
+    contract_rows,
+    control_carry,
+)
+from experiments.post_training.task_curation.ingest_stages.improve_diff import release_rows, rows_from_parquet
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     ImprovementChange,
     IngestMode,
     IngestStage,
 )
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
+from experiments.post_training.task_curation.ingest_stages.receipts import verify_evidence
 from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.pipeline import CampaignMachines
@@ -422,7 +428,20 @@ async def shared_source_protection_check(machine: Machine, contract: SharedInteg
     )
 
 
-def improve_claimed_rows(job: StageJob) -> list[tuple[TaskSpec, ImprovementChange]]:
+def staged_release_rows(job: StageJob) -> dict[str, dict]:
+    """The candidate pin's staged release rows, keyed by stable TaskSpec identity."""
+    policy = job.execution.policy
+    staged_ref = job.inputs.artifacts.get("stage-upstream/staged")
+    if staged_ref is None:
+        raise ValueError("the improve stage requires the staged candidate release (stage-upstream/staged)")
+    staged = StagedUpstream.model_validate(read_ref(staged_ref))
+    release_ref = staged.files.get(policy.upstream.path)
+    if release_ref is None:
+        raise ValueError(f"the improve stage requires the staged candidate release file {policy.upstream.path}")
+    return release_rows(release_ref.uri)
+
+
+def improve_claimed_rows(job: StageJob, rows: dict[str, dict] | None = None) -> list[tuple[TaskSpec, ImprovementChange]]:
     """The claimed rows' TaskSpecs at the candidate pin's staged bytes, fail closed.
 
     The claimed rows come from the converter module's ``IMPROVE_ROW_CLAIMS`` keyed by the
@@ -434,14 +453,7 @@ def improve_claimed_rows(job: StageJob) -> list[tuple[TaskSpec, ImprovementChang
     claims = getattr(importlib.import_module(policy.converter_module), "IMPROVE_ROW_CLAIMS", None)
     if not isinstance(claims, Mapping):
         raise ValueError("the improve backend requires the converter's IMPROVE_ROW_CLAIMS")
-    staged_ref = job.inputs.artifacts.get("stage-upstream/staged")
-    if staged_ref is None:
-        raise ValueError("the improve backend requires the staged candidate release (stage-upstream/staged)")
-    staged = StagedUpstream.model_validate(read_ref(staged_ref))
-    release_ref = staged.files.get(policy.upstream.path)
-    if release_ref is None:
-        raise ValueError(f"the improve backend requires the staged candidate release file {policy.upstream.path}")
-    rows = release_rows(release_ref.uri)
+    rows = staged_release_rows(job) if rows is None else rows
     claimed: list[tuple[TaskSpec, ImprovementChange]] = []
     for change_value, identities in claims.items():
         change = ImprovementChange(change_value)
@@ -485,6 +497,30 @@ def control_pass(
     return outcomes
 
 
+def improve_control_carry(job: StageJob, rows: dict[str, dict]) -> ControlCarry | None:
+    """The unchanged rows' per-row control carry, when the parent staged its receipts.
+
+    The parent's control receipts stage as ``initial_artifacts['served-controls']`` (the
+    parent oracle document's outcome shape); the parent rows resolve through the
+    served-release artifact and the current rows key by contract identity over the staged
+    candidate bytes. An execution whose parent staged no per-row control receipts carries
+    none.
+    """
+    controls_ref = job.execution.initial_artifacts.get("served-controls")
+    if controls_ref is None:
+        return None
+    verify_evidence([controls_ref])
+    parent_outcomes = read_ref(controls_ref).get("outcomes") or []
+    served_ref = job.execution.initial_artifacts.get("served-release")
+    if served_ref is None:
+        raise ValueError(
+            "the improve execution requires the served release staged as initial_artifacts['served-release']"
+        )
+    verify_evidence([served_ref])
+    parent_rows = rows_from_parquet(served_ref.uri).by_identity
+    return control_carry(parent_outcomes, parent_rows, contract_rows(rows))
+
+
 def improve_backend_oracle(job: StageJob) -> dict[str, ArtifactRef]:
     """The improve BACKEND_ORACLE branch: full oracle+NoP pairs on every claimed row.
 
@@ -497,7 +533,8 @@ def improve_backend_oracle(job: StageJob) -> dict[str, ArtifactRef]:
     parent_receipt(
         job.execution, IngestStage.FINGERPRINT_OVERLAP, job.inputs.dependencies[IngestStage.FINGERPRINT_OVERLAP]
     )
-    claimed = improve_claimed_rows(job)
+    rows = staged_release_rows(job)
+    claimed = improve_claimed_rows(job, rows)
     controls = load_converter(job.execution.policy.converter_module).controls
     machines = campaign_machines()
     sampled = [task for task, _ in claimed]
@@ -517,7 +554,8 @@ def improve_backend_oracle(job: StageJob) -> dict[str, ArtifactRef]:
         "CONTROL_FAILED_ON_CLAIMED_ROW: a claimed row's oracle or NoP control failed; "
         "the execution stops without landing (Lane A)",
     )
-    return {
+    carry = improve_control_carry(job, rows)
+    outputs = {
         "environment-builds": seal_manifest(
             {"builds": environment_builds}, prefix_join(root, "environment-builds.json")
         ),
@@ -526,6 +564,9 @@ def improve_backend_oracle(job: StageJob) -> dict[str, ArtifactRef]:
             prefix_join(root, "oracle.json"),
         ),
     }
+    if carry is not None:
+        outputs["control-carry"] = seal_manifest(carry.model_dump(mode="json"), prefix_join(root, "control-carry.json"))
+    return outputs
 
 
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
