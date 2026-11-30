@@ -1316,10 +1316,9 @@ def test_snowball_paged_routes_replay_into_learner():
         cache = model.initial_cache(
             PageTableSpec(num_pages=2, page_size=batch.page_size, max_seqs=1), dtype=jnp.float32
         )
-        logits, _, routes = eqx.filter_jit(model.decode_with_routes)(
-            prompt, cache, batch, hax.arange(position, dtype=jnp.int32)
+        logits, (_, routes) = eqx.filter_jit(model.decode)(
+            prompt, cache, batch, hax.arange(position, dtype=jnp.int32), return_routes=True
         )
-        assert routes is not None
         replay = model.prepare_route_replay(routes.expert_ids, hax.named(routes.token_valid, position))
         features, _, _ = model._activations(prompt, False, None, route_replay=replay)
         replayed = hax.dot(features, model.get_lm_head(), axis=model.Embed)
