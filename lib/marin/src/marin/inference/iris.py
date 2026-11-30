@@ -11,7 +11,6 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -594,17 +593,9 @@ def _vllm_model_spec(model: ServedModelConfig, num_chips: int, tensor_parallel_s
 
 
 @contextlib.contextmanager
-def _ready_vllm_dashboard(
-    service,
-    model,
-    environment,
-    *,
-    tensor_parallel_size,
-    backend_name,
-    cache_upload_executor: ThreadPoolExecutor | None = None,
-):
+def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, backend_name):
     """Wait for vLLM and its router, then publish the serving endpoint."""
-    environment.wait_until_ready(cache_upload_executor=cache_upload_executor)
+    environment.wait_until_ready()
     running_model = RunningModel(
         endpoint=OpenAIEndpoint(base_url=environment.server_url, model=model.model_id),
         tokenizer=model.tokenizer,
@@ -668,6 +659,7 @@ def _run_tpu_service(service: IrisServiceConfig) -> None:
 
 def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     from marin.inference.vllm_backend import VllmBackend  # noqa: PLC0415
+    from marin.inference.vllm_server import VllmCachePublication  # noqa: PLC0415
 
     geometry = service.iris.serving_geometry
     assert geometry is not None
@@ -676,11 +668,12 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     spec = _vllm_model_spec(model, num_chips, None)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
     with iris_vllm_launch(geometry) as launch:
-        # Finish uploads before the vLLM environment removes its local cache files.
-        with (
-            backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment,
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="vllm-cache-upload") as cache_uploads,
-        ):
+        with backend.start(
+            spec,
+            extra_args=launch.extra_cli_args,
+            subprocess_env=launch.subprocess_env,
+            cache_publication=VllmCachePublication.BACKGROUND,
+        ) as environment:
             if launch.is_leader:
                 assert launch.leader_coordinator is not None
                 with iris_vllm_followers(launch):
@@ -690,16 +683,13 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         environment,
                         tensor_parallel_size=geometry.tensor_parallel_size,
                         backend_name=backend.name,
-                        cache_upload_executor=cache_uploads,
                     ):
                         launch.leader_coordinator.mark_serving_ready()
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
-
-                def publish_cache() -> None:
-                    cache_uploads.submit(environment.publish_compilation_cache)
-
-                wait_for_iris_vllm_shutdown(launch, environment.check_alive, on_serving_ready=publish_cache)
+                wait_for_iris_vllm_shutdown(
+                    launch, environment.check_alive, on_serving_ready=environment.publish_compilation_cache
+                )
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 

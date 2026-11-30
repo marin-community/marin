@@ -865,7 +865,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
         if fail:
             raise RuntimeError("vLLM died")
 
-    def ready(**_kwargs):
+    def ready():
         check_alive()
         events.append("ready")
 

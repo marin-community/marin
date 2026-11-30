@@ -16,7 +16,6 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -819,6 +818,11 @@ def _router_data_parallel_size(extra_cli_args: Sequence[str]) -> int:
     return topology.data_parallel_size
 
 
+class VllmCachePublication(StrEnum):
+    SYNCHRONOUS = "synchronous"
+    BACKGROUND = "background"
+
+
 class VllmEnvironment:
     """Manage native vLLM and an optional router.
 
@@ -839,6 +843,7 @@ class VllmEnvironment:
         extra_metric_families: frozenset[str] = frozenset(),
         router: VllmRouterConfig | None = None,
         router_port: int | None = None,
+        cache_publication: VllmCachePublication = VllmCachePublication.SYNCHRONOUS,
         wait_for_ready: bool = True,
     ) -> None:
         validate_vllm_mode_env()
@@ -858,6 +863,8 @@ class VllmEnvironment:
         self.router: RunningVllmRouter | None = None
         self._router_context = contextlib.ExitStack()
         self._ready_on_enter = wait_for_ready
+        self._cache_publication = cache_publication
+        self._cache_upload: threading.Thread | None = None
 
         self.vllm_server: VllmServerHandle | None = None
         self.model_id: str | None = None
@@ -890,6 +897,9 @@ class VllmEnvironment:
             self._router_context.close()
         finally:
             self.router = None
+            if self._cache_upload is not None:
+                self._cache_upload.join()
+                self._cache_upload = None
             if self.vllm_server is not None:
                 self.vllm_server.stop()
                 self.vllm_server = None
@@ -900,12 +910,8 @@ class VllmEnvironment:
         self,
         *,
         poll_interval_seconds: float = 5,
-        cache_upload_executor: ThreadPoolExecutor | None = None,
     ) -> None:
-        """Wait for vLLM and its router to accept requests.
-
-        An upload executor must finish before this environment closes.
-        """
+        """Wait for vLLM and any configured router to accept requests."""
         if self.model_id is not None:
             return
         if self.vllm_server is None:
@@ -921,8 +927,7 @@ class VllmEnvironment:
                 timeout_seconds=self.timeout_seconds,
                 poll_interval_seconds=poll_interval_seconds,
             )
-            if cache_upload_executor is None:
-                handle.compilation_cache.publish()
+            self.publish_compilation_cache()
             self.vllm_server = _configure_vllm_telemetry(
                 handle,
                 host=self.host,
@@ -945,9 +950,6 @@ class VllmEnvironment:
         except Exception:
             self._report_failure_and_close("Failed to make vLLM environment ready")
             raise
-
-        if cache_upload_executor is not None:
-            cache_upload_executor.submit(handle.compilation_cache.publish)
 
         logger.info(
             "vLLM environment ready",
@@ -1043,9 +1045,23 @@ class VllmEnvironment:
         )
 
     def publish_compilation_cache(self) -> None:
+        """Publish compiled files using this environment's upload policy."""
         if self.vllm_server is None:
             raise RuntimeError("vLLM server is not running in this environment.")
-        self.vllm_server.compilation_cache.publish()
+        if self.compilation_cache_mode is VllmCompilationCacheMode.CALLER_MANAGED:
+            return
+
+        cache = self.vllm_server.compilation_cache
+        if self._cache_publication is VllmCachePublication.SYNCHRONOUS:
+            cache.publish()
+        elif self._cache_upload is None:
+            upload = threading.Thread(target=cache.publish, name="vllm-cache-upload")
+            try:
+                upload.start()
+            except RuntimeError:
+                logger.warning("Could not start vLLM compilation cache upload", exc_info=True)
+            else:
+                self._cache_upload = upload
 
     def diagnostics(self, *, max_lines: int = _NATIVE_LOG_TAIL_LINES) -> dict[str, str]:
         if self.vllm_server is None:

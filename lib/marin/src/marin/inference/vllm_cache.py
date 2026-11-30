@@ -23,7 +23,12 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.execution.fingerprint import canonical_json
-from marin.inference.config import VllmCompilationCacheMode
+from marin.inference.config import (
+    VLLM_DATA_PARALLEL_ADDRESS_FLAG,
+    VLLM_MASTER_ADDRESS_FLAG,
+    VLLM_TOPOLOGY_ALIASES,
+    VllmCompilationCacheMode,
+)
 from marin.profiling.trace_summary import sha256_for_path
 
 logger = logging.getLogger(__name__)
@@ -47,7 +52,6 @@ _TRANSIENT_SUFFIXES = (".lock", ".tmp")
 _XLA_CACHE_SUBDIR = "xla"
 _CHAT_TEMPLATE_ARG = "--chat-template"
 _CHAT_TEMPLATE_DIGEST_ARG = "--chat-template-sha256"
-_RENDEZVOUS_ADDRESS_ARGS = frozenset(("--master-addr", "--data-parallel-address"))
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _CACHE_ALL_ENTRIES = "-1"
 _TRANSFER_HELPER = "from marin.inference.vllm_cache import _transfer_process_main; " "_transfer_process_main()"
@@ -163,7 +167,8 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
         name, separator, _ = argument.partition("=")
-        if name in _RENDEZVOUS_ADDRESS_ARGS:
+        topology_flag = VLLM_TOPOLOGY_ALIASES.get(name, name.replace("_", "-"))
+        if topology_flag in (VLLM_MASTER_ADDRESS_FLAG, VLLM_DATA_PARALLEL_ADDRESS_FLAG):
             index += 1 if separator else 2
             continue
         if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):
