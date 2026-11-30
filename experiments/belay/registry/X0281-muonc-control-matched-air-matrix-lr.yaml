@@ -136,7 +136,8 @@ trials:
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 7
-  rationale: −0.0193 at equal time; d512 rung −0.0177, other 3 rungs running; MFU not run → 7
+  rationale: −0.0193 at equal time; ladder d512/d768/d1024 −0.0177/−0.0163/−0.0164, d1280 running, no projection yet; MFU
+    not run → 7
   model: claude-opus-5-5
-  date: '2026-11-29'
-  inputs_digest: 0597470c01b9
+  date: '2026-11-30'
+  inputs_digest: 37336ce58cef
