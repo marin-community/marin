@@ -1244,7 +1244,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         Tokens occupy a flat position axis, with a valid prefix described by batch_info.
         With return_routes, the second return value pairs the cache with this call's routes.
-        The optional sample_indices limits only the vocabulary projection.
+        When sample_indices is set, logits follow those indices. The cache and routes cover all query rows.
         """
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")

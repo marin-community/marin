@@ -1323,9 +1323,10 @@ def test_snowball_paged_routes_replay_into_learner():
         features, _, _ = model._activations(prompt, False, None, route_replay=replay)
         replayed = hax.dot(features, model.get_lm_head(), axis=model.Embed)
 
-    np.testing.assert_array_equal(routes.token_valid, [True, True, True, True, True, False])
+    valid = np.asarray(routes.token_valid)
+    np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
     np.testing.assert_allclose(
-        logits.array[routes.token_valid], replayed.array[routes.token_valid], atol=2e-5, rtol=2e-5
+        np.asarray(logits.array)[valid], np.asarray(replayed.array)[valid], atol=2e-5, rtol=2e-5
     )
 
 
