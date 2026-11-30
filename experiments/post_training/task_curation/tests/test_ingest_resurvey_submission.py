@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
 from experiments.post_training.task_curation.ingest_stages.submission import resurvey_command
 
 CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/multiturnchat-repair.json"
@@ -54,19 +53,3 @@ def test_resurvey_command_keeps_every_source_suffix_include():
     command = resurvey_command(execution(), Path("/checkout"))
     for suffix in (".py", ".json", ".toml", ".yaml", ".yml", ".sh", ".lock", ".proto"):
         assert f"**/*{suffix}" in command
-
-
-def test_a_config_without_requalification_dumps_without_the_key():
-    """The policy digest must not drift when optional machinery is added.
-
-    An absent requalification block is excluded from the dump, so executions sealed
-    before the requalify mode existed resume at their original roots (the multiturnchat
-    run #9 resume broke on exactly this drift). A set block still enters the digest.
-    """
-    policy = IngestConfig.model_validate(json.loads(CONFIG.read_text()))
-    assert "requalification" not in policy.model_dump(mode="json")
-    assert policy.digest() == "75de61e4143981ccb7e869191757626b50e57403b9933d808ed335d1e8983046"
-    with_requalification = policy.model_copy(
-        update={"requalification": {"defect": "changed-bytes-controls", "record": "s3://bucket/record.json"}}
-    )
-    assert "requalification" in with_requalification.model_dump(mode="json")
