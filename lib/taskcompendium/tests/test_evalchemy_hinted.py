@@ -23,6 +23,7 @@ from taskcompendium.importers.evalchemy.hinted import (
     math_reference,
     minerva_exemplars,
     redact_answer,
+    redact_math_answer,
     truncate_words,
 )
 from taskcompendium.importers.evalchemy.scorers.main import score
@@ -53,7 +54,9 @@ EXEMPLAR_BLOCKS = (
 
 def gsm8k_prompt(method: HintMethod, level: float) -> str:
     exemplars = [gsm8k_example(document, f"train:{index}") for index, document in enumerate(EXEMPLARS)]
-    prompt, _ = hint_block_prompt(gsm8k_example(TARGET, "0"), exemplars, method, level, render=gsm8k_block)
+    prompt, _ = hint_block_prompt(
+        gsm8k_example(TARGET, "0"), exemplars, method, level, render=gsm8k_block, redact=redact_answer
+    )
     return prompt
 
 
@@ -99,17 +102,22 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
         assert row["grading"] == {"expected": "18"}
 
 
-# Each reference ends before the first box and drops math the cut leaves open (the $$ case is a bug hit during
-# development, where an unpaired $$ kept part of the answer).
+# Each reference ends before the first box, drops a dangling relation, and closes the math the cut leaves open.
+# The $$ case is a bug hit during development, where an unpaired $$ kept part of the answer. The single-block
+# derivation follows MATH-500 test/algebra/2253, which dropping open math reduced to "We have".
 SOLUTIONS = [
     ("So the answer is $\\boxed{5}$.", "So the answer is"),
     ("First, $x+1=6$. Therefore, the domain is $\\boxed{[2,5)}$.", "First, $x+1=6$. Therefore, the domain is"),
     (
         "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have\n\n$$\\frac{a}{b}=\\boxed{-\\frac{2}{3}}.$$",
-        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have",
+        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have\n\n$$\\frac{a}{b}$$",
     ),
-    ("\\begin{align*}\n2x &= 4 \\\\\nx &= \\boxed{2}\n\\end{align*}", "\\begin{align*}\n2x &= 4 \\\\\nx &="),
-    ("Hence $\\tan A = \\boxed{2}$.\n\nAlternatively, $\\tan A=\\boxed{2}$.", "Hence"),
+    ("\\begin{align*}\n2x &= 4 \\\\\nx &= \\boxed{2}\n\\end{align*}", "\\begin{align*}\n2x &= 4 \\\\\nx \\end{align*}"),
+    ("Hence $\\tan A = \\boxed{2}$.\n\nAlternatively, $\\tan A=\\boxed{2}$.", "Hence $\\tan A$"),
+    (
+        "We have $9\\&2 = \\frac{\\sqrt{20}}{\\sqrt{16}} = \\boxed{\\frac{\\sqrt{5}}{2}}.$",
+        "We have $9\\&2 = \\frac{\\sqrt{20}}{\\sqrt{16}}$",
+    ),
 ]
 
 
@@ -118,9 +126,14 @@ def test_math_reference_stops_before_the_first_box(solution, expected):
     assert math_reference(solution) == expected
 
 
-def test_redaction_matches_a_latex_answer_verbatim_only():
-    # MATH answers are LaTeX; truncation hints must mask the exact answer but not a longer expression.
-    assert redact_answer(r"so $x=\frac{2}{3}$ and \frac{2}{30}", r"\frac{2}{3}") == r"so $x=<mask>$ and \frac{2}{30}"
+def test_math_redaction_masks_latex_verbatim_and_sentence_final_answers():
+    # MATH answers are LaTeX: mask the exact answer but not a longer expression.
+    assert (
+        redact_math_answer(r"so $x=\frac{2}{3}$, not \frac{2}{30}", r"\frac{2}{3}") == r"so $x=<mask>$, not \frac{2}{30}"
+    )
+    # Unlike the paper's GSM8K guard, MATH also masks an answer that ends a sentence, but not one inside a decimal.
+    assert redact_math_answer("so 16 = 16.\nNot 16.5 or 160.", "16") == "so <mask> = <mask>.\nNot 16.5 or 160."
+    assert redact_math_answer(r"the angle is $30^\circ.$", r"30^\circ") == r"the angle is $<mask>.$"
 
 
 def test_minerva_exemplar_references_hold_no_final_answer():

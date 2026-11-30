@@ -114,12 +114,8 @@ def _grouped_digits(digits: str) -> str:
     return ",".join([digits, *groups])
 
 
-def redact_answer(text: str, answer: str) -> str:
-    """Replace standalone occurrences of the final answer with ``<mask>``.
-
-    Numeric answers match their plain and comma-grouped spellings but not inside a longer number
-    (18 does not match 180 or 1.18). Other answers, such as LaTeX expressions, match verbatim.
-    """
+def _answer_pattern(answer: str) -> str:
+    """Numeric answers match their plain and comma-grouped spellings; others, such as LaTeX, match verbatim."""
     stripped = answer.strip()
     if _NUMERIC_ANSWER.fullmatch(stripped):
         plain = stripped.replace(",", "").replace("$", "")
@@ -129,16 +125,32 @@ def redact_answer(text: str, answer: str) -> str:
             variants.add(sign + _grouped_digits(digits))
     else:
         variants = {stripped}
-    pattern = "|".join(re.escape(variant) for variant in sorted(variants, key=len, reverse=True))
-    return re.sub(rf"(?<![\d.])(?:{pattern})(?![\d.])", REDACTION, text)
+    return "|".join(re.escape(variant) for variant in sorted(variants, key=len, reverse=True))
 
 
-def hint_text(reference: str, answer: str, method: HintMethod, level: float, *, seed: str) -> str:
-    """The degraded reference shown on a ``Hint:`` line."""
+def redact_answer(text: str, answer: str) -> str:
+    """Replace standalone occurrences of the final answer with ``<mask>``, as the paper does.
+
+    An answer never matches inside a longer number (18 does not match 180 or 1.18). Like the paper's
+    guard, this also spares an answer followed by a period, such as a sentence-final "18.".
+    """
+    return re.sub(rf"(?<![\d.])(?:{_answer_pattern(answer)})(?![\d.])", REDACTION, text)
+
+
+def redact_math_answer(text: str, answer: str) -> str:
+    """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal."""
+    return re.sub(rf"(?<![\d.])(?:{_answer_pattern(answer)})(?!\d|\.\d)", REDACTION, text)
+
+
+Redact = Callable[[str, str], str]
+
+
+def hint_text(reference: str, answer: str, method: HintMethod, level: float, *, seed: str, redact: Redact) -> str:
+    """The degraded reference shown on a ``Hint:`` line; truncation hints pass through ``redact``."""
     if method is HintMethod.MASKING:
         return mask_words(reference, level, seed=seed)
     if method is HintMethod.TRUNCATION:
-        return redact_answer(truncate_words(reference, level), answer)
+        return redact(truncate_words(reference, level), answer)
     raise ValueError(f"H > 0 requires a hint method, got {method}")
 
 
@@ -160,6 +172,7 @@ def hint_block_prompt(
     level: float,
     *,
     render: Callable[[str, str, str | None], str],
+    redact: Redact,
 ) -> tuple[str, str]:
     """Return the hinted prompt and the target's hint text.
 
@@ -169,12 +182,19 @@ def hint_block_prompt(
     blocks = [
         render(
             exemplar.question,
-            hint_text(exemplar.reference, exemplar.answer, method, level, seed=f"{target.problem_id}|exemplar|{index}"),
+            hint_text(
+                exemplar.reference,
+                exemplar.answer,
+                method,
+                level,
+                seed=f"{target.problem_id}|exemplar|{index}",
+                redact=redact,
+            ),
             exemplar.solution,
         )
         for index, exemplar in enumerate(exemplars)
     ]
-    shown = hint_text(target.reference, target.answer, method, level, seed=f"{target.problem_id}|0")
+    shown = hint_text(target.reference, target.answer, method, level, seed=f"{target.problem_id}|0", redact=redact)
     return "".join(blocks) + render(target.question, shown, None), shown
 
 
@@ -185,9 +205,10 @@ def hinted_rows(
     method: HintMethod,
     *,
     render: Callable[[str, str, str | None], str],
+    redact: Redact,
 ) -> Iterator[dict[str, Any]]:
     for level in HINT_LEVELS:
-        prompt, shown = hint_block_prompt(target, exemplars, method, level, render=render)
+        prompt, shown = hint_block_prompt(target, exemplars, method, level, render=render, redact=redact)
         yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": level, "hint_text": shown}
 
 
@@ -272,7 +293,9 @@ def gsm8k_rows(
             yield {**base, "prompt": row["prompt"], "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
             continue
         exemplars = [gsm8k_example(pool[index], f"train:{index}") for index in row["fewshot_indices"]]
-        yield from hinted_rows(base, gsm8k_example(document, problem_id), exemplars, method, render=gsm8k_block)
+        yield from hinted_rows(
+            base, gsm8k_example(document, problem_id), exemplars, method, render=gsm8k_block, redact=redact_answer
+        )
 
 
 def read_hinted_gsm8k(
@@ -288,11 +311,13 @@ def read_hinted_gsm8k(
 _BOXED = re.compile(r"\\(?:boxed|fbox)\s*\{")
 _DOLLARS = re.compile(r"(?<!\\)\$\$|(?<!\\)\$")
 _OPEN_DISPLAY = re.compile(r"\\\[|\\\(|\\begin\{[^}]*\}")
+# What a cut before the box can leave dangling: a relation, an alignment marker, a line break or a bare opener.
+_DANGLING_TAIL = re.compile(r"(?:&?\s*=|&|\\\\|(?<!\\)\$\$|(?<!\\)\$|\\\[|\\\(|\\begin\{[^}]*\})\s*$")
 
 
-def _unclosed_math_start(text: str) -> int | None:
-    """The offset where trailing, still-open math begins, if any."""
-    starts = []
+def _unclosed_closers(text: str) -> list[str]:
+    """Closers for the math left open in ``text``, innermost (latest opened) first."""
+    unclosed: list[tuple[int, str]] = []
     open_delimiter: re.Match[str] | None = None
     for match in _DOLLARS.finditer(text):
         if open_delimiter is None:
@@ -300,30 +325,30 @@ def _unclosed_math_start(text: str) -> int | None:
         elif match.group(0) == open_delimiter.group(0):
             open_delimiter = None
     if open_delimiter is not None:
-        starts.append(open_delimiter.start())
+        unclosed.append((open_delimiter.start(), open_delimiter.group(0)))
     for match in _OPEN_DISPLAY.finditer(text):
         opener = match.group(0)
         closer = {"\\[": "\\]", "\\(": "\\)"}.get(opener, opener.replace("\\begin", "\\end"))
         if closer not in text[match.end() :]:
-            starts.append(match.start())
-    return min(starts) if starts else None
+            unclosed.append((match.start(), closer))
+    return [closer for _, closer in sorted(unclosed, reverse=True)]
 
 
 def math_reference(solution: str) -> str:
-    """Cut the solution before its first ``\\boxed{}`` answer and drop math the cut leaves open.
+    """Cut the solution before its first ``\\boxed{}`` answer and close the math the cut leaves open.
 
     Cutting at the first box also removes alternative solutions and alternative answer forms that
-    follow it. When the whole solution is one math block ending in the box, dropping the open
-    block would leave nothing, so the open block is kept.
+    follow it. A dangling relation, alignment marker or empty opener before the box is trimmed, and
+    every still-open delimiter or environment is closed, so a derivation written as one math block
+    keeps its steps.
     """
     box = _BOXED.search(solution)
     if box is None:
         raise ValueError("MATH solution lacks a boxed answer")
     head = solution[: box.start()].rstrip()
-    closed = head
-    while (start := _unclosed_math_start(closed)) is not None:
-        closed = closed[:start]
-    return closed.rstrip() or head
+    while (trimmed := _DANGLING_TAIL.sub("", head).rstrip()) != head:
+        head = trimmed
+    return head + "".join(closer if closer.startswith("$") else f" {closer}" for closer in _unclosed_closers(head))
 
 
 def minerva_example(document: Document, problem_id: str, answer: str) -> HintedExample:
@@ -382,7 +407,7 @@ def math_rows(documents: Sequence[Document], method: HintMethod, *, source_row_p
             prompt = minerva_plain_prompt(document, exemplar_documents)
             yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
             continue
-        yield from hinted_rows(base, target, exemplars, method, render=minerva_block)
+        yield from hinted_rows(base, target, exemplars, method, render=minerva_block, redact=redact_math_answer)
 
 
 def read_hinted_math(
