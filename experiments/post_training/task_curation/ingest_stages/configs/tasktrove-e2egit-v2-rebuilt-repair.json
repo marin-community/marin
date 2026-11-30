@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-e2egit-v2-rebuilt",
+  "upstream": {
+    "repository": "open-athena/tasktrove-e2egit-v2-taskcompendium-20261112",
+    "revision": "e0c56a19c77cbab15526b681110088ccd9ef0eb3",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.e2egit_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
