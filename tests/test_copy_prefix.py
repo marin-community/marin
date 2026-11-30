@@ -1,18 +1,31 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+
 import click
+import hf_xet
 import pytest
+import rigging.fsutil.huggingface as huggingface_module
+from huggingface_hub import BucketFile
+from rigging.filesystem.transfer import TransferError
 
 from scripts.ops.storage.copy_prefix import (
     CopiedObject,
     CopyShard,
     Progress,
     SourceFile,
+    _copy_shard,
+    _pending_shards,
+    destination_prefix,
     pack_shards,
     progress_line,
     shard_id,
     shard_is_copied,
+    source_files,
     storage_prefix,
 )
 
@@ -104,3 +117,104 @@ def test_a_prefix_with_an_empty_path_segment_is_rejected_and_a_trailing_slash_is
         storage_prefix("s3://marin-us-east-02a/a//b")
 
     assert storage_prefix("s3://marin-us-east-02a/a/b/") == "s3://marin-us-east-02a/a/b"
+
+
+class FakeBucketApi:
+    """An in-memory Hugging Face bucket that hashes what it stores, as the real one does."""
+
+    files: dict[str, bytes]
+    uploads: list[str]
+    stored_as: Callable[[bytes], bytes]
+
+    def __init__(self, tmp_path: Path, stored_as: Callable[[bytes], bytes] = lambda content: content):
+        self.files = {}
+        self.uploads = []
+        self.stored_as = stored_as
+        self.scratch = tmp_path / "bucket-scratch"
+        self.scratch.mkdir()
+
+    def get_bucket_paths_info(self, bucket_id: str, paths: Iterable[str]) -> Iterator[BucketFile]:
+        for path in paths:
+            if path not in self.files:
+                continue
+            stored = self.scratch / "stored"
+            stored.write_bytes(self.files[path])
+            yield BucketFile(
+                type="file",
+                path=path,
+                size=len(self.files[path]),
+                xetHash=hf_xet.hash_files([str(stored)])[0].hash,
+                uploadedAt="2026-01-02T03:04:05.000Z",
+            )
+
+    def batch_bucket_files(self, bucket_id: str, *, add=(), delete=()) -> None:
+        for source, destination in add:
+            self.files[destination] = self.stored_as(source if isinstance(source, bytes) else Path(source).read_bytes())
+            self.uploads.append(destination)
+        for path in delete:
+            del self.files[path]
+
+    def download_bucket_files(self, bucket_id: str, files, *, raise_on_missing_files: bool) -> None:
+        for remote, local in files:
+            Path(local).write_bytes(self.files[remote])
+
+
+def _made_up_shard(tmp_path: Path) -> CopyShard:
+    source = tmp_path / "source"
+    (source / "nested").mkdir(parents=True)
+    (source / "a.bin").write_bytes(b"made-up bytes " * 1000)
+    (source / "nested" / "b.bin").write_bytes(b"other made-up bytes")
+    (source / "empty").write_bytes(b"")
+    files = tuple(source_files(str(source)))
+    return CopyShard(shard_id(files), str(source), "hf://buckets/owner/archive/run/step-1", files)
+
+
+def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_nothing(tmp_path, monkeypatch) -> None:
+    bucket = FakeBucketApi(tmp_path)
+    monkeypatch.setattr(huggingface_module, "HfApi", lambda: bucket)
+    shard = _made_up_shard(tmp_path)
+
+    _copy_shard(shard)
+
+    assert bucket.files["run/step-1/a.bin"] == b"made-up bytes " * 1000
+    assert bucket.files["run/step-1/nested/b.bin"] == b"other made-up bytes"
+    assert bucket.files["run/step-1/empty"] == b""
+    record = [
+        CopiedObject(**item) for item in json.loads(bucket.files[f"run/step-1.copy-status/shards/{shard.shard_id}.json"])
+    ]
+    by_path = {item.path: item for item in record}
+    assert by_path["nested/b.bin"].sha256 == hashlib.sha256(b"other made-up bytes").hexdigest()
+    assert by_path["nested/b.bin"].destination_identity.startswith("xet_hash=")
+    assert _pending_shards([shard], shard.destination_url) == []
+
+    data_uploads = len([path for path in bucket.uploads if ".copy-status" not in path])
+    _copy_shard(shard)
+    assert len([path for path in bucket.uploads if ".copy-status" not in path]) == data_uploads
+
+    bucket.files["run/step-1/nested/b.bin"] = b"overwritten"
+    assert _pending_shards([shard], shard.destination_url) == [shard]
+
+
+def test_a_bucket_file_that_differs_after_upload_fails_the_shard_and_is_removed(tmp_path, monkeypatch) -> None:
+    bucket = FakeBucketApi(
+        tmp_path, stored_as=lambda content: content[:-1] if content == b"other made-up bytes" else content
+    )
+    monkeypatch.setattr(huggingface_module, "HfApi", lambda: bucket)
+    shard = _made_up_shard(tmp_path)
+
+    with pytest.raises(TransferError, match=r"nested/b\.bin"):
+        _copy_shard(shard)
+
+    assert sorted(bucket.files) == ["run/step-1/a.bin", "run/step-1/empty"]
+    assert _pending_shards([shard], shard.destination_url) == [shard]
+
+
+def test_destinations_accept_coreweave_and_bucket_prefixes_and_sources_stay_coreweave_only() -> None:
+    assert destination_prefix("s3://marin-us-east-08a/a/b/") == "s3://marin-us-east-08a/a/b"
+    assert destination_prefix("hf://buckets/owner/archive/run/step-1/") == "hf://buckets/owner/archive/run/step-1"
+
+    for refused in ("gs://marin-us-central2/a/b", "hf://owner/model/a", "hf://buckets/owner/archive"):
+        with pytest.raises(click.BadParameter):
+            destination_prefix(refused)
+    with pytest.raises(click.BadParameter, match="only s3:// CoreWeave URLs"):
+        storage_prefix("hf://buckets/owner/archive/run/step-1")

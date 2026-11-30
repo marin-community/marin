@@ -2,7 +2,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Copy and verify every object below one CoreWeave prefix to another, as an Iris job.
+"""Copy and verify every object below a CoreWeave prefix to another prefix, as an Iris job.
+
+The destination is a CoreWeave prefix or a Hugging Face bucket prefix
+(``hf://buckets/<owner>/<bucket>/<prefix>``).
 
 The operator's machine submits a coordinator job through the ``marin`` federation hub,
 which hands it off to the CoreWeave peer cluster in the source's region, or in the
@@ -24,9 +27,16 @@ shard is copied again. After the copy, the coordinator runs the same check on ev
 and writes ``<destination>.copy-status/complete.json`` last.
 
 CoreWeave rejects ``CopyObject`` between buckets in different regions with
-``InvalidRegion``, so workers read and rewrite every byte. Only CoreWeave URLs are
-accepted. Hugging Face buckets and R2 are not supported yet. ``fsutil verified-copy``
-gives the same per-object checks from one process, with a staging prefix.
+``InvalidRegion``, so workers read and rewrite every byte. R2 is not supported yet.
+``fsutil verified-copy`` gives the same per-object checks from one process, with a staging
+prefix.
+
+A Hugging Face destination has no ETag, so its files are checked by size and Xet hash. A
+worker first copies a shard's files to its own disk with the checks above, computes each
+file's Xet hash from those bytes, uploads the files the bucket does not already hold with
+that size and hash, and then requires the bucket to list every file with that size and
+hash. The job always runs near the source, the bucket must already exist, and the
+submitter's ``HF_TOKEN`` must be able to write to it.
 
 Usage:
     ./scripts/ops/storage/copy_prefix.py \\
@@ -35,6 +45,7 @@ Usage:
     ./scripts/ops/storage/copy_prefix.py --from ... --to ... --dry-run
     ./scripts/ops/storage/copy_prefix.py --from ... --to ... --max-workers 5
     ./scripts/ops/storage/copy_prefix.py --from ... --to ... --run-near destination
+    ./scripts/ops/storage/copy_prefix.py --from ... --to hf://buckets/<owner>/<bucket>/<prefix>
 
 Iris refuses CoreWeave jobs without the submitter's object-storage key, so export
 ``CW_KEY_ID`` and ``CW_KEY_SECRET`` before running. If the connection drops, the job keeps
@@ -44,13 +55,15 @@ running; follow it with ``uv run iris --cluster=marin job logs -f <job id>``.
 import hashlib
 import json
 import logging
+import math
 import sys
+import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -65,6 +78,16 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from rigging.filesystem.buckets import S3UploadPolicy, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, data_buckets
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.transfer import TransferError
+from rigging.fsutil.huggingface import (
+    XET_IDENTITY_PREFIX,
+    bucket_file_info,
+    bucket_path,
+    delete_bucket_files,
+    read_bucket_file,
+    upload_verified_bucket_files,
+    write_bucket_file,
+)
 from rigging.fsutil.listing import metadata_listing_pages
 from rigging.fsutil.render import format_size
 from rigging.fsutil.verified_copy import ETAG_IDENTITY_PREFIX, copy_verified_object, object_etag, source_identity
@@ -81,6 +104,11 @@ HUB_CONFIG = REPO_ROOT / "lib" / "iris" / "config" / f"{HUB_CLUSTER}.yaml"
 # Sized to stay inside the CPU node pool so the copy does not spill onto GPU nodes.
 DEFAULT_MAX_WORKERS = 50
 WORKER_RESOURCES = ResourceConfig(cpu=2, ram="8g", disk="10g")
+# A worker copying to Hugging Face holds one whole shard on disk; this is the room left over.
+BUCKET_WORKER_SPARE_DISK_GIB = 8
+# Hugging Face rejects a single file above this size.
+BUCKET_MAX_FILE_BYTES = 500 * 10**9
+HF_SCHEME = "hf"
 COPY_THREADS_PER_WORKER = 8
 # One shard is the unit of retry and resume. A byte-packed shard over the file cap is split, so a
 # run of tiny files cannot pile into one shard that a single worker copies file by file.
@@ -131,6 +159,8 @@ class CopiedObject:
     size: int
     source_identity: str
     destination_identity: str
+    # SHA-256 of the bytes read from the source; absent from records written before it was added.
+    sha256: str | None = None
 
 
 def storage_prefix(url: str) -> str:
@@ -149,6 +179,22 @@ def storage_prefix(url: str) -> str:
     if raw_key.removesuffix("/") != parsed.key:
         raise click.BadParameter(f"{url}: prefixes with empty path segments (//) are not supported")
     return f"s3://{parsed.bucket}/{parsed.key}"
+
+
+def is_bucket_url(url: str) -> bool:
+    """Whether *url* names a Hugging Face location."""
+    return StoragePath(url).scheme == HF_SCHEME
+
+
+def destination_prefix(url: str) -> str:
+    """Return a CoreWeave or Hugging Face bucket destination without a trailing slash."""
+    if not is_bucket_url(url):
+        return storage_prefix(url)
+    try:
+        uri = bucket_path(url)
+    except TransferError as error:
+        raise click.BadParameter(str(error)) from error
+    return f"hf://buckets/{uri.id}/{uri.path_in_repo}"
 
 
 def prefixes_overlap(left: str, right: str) -> bool:
@@ -181,6 +227,27 @@ def shard_records_url(destination_url: str) -> str:
 
 def shard_record_url(destination_url: str, shard_id: str) -> str:
     return f"{shard_records_url(destination_url)}/{shard_id}{SHARD_RECORD_SUFFIX}"
+
+
+def listed_objects(url: str, paths: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Listing entries below *url*, keyed by relative key, covering at least those of *paths* that exist.
+
+    A Hugging Face bucket is asked for exactly *paths*; an object store lists the whole prefix.
+    """
+    if not is_bucket_url(url):
+        return list_objects(url)
+    return {
+        path: {"size": file.size, "xet_hash": file.xet_hash, "LastModified": file.uploaded_at}
+        for path, file in bucket_file_info(url, paths).items()
+    }
+
+
+def listed_identity(entry: Mapping[str, Any]) -> str:
+    """The destination identity a listing entry carries, in the form a shard record stores."""
+    etag = object_etag(dict(entry))
+    if etag is not None:
+        return f"{ETAG_IDENTITY_PREFIX}{etag}"
+    return f"{XET_IDENTITY_PREFIX}{entry['xet_hash']}"
 
 
 def list_objects(url: str) -> dict[str, dict[str, Any]]:
@@ -237,19 +304,29 @@ def pack_shards(files: Sequence[SourceFile], target_bytes: int, max_files: int) 
     return [tuple(group[start : start + max_files]) for group in by_bytes for start in range(0, len(group), max_files)]
 
 
-def recorded_shard_ids(destination_url: str) -> set[str]:
-    """IDs of the shards whose record exists below the destination's status prefix."""
-    records = list_objects(shard_records_url(destination_url))
-    return {path.removesuffix(SHARD_RECORD_SUFFIX) for path in records if path.endswith(SHARD_RECORD_SUFFIX)}
+def shard_record_objects(destination_url: str, shards: Iterable[CopyShard]) -> dict[str, dict[str, Any]]:
+    """Listing entries of the shard records below the destination's status prefix, keyed by shard ID."""
+    names = [f"{shard.shard_id}{SHARD_RECORD_SUFFIX}" for shard in shards]
+    records = listed_objects(shard_records_url(destination_url), names)
+    return {
+        path.removesuffix(SHARD_RECORD_SUFFIX): entry
+        for path, entry in records.items()
+        if path.endswith(SHARD_RECORD_SUFFIX)
+    }
 
 
 def _write_json(url: str, value: Any) -> None:
+    if is_bucket_url(url):
+        write_bucket_file(url, json.dumps(value).encode())
+        return
     filesystem, path = filesystem_for(url)
     with filesystem.open(path, "w") as file:
         json.dump(value, file)
 
 
 def _read_json(url: str) -> Any:
+    if is_bucket_url(url):
+        return json.loads(read_bucket_file(url))
     filesystem, path = filesystem_for(url)
     with filesystem.open(path, "r") as file:
         return json.load(file)
@@ -257,14 +334,22 @@ def _read_json(url: str) -> Any:
 
 def _copy_shard(shard: CopyShard) -> int:
     """Zephyr task: copy and verify every file of one shard, then write its record."""
-    source_fs, source_root = filesystem_for(shard.source_url)
-    destination_fs, destination_root = filesystem_for(shard.destination_url, s3_upload_policy=S3UploadPolicy.FIXED_PARTS)
-
     shard_bytes = sum(file.size for file in shard.files)
     _report(
         f"shard {shard.shard_id}: {len(shard.files)} files, {format_size(shard_bytes)}, "
         f"{shard.source_url} -> {shard.destination_url}"
     )
+
+    copied = _copy_to_bucket(shard) if is_bucket_url(shard.destination_url) else _copy_to_object_store(shard)
+    _write_json(shard_record_url(shard.destination_url, shard.shard_id), [asdict(c) for c in copied])
+    _report(f"shard {shard.shard_id}: recorded {len(copied)} verified files")
+    return len(copied)
+
+
+def _copy_to_object_store(shard: CopyShard) -> list[CopiedObject]:
+    """Stream every file of *shard* to an object-store destination and verify each one."""
+    source_fs, source_root = filesystem_for(shard.source_url)
+    destination_fs, destination_root = filesystem_for(shard.destination_url, s3_upload_policy=S3UploadPolicy.FIXED_PARTS)
 
     def copy_one(file: SourceFile) -> CopiedObject:
         started = time.monotonic()
@@ -283,14 +368,50 @@ def _copy_shard(shard: CopyShard) -> int:
         )
         counters.pipeline.update_counter("files_copied", 1)
         counters.pipeline.update_counter("bytes_copied", file.size)
-        return CopiedObject(file.path, file.size, file.identity, verified.destination_identity)
+        return CopiedObject(file.path, file.size, file.identity, verified.destination_identity, verified.sha256)
 
     with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
         # list() re-raises the first failure, so Zephyr retries the whole shard and no record is written.
-        copied = list(pool.map(copy_one, shard.files))
-    _write_json(shard_record_url(shard.destination_url, shard.shard_id), [asdict(c) for c in copied])
-    _report(f"shard {shard.shard_id}: recorded {len(copied)} verified files")
-    return len(copied)
+        return list(pool.map(copy_one, shard.files))
+
+
+def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
+    """Copy every file of *shard* to this worker's disk, then upload and verify them in the bucket."""
+    source_fs, source_root = filesystem_for(shard.source_url)
+    with tempfile.TemporaryDirectory(prefix="copy-prefix-") as scratch:
+        local_fs, local_root = filesystem_for(scratch)
+        # Source keys are opaque, so local files are named by position.
+        local_names = {file.path: str(index) for index, file in enumerate(shard.files)}
+
+        def download(file: SourceFile) -> str:
+            verified = copy_verified_object(
+                source_fs,
+                f"{source_root}/{file.path}",
+                local_fs,
+                f"{local_root}/{local_names[file.path]}",
+                expected_size=file.size,
+                expected_identity=file.identity,
+            )
+            return verified.sha256
+
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
+            sha256 = dict(zip(local_names, pool.map(download, shard.files), strict=True))
+        _report(f"shard {shard.shard_id}: read {len(shard.files)} files in {time.monotonic() - started:.0f}s")
+
+        started = time.monotonic()
+        xet_hashes = upload_verified_bucket_files(
+            shard.destination_url, {path: Path(scratch) / name for path, name in local_names.items()}
+        )
+        _report(f"shard {shard.shard_id}: uploaded and verified in {time.monotonic() - started:.0f}s")
+    counters.pipeline.update_counter("files_copied", len(shard.files))
+    counters.pipeline.update_counter("bytes_copied", sum(file.size for file in shard.files))
+    return [
+        CopiedObject(
+            file.path, file.size, file.identity, f"{XET_IDENTITY_PREFIX}{xet_hashes[file.path]}", sha256[file.path]
+        )
+        for file in shard.files
+    ]
 
 
 def _report(message: str) -> None:
@@ -315,7 +436,7 @@ def shard_is_copied(shard: CopyShard, record: Sequence[CopiedObject] | None, des
             or entry is None
             or item.source_identity != file.identity
             or int(entry["size"]) != file.size
-            or f"{ETAG_IDENTITY_PREFIX}{object_etag(entry)}" != item.destination_identity
+            or listed_identity(entry) != item.destination_identity
         ):
             return False
     return True
@@ -323,7 +444,7 @@ def shard_is_copied(shard: CopyShard, record: Sequence[CopiedObject] | None, des
 
 def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
     """Shards without a record, or with a destination object that no longer matches it."""
-    recorded = recorded_shard_ids(destination_url)
+    recorded = shard_record_objects(destination_url, shards)
     with_record = [shard for shard in shards if shard.shard_id in recorded]
     with ThreadPoolExecutor(max_workers=RECORD_READ_THREADS) as pool:
         records = pool.map(lambda shard: _read_json(shard_record_url(destination_url, shard.shard_id)), with_record)
@@ -331,7 +452,7 @@ def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[C
             shard.shard_id: [CopiedObject(**item) for item in record]
             for shard, record in zip(with_record, records, strict=True)
         }
-    destination = list_objects(destination_url)
+    destination = listed_objects(destination_url, (file.path for shard in with_record for file in shard.files))
     return [shard for shard in shards if not shard_is_copied(shard, by_id.get(shard.shard_id), destination)]
 
 
@@ -340,6 +461,12 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     files = source_files(source_url)
     if not files:
         raise ValueError(f"{source_url} holds no files")
+    largest = max(files, key=lambda file: file.size)
+    if is_bucket_url(destination_url) and largest.size > BUCKET_MAX_FILE_BYTES:
+        raise ValueError(
+            f"{source_url}/{largest.path} is {format_size(largest.size)}; "
+            f"Hugging Face accepts no file above {format_size(BUCKET_MAX_FILE_BYTES)}"
+        )
     shards = [
         CopyShard(shard_id(group), source_url, destination_url, group)
         for group in pack_shards(files, TARGET_SHARD_BYTES, MAX_SHARD_FILES)
@@ -348,7 +475,17 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     _report(f"source: {len(files)} files, {format_size(_shard_bytes(shards))} in {len(shards)} shards")
     _report(f"already copied and matching: {len(shards) - len(pending)} shards")
     _report(f"to copy: {len(pending)} shards, {format_size(_shard_bytes(pending))}")
+    worker_disk = worker_resources(destination_url, pending).disk
+    _report(f"largest file: {format_size(largest.size)}; each worker gets {worker_disk} disk")
     return shards, pending
+
+
+def worker_resources(destination_url: str, pending: Sequence[CopyShard]) -> ResourceConfig:
+    """Worker resources for the copy; a Hugging Face copy needs disk for its largest pending shard."""
+    if not is_bucket_url(destination_url) or not pending:
+        return WORKER_RESOURCES
+    largest_shard = max(_shard_bytes([shard]) for shard in pending)
+    return replace(WORKER_RESOURCES, disk=f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g")
 
 
 @dataclass(frozen=True)
@@ -398,16 +535,12 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
     def report() -> None:
         while not stop.wait(PROGRESS_INTERVAL):
             try:
-                records = list_objects(records_url)
+                records = shard_record_objects(destination_url, pending)
             except Exception as error:
                 # One failed listing must not end progress reports for the rest of a long copy.
                 _report(f"progress report skipped: listing {records_url} failed: {error!r}")
                 continue
-            written = {
-                path.removesuffix(SHARD_RECORD_SUFFIX)
-                for path, entry in records.items()
-                if entry["LastModified"] >= started_at
-            }
+            written = {shard_id for shard_id, entry in records.items() if entry["LastModified"] >= started_at}
             copied = [shard for shard_id, shard in pending_by_id.items() if shard_id in written]
             copied_bytes = _shard_bytes(copied)
             progress = Progress(
@@ -429,16 +562,26 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
         thread.join()
 
 
+def _remove_completion_record(destination_url: str) -> None:
+    """Remove a completion record left by an earlier run, so it cannot vouch for this one."""
+    if is_bucket_url(destination_url):
+        if bucket_file_info(status_url(destination_url), [COMPLETION_RECORD]):
+            delete_bucket_files(status_url(destination_url), [COMPLETION_RECORD])
+        return
+    filesystem, completion = filesystem_for(f"{status_url(destination_url)}/{COMPLETION_RECORD}")
+    if filesystem.exists(completion):
+        filesystem.rm(completion)
+
+
 def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     """Iris-side entrypoint: plan, copy the pending shards, verify, and write the completion record."""
     shards, pending = _plan(source_url, destination_url)
     completion_url = f"{status_url(destination_url)}/{COMPLETION_RECORD}"
     if pending:
-        filesystem, completion = filesystem_for(completion_url)
-        if filesystem.exists(completion):
-            filesystem.rm(completion)
+        _remove_completion_record(destination_url)
         _report(f"copying {len(pending)} shards on up to {max_workers} workers")
-        ctx = ZephyrContext(name="copy-prefix", resources=WORKER_RESOURCES, max_workers=max_workers)
+        resources = worker_resources(destination_url, pending)
+        ctx = ZephyrContext(name="copy-prefix", resources=resources, max_workers=max_workers)
         with _progress_reports(shards, pending, destination_url):
             ctx.execute(Dataset.from_list(pending).map(_copy_shard))
 
@@ -472,7 +615,8 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     type=click.Choice(list(RunNear), case_sensitive=False),
     default=RunNear.SOURCE,
     show_default=True,
-    help="Run on the CoreWeave cluster in the source's or the destination's region.",
+    help="Run on the CoreWeave cluster in the source's or the destination's region; "
+    "a Hugging Face copy runs near the source.",
 )
 @click.option(
     "--max-workers",
@@ -483,11 +627,13 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
 )
 @click.option("--dry-run", is_flag=True, help="List the source and shard records from this machine and report.")
 def main(source_url: str, destination_url: str, run_near: str, max_workers: int, dry_run: bool) -> None:
-    """Copy a CoreWeave prefix to another CoreWeave prefix on an Iris cluster."""
+    """Copy a CoreWeave prefix to a CoreWeave prefix or a Hugging Face bucket prefix on an Iris cluster."""
     # Iris reports submission progress and streams the job's log lines through logging.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     source = storage_prefix(source_url)
-    destination = storage_prefix(destination_url)
+    destination = destination_prefix(destination_url)
+    if is_bucket_url(destination) and RunNear(run_near) == RunNear.DESTINATION:
+        raise click.BadParameter("a Hugging Face destination has no cluster; the copy runs near the source")
     if prefixes_overlap(source, destination) or prefixes_overlap(source, status_url(destination)):
         raise click.BadParameter("source and destination prefixes overlap")
     if dry_run:

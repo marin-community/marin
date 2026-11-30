@@ -1,7 +1,7 @@
 # Marin storage tooling
 
 Storage reporting for the `marin-*` GCS buckets, telemetry for CoreWeave
-object storage, and bulk copies between CoreWeave prefixes.
+object storage, and bulk copies from CoreWeave prefixes.
 
 ## Storage report (on demand)
 
@@ -88,8 +88,42 @@ and unchecked. `--max-workers` (default 50, at 2 CPUs and 8 GB each) bounds the
 Zephyr pool so the copy fits in the CPU node pool.
 
 CoreWeave rejects `CopyObject` between buckets in different regions
-(`InvalidRegion`), so every byte passes through a worker. Only CoreWeave
-prefixes are accepted; Hugging Face buckets and R2 are not supported yet.
+(`InvalidRegion`), so every byte passes through a worker. The source must be
+a CoreWeave prefix; R2 is not supported yet.
+
+### Copying to a Hugging Face bucket
+
+`--to hf://buckets/<owner>/<bucket>/<prefix>` copies a CoreWeave prefix into a
+Hugging Face bucket. The bucket must already exist; the tool creates none.
+Export `HF_TOKEN` with write access to it alongside the CoreWeave key. Iris
+forwards both to the job. The job runs near the source.
+
+```bash
+export CW_KEY_ID=<key-id> CW_KEY_SECRET=<key-secret> HF_TOKEN=<token>
+uv run scripts/ops/storage/copy_prefix.py \
+  --from s3://marin-us-east-02a/marin/<prefix> \
+  --to hf://buckets/<owner>/<bucket>/<prefix> \
+  --dry-run
+```
+
+A bucket file has no ETag, so the checks differ from a CoreWeave destination:
+
+- A worker copies one shard's files to its own disk first, with the same
+  source checks, so each worker's disk request is its largest shard plus 8 GiB.
+  The dry run prints the largest file and that disk size.
+- The worker computes each file's Xet hash from the bytes on its disk, uploads
+  the files, and requires the bucket to list each one with that size and hash.
+  A file that already has them is not uploaded again. An uploaded file that
+  differs is deleted and the shard fails.
+- Shard records store each file's Xet hash and the SHA-256 of the bytes read
+  from CoreWeave. Resume and the final pass compare the listed size and Xet
+  hash with the records.
+- A source file above 500 GB stops the job before any copy; Hugging Face
+  rejects such a file.
+
+An interrupted run leaves the files it uploaded and no record for the
+unfinished shard. The rerun reads that shard again and uploads only what the
+bucket lacks. Nothing is ever deleted at the source.
 
 ## CoreWeave storage telemetry
 
