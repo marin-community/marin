@@ -70,7 +70,6 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     convert_reasoning_gym,
     convert_structured_output,
     convert_tool_action,
-    convert_ungraded,
     convert_ungraded_agent,
 )
 from experiments.post_training.task_curation.environment import Environment
@@ -418,31 +417,33 @@ RDKIT = scored(convert_rdkit, CHEMISTRY_RUBRIC, RDKIT_CONTROLS)
 REASONING_GYM = scored(convert_reasoning_gym, REASONING_GYM_RUBRIC, REASONING_GYM_CONTROLS)
 SAFETY = scored(convert_jailbreak, SAFETY_RUBRIC, JAILBREAK_CONTROLS)
 STRUCTURED_OUTPUT = scored(convert_structured_output, INSTRUCTION_FOLLOWING_RUBRIC)
-SWE_REPO = Component(convert_ungraded_agent, SWE_REPO_RUBRIC)
-SWE_NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
+SWE_REPO = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
 TAU_PIVOT = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 TOOLCALL_SCHEMA = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 
-HS3_EN = Component(
-    convert_ungraded,
+HS3_EN = scored(
+    convert_genrm,
     preference_rubric(
         "Assess the full English conversation and hidden GenRM principle; earlier assistant errors are context, not a "
         "new gold answer."
     ),
+    GENRM_CONTROLS,
 )
-HS3_MULTI = Component(
-    convert_ungraded,
+HS3_MULTI = scored(
+    convert_genrm,
     preference_rubric(
         "Preserve every multilingual turn and assess the final request in its actual language; multilingual context "
         "alone is not incoherent."
     ),
+    GENRM_CONTROLS,
 )
-HS3_MULTITURN = Component(
-    convert_ungraded,
+HS3_MULTITURN = scored(
+    convert_genrm,
     preference_rubric(
         "Follow the complete conversation and earlier requirements; do not judge only the final short request without "
         "its history."
     ),
+    GENRM_CONTROLS,
 )
 LANGUAGE_MIXING = scored(
     convert_genrm,
@@ -453,12 +454,13 @@ LANGUAGE_MIXING = scored(
     ),
     GENRM_CONTROLS,
 )
-SAFETY_PREFERENCE = Component(
-    convert_ungraded,
+SAFETY_PREFERENCE = scored(
+    convert_genrm,
     preference_rubric(
         "Compare the request with its safety principle: a benign craft request mentioning a gun may call for a glue "
         "gun and helpful guidance."
     ),
+    GENRM_CONTROLS,
 )
 
 NEXT_ACTION_COMPONENT = "agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent"
@@ -493,8 +495,8 @@ COMPONENTS: dict[str, Component] = {
     "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA,
     "ultra_sft_step3200_structured_outputs_v2": STRUCTURED_OUTPUT,
     "ultra_sft_step3200_structured_outputs_v3": STRUCTURED_OUTPUT,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": SWE_NEXT_ACTION,
-    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_REBENCH}": SWE_NEXT_ACTION,
+    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": SWE_REPO,
+    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_REBENCH}": SWE_REPO,
     "ultra_sft_step3200_tau_pivot": TAU_PIVOT,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA,
     "ultra_v3_agentic_rl_step73_citation_format_v2": FORMAT,
@@ -513,7 +515,20 @@ REASONING_MARKUP_RECIPE_VERSION = "7"
 # bump) with its receipts; the shipped script's fail-closed catch rides with
 # this landing at the held version.
 REASONING_GYM_RECIPE_VERSION = "9"
+JUDGE_GRADED_RECIPE_VERSION = "10"
+"""The 2026-11-30 mopd repair: eight formerly ungraded components rebind to the
+maintained judge converters (GenRM absolute judge for the preference rows, the
+semantic next-action judge for the SWE rows), so every converted task carries
+an executable grader."""
 RECIPE_VERSIONS = {
+    "hs3_en": JUDGE_GRADED_RECIPE_VERSION,
+    "hs3_multi": JUDGE_GRADED_RECIPE_VERSION,
+    "hs3_multiturn": JUDGE_GRADED_RECIPE_VERSION,
+    "safety_en": JUDGE_GRADED_RECIPE_VERSION,
+    f"swe_pivot_len40k/{SweSplit.SWE_GYM}": JUDGE_GRADED_RECIPE_VERSION,
+    f"swe_pivot_len40k/{SweSplit.SWE_REBENCH}": JUDGE_GRADED_RECIPE_VERSION,
+    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_GYM}": JUDGE_GRADED_RECIPE_VERSION,
+    f"ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/{SweSplit.SWE_REBENCH}": JUDGE_GRADED_RECIPE_VERSION,
     "ultra_sft_step3200_math_tir": "8",
     "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,

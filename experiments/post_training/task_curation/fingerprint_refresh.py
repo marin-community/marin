@@ -28,6 +28,7 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
     FINGERPRINT_POINTER,
     LOCATOR_POINTER,
     RegistryPointers,
+    optional_dedup_pointer_file,
     publish_update,
     read_fingerprints,
     stage_update,
@@ -82,6 +83,7 @@ def on_disk_pointers(checkout: Path) -> RegistryPointers:
     return RegistryPointers(
         fingerprints=RegistryReference.model_validate_json((checkout / FINGERPRINT_POINTER).read_bytes()),
         locators=RegistryReference.model_validate_json((checkout / LOCATOR_POINTER).read_bytes()),
+        dedup=optional_dedup_pointer_file(checkout),
     )
 
 

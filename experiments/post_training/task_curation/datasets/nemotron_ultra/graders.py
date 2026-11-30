@@ -843,14 +843,6 @@ def _ungraded(
     return _agent_task(row, request, providers, GraderPackage(grader), changes)
 
 
-def convert_ungraded(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """A conversation component whose agent cannot run here."""
-    request = blend_request(row.data)
-    if isinstance(request, ImportRejection):
-        return request
-    return _ungraded(row, request, _agent_provider(request) if request.tools else {})
-
-
 def convert_ungraded_agent(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """An agent-environment component, whose initial state the NeMo Gym agent also serves."""
     request = blend_request(row.data)
