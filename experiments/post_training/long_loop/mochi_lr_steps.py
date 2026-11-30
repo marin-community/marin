@@ -47,6 +47,7 @@ class Arm(StrEnum):
     STEPS = "lr-s-150"
     LR3 = "lr-3e-5"
     LR10 = "lr-1e-4"
+    LR_LOW_RATIO = "lr-3e-6-ratio"
     LR3_RATIO = "lr-3e-5-ratio"
     LR10_RATIO = "lr-1e-4-ratio"
 
@@ -63,11 +64,13 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         Arm.STEPS: 1e-5,
         Arm.LR3: 3e-5,
         Arm.LR10: 1e-4,
+        Arm.LR_LOW_RATIO: 3e-6,
         Arm.LR3_RATIO: 3e-5,
         Arm.LR10_RATIO: 1e-4,
     }[arm]
-    if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO):
+    if arm in (Arm.LR_LOW_RATIO, Arm.LR3_RATIO, Arm.LR10_RATIO):
         optimizer["optimizer_kwargs"]["adam_lr"] = {
+            Arm.LR_LOW_RATIO: 6.923076923076923e-7,
             Arm.LR3_RATIO: 6.923076923076923e-6,
             Arm.LR10_RATIO: 2.307692307692308e-5,
         }[arm]
