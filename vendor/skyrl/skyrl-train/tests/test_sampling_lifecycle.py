@@ -33,7 +33,12 @@ from skyrl_train.utils.trainer_utils import ResumeMode
 
 
 class CheckpointPolicy:
-    def async_run_ray_method(self, _dispatch, operation, *, ckpt_dir, **kwargs):
+    def async_run_ray_method(self, _dispatch, operation, *, ckpt_dir=None, **kwargs):
+        if operation == "checkpoint_write_done":
+            return [True]
+        if operation == "finish_checkpoint":
+            return []
+        assert ckpt_dir is not None
         path = Path(ckpt_dir) / "rank_0.pt"
         if operation == "save_checkpoint":
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +105,7 @@ def test_sampling_assignment_serializes_predictions_for_thompson_only(monkeypatc
 @pytest.fixture
 def budget_trainer(tmp_path, monkeypatch):
     monkeypatch.setattr("skyrl_train.trainer.ray.get", lambda refs: refs)
+    monkeypatch.setattr("skyrl_train.trainer.ray.wait", lambda refs, **kwargs: (refs, []))
 
     def make(*, budget=100, milestones=(), mode=ResumeMode.LATEST, resume_path=None, reset_step=False, eval_interval=-1):
         cfg = get_default_config()
