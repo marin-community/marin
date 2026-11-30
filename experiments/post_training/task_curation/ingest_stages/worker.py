@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import requests
 from marin.execution.lazy import materialized_config
@@ -170,7 +170,9 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
             for stage, node in zip(IngestStage, graph.nodes, strict=True)
         ]
         if request.phase is WorkerPhase.PREFLIGHT:
-            result = {
+            # Annotated so the conditional improve_plan key assignment below does not
+            # widen the literal's inferred value type (pyrefly's dict mutation rule).
+            result: dict[str, Any] = {
                 "phase": request.phase.value,
                 "execution_sha256": canonical_sha256(execution.identity()),
                 "qc_cluster": qc_cluster,
