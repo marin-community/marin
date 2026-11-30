@@ -250,6 +250,27 @@ def _submounts(mountinfo: str, directories: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(dict.fromkeys(points), key=lambda point: (point.count("/"), point)))
 
 
+def _image_overlay_root_ready(mountinfo: str, lower: Path, overlay: Path) -> bool:
+    for line in mountinfo.splitlines():
+        mount, filesystem = line.split(" - ", 1)
+        if mount.split()[4] != "/":
+            continue
+        fields = filesystem.split()
+        if fields[0] != "overlay":
+            return False
+        options = dict(
+            (name, re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value))
+            for option in fields[2].split(",")
+            for name, separator, value in [option.partition("=")]
+            if separator
+        )
+        return all(
+            options.get(name) == str(path)
+            for name, path in (("lowerdir", lower), ("upperdir", overlay / "upper"), ("workdir", overlay / "work"))
+        )
+    return False
+
+
 def read_only_system_mounts() -> tuple[str, ...]:
     """The paths the host mounts inside overlaid directories; copy-on-write machines keep them read-only."""
     return _submounts(MOUNTINFO.read_text(), _overlaid_directories())
@@ -705,12 +726,19 @@ class LocalMachine:
                             # info-fd is written before bwrap finishes mounting
                             # and pivoting. Pinning root earlier would capture
                             # the host root rather than the guest root.
-                            expected = self.root.stat()
-                            actual = os.stat(f"/proc/{pid}/root")
+                            if self._image_overlay is None:
+                                expected = self.root.stat()
+                                actual = os.stat(f"/proc/{pid}/root")
+                                final_root = (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino)
+                            else:
+                                assert self.image is not None
+                                final_root = _image_overlay_root_ready(
+                                    Path(f"/proc/{pid}/mountinfo").read_text(), self.image.root, self._image_overlay
+                                )
                             expected_uid = 0 if self.image is not None else os.geteuid()
                             mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
                             final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                            if final_user and final_root:
                                 break
                         except json.JSONDecodeError:
                             pass  # bwrap may still be writing its single status document.
