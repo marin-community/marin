@@ -43,6 +43,8 @@ from experiments.post_training.mismatch_probe.report import (
 
 REPLAY = _trainer_scoring(0, ROUTER_REPLAY_MODE)
 SERVING = _rescore_scoring(0)
+# Maximum binary-KL support examples recorded per repeat contrast.
+SUPPORT_EXAMPLE_CAP = 10
 METRICS = (
     "tokens",
     "abs_mean",
@@ -63,8 +65,8 @@ class FrozenIdentity(NamedTuple):
     tokenizer_fingerprint: str
     starting_global_step: int
     hardware_json: str
-    sample_ids: list
-    native_order: list
+    sample_ids: list[str]
+    native_order: list[int]
     padded_rows: int
     native_micro_batch_size: int
 
@@ -129,9 +131,9 @@ def repeat_metrics(baseline: ArchiveData, repeat: ArchiveData, scoring: str) -> 
                             "repeat_logprob": repeated,
                         }
                     )
-            if len(support_examples) >= 10:
+            if len(support_examples) >= SUPPORT_EXAMPLE_CAP:
                 break
-        summary["binary_kl_support_examples"] = support_examples[:10]
+        summary["binary_kl_support_examples"] = support_examples[:SUPPORT_EXAMPLE_CAP]
     return summary
 
 

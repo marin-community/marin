@@ -21,7 +21,7 @@ from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, DAYTONA_TARGET_E
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.namespacing import user_owned_name
-from marin.rl.cli import rl_build_options
+from marin.rl.cli import DAYTONA_RL_API_KEY_ENV, rl_build_options
 from marin.rl.skyrl import (
     IRIS_HUB_CLUSTER_CONFIG,
     ArtifactDataSource,
@@ -50,13 +50,12 @@ SAMPLES_PER_PROMPT = 3
 PROMPT_COUNT = 200
 SEED = 17
 CLUSTER = "cw-us-east-08a"
-# Bounding the last-PP-stage logits tensor: holdout responses run to the 98304
-# trajectory cap, so the vocab reduction is chunked and FP32 arms double the
-# unchunked logits the probe exists to measure.
+# The last pipeline stage reduces the full-vocabulary logits to chosen-token
+# log-probs; holdout responses run to the 98304-token trajectory cap, so the
+# reduction is chunked to bound that stage's peak memory.
 LOGPROB_CHUNK_SIZE = 1024
 TOKENIZER = "marin-community/marin-tokenizer-tools"
 TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
-DAYTONA_RL_API_KEY_ENV = "DAYTONA_RL_API_KEY"
 # Context budget the Pi agent and every turn share: request window, per-turn
 # generation cap, and the reserve kept free for in-context compaction.
 REQUEST_WINDOW_TOKENS = 131072
