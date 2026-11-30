@@ -199,11 +199,11 @@ startup during multi-rank XLA compilation). When launching directly from a `gs:/
 with `--data-parallel-size > 1`, multiple vLLM `ApiServer` processes can race while rewriting
 `tokenizer.json` in vLLM's shared `model_streamer` cache directory; pass an HF repo ID instead (so
 weights stream from the GCS cache while the tokenizer loads from the locked HF cache) or pass
-`--vllm-arg=--tokenizer=<HF repo>` (with `--vllm-arg=--tokenizer-revision=<sha>`). Minted capability
-URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) forward `X-Session-ID` from
-off-cluster clients including CoreWeave pods. On allowlist-enforced CoreWeave clusters, submit the
-client job that calls the URL with `iris job run --egress-allow iris.oa.dev:443`; `marin-serve iris`
-has no such option.
+`--vllm-arg=--tokenizer=<HF repo>` (with `--vllm-arg=--tokenizer-revision=<sha>`).
+
+Minted capability URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) forward `X-Session-ID`
+from off-cluster clients, including CoreWeave pods. On CoreWeave clusters that enforce an egress
+allowlist, pass `--egress-allow iris.oa.dev:443` to `iris job run` when launching the client job.
 
 `--vllm-release` reads `marin-vllm-gpu-manifest.json` from a [published release](https://github.com/marin-community/vllm/releases).
 Omitting it uses the normal runtime.
