@@ -421,7 +421,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, gh_issue):
         assert entry_module == module
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles

@@ -59,6 +59,7 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
+        None,
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -109,6 +110,14 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         set_job_info(None)
 
 
+@pytest.mark.parametrize("gh_issue", [None, "marin-community/marin#7"])
+def test_the_coordinator_is_tagged_rl_with_the_runs_issue(gh_issue) -> None:
+    _, request = _coordinator_request(
+        [_step(_execution())], "experiments.test_rl", ("--run",), Path("/workspace/marin"), {}, gh_issue
+    )
+    assert (request.tracking_category, request.tracking_gh_issue) == ("rl", gh_issue)
+
+
 def test_coordinator_request_requires_a_skyrl_step() -> None:
     with pytest.raises(ValueError, match="did not construct a SkyRL artifact step"):
         _coordinator_request(
@@ -117,6 +126,7 @@ def test_coordinator_request_requires_a_skyrl_step() -> None:
             ("--run",),
             Path("/workspace/marin"),
             {},
+            None,
         )
 
 

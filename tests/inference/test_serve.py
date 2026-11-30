@@ -26,7 +26,7 @@ from fray.types import ANY_REGION, ResourceConfig, create_environment
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
 from iris.cluster.types import JobName
-from iris.rpc import controller_pb2
+from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
 from marin.inference import iris_vllm
@@ -1011,6 +1011,13 @@ def test_iris_serve_mints_capability(monkeypatch):
         "https://iris.oa.dev",
         24.0,
     )
+
+
+def test_iris_serve_tags_the_service_job_inference(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--no-wait")
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs.get("tags") == job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_INFERENCE)
 
 
 def test_iris_serve_no_wait_is_an_explicit_opt_out_of_minting(monkeypatch):

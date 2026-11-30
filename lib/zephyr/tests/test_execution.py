@@ -20,7 +20,7 @@ import pytest
 import zephyr.coordinator as coordinator_module
 from fray.actor import ActorContext
 from fray.local_backend import LocalClient
-from fray.types import ResourceConfig
+from fray.types import ActorConfig, ResourceConfig
 from rigging.filesystem.storage_path import StoragePath
 from zephyr import counters
 from zephyr import worker as worker_module
@@ -1995,3 +1995,24 @@ def test_undrained_execution_keeps_storage(coordinator, tmp_path):
 
     coordinator.release_execution(TEST_EXECUTION_ID)
     assert shared_data.exists()
+
+
+def test_only_the_coordinator_carries_a_tracking_category(tmp_path, monkeypatch):
+    # The workers are the coordinator's child job on Iris and inherit its category.
+    created: list[tuple[str, str | None]] = []
+    create_actor_group = LocalClient.create_actor_group
+
+    def recording_create_actor_group(self, actor_class, *args, actor_config=ActorConfig(), **kwargs):
+        created.append((actor_class.__name__, actor_config.tracking_category))
+        return create_actor_group(self, actor_class, *args, actor_config=actor_config, **kwargs)
+
+    monkeypatch.setattr(LocalClient, "create_actor_group", recording_create_actor_group)
+    client = LocalClient()
+    context = ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path))
+    try:
+        assert context.execute(Dataset.from_list([1]).map(lambda x: x + 1)).results == [2]
+    finally:
+        context.shutdown()
+        client.shutdown(wait=True)
+
+    assert created == [("ZephyrCoordinator", "data-processing"), ("ZephyrWorker", None)]

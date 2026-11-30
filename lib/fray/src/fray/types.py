@@ -575,12 +575,19 @@ class ActorConfig:
 
     `priority` is forwarded to the underlying backend if supported. 0 leaves
     the backend to use its default priority.
+
+    `tracking_category` is the actor group job's Iris tracking category, such
+    as ``"data-processing"`` (the values ``iris job run --tracking-category``
+    takes). None leaves it to the parent job's. Only the Iris backend reads it,
+    and checks the name at submit; the local backend, which cannot import Iris,
+    ignores it, so a misspelled name fails only on a cluster.
     """
 
     max_concurrency: int = 1
     max_restarts: int | None = None
     max_task_retries: int | None = None
     priority: int = 0
+    tracking_category: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +730,14 @@ class JobRequest:
         timeout: Backend-enforced execution deadline, if supported.
         termination_grace: Time for graceful SIGTERM shutdown, if supported.
         ports: Named listeners allocated per task by backends that support them.
+        tracking_category: The job's Iris tracking category, such as ``"inference"``
+            (the values ``iris job run --tracking-category`` takes). None leaves it
+            to the parent job's. Only the Iris backend reads it, and checks the name
+            at submit; the local backend, which cannot import Iris, ignores it, so a
+            misspelled name fails only on a cluster.
+        tracking_gh_issue: The GitHub issue the job is for, as its URL or
+            ``<owner>/<repo>#<n>``. None leaves it to the parent job's. Only the
+            Iris backend reads it.
     """
 
     name: str
@@ -738,6 +753,8 @@ class JobRequest:
     timeout: Duration | None = None
     termination_grace: Duration | None = None
     ports: tuple[str, ...] = ()
+    tracking_category: str | None = None
+    tracking_gh_issue: str | None = None
 
     def __post_init__(self):
         if " " in self.name:

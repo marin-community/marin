@@ -29,6 +29,29 @@ that sets no category takes its parent's.
 A canary or ferry that runs an evaluation is `testing` at the root; the
 evaluation job under it is `evaluation`.
 
+### Set by libraries
+
+Some libraries tag the jobs they start, so their category is the kind of work
+whatever the root says. An evaluation root's vLLM servers are therefore
+`inference`, and a pre-training pipeline's tokenization is `data-processing`: to
+group compute by purpose, group by the root job's category, not each job's own.
+
+- Zephyr: a pipeline's coordinator is `data-processing`; its workers inherit it.
+- The inference launcher (`marin.inference`, including the standalone service
+  CLI): servers, broker workers, the broker and weight preparation are
+  `inference`.
+- `marin.experiment.train.train_job`: `training` by default; pass
+  `tracking_category="pre-training"` or `"sft"` when the training job is itself
+  the root.
+- The RL launcher (`experiments/post_training/snowball_rl.py` and the other RL
+  presets): the coordinator is `rl`, and with `--issue N` it carries that issue;
+  the SkyRL job inherits both. Run from inside an Iris job, the launcher runs its
+  graph in place and submits no coordinator, so the jobs take the enclosing
+  job's tags.
+
+Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
+`ActorConfig(tracking_category=...)`; only the Iris backend uses them.
+
 ## Description
 
 Free text of up to 1000 characters on what the job does.
