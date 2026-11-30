@@ -88,17 +88,27 @@ class DeliveryContractMissingEvidence(BaseModel):
     census: SealedReceipt
 
 
+class GraderDefectEvidence(BaseModel):
+    """The grader-defect closure's evidence: the sealed converter rejection receipt
+    that measures the population's rows as failing conversion on a grader defect."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rejection: SealedReceipt
+
+
 class SourceClosureConfig(BaseModel):
     """The reviewed config that drives one typed closure landing."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_id: str = Field(min_length=1)
-    reason: Literal["duplicate-of-source", "license-ban", "delivery-contract-missing"]
+    reason: Literal["duplicate-of-source", "license-ban", "delivery-contract-missing", "grader-defect"]
     ruling: str = Field(min_length=1)
     duplicate_of_source: DuplicateOfSourceEvidence | None = None
     license_ban: LicenseBanEvidence | None = None
     delivery_contract_missing: DeliveryContractMissingEvidence | None = None
+    grader_defect: GraderDefectEvidence | None = None
 
     def receipt(self) -> SealedReceipt:
         """The closure's sealed evidence document for the configured reason."""
@@ -112,6 +122,10 @@ class SourceClosureConfig(BaseModel):
                     "a delivery-contract-missing closure config carries no delivery_contract_missing census"
                 )
             return self.delivery_contract_missing.census
+        if self.reason == "grader-defect":
+            if self.grader_defect is None:
+                raise ValueError("a grader-defect closure config carries no grader_defect rejection receipt")
+            return self.grader_defect.rejection
         if self.license_ban is None:
             raise ValueError("a license-ban closure config carries no license_ban assessment")
         return self.license_ban.assessment
@@ -196,6 +210,25 @@ def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusio
                 message=message,
                 uri=config.delivery_contract_missing.census.uri,
                 sha256=config.delivery_contract_missing.census.sha256,
+            ),
+        )
+    if config.reason == "grader-defect":
+        assert config.grader_defect is not None
+        message = (
+            f"Coordinator ruling: {config.ruling} The sealed converter rejection receipt measures the "
+            "population's rows as failing conversion on a grader defect (the grader needs its own Docker "
+            "grading service, which by the 2026-11-28 FineEnvs ruling stays behind the Harbor runtime), so "
+            "the population's reward is untrustworthy as an executable TaskSpec population. Clears when a "
+            "replacement ruling admits a republished population whose grader converts through the maintained "
+            "machinery."
+        )
+        return ExclusionClaim(
+            reason=ExclusionReason.GRADER_DEFECT,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=message,
+                uri=config.grader_defect.rejection.uri,
+                sha256=config.grader_defect.rejection.sha256,
             ),
         )
     message = (
@@ -309,8 +342,7 @@ def land_closure(config: SourceClosureConfig, checkout: Path, who: str, staged: 
             "--who",
             who,
             "--what",
-            f"Unified typed closure of {config.source_id} as {config.reason} with the fingerprint rebind "
-            "in one landing",
+            f"Unified typed closure of {config.source_id} as {config.reason} with the fingerprint rebind in one landing",
         ],
         cwd=checkout,
         check=True,

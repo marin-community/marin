@@ -598,6 +598,8 @@ def write_native_conversion_artifacts(
     Converted plus excluded rows must cover every input row: a silently shrunken
     population would change the census contract without typed admission evidence.
     """
+    from collections import Counter  # noqa: PLC0415
+
     import pyarrow as pa  # noqa: PLC0415
     import pyarrow.parquet as pq  # noqa: PLC0415
 
@@ -623,7 +625,7 @@ def write_native_conversion_artifacts(
         "input_rows": counts["input_rows"],
         "converted_rows": counts["converted_rows"],
         "excluded_rows": counts["excluded_rows"],
-        "rejections": {"base_image_missing": counts["excluded_rows"]},
+        "rejections": dict(Counter(row["reason"] for row in counts.get("exclusions", []))),
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     if counts["converted_rows"] + counts["excluded_rows"] != counts["input_rows"]:

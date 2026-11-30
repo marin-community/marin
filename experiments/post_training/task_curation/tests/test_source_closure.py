@@ -14,6 +14,7 @@ from experiments.post_training.task_curation.claim_retirement import CLAIMS_DOCU
 from experiments.post_training.task_curation.ingest_stages.source_closure import (
     DeliveryContractMissingEvidence,
     DuplicateOfSourceEvidence,
+    GraderDefectEvidence,
     LicenseBanEvidence,
     SealedReceipt,
     SourceClosureConfig,
@@ -141,6 +142,38 @@ def test_delivery_contract_missing_claim_shape(tmp_path):
     assert claim.evidence.kind.value == "receipt"
     assert claim.evidence.uri == str(census)
     assert "unsatisfiable by construction" in claim.evidence.message
+
+
+def test_grader_defect_claim_shape(tmp_path):
+    rejection = tmp_path / "conversion-exclusions.jsonl"
+    rejection.write_text(
+        json.dumps(
+            {
+                "task_id": "r2e-gym-row-0",
+                "reason": "cohort_conversion_rejected",
+                "detail": (
+                    "r2e-gym-row-0: the package's compose stack builds a separate grader service "
+                    "(a client/serve grading bridge); a grader with its own build stays behind the Harbor runtime"
+                ),
+                "input_task_sha256": "0" * 64,
+            }
+        )
+        + "\n"
+    )
+    config = SourceClosureConfig(
+        source_id="TaskTrove:R2E-Gym__R2E-Gym-V1",
+        reason="grader-defect",
+        ruling="compose grader bridge stays behind the Harbor runtime; the release is ungradeable as published",
+        grader_defect=GraderDefectEvidence(
+            rejection=SealedReceipt(uri=str(rejection), sha256=hashlib.sha256(rejection.read_bytes()).hexdigest()),
+        ),
+    )
+    claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
+    assert claim.reason is ExclusionReason.GRADER_DEFECT
+    assert claim.binding is None
+    assert claim.evidence.kind.value == "receipt"
+    assert claim.evidence.uri == str(rejection)
+    assert "stays behind the Harbor runtime" in claim.evidence.message
 
 
 def test_config_reason_evidence_pairing_is_enforced(tmp_path):

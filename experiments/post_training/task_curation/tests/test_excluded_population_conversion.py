@@ -179,6 +179,42 @@ def test_convert_population_rows_excludes_only_a_missing_base():
     assert len(receipts) == 1
 
 
+def test_convert_population_rows_excludes_a_compose_grader_bridge_typed():
+    """A row the maintained cohort converter refuses (the compose grader bridge) is a
+    typed exclusion with the converter's refusal as its detail, not a crash."""
+    compose = (
+        b"services:\n"
+        b"  main:\n"
+        b"    build:\n"
+        b"      context: .\n"
+        b"      dockerfile: Dockerfile\n"
+        b"    command: [sleep, infinity]\n"
+        b"    depends_on:\n"
+        b"      grader:\n"
+        b"        condition: service_healthy\n"
+        b"  grader:\n"
+        b"    build:\n"
+        b"      context: grader\n"
+        b"      dockerfile: Dockerfile\n"
+        b"volumes: {}\n"
+    )
+    task = _v4_package(V4_DOCKERFILE)
+    resources = (
+        *task.resources.verifier,
+        inline_resource("environment/docker-compose.yaml", compose),
+    )
+    bridged = task.model_copy(update={"resources": task.resources.model_copy(update={"verifier": resources})})
+    rows = [
+        {"task_spec": _v4_package(V4_DOCKERFILE).model_dump_json()},
+        {"task_spec": bridged.model_dump_json()},
+    ]
+    _converted, _receipts, counts = convert_population_rows(rows, _resolve)
+    assert counts["converted_rows"] == 1
+    assert counts["excluded_rows"] == 1
+    assert counts["exclusions"][0]["reason"] == "cohort_conversion_rejected"
+    assert "separate grader service" in counts["exclusions"][0]["detail"]
+
+
 def test_missing_base_survives_pinning_as_the_typed_rejection():
     """A registry-missing base is the typed per-task exclusion, never a generic wrap."""
     dockerfile = V4_DOCKERFILE.replace("python:3.10-slim", "eclipse-temurin:17-jdk-jammy")

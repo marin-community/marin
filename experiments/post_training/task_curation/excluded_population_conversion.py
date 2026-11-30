@@ -35,7 +35,10 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from experiments.post_training.task_curation import native_source_conversion
-from experiments.post_training.task_curation.harbor_cohort_conversion import CONVERSION_PROTOCOL
+from experiments.post_training.task_curation.harbor_cohort_conversion import (
+    CONVERSION_PROTOCOL,
+    CohortConversionRejected,
+)
 from experiments.post_training.task_curation.harbor_cohort_release import (
     converter_revision,
     release_repo,
@@ -154,6 +157,20 @@ def convert_population_rows(rows: list[dict], resolve: Callable[[str], str]) -> 
                 {
                     "task_id": task.id,
                     "reason": "base_image_missing",
+                    "detail": str(error),
+                    "input_task_sha256": task_spec_sha256(adapted),
+                }
+            )
+            continue
+        except CohortConversionRejected as error:
+            # The maintained converter's own typed refusal (compose grader bridge,
+            # separate verifier image, multi-step, ...): the row cannot become an
+            # executable TaskSpec under the current rulings, so it excludes typed
+            # instead of crashing the population conversion.
+            exclusions.append(
+                {
+                    "task_id": task.id,
+                    "reason": "cohort_conversion_rejected",
                     "detail": str(error),
                     "input_task_sha256": task_spec_sha256(adapted),
                 }
