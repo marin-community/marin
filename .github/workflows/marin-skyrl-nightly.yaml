@@ -248,13 +248,9 @@ jobs:
           MARINA_GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.marina-auth.outputs.credentials_file_path }}
         run: |
           set -eo pipefail
-          schedule_args=()
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            schedule_args=(--scheduled-date "$(date -u +%F)")
-          fi
           uv run --frozen --all-packages --extra cpu --no-default-groups \
             python -m experiments.post_training.rl_nightly_controls --batch "$CONTROL_BATCH" \
-            --presets="$CONTROL_PRESETS" "${schedule_args[@]}" \
+            --presets="$CONTROL_PRESETS" ${{ github.event_name == 'schedule' && '--nightly' || '' }} \
             2>&1 | tee rl-controls.log
       - uses: actions/upload-artifact@v7
         if: always()

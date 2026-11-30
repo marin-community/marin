@@ -8,7 +8,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 
@@ -80,7 +80,7 @@ def main() -> int:
     source.add_argument("--comment-event", type=Path, help="GitHub issue_comment event payload.")
     source.add_argument("--check-presets", help="Validate a selector list before launch setup.")
     parser.add_argument("--presets", default="", help="Space-separated models or model/preset selectors.")
-    parser.add_argument("--scheduled-date", type=date.fromisoformat, help="UTC date of the scheduled invocation.")
+    parser.add_argument("--nightly", action="store_true", help="Launch one Mochi control for the current UTC date.")
     args = parser.parse_args()
     try:
         if args.comment_event is not None:
@@ -93,8 +93,8 @@ def main() -> int:
     except ValueError as error:
         parser.error(str(error))
     mochi_presets = [preset for model, preset in selected if model == MOCHI.model]
-    if args.scheduled_date is not None and mochi_presets:
-        mochi_preset = mochi_presets[args.scheduled_date.toordinal() % len(mochi_presets)]
+    if args.nightly and mochi_presets:
+        mochi_preset = mochi_presets[datetime.now(UTC).toordinal() % len(mochi_presets)]
         selected = [(model, preset) for model, preset in selected if model != MOCHI.model or preset is mochi_preset]
     configure_coreweave_s3()
     records = rl_index.list_attempts()
@@ -103,7 +103,7 @@ def main() -> int:
     for model, preset in selected:
         try:
             version = rl_gate.config_version(rl_gate.compose_preset(preset))
-            if args.scheduled_date is not None and model == MOCHI.model:
+            if args.nightly and model == MOCHI.model:
                 count = 1
             else:
                 cohort = completed_controls(records, model=model, preset=preset.name, version=version)
