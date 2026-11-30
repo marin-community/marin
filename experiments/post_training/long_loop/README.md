@@ -1382,6 +1382,25 @@ For router-replay policies the synthetic response carries complete, balanced
 expert choices through the normal replay controller; receipts name that routing
 mode. This tests capacity, not a bound on arbitrary expert-load imbalance.
 
+For Mochi max-length qualification, provide `memory_profile.max_response_length: 98304`
+alongside `max_sequence_length: 131072`. Pin the completed router-only fixture
+manifest with `replay_manifest_uri` and `replay_manifest_sha256`. The sizing
+program compares balanced replay with each captured load pattern at the same
+sequence/response lengths, fills every pipeline activation slot, and restores
+model, optimizer and RNG state separately between routing cases. Missing or
+changed fixture content fails the gate. Receipts include the response count
+and routing case for each measurement. A recipe with this guard disabled is
+not qualified merely because the sizing code exists.
+
+The trainer-only probe accepts matching `--max-response-length`,
+`--replay-manifest-uri` and `--replay-manifest-sha256` options. For a matching
+native geometry, `--native-policy-checkpoint` loads retained policy/optimizer
+state read-only before qualification. Use the `baseline` and `chunked` variants
+with the same immutable real batch; run max-capacity sizing before matched
+update timing so a failing baseline still tests the legal maximum. Launch
+qualification at interactive priority. Compare 64-GPU base/chunked results
+before requesting larger pipeline/context-parallel gangs.
+
 Each rank writes `trainer-sizing/rank-<rank>.json` under the run's export root.
 The receipt includes allocator peaks, duration and an estimate of device headroom
 that includes memory outside the allocator at the interval boundaries. Transient

@@ -67,6 +67,17 @@ def validate_megatron_config(cfg: DictConfig):
             raise ValueError("Trainer sizing requires an explicit positive memory_profile.max_sequence_length")
         if any(tokens > maximum for tokens in profile.valid_token_counts):
             raise ValueError("Trainer sizing token count exceeds memory_profile.max_sequence_length")
+        if profile.get("replay_manifest_uri") is not None:
+            for name in ("replay_manifest_sha256", "max_response_length"):
+                if name not in profile:
+                    raise ValueError(f"Captured-replay sizing requires explicit memory_profile.{name}")
+            digest = profile.replay_manifest_sha256
+            if not isinstance(digest, str) or len(digest) != 64 or any(
+                character not in "0123456789abcdef" for character in digest
+            ):
+                raise ValueError("Trainer sizing replay-manifest SHA256 must be a lowercase hexadecimal digest")
+            if not 0 < profile.max_response_length < maximum:
+                raise ValueError("Trainer sizing response length must be positive and leave room for a prompt")
     if str(policy.optimizer_config.optimizer).lower() == "muonh":
         megatron = policy.megatron_config
         validate_muonh_geometry(megatron.tensor_model_parallel_size, megatron.expert_tensor_parallel_size)

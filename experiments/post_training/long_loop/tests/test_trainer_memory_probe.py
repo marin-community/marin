@@ -11,8 +11,11 @@ import pytest
 import yaml
 
 
-@pytest.mark.parametrize("variant, optimizer", [("chunked", "AdamW"), ("offload", "AdamW"), ("chunked", "MuonH")])
-def test_probe_derives_native_loss_context_before_worker_start(tmp_path, variant, optimizer):
+@pytest.mark.parametrize(
+    "variant, optimizer, captured",
+    [("chunked", "AdamW", False), ("offload", "AdamW", False), ("chunked", "MuonH", False), ("baseline", "MuonH", True)],
+)
+def test_probe_derives_native_loss_context_before_worker_start(tmp_path, variant, optimizer, captured):
     pytest.importorskip("hydra", reason="Probe admission requires the native SkyRL CPU environment")
     from cloud.iris.launch_config import load_launch_config  # noqa: PLC0415 - optional SkyRL runtime
     from cloud.iris.tests.launch_config_fixtures import raw_launch_config  # noqa: PLC0415 - optional SkyRL runtime
@@ -39,16 +42,26 @@ def test_probe_derives_native_loss_context_before_worker_start(tmp_path, variant
             output_prefix=str(tmp_path / variant),
             variant=variant,
             max_sequence_length=131072,
+            max_response_length=98304 if captured else None,
+            replay_manifest_uri="s3://marin-us-east-08a/qualified-router-manifest.json" if captured else None,
+            replay_manifest_sha256="a" * 64 if captured else None,
         )
     )
     assert config.trainer.algorithm.max_seq_len == reference.trainer.algorithm.max_seq_len == 1024
     assert config.trainer.algorithm.resolved_group_advantage == reference.trainer.algorithm.resolved_group_advantage
     assert config.trainer.policy.megatron_config.memory_profile.max_sequence_length == 131072
     assert list(config.trainer.policy.megatron_config.memory_profile.valid_token_counts) == [85557]
+    profile = config.trainer.policy.megatron_config.memory_profile
+    assert profile.enabled
+    if captured:
+        assert profile.max_response_length == 98304
+        assert profile.replay_manifest_sha256 == "a" * 64
+        assert profile.replay_manifest_uri == "s3://marin-us-east-08a/qualified-router-manifest.json"
 
 
 @pytest.mark.parametrize("fail_second_update", [False, True])
-def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch, fail_second_update):
+@pytest.mark.parametrize("restored", [False, True])
+def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch, fail_second_update, restored):
     pytest.importorskip("hydra", reason="Probe admission requires the native SkyRL CPU environment")
     import json  # noqa: PLC0415 - optional SkyRL CPU test
     import pickle  # noqa: PLC0415 - optional SkyRL CPU test
@@ -72,6 +85,13 @@ def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch
     batch_path.write_bytes(pickle.dumps(SimpleNamespace(metadata={}, inputs=torch.ones(5, 3))))
     output = tmp_path / "output"
     calls = []
+    checkpoint = tmp_path / "native-policy"
+    checkpoint.mkdir()
+    original = torch.nn.Linear(3, 2)
+    original_optimizer = torch.optim.Adam(original.parameters(), lr=0.01)
+    original(torch.ones(2, 3)).square().mean().backward()
+    original_optimizer.step()
+    torch.save({"model": original.state_dict(), "optimizer": original_optimizer.state_dict()}, checkpoint / "fixture.pt")
 
     class CPUActors:
         """Replace physical Ray/GPU allocation; execute Torch updates and receipt I/O."""
@@ -89,8 +109,14 @@ def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch
             self.model(torch.ones(tokens, 3)).square().mean().backward()
             self.optimizer.step()
 
-        def async_run_ray_method(self, group, method, *args):
+        def async_run_ray_method(self, group, method, *args, **kwargs):
             calls.append(method)
+            if method == "load_checkpoint":
+                assert kwargs == {"load_training_state": True}
+                state = torch.load(Path(args[0]) / "fixture.pt", weights_only=True)
+                self.model.load_state_dict(state["model"])
+                self.optimizer.load_state_dict(state["optimizer"])
+                return [{"step": 15}]
             if method == "qualify_real_batch":
                 assert args[0].metadata["global_step"] == 0
                 result = probe.compare_projection(
@@ -157,6 +183,10 @@ def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch
         batch_uri=str(batch_path),
         variant="chunked",
         max_sequence_length=131072,
+        max_response_length=None,
+        replay_manifest_uri=None,
+        replay_manifest_sha256=None,
+        native_policy_checkpoint=str(checkpoint) if restored else None,
     )
     if fail_second_update:
         with pytest.raises(torch.OutOfMemoryError, match="CPU fixture: failing native update"):
@@ -170,17 +200,18 @@ def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch
     receipt = json.loads((output / "receipt.json").read_bytes())
     assert receipt["completed"] and receipt["qualification_passed"]
     assert receipt["numerical"][0]["projection"]["passed"]
-    assert [item["warm_optimizer"] for item in receipt["timings"]] == [False, True]
+    assert [item["warm_optimizer"] for item in receipt["timings"]] == [restored, True]
     sizing = json.loads((output / "trainer-sizing/rank-0.json").read_bytes())
     assert [item["valid_tokens"] for item in sizing] == [5, 5, 9]
     assert [item["warm_optimizer"] for item in sizing] == [False, True, True]
     assert calls == [
         "initialize_ray",
         "init",
+        *(["load_checkpoint"] if restored else []),
         "qualify_real_batch",
-        "ppo_train",
-        "ppo_train",
         "profile_train_memory",
+        "ppo_train",
+        "ppo_train",
         "shutdown",
     ]
     assert not list(output.rglob("*.tmp"))

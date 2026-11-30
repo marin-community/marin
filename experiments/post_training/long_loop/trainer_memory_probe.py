@@ -3,8 +3,8 @@
 
 """Qualify chunked PPO output on a retained batch and the real trainer-only Ray geometry.
 
-Run with ten eight-H100 Iris tasks for Exp5's PP2/CP5/EP8/DP8 policy. The source
-is a SHA-pinned resolved launch document. No inference engine, sandbox, policy
+Use the policy task count and GPU geometry from the SHA-pinned resolved launch
+document. No inference engine, sandbox, policy
 publication or training checkpoint is created. Run-owned outputs stay separate.
 """
 
@@ -156,9 +156,20 @@ def driver(args, worker_type):
             sequence_parallel_size=1,
             actor_env_vars={"NCCL_BUFFSIZE": str(cfg.trainer.policy.nccl_buffer_size_bytes)},
         )
-        identities = ray.get(actors.async_init_model(cfg.trainer.policy.model.path, num_training_steps=10000))
+        identities = ray.get(
+            actors.async_init_model(cfg.trainer.policy.model.path, num_training_steps=cfg.trainer.max_steps)
+        )
         if len({r["gpu_uuid"] for r in identities}) != len(identities):
             raise RuntimeError("Trainer qualification actors share a GPU")
+        if args.native_policy_checkpoint is not None:
+            ray.get(
+                actors.async_run_ray_method(
+                    "pass_through",
+                    "load_checkpoint",
+                    args.native_policy_checkpoint,
+                    load_training_state=True,
+                )
+            )
         # The immutable batch is produced by the owned production run; deserialize only in-region.
         fs, path = filesystem_for(args.batch_uri)
         raw = fs.cat(path)
@@ -171,6 +182,7 @@ def driver(args, worker_type):
             prefix_join(args.output_prefix, "real-batch-numerics.json"),
             json.dumps({"batch_uri": args.batch_uri, "batch_sha256": batch_sha256, "ranks": numerical}).encode(),
         )
+        memory = ray.get(actors.async_run_ray_method("pass_through", "profile_train_memory"))
         timings = []
         for index in range(2):
             batch.metadata = {**batch.metadata, "global_step": index + 1}
@@ -178,7 +190,7 @@ def driver(args, worker_type):
             outputs = ray.get(actors.async_run_ray_method("mesh", "ppo_train", batch))
             timings.append(
                 {
-                    "warm_optimizer": index > 0,
+                    "warm_optimizer": args.native_policy_checkpoint is not None or index > 0,
                     "seconds": time.monotonic() - started,
                     "rank_outputs": len(outputs),
                     "updates": applied_update_metrics(outputs),
@@ -189,16 +201,12 @@ def driver(args, worker_type):
                 prefix_join(args.output_prefix, "matched-batch-timing.json"),
                 json.dumps({"variant": args.variant, "batch_sha256": batch_sha256, "timings": timings}).encode(),
             )
-        memory = (
-            ray.get(actors.async_run_ray_method("pass_through", "profile_train_memory"))
-            if args.variant == "chunked"
-            else []
-        )
         result = {
             "completed": True,
             "qualification_passed": True,
             "variant": args.variant,
             "policy_ranks": len(identities),
+            "native_policy_checkpoint": args.native_policy_checkpoint,
             "identities": identities,
             "numerical": numerical,
             "timings": timings,
@@ -224,7 +232,11 @@ def main():
     parser.add_argument("--output-prefix", required=True)
     parser.add_argument("--batch-uri", required=True)
     parser.add_argument("--max-sequence-length", type=int, required=True)
-    parser.add_argument("--variant", required=True, choices=("chunked", "offload"))
+    parser.add_argument("--max-response-length", type=int)
+    parser.add_argument("--replay-manifest-uri")
+    parser.add_argument("--replay-manifest-sha256")
+    parser.add_argument("--native-policy-checkpoint")
+    parser.add_argument("--variant", required=True, choices=("baseline", "chunked", "offload"))
     args = parser.parse_args()
     if args.driver:
         # Megatron's CUDA extensions are optional for CPU driver admission tests.
@@ -251,6 +263,25 @@ def main():
             args.variant,
             "--max-sequence-length",
             str(args.max_sequence_length),
+            *(() if args.max_response_length is None else ("--max-response-length", str(args.max_response_length))),
+            *(
+                ()
+                if args.replay_manifest_uri is None
+                else (
+                    "--replay-manifest-uri",
+                    args.replay_manifest_uri,
+                    "--replay-manifest-sha256",
+                    args.replay_manifest_sha256,
+                )
+            ),
+            *(
+                ()
+                if args.native_policy_checkpoint is None
+                else (
+                    "--native-policy-checkpoint",
+                    args.native_policy_checkpoint,
+                )
+            ),
         ),
     )
 
