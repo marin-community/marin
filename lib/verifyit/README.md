@@ -71,6 +71,7 @@ the value. The claim ends at explanations introduced by `because`, `since`, `, w
 starting with `I`, `we`, `this`, `that`, `it`, or `the`. LaTeX groups keep their contents, including words
 and punctuation. The grader removes enclosing Markdown bold from the line and the value, strips a
 trailing period, then parses the whole expression.
+An answer label inside the explanation makes the earlier claim ambiguous and yields zero.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts

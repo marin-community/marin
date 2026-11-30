@@ -21,16 +21,21 @@ _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
-_CLAIM_LABEL = rf"(?:{CLAIM_QUALIFIERS}(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)|####(?=\s|$))"
+_CLAIM_MARKER = r"(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
+_ANSWER_LABEL = rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer{_CLAIM_MARKER}"
+_CLAIM_LABEL = rf"(?:{_ANSWER_LABEL}|{CLAIM_QUALIFIERS}result{_CLAIM_MARKER}|####(?=\s|$))"
 _CLAIM_PREFIX = rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})"
+_SENTENCE_GAP = r"(?:(?<=\.)|(?<=\.\*\*))\s+"
 _FINAL_CLAIM = re.compile(
-    rf"(?:^|(?<=[.?!,])\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?" rf"{_CLAIM_PREFIX}(?:\s+{_CLAIM_PREFIX})*",
+    rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP})(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
+    rf"{_CLAIM_PREFIX}(?:\s+{_CLAIM_PREFIX})*",
     re.IGNORECASE,
 )
 _CLAIM_EXPLANATION = re.compile(
-    r"\s+(?:because|since)\b|,\s*which\b|\.(?=\s+(?:this|that|it|the|i|we)\s)",
+    rf"\s+(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
+_ANSWER_RESTATEMENT = re.compile(rf"\b{_ANSWER_LABEL}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*(?:\s*\.)?")
 
@@ -118,6 +123,9 @@ def final_math_claim(line: str) -> str:
         claim = claims[-1]
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
         end = explanation.start() if explanation else len(line)
+        # A later answer label outside the supported claim boundaries can retract the value.
+        if _ANSWER_RESTATEMENT.search(outside, end):
+            return ""
         line = line[claim.end() : end]
     elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
         line = line[counting.start(1) : counting.end(1)]
