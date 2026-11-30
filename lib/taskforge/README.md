@@ -160,7 +160,7 @@ Each workpiece publishes to `<output>/<capability>/<slot>/`:
 | file | contents |
 |---|---|
 | `events.jsonl` | the full effect log: every request, result, tool call, retry, scope; uploaded after 25 events or 60 s, whichever comes first |
-| `workpiece.json` | the frozen workpiece: origin (proposal or source task), submission, evidence per round, decisions, terminal |
+| `workpiece.json` | the frozen workpiece: origin (`generated` with its proposal, or `repaired` with the source task), submission, evidence per round, decisions, terminal |
 | `status.json` | `terminal` (`accepted`, `abandoned`, `held`, or `null` while running) and when the upload started |
 
 A driver restarted against the same output resumes each workpiece from these files and prints
@@ -173,6 +173,12 @@ Replay reuses recorded model results only while the re-executed commands return 
 was recorded; after the first difference, the remaining model calls run again.
 Cancelling a driver sends SIGTERM to each workpiece process, which exits without a final snapshot:
 its `status.json` keeps `terminal: null`, and the next launch resumes it without `--resume-held`.
+
+Outputs written before `workpiece.json` recorded `origin` (with top-level `proposal` and `source`
+fields instead) cannot be resumed or reported. A driver restarted against such an output fails
+every published workpiece, finished ones included, when it loads its `workpiece.json`, and leaves
+the published files in place; `report` fails on the same files. Rerun those inputs into a new
+`--output`.
 
 While a driver is working on a workpiece, its `status.json` reads `terminal: null` with
 `upload_started_at`; the hub's `job describe` for a finished federated driver can keep saying
