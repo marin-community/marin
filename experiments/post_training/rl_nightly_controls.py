@@ -103,10 +103,11 @@ def main() -> int:
     for model, preset in selected:
         try:
             version = rl_gate.config_version(rl_gate.compose_preset(preset))
-            cohort = completed_controls(records, model=model, preset=preset.name, version=version)
-            count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
             if args.scheduled_date is not None and model == MOCHI.model:
                 count = 1
+            else:
+                cohort = completed_controls(records, model=model, preset=preset.name, version=version)
+                count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
             print(
                 json.dumps({"model": model, "preset": preset.name, "version": version, "requested": count}), flush=True
             )

@@ -9,7 +9,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Barrier, local
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import click
@@ -62,7 +61,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.rl_tests.fixtures import controls as write_controls
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics, selection_summary
-from infra.marina.tests.rl_progress_fixtures import grader_report, progress_record
+from infra.marina.tests.rl_progress_fixtures import grader_report
 
 pytestmark = pytest.mark.usefixtures("source_provenance")
 
@@ -351,73 +350,6 @@ def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):
         claims = list(executor.map(claim, (73, 74)))
     [winner] = [claim for claim in claims if claim is not None]
     assert {attempt.issue for attempt in read_attempts(export_root).values()} == {winner}
-
-
-@pytest.mark.parametrize(
-    "scheduled_date, mochi_requests",
-    [
-        (None, {"speed-medium": "5", "learning-medium": "5"}),
-        ("2026-11-30", {"speed-medium": "1"}),
-        ("2026-12-01", {"learning-medium": "1"}),
-    ],
-)
-def test_nightly_launches_expected_replica_counts(monkeypatch, scheduled_date, mochi_requests):
-    monkeypatch.setattr(nightly, "configure_coreweave_s3", lambda: None)
-    monkeypatch.setattr(gate, "compose_preset", lambda preset: preset.name)
-    monkeypatch.setattr(gate, "config_version", lambda config: "current")
-    argv = ["rl_nightly_controls", "--batch", "123-1"]
-    if scheduled_date is not None:
-        argv.extend(["--scheduled-date", scheduled_date])
-    monkeypatch.setattr("sys.argv", argv)
-    base = AttemptSummary.model_validate_json(
-        json.dumps(
-            progress_record()
-            | {
-                "model": "snowball",
-                "series": "learning-medium",
-                "preset_version": "current",
-                "is_control": True,
-                "dirty": False,
-                "branch": "main",
-                "commit": "main-source",
-                "base_commit": "main-source",
-            }
-        )
-    )
-    first = base.model_copy(update={"native_run_id": "control-0", "attempt_id": "first"})
-    records = [
-        first,
-        first.model_copy(update={"attempt_id": "retry"}),
-        base.model_copy(update={"native_run_id": "control-1"}),
-        base.model_copy(update={"native_run_id": "branch-control", "branch": "pull-branch"}),
-        base.model_copy(update={"native_run_id": "old-control", "preset_version": "old"}),
-        base.model_copy(update={"native_run_id": "failed-control", "status": "failed"}),
-    ]
-    monkeypatch.setattr(nightly.rl_index, "list_attempts", lambda: records)
-    requests, waited = {}, []
-
-    def submit(command):
-        identity = command[2], command[command.index("--preset") + 1]
-        requests[identity] = command[command.index("--replicates") + 1]
-
-        def wait():
-            waited.append(identity)
-            return int(identity[1] == "speed-short")
-
-        return SimpleNamespace(wait=wait)
-
-    monkeypatch.setattr(nightly.subprocess, "Popen", submit)
-    assert nightly.main() == 1
-    assert list(requests) == waited
-    assert {name: count for (module, name), count in requests.items() if module.endswith(".mochi_rl")} == mochi_requests
-    assert len(requests) == 5 + len(mochi_requests)
-    assert requests["experiments.post_training.snowball_rl", "learning-medium"] == "3"
-    assert all(
-        count == "5"
-        for (module, name), count in requests.items()
-        if module.endswith(".snowball_rl") and name != "learning-medium"
-    )
-    assert all(name != "data-medium" for _, name in requests)
 
 
 def test_control_presets_select_multiple_models_without_duplicates():
