@@ -173,31 +173,29 @@ def verify_current_declarations(inputs: SnapshotPublicationInputs) -> dict[str, 
 
 
 def frozen_publication_sources(inputs: SnapshotPublicationInputs, live_sources: dict) -> list:
-    """Resolve source identity only; declarations come from the sealed cut."""
+    """Resolve the admitted payload; lifecycle metadata remains in its separate inventory."""
     if inputs.policy_recut is None:
         raise ValueError("Frozen publication requires its policy decision")
     sources = []
     from finestore.rl.curation import QualifiedSourceDeclaration  # noqa: PLC0415
 
     from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
-        catalog_projection,
+        payload,
         verified,
     )
 
     parent = verified(inputs.policy_recut).parent
     if parent["source_revision"] != inputs.source_revision:
         raise ValueError("Policy snapshot source execution changed")
-    frozen = catalog_projection(inputs.policy_recut)
+    frozen = payload(inputs.policy_recut)
     by_id = {canonical_source_id(source.info.id): source for source in live_sources.values()}
     missing = set(frozen) - by_id.keys()
     if missing:
         raise ValueError(f"Frozen snapshot sources cannot resolve their identity: {sorted(missing)}")
     for source_id, row in sorted(frozen.items()):
-        qualified = row["status"] == "Available" or any(
-            key in row for key in ("actor_census_input", "current_release", "within_source_dedup")
-        )
-        model = QualifiedSourceDeclaration if qualified else CatalogSourceDeclaration
-        sources.append(_CarriedDeclarationSource(by_id[source_id], model.model_validate(row)))
+        if row["status"] != "Available":
+            raise ValueError(f"Snapshot payload source is not Available: {source_id}")
+        sources.append(_CarriedDeclarationSource(by_id[source_id], QualifiedSourceDeclaration.model_validate(row)))
     return sources
 
 

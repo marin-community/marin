@@ -9,7 +9,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from finestore.rl.curation import QualifiedSourceDeclaration, SourceDeclaration
+from finestore.rl.curation import QualifiedSourceDeclaration
 from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 
 from experiments.post_training.task_curation.release_stages import graph, preflight_slices, snapshot_publication
@@ -29,6 +29,18 @@ def policy(tmp_path):
     for sid, row in declarations.items():
         row["license_receipt"] = fixture_license(sid, row["dataset_id"], row["dataset_revision"]).model_dump(mode="json")
     life = [{"id": sid, "display_name": row["display_name"], "status": "Available"} for sid, row in declarations.items()]
+    life += [
+        {
+            "id": "Marin:intake",
+            "display_name": "Intake metadata",
+            "status": "Pending",
+            "stage": "Intake queued",
+            "owner": "pending-sweep",
+            "intended_use": "eval",
+            "data_restriction": "private_always",
+        },
+        {"id": "Marin:deprecated", "display_name": "Deprecated metadata", "status": "Deprecated"},
+    ]
     parent = fixture_plan(
         release_root=str(tmp_path / "parent"),
         region_prefix=str(tmp_path) + "/",
@@ -209,47 +221,34 @@ def test_snapshot_publication_preserves_frozen_pins_and_rejects_late_declaration
     inputs = SimpleNamespace(policy_recut=ref, source_revision=parent.source_revision)
     sources = snapshot_publication.frozen_publication_sources(inputs, live)
     projected = {source.info.id: source.declaration.model_dump(mode="json") for source in sources}
-    assert set(projected) == set(declarations)
+    assert set(projected) == {"Marin:fixture"}
     assert projected["Marin:fixture"] == declarations["Marin:fixture"]
-    assert projected["Marin:copy"]["status"] == "Excluded"
-    assert projected["Marin:copy"]["dataset_revision"] == declarations["Marin:copy"]["dataset_revision"]
-    assert projected["Marin:copy"]["exclusion_claims"][0]["reason"] == "duplicate-of-source"
-    del live["Marin:copy"]
+    lifecycle = {row["id"]: row for row in recut.derive_document(ref)["lifecycle_inventory"]}
+    assert set(lifecycle) == {row.id for row in parent.lifecycle_inventory}
+    assert set(lifecycle) == {*declarations, "Marin:intake", "Marin:deprecated"}
+    assert lifecycle["Marin:intake"]["intended_use"] == "eval"
+    assert lifecycle["Marin:intake"]["data_restriction"] == "private_always"
+    assert lifecycle["Marin:copy"]["status"] == "Excluded"
+    assert lifecycle["Marin:copy"]["exclusion_claims"][0]["reason"] == "duplicate-of-source"
+    assert set(projected) == {sid for sid, row in lifecycle.items() if row["status"] == "Available"}
+    del live["Marin:fixture"]
     with pytest.raises(ValueError, match="cannot resolve their identity"):
         snapshot_publication.frozen_publication_sources(inputs, live)
 
 
-def test_frozen_publication_preserves_unqualified_metadata_without_weakening_admission(policy, monkeypatch):
+def test_frozen_snapshot_refuses_metadata_and_incomplete_admission(policy, monkeypatch):
     ref, _cut, parent, _declarations = policy
-    projection = recut.catalog_projection(ref)
-    metadata = {key: value for key, value in projection["Marin:copy"].items() if key in SourceDeclaration.model_fields}
-    metadata.update(
-        id="Marin:metadata",
-        dataset_id=None,
-        dataset_revision=None,
-        data_restriction="private_always",
-        intended_use="eval",
-    )
-    expected = SourceDeclaration.model_validate(metadata).model_dump(mode="json")
-    frozen = {**projection, metadata["id"]: metadata}
-    monkeypatch.setattr(recut, "catalog_projection", lambda _ref: frozen)
+    frozen = deepcopy(recut.payload(ref))
+    monkeypatch.setattr(recut, "payload", lambda _ref: frozen)
     live = {sid: SimpleNamespace(info=SimpleNamespace(id=sid)) for sid in frozen}
     inputs = SimpleNamespace(policy_recut=ref, source_revision=parent.source_revision)
     sources = snapshot_publication.frozen_publication_sources(inputs, live)
-    projected = {source.info.id: source.declaration for source in sources}
-    assert type(projected[metadata["id"]]) is SourceDeclaration
-    assert projected[metadata["id"]].model_dump(mode="json") == expected
-    assert "current_release" not in expected and "within_source_dedup" not in expected
-    assert expected["dataset_id"] is None and expected["dataset_revision"] is None
-    assert expected["exclusion_claims"] == metadata["exclusion_claims"]
-    assert type(projected["Marin:fixture"]) is QualifiedSourceDeclaration
-    assert type(projected["Marin:copy"]) is QualifiedSourceDeclaration
-    assert projected["Marin:copy"].model_dump(mode="json") == projection["Marin:copy"]
-    frozen[metadata["id"]] = {**metadata, "status": "Available", "exclusion_claims": []}
+    assert all(type(source.declaration) is QualifiedSourceDeclaration for source in sources)
+    frozen["Marin:fixture"].pop("current_release")
     with pytest.raises(ValueError, match="current_release"):
         snapshot_publication.frozen_publication_sources(inputs, live)
-    frozen[metadata["id"]] = {**metadata, "current_release": projection["Marin:copy"]["current_release"]}
-    with pytest.raises(ValueError, match="within_source_dedup"):
+    frozen["Marin:fixture"]["status"] = "Excluded"
+    with pytest.raises(ValueError, match="not Available"):
         snapshot_publication.frozen_publication_sources(inputs, live)
 
 
