@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "0973b0c469f2a92fa7ce6e06cb6490e2cca7d525",
+        "converter_version": "2026.11.13.1",
+        "dataset_id": "open-athena/nemotron-nemotron-rl-instruction-following-structured-o-6abcd1f2-retained-20261124-b-final-nemo",
+        "dataset_revision": "be4cd53e7d59041e5a401b03a0fe4018ca401c29",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemo-gym-remaining/2026.11.24.1/structured-release-sample-v1/census/actor/.artifact.json",
+        "measured_tasks": 9213,
+        "task_specs_sha256": "c23b07030ac86bd33cd412ade9b2dc43e604eb3ffa753d242c4238bace6d8b1a"
+      },
+      "summary": {
+        "agentic_count": 0,
+        "grader_type_counts": {
+          "script": 9213
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 9213,
+        "single_turn_count": 4581,
+        "task_count": 9213,
+        "workspace_graded_count": 9213
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemo-gym-remaining/2026.11.24.1/structured-release-sample-v1/census/derived/a925ea6333f08db7f5c7/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "Nemotron:Nemotron-RL-instruction_following-structured_outputs",
+  "source_revision": "be4cd53e7d59041e5a401b03a0fe4018ca401c29"
+}

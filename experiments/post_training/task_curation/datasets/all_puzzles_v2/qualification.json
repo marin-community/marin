@@ -1,0 +1,34 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "2f4b27ba2e",
+        "converter_version": "2026.11.13.1",
+        "dataset_id": "open-athena/task-trove-laion-all-puzzles-v2-f2975a12-retained-20261113-v1",
+        "dataset_revision": "fb73d862f3a6fed9389ec3d9fd856dff19727ac8",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/retained-census/2026.11.13.1/f2975a1229b461e559c6/actor/.artifact.json",
+        "measured_tasks": 6921,
+        "task_specs_sha256": "80374fd54adec49ed1d7d326ae928cc503330d65b7a7fd4897455e88ba8a52f6"
+      },
+      "summary": {
+        "agentic_count": 0,
+        "grader_type_counts": {
+          "exact-match": 3871,
+          "math-verify": 3050
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 6921,
+        "single_turn_count": 6921,
+        "task_count": 6921,
+        "workspace_graded_count": 0
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/derived-contract/2026.11.18.1-r2/93150aa171aee4da94c8/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "TaskTrove:laion__all-puzzles-v2",
+  "source_revision": "fb73d862f3a6fed9389ec3d9fd856dff19727ac8"
+}

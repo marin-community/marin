@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "0c3c830d635fb83d61bdd8afa1c2969f2e548bfa",
+        "converter_version": "harbor-cohort-taskspec-v1",
+        "dataset_id": "open-athena/laion__r2egym-patched-full-oracle-v3-3ad24789-taskspec-20261126a",
+        "dataset_revision": "0c1100e23bd4380f513d619d503c4dd7ddaeb6bb",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/lexical/text/2e37b002ecc5f4b110ed/2026.11.26.3/.artifact.json",
+        "measured_tasks": 2574,
+        "task_specs_sha256": "8f3a28d3d8253fe4cda1b0b6e829c6c448771e5f944f8ce32619b4d16146a233"
+      },
+      "summary": {
+        "agentic_count": 2574,
+        "grader_type_counts": {
+          "script": 2574
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 0,
+        "single_turn_count": 2574,
+        "task_count": 2574,
+        "workspace_graded_count": 2574
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v2/native-swe/derived-contracts/2257a5e4c34e54b10c41/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "TaskTrove:laion__r2egym-patched-full-oracle-v3",
+  "source_revision": "0c1100e23bd4380f513d619d503c4dd7ddaeb6bb"
+}

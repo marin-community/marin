@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "d742856b1b864856c563d77841864b8527f69ad5",
+        "converter_version": "2026.11.13.1",
+        "dataset_id": "open-athena/nemotron-workplace-prepared-images-20261125-b-v1",
+        "dataset_revision": "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemotron-workplace/2026.11.23.1/prepared-image-census-consumer-v2/census/actor/.artifact.json",
+        "measured_tasks": 1064,
+        "task_specs_sha256": "baf9ff3e9e54d3641cef640b5ed01f0cd0fe1356bff8c4c68a7cde60f8708219"
+      },
+      "summary": {
+        "agentic_count": 1064,
+        "grader_type_counts": {
+          "script": 1064
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 0,
+        "single_turn_count": 1064,
+        "task_count": 1064,
+        "workspace_graded_count": 1064
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemotron-workplace/2026.11.23.1/prepared-image-census-consumer-v2/census/derived/8a7c9fec2e4bd484d0f6/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "Nvidia:Nemotron-RL-agent-workplace_assistant",
+  "source_revision": "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd"
+}

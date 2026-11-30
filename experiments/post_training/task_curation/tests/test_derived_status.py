@@ -3,6 +3,8 @@
 
 """The derived-status rule: status computed from (declaration, projection), demote-only."""
 
+from typing import Any, cast
+
 import pytest
 
 from experiments.post_training.task_curation.derived_status import (
@@ -37,7 +39,7 @@ def document(*, measured: int | None = 2438, pin: str = PIN, filtration_state: s
     filtration = (
         {"input": {"dataset_revision": pin}, "summary": {"state": filtration_state}} if filtration_state else None
     )
-    admission = {"actor": actor}
+    admission: dict[str, object] = {"actor": actor}
     if filtration is not None:
         admission["filtration"] = filtration
     return {"source_id": SOURCE, "admission": admission}
@@ -90,7 +92,10 @@ def test_projection_read_failure_raises_unresolved() -> None:
     """(6): a registry document that exists but cannot be parsed raises
     ProjectionUnavailableError — neither Available nor Pending is fabricated."""
     with pytest.raises(ProjectionUnavailableError):
-        apply_derived_status({SOURCE: declaration()}, {SOURCE: ["not", "a", "document"]})
+        apply_derived_status(
+            {SOURCE: declaration()},
+            {SOURCE: cast(Any, ["not", "a", "document"])},
+        )
     with pytest.raises(ProjectionUnavailableError):
         apply_derived_status({SOURCE: declaration()}, {SOURCE: document(measured="not-an-int")})
 
@@ -115,3 +120,49 @@ def test_pending_and_excluded_pass_through() -> None:
     )
     assert guarded["a:pending"]["status"] == "Pending"
     assert guarded["b:excluded"]["status"] == "Excluded"
+
+
+def test_projection_sync_document_shape_demotes_with_the_typed_claims() -> None:
+    """The generated registry documents' exact shape drives the demotion: the pin-matched
+    actor census (copied from the hash-verified derived-contract receipt) yields the
+    measured count and no filtration role, so the guard reads Pending with
+    filtration-incomplete; a document recording a verified absence yields both claims."""
+    sync_document = {
+        "source_id": SOURCE,
+        "source_revision": PIN,
+        "generated": "2026-11-30; the Q1 reconciliation's projection-sync",
+        "admission": {
+            "actor": {
+                "input": {
+                    "carry_forward": None,
+                    "converter_revision": "0" * 40,
+                    "converter_version": "harbor-cohort-taskspec-v1",
+                    "dataset_id": "open-athena/swe-gym__swe-gym-34756fc0-taskspec-20261126a",
+                    "dataset_revision": PIN,
+                    "evidence_url": "s3://receipt.json",
+                    "measured_tasks": 2438,
+                    "task_specs_sha256": "1" * 64,
+                },
+                "summary": {"task_count": 2438, "grader_type_counts": {"script": 2438}},
+            }
+        },
+        "census_evidence_url": "s3://receipt.json",
+    }
+    guarded = apply_derived_status({SOURCE: declaration()}, {SOURCE: sync_document})
+    row = guarded[SOURCE]
+    assert row["status"] == "Pending"
+    assert {claim["reason"] for claim in row["pending_claims"]} == {"filtration-incomplete"}
+
+    absence_document = {
+        "source_id": SOURCE,
+        "source_revision": PIN,
+        "admission": {},
+        "note": "No pin-matched census receipt exists in the checked-in derived-contract registry.",
+    }
+    guarded = apply_derived_status({SOURCE: declaration()}, {SOURCE: absence_document})
+    row = guarded[SOURCE]
+    assert row["status"] == "Pending"
+    assert {claim["reason"] for claim in row["pending_claims"]} == {
+        "examples-unmeasured",
+        "filtration-incomplete",
+    }
