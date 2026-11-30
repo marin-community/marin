@@ -41,6 +41,12 @@ BUILD_EVIDENCE_URI_ENV = "ATLAS_BUILD_EVIDENCE_URI"
 BUILD_EVIDENCE_SHA256_ENV = "ATLAS_BUILD_EVIDENCE_SHA256"
 
 
+def regional_attempt_ref() -> ArtifactRef | None:
+    """Resolve the root submitter's native receipt wiring at the build boundary."""
+    uri, digest = os.environ.get(BUILD_EVIDENCE_URI_ENV), os.environ.get(BUILD_EVIDENCE_SHA256_ENV)
+    return ArtifactRef(uri=uri, sha256=digest) if uri and digest else None
+
+
 def check_build(
     sources: dict[str, RlDataSource], evidence_ref: ArtifactRef | None, repo_root: Path, *, release_id: str = ""
 ) -> DriftReport:
@@ -48,8 +54,8 @@ def check_build(
     declared = {source.info.id: source.declaration.model_dump(mode="json") for source in sources.values()}
     attested = attested_revision()
     if attested is not None:
-        uri, digest = os.environ.get(BUILD_EVIDENCE_URI_ENV), os.environ.get(BUILD_EVIDENCE_SHA256_ENV)
-        document = read_ref(ArtifactRef(uri=uri, sha256=digest)) if uri and digest else None
+        attempt = regional_attempt_ref()
+        document = read_ref(attempt) if attempt is not None else None
         evidence = (
             DriftEvidence.model_validate(document["drift"]["current_evidence"])
             if document is not None
@@ -98,7 +104,14 @@ def build_gate(
 ) -> DriftReport:
     """Warn and check before graph/cache selection; seal each write-mode attempt."""
     if scope is not None and scope.data_revision != repo_head(repo_root):
-        return frozen_build_gate(release_id, evidence, repo_root, receipt_root=receipt_root, scope=scope)
+        return frozen_build_gate(
+            release_id,
+            evidence,
+            repo_root,
+            receipt_root=receipt_root,
+            scope=scope,
+            current_attempt=regional_attempt_ref() if attested_revision() else None,
+        )
     sources = all_sources()
     warnings = pending_warnings(sources, pending_rows())
     for warning in warnings:
@@ -131,15 +144,15 @@ def frozen_build_gate(
     *,
     receipt_root: str | None,
     scope: BuildExecutionScope,
+    current_attempt: ArtifactRef | None,
 ) -> DriftReport:
     producer = repo_head(repo_root)
     if attested_revision() is None:
         document = measure_frozen(scope, release_id, evidence, repo_root)
     else:
-        uri, digest = os.environ.get(BUILD_EVIDENCE_URI_ENV), os.environ.get(BUILD_EVIDENCE_SHA256_ENV)
-        if not uri or not digest:
+        if current_attempt is None:
             raise ValueError("Regional continuation requires its sealed frozen admission scope")
-        document = read_ref(ArtifactRef(uri=uri, sha256=digest))
+        document = read_ref(current_attempt)
     if document["kind"] != "atlas-build-admission-v1" or document["release_id"] != release_id:
         raise ValueError("Frozen admission attempt belongs to another release")
     report = validate_scope(document, scope, producer)
