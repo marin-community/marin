@@ -111,7 +111,7 @@ class JobCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     JOB_CATEGORY_DATA_PROCESSING: _ClassVar[JobCategory]
     JOB_CATEGORY_INFERENCE: _ClassVar[JobCategory]
     JOB_CATEGORY_TRAINING: _ClassVar[JobCategory]
-    JOB_CATEGORY_TESTING: _ClassVar[JobCategory]
+    JOB_CATEGORY_CI_TESTING: _ClassVar[JobCategory]
     JOB_CATEGORY_DEVELOPMENT: _ClassVar[JobCategory]
     JOB_CATEGORY_INFRASTRUCTURE: _ClassVar[JobCategory]
 JOB_STATE_UNSPECIFIED: JobState
@@ -184,7 +184,7 @@ JOB_CATEGORY_EVALUATION: JobCategory
 JOB_CATEGORY_DATA_PROCESSING: JobCategory
 JOB_CATEGORY_INFERENCE: JobCategory
 JOB_CATEGORY_TRAINING: JobCategory
-JOB_CATEGORY_TESTING: JobCategory
+JOB_CATEGORY_CI_TESTING: JobCategory
 JOB_CATEGORY_DEVELOPMENT: JobCategory
 JOB_CATEGORY_INFRASTRUCTURE: JobCategory
 
