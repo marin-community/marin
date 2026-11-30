@@ -33,7 +33,9 @@ cd "marin-$REVISION"
 
 # The scan reads the pinned population and writes the receipt in-region through
 # rigging's StoragePath (CW credentials come from the job's runtime environment).
-uv run --frozen --prerelease=allow --package marin-core --extra cpu \
+# The scan needs only marin-core's base dependencies (s3fs, pyarrow); the heavy
+# cpu/dedup extras the lexical scan resolves are not pulled here.
+uv run --frozen --prerelease=allow --package marin-core \
   --with-editable ./lib/taskcompendium[pipeline] python -m \
   experiments.post_training.task_curation.run_canary_scan \
   --source-id "$SOURCE_ID" \
