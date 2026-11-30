@@ -22,6 +22,7 @@ from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import (
     DataRestriction,
     ExclusionClaim,
+    ExclusionEvidenceKind,
     ExclusionReason,
     PendingClaim,
     PendingStage,
@@ -1716,7 +1717,14 @@ def _normalize_pre_stage_form(declaration: dict, pending_stage_of: Callable[[str
 
 
 def _normalize_legacy_claim(claim: Any) -> dict:
-    """Retype a pre-ruling exclusion reason, preserving it verbatim in the message."""
+    """Retype a pre-ruling exclusion reason, preserving it verbatim in the message.
+
+    A pre-ruling row's evidence may predate the invariant that every claim
+    names where a reviewer looks. An unbacked evidence row converts to
+    missing-artifact evidence naming the ruling receipt the readmission lane
+    would produce: the legacy text stays in the message, and no unverifiable
+    note re-enters the catalog.
+    """
     if not isinstance(claim, dict):
         return claim
     reason = claim.get("reason")
@@ -1726,6 +1734,12 @@ def _normalize_legacy_claim(claim: Any) -> dict:
         head = f"{_LEGACY_REASON_PREFIX}{reason}] "
         if not message.startswith(head):
             evidence = {**evidence, "message": head + message}
+        if not evidence.get("uri") and not evidence.get("expected"):
+            evidence = {
+                **evidence,
+                "kind": ExclusionEvidenceKind.MISSING_ARTIFACT.value,
+                "expected": "ingest-admission-receipt",
+            }
         return {**claim, "reason": ExclusionReason.UNSPECIFIED_LEGACY.value, "evidence": evidence}
     return claim
 

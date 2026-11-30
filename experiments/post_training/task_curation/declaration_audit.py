@@ -604,6 +604,7 @@ def audit_typed_status() -> list[str]:
         PendingStage,
         SourceMethod,
         SourceStatus,
+        evidence_backing_findings,
     )
 
     from experiments.post_training.task_curation.source_status import (  # noqa: PLC0415
@@ -628,6 +629,7 @@ def audit_typed_status() -> list[str]:
         for tag in row.get("method_tags") or []:
             if tag not in methods:
                 findings.append(f"lifecycle Method tag {tag!r} is outside SourceMethod: {row['id']}")
+        findings.extend(evidence_backing_findings(row["id"], row.get("reasons") or []))
     return findings
 
 
@@ -824,6 +826,11 @@ def main() -> None:
         f"published serving projection {gap.projection}/{gap.state}: {gap.source_id}"
         for gap in projections.contract_gaps
     )
+    # The published cut's pre-invariant evidence rows are immutable history the
+    # migration cannot rewrite; they report as notes (the serve-time ruling)
+    # and clear when the next cut publishes, not as blocking findings that
+    # would deadlock every landing against the currently published load.
+    notes.extend(projections.published_evidence_drift)
     pending_next_build = [
         source_id for source_id in projections.pending_next_build if source_id not in declarations.drift_sources
     ]

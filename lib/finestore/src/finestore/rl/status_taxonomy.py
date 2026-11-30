@@ -11,6 +11,7 @@ docs render the same explanation metadata from here. Nothing else may define
 status, stage, reason or column-value labels.
 """
 
+import re
 from collections.abc import Sequence
 from enum import IntEnum, StrEnum
 from typing import Any
@@ -98,13 +99,19 @@ class PendingStage(StrEnum):
 
 
 class ExclusionEvidenceKind(StrEnum):
-    """What kind of artifact backs an exclusion claim."""
+    """What kind of artifact backs an exclusion claim.
+
+    Every kind is checkable: the evidence always names where to look. Free
+    text without a location (the old ``note`` kind) is not valid evidence and
+    no longer parses.
+    """
 
     RECEIPT = "receipt"
-    """A pinned receipt URI (optionally with its SHA-256)."""
+    """A pinned receipt: its URI plus the SHA-256 of its exact payload."""
 
     CHECK_OUTPUT = "check-output"
-    """The failing check's own output, quoted as the message."""
+    """The failing check's own output, quoted as the message, bound to the
+    receipt or log that produced it."""
 
     ISSUE_LINK = "issue-link"
     """A tracker issue that records the ruling, e.g. a license ban."""
@@ -112,8 +119,69 @@ class ExclusionEvidenceKind(StrEnum):
     MISSING_ARTIFACT = "missing-artifact"
     """The expected-but-absent artifact the failing stage would produce."""
 
-    NOTE = "note"
-    """The source declaration's own recorded note text."""
+
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
+"""The exact payload digest form every pinned evidence URI must carry."""
+
+URI_PATTERN = r"^([a-z][a-z0-9+.\-]*://|/)\S+$"
+"""An addressable artifact location: a URI scheme plus nonempty path, or an
+absolute local path (sealed fixtures and local runs write those; both resolve
+to bytes a reviewer can re-hash). The path must be nonempty: a bare scheme or
+a bare ``/`` names nothing."""
+
+LOCAL_PATH_PATTERN = r"^/[^?#]*$"
+"""The absolute-path arm of URI_PATTERN, for callers that normalize inputs."""
+
+REMOTE_URI_PATTERN = r"^[a-z][a-z0-9+.\-]*://\S+$"
+"""The remote arm of URI_PATTERN. Production documents carry only remote
+receipts: every audit of a maintained or sealed document refuses a local
+filesystem path, so a sealed fixture's tmp_path uri can never ship in the
+served Atlas. Fixture-only code (typed models, sealed local artifacts) accepts
+the full URI_PATTERN."""
+
+GITHUB_ISSUE_PATTERN = r"^https://github\.com/[\w.\-]+/[\w.\-]+/issues/\d+$"
+"""The one tracker link form an issue-link claim may cite."""
+
+STAGE_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {
+        "actor-census-receipt",
+        "admission-receipt",
+        "backend-survey-receipt",
+        "ban-registry-receipt",
+        "build-admission-receipt",
+        "consumer-receipt",
+        "contamination-receipt",
+        "count-evidence",
+        "definition-qualification-receipt",
+        "delivery-contract-census",
+        "grading-census-receipt",
+        "grader-defect-remeasurement-receipt",
+        "ingest-admission-receipt",
+        "lexical-receipt",
+        "license-receipt",
+        "measurement-receipt-set",
+        "oracle-admitted-release-receipt",
+        "oracle-release-receipt",
+        "overlap-receipt",
+        "oversight-review-receipt",
+        "population-release-receipt",
+        "remediated-release-receipt",
+        "retained-release-receipt",
+        "snapshot-identity-measurement",
+        "execution-requirement-measurement",
+        "static-retention-receipt",
+        "taskspec-conversion-receipt",
+        "upstream-inventory-receipt",
+        "within-source-dedup-receipt",
+    }
+)
+"""The closed registry of canonical stage-artifact keys a missing-artifact
+claim may name. Each key is one maintained artifact family a stage writes;
+a key may carry an ``@<locator>`` suffix when the stage's output location is
+known. Free text is refused: ``expected`` must be a concrete URI or one of
+these keys, so a reviewer can always tell which stage would write it."""
+
+CANONICAL_ARTIFACT_KEY_PATTERN = re.compile(rf"^({'|'.join(sorted(STAGE_ARTIFACT_KEYS))})(@\S+)?$")
 
 
 class ExclusionReason(StrEnum):
@@ -154,6 +222,21 @@ class ExclusionReason(StrEnum):
     GRADER_JUDGE_UNAVAILABLE = "grader-judge-unavailable"
     INVALID_REFERENCE = "invalid-reference"
     THIRD_PARTY_CREDENTIALS_REQUIRED = "third-party-credentials-required"
+
+
+TERMINAL_EXCLUSION_REASONS: frozenset["ExclusionReason"] = frozenset(
+    {
+        ExclusionReason.LICENSE_BAN,
+        ExclusionReason.LICENSE_MISSING,
+        ExclusionReason.NOT_RL_TASK_DATA,
+        ExclusionReason.DUPLICATE_OF_SOURCE,
+        ExclusionReason.CONTAMINATION_RISK,
+        ExclusionReason.THIRD_PARTY_CREDENTIALS_REQUIRED,
+    }
+)
+"""Exclusions a ruling keeps closed: no repair lane produces a receipt for
+them, so their claims must cite the ruling receipt or issue itself — never
+a promised artifact."""
 
 
 class ReasonExplanation(BaseModel):
@@ -686,22 +769,77 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
 
 
 class ExclusionEvidence(BaseModel):
-    """Typed evidence backing one exclusion claim."""
+    """Typed evidence backing one exclusion claim, always checkable.
+
+    A claim asserts something about a source; the evidence names where a
+    reviewer verifies it. Every kind therefore requires its locating fields
+    and the model refuses to construct otherwise:
+
+    - ``receipt`` requires the receipt's ``uri`` AND its payload ``sha256``.
+    - ``issue-link`` requires a GitHub issue ``uri``.
+    - ``check-output`` requires the ``uri`` of the receipt or log that
+      produced the output (plus its ``sha256`` when pinned).
+    - ``missing-artifact`` requires ``expected``: the artifact URI the
+      failing stage would write.
+
+    Plain note text is not evidence: there is no ``note`` kind.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     kind: ExclusionEvidenceKind
     message: str = Field(min_length=1)
-    """The failing check's output, the note text, or a one-line summary of the receipt."""
+    """The failing check's output, or a one-line summary of the receipt."""
 
-    uri: str | None = None
+    uri: str | None = Field(default=None, pattern=URI_PATTERN)
     """Receipt or issue URI, when the kind carries one."""
 
-    sha256: str | None = None
+    sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)
     """SHA-256 of the receipt payload, when pinned."""
 
     expected: str | None = None
     """For MISSING_ARTIFACT evidence: the artifact the failing stage expected."""
+
+    @model_validator(mode="after")
+    def checkable_kind(self) -> "ExclusionEvidence":
+        requirements = {
+            ExclusionEvidenceKind.RECEIPT: "a receipt requires its uri and payload sha256",
+            ExclusionEvidenceKind.ISSUE_LINK: "an issue link requires a GitHub issue uri",
+            ExclusionEvidenceKind.CHECK_OUTPUT: "a check output requires the uri of the receipt or log that produced it",
+            ExclusionEvidenceKind.MISSING_ARTIFACT: "a missing-artifact claim requires the expected artifact",
+        }
+        required = {
+            ExclusionEvidenceKind.RECEIPT: (("uri", self.uri), ("sha256", self.sha256)),
+            ExclusionEvidenceKind.ISSUE_LINK: (("uri", self.uri),),
+            ExclusionEvidenceKind.CHECK_OUTPUT: (("uri", self.uri),),
+            ExclusionEvidenceKind.MISSING_ARTIFACT: (("expected", self.expected),),
+        }
+        missing = [name for name, value in required[self.kind] if not value]
+        if missing:
+            raise ValueError(f"{self.kind.value} evidence is not checkable: {requirements[self.kind]}")
+        if self.expected is not None and not (
+            re.fullmatch(URI_PATTERN, self.expected) or re.fullmatch(CANONICAL_ARTIFACT_KEY_PATTERN, self.expected)
+        ):
+            raise ValueError(
+                "an expected artifact must be a concrete URI or a canonical stage-artifact key from the "
+                f"closed registry {sorted(STAGE_ARTIFACT_KEYS)}, not free text: {self.expected!r}"
+            )
+        if self.kind is ExclusionEvidenceKind.ISSUE_LINK and not re.fullmatch(GITHUB_ISSUE_PATTERN, self.uri or ""):
+            raise ValueError(f"issue-link evidence must cite a GitHub issue ({GITHUB_ISSUE_PATTERN}), not {self.uri!r}")
+        return self
+
+    @property
+    def is_backed(self) -> bool:
+        """Whether the evidence names where a reviewer verifies the claim.
+
+        The constructor already refuses unbacked evidence; this re-check
+        exists for rows assembled through paths that bypass field validation.
+        """
+        if self.kind is ExclusionEvidenceKind.RECEIPT:
+            return bool(self.uri and self.sha256)
+        if self.kind is ExclusionEvidenceKind.MISSING_ARTIFACT:
+            return bool(self.expected)
+        return bool(self.uri)
 
 
 class ExclusionBinding(StrEnum):
@@ -733,6 +871,17 @@ class ExclusionClaim(BaseModel):
             or not self.evidence.sha256
         ):
             raise ValueError("Preserved population requires a receipt-backed execution or license exclusion")
+        if self.reason in TERMINAL_EXCLUSION_REASONS and self.evidence.kind not in {
+            ExclusionEvidenceKind.RECEIPT,
+            ExclusionEvidenceKind.ISSUE_LINK,
+        }:
+            # A terminal exclusion has no repair lane: nothing will ever produce
+            # a promised artifact, so the claim must cite the ruling receipt or
+            # issue itself instead of a missing artifact.
+            raise ValueError(
+                f"Terminal exclusion {self.reason.value} requires receipt or issue-link evidence, "
+                f"not {self.evidence.kind.value}"
+            )
         return self
 
     @property
@@ -744,6 +893,72 @@ class PendingReason(StrEnum):
     EXAMPLES_UNMEASURED = "examples-unmeasured"
     FILTRATION_INCOMPLETE = "filtration-incomplete"
     BUILD_ROUTE_UNRECORDED = "build-route-unrecorded"
+
+
+def evidence_backing_findings(source_id: str, claims: Sequence[dict[str, Any]]) -> list[str]:
+    """The claim rows on one source whose evidence is not checkable.
+
+    The typed models refuse unbacked evidence at construction, but the
+    audits measure plain JSON documents (status extras, sealed declarations,
+    served rows) that never pass through pydantic as a whole. Each finding
+    names the source, the claim and the missing locating field.
+    """
+    findings = []
+    for index, claim in enumerate(claims):
+        evidence = claim.get("evidence") or {}
+        kind = evidence.get("kind")
+        try:
+            kind_value = ExclusionEvidenceKind(kind)
+        except ValueError:
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"evidence kind {kind!r} is not a member of ExclusionEvidenceKind"
+            )
+            continue
+        if kind_value is ExclusionEvidenceKind.RECEIPT and not (evidence.get("uri") and evidence.get("sha256")):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): receipt evidence carries no pinned uri+sha256"
+            )
+        elif kind_value is ExclusionEvidenceKind.ISSUE_LINK and not (
+            evidence.get("uri") and re.fullmatch(GITHUB_ISSUE_PATTERN, evidence["uri"])
+        ):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): issue-link evidence carries no GitHub issue uri"
+            )
+        elif kind_value is ExclusionEvidenceKind.CHECK_OUTPUT and not evidence.get("uri"):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                "check-output evidence carries no receipt or log uri"
+            )
+        elif kind_value is ExclusionEvidenceKind.MISSING_ARTIFACT and not evidence.get("expected"):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                "missing-artifact evidence names no expected artifact"
+            )
+        # Production documents pin remote receipts only: a local filesystem path
+        # is a sealed-fixture location that must never ship in the Atlas.
+        if evidence.get("uri") is not None and not re.fullmatch(REMOTE_URI_PATTERN, evidence["uri"]):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"evidence uri {evidence['uri']!r} is not a remote receipt location"
+            )
+        expected = evidence.get("expected")
+        if expected is not None and not (
+            re.fullmatch(REMOTE_URI_PATTERN, expected) or re.fullmatch(CANONICAL_ARTIFACT_KEY_PATTERN, expected)
+        ):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"expected artifact {expected!r} is neither a remote URI nor a canonical stage-artifact key"
+            )
+        if claim.get("reason") in TERMINAL_EXCLUSION_REASONS and kind_value not in {
+            ExclusionEvidenceKind.RECEIPT,
+            ExclusionEvidenceKind.ISSUE_LINK,
+        }:
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): terminal exclusion carries "
+                f"{kind_value.value} evidence; only a receipt or issue link backs a closed ruling"
+            )
+    return findings
 
 
 class PendingClaim(BaseModel):

@@ -40,11 +40,11 @@ UPSTREAM = {
     "path": "tasks.parquet",
 }
 EVIDENCE = {
-    "kind": "check-output",
+    "kind": "missing-artifact",
     "message": "Admission projection examples=None",
     "uri": None,
     "sha256": None,
-    "expected": None,
+    "expected": "count-evidence",
 }
 
 

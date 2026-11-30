@@ -19,7 +19,7 @@ from finestore.rl.curation import (
     snapshot_declaration_generation,
     source_display_name,
 )
-from finestore.rl.status_taxonomy import ExclusionReason, PendingStage, SourceStatus
+from finestore.rl.status_taxonomy import ExclusionEvidenceKind, ExclusionReason, PendingStage, SourceStatus
 
 
 def _qualified_document(source_id: str, *, status: str = "Available") -> dict:
@@ -168,6 +168,9 @@ def test_pre_ruling_exclusion_reason_becomes_unspecified_legacy_verbatim():
     assert claim["reason"] == ExclusionReason.UNSPECIFIED_LEGACY.value
     assert claim["evidence"]["message"].startswith("[legacy reason: superseded-by-replacement] ")
     assert "replaced by the hardened variant" in claim["evidence"]["message"]
+    # The pre-invariant note evidence converts to checkable missing-artifact evidence.
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.MISSING_ARTIFACT.value
+    assert claim["evidence"]["expected"]
     assert QualifiedSourceDeclaration.model_validate(normalized).exclusion_claims[0].reason is (
         ExclusionReason.UNSPECIFIED_LEGACY
     )

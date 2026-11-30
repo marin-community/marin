@@ -45,6 +45,18 @@ class LifecycleRow(BaseModel):
             raise ValueError(f"Only Pending lifecycle rows carry a Pending stage: {self.id}")
         if self.status is SourceStatus.EXCLUDED and not self.exclusion_claims:
             raise ValueError(f"Excluded lifecycle row requires typed Reasons: {self.id}")
+        for claim in self.exclusion_claims:
+            if not claim.evidence.is_backed:
+                raise ValueError(
+                    f"Exclusion claim without checkable evidence on {self.id}: "
+                    f"{claim.reason.value} ({claim.evidence.kind.value})"
+                )
+        for claim in self.pending_claims:
+            if not claim.evidence.is_backed:
+                raise ValueError(
+                    f"Pending claim without checkable evidence on {self.id}: "
+                    f"{claim.reason.value} ({claim.evidence.kind.value})"
+                )
         return self
 
     def storage_row(self) -> dict[str, Any]:

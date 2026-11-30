@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from finestore.rl.status_taxonomy import PendingStage, SourceStatus
+from finestore.rl.status_taxonomy import PendingStage, SourceStatus, evidence_backing_findings
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.backend_requirements import BackendSurvey, backend_schema_sha256
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
@@ -239,6 +239,10 @@ def audit_served_population(
                 continue
             if row.get(field) != declaration.get(field):
                 mismatches.setdefault(source_id, []).append(f"served {field} differs from the sealed declaration")
+        for finding in evidence_backing_findings(source_id, declaration.get("exclusion_claims") or []):
+            mismatches.setdefault(source_id, []).append(f"sealed declaration carries {finding}")
+        for finding in evidence_backing_findings(source_id, declaration.get("pending_claims") or []):
+            mismatches.setdefault(source_id, []).append(f"sealed declaration carries pending {finding}")
         expected_row = backend_rows.get(source_id)
         if expected_row is None:
             mismatches.setdefault(source_id, []).append("backend survey carries no row for this source")

@@ -76,6 +76,7 @@ def check_build(
                         evidence=ExclusionEvidence(
                             kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                             message="Regional build requires sealed drift evidence for its exact attested CURRENT tree",
+                            expected="build-admission-receipt",
                         ),
                     )
                     for source_id in admitted

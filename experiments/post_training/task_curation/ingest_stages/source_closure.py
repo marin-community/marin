@@ -37,7 +37,7 @@ from finestore.rl.status_taxonomy import (
     ExclusionEvidenceKind,
     ExclusionReason,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.source_fingerprints import DuplicateLabel
@@ -170,7 +170,18 @@ def duplicate_counterpart_violation(receipt_bytes: bytes, source_id: str, canoni
 
 
 def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> ExclusionClaim:
-    """The typed claim built from the configured reason, evidence and ruling."""
+    """The typed claim built from the configured reason, evidence and ruling.
+
+    Fails closed with the source ID: a closure whose evidence does not carry
+    its locating fields is a config defect, not a bare schema error.
+    """
+    try:
+        return _closure_claim(config, receipt_bytes)
+    except ValidationError as error:
+        raise ValueError(f"Closure claim for {config.source_id} is not checkable evidence: {error}") from error
+
+
+def _closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> ExclusionClaim:
     if config.reason == "duplicate-of-source":
         assert config.duplicate_of_source is not None
         violation = duplicate_counterpart_violation(
@@ -187,7 +198,7 @@ def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusio
         return ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
-                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                kind=ExclusionEvidenceKind.RECEIPT,
                 message=message,
                 uri=config.duplicate_of_source.receipt.uri,
                 sha256=config.duplicate_of_source.receipt.sha256,

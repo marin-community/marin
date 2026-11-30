@@ -1131,9 +1131,39 @@ eval-only, snapshot-budget or superseded exclusion: an eval benchmark is a
 valid source with Use=eval, a snapshot budget queues Pending repair, and a
 superseded source is Deprecated with its replacement link.
 
-Each claim carries a typed `ExclusionEvidence` object — a receipt URI (with its
-SHA-256 where pinned), the failing check's output, an issue link for bans, or
-the missing artifact the failing stage expected. Every reason has one canonical
+Each claim carries a typed `ExclusionEvidence` object, and the evidence is
+always checkable — every kind names where a reviewer verifies the claim:
+
+| Kind | Required fields |
+| --- | --- |
+| `receipt` | the receipt's `uri` **and** its payload `sha256` |
+| `issue-link` | a `https://github.com/<owner>/<repo>/issues/<n>` `uri` |
+| `check-output` | the `uri` of the receipt or log that produced the output (plus `sha256` when pinned) |
+| `missing-artifact` | `expected`: the artifact URI the failing stage would write |
+
+`expected` is a concrete URI or a canonical stage-artifact key from the closed
+registry `STAGE_ARTIFACT_KEYS` (optionally `@<locator>` when the stage's
+output location is known) — never free text, so a reviewer can always tell
+which stage would write the artifact. The terminal reasons — `LICENSE_BAN`,
+`LICENSE_MISSING`, `NOT_RL_TASK_DATA`, `DUPLICATE_OF_SOURCE`,
+`CONTAMINATION_RISK`, `THIRD_PARTY_CREDENTIALS_REQUIRED` — have no repair
+lane, so their claims refuse `missing-artifact` and `check-output` evidence
+outright: a closed ruling is backed by the ruling receipt or issue itself.
+
+The constructor refuses any other shape, and plain note text is not evidence:
+there is no `note` kind. The invariant is enforced at every writer, not only at
+reads — the lifecycle loader and `LifecycleRow` validator, the
+atlas-repair/ingest/continue declare stages, `close-source`, the declaration
+audit (`audit_typed_status`), the release strict audit and the write/load
+paths all fail closed with the source ID and the claim. The serve-time
+declaration guard reports uncheckable evidence instead of refusing, so a
+pre-migration load never takes the live site down; the next catalog load
+repairs what serve reports. Claims whose receipt was never pinned carry
+`missing-artifact` evidence naming the canonical key of the receipt their
+reason's repair route writes, so the row stays visible and the burndown
+lanes clear it by producing that receipt.
+
+Every reason has one canonical
 compact explanation (`label`, `meaning`, `clears`) defined next to the enum in
 `REASON_EXPLANATIONS`; the status page, the guide and this reference render
 that definition and nothing else.

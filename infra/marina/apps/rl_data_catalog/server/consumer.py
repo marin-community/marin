@@ -94,13 +94,24 @@ def consumer_lifecycle(declaration: dict[str, Any]) -> dict[str, Any]:
     """Apply a current consumer ruling only at the maintained lifecycle writer."""
     projected = consumer_projection(declaration)
     if projected["status"] == "Excluded" and projected["status"] != declaration["status"]:
-        claim = ExclusionClaim(
-            reason=ExclusionReason.CONSUMER_REJECTED,
-            evidence=ExclusionEvidence(
-                kind=ExclusionEvidenceKind.NOTE,
+        receipt = declaration.get("consumer_receipt")
+        # The ruling consumes the frozen-population consumer check; the claim
+        # cites that receipt. A ruling without a receipt names the receipt
+        # the consumer stage would write.
+        evidence = (
+            ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
                 message=projected["consumer_decision"]["user_ruling"],
-            ),
+                uri=receipt["evidence_url"],
+            )
+            if receipt and receipt.get("evidence_url")
+            else ExclusionEvidence(
+                kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                message=projected["consumer_decision"]["user_ruling"],
+                expected="consumer-receipt",
+            )
         )
+        claim = ExclusionClaim(reason=ExclusionReason.CONSUMER_REJECTED, evidence=evidence)
         projected = {
             **projected,
             "stage": None,

@@ -197,7 +197,11 @@ def _stage_two_loads(query) -> None:
         exclusion_claims=(
             ExclusionClaim(
                 reason=ExclusionReason.CONSUMER_REJECTED,
-                evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="fixture exclusion ruling"),
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    message="fixture exclusion ruling",
+                    uri="s3://fixture/consumer-ruling.json",
+                ),
             ),
         ),
     )

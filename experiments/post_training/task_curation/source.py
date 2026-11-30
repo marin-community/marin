@@ -134,6 +134,44 @@ def lexical_blocker_reason(message: str) -> ExclusionReason:
     raise ValueError(f"Unmapped lexical qualification failure: {message}")
 
 
+def population_blocker_evidence(
+    blocker: str, actor: ActorCensusInput | None, grading: GradingEnvironmentEvidence | None
+) -> ExclusionEvidence:
+    """Checkable evidence for one population admission blocker.
+
+    The check runs against the census receipts the declaration carries, so
+    the claim cites the receipt that produced it; a blocker on a census that
+    does not exist at all names the artifact the measuring stage would write.
+    """
+    if "nonempty retained population" in blocker:
+        return ExclusionEvidence(
+            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+            message=blocker,
+            expected="within-source-dedup-receipt",
+        )
+    if actor is not None and actor.evidence_url and "actor census" in blocker:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker, uri=actor.evidence_url)
+    if grading is not None and grading.evidence_url:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker, uri=grading.evidence_url)
+    expected = "actor-census-receipt" if "actor census" in blocker else "grading-census-receipt"
+    return ExclusionEvidence(kind=ExclusionEvidenceKind.MISSING_ARTIFACT, message=blocker, expected=expected)
+
+
+def lexical_blocker_evidence(message: str, lexical: LexicalContaminationEvidence | None) -> ExclusionEvidence:
+    """Checkable evidence for one lexical qualification failure.
+
+    A measured lexical qualification cites its own receipt; a missing
+    measurement names the lexical receipt the measuring stage would write.
+    """
+    if lexical is not None and lexical.evidence_url:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=lexical.evidence_url)
+    return ExclusionEvidence(
+        kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+        message=message,
+        expected="lexical-receipt",
+    )
+
+
 class PinnedReference(Protocol):
     """Catalog identity exposed by a dataset's existing pinned input."""
 
@@ -534,6 +572,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                         message="oracle filtration retained no tasks: "
                         + ", ".join(sorted(info.oracle_filtration.exclusion_counts)),
                         uri=info.oracle_filtration.validation.uri,
+                        sha256=info.oracle_filtration.validation.sha256,
                     ),
                 )
             )
@@ -547,10 +586,12 @@ class RlDataSource[ConfigT: CatalogConfig]:
                 ExclusionClaim(
                     reason=ExclusionReason.ACTOR_CENSUS_STALE,
                     evidence=ExclusionEvidence(
-                        kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                        kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="actor census does not cover the current configured input",
-                        expected=f"census for ({dataset.name if dataset else None}, "
-                        f"{dataset.revision if dataset else None}, {self.version})",
+                        expected=(
+                            f"actor-census-receipt@{dataset.name if dataset else None}"
+                            f"@{dataset.revision if dataset else None}@{self.version}"
+                        ),
                     ),
                 )
             )
@@ -562,7 +603,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             claims.append(
                 ExclusionClaim(
                     reason=population_blocker_reason(blocker),
-                    evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker),
+                    evidence=population_blocker_evidence(blocker, actor, info.grading_environment),
                 )
             )
         try:
@@ -576,7 +617,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             claims.append(
                 ExclusionClaim(
                     reason=lexical_blocker_reason(str(error)),
-                    evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=str(error)),
+                    evidence=lexical_blocker_evidence(str(error), info.lexical_contamination),
                 )
             )
         if info.task_format is not TaskFormat.TASKSPEC:
@@ -587,8 +628,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message=_TASKSPEC_CONVERSION_BLOCKER,
                         expected=(
-                            "a verified TaskSpec conversion receipt covering the admitted revision: the "
-                            "conversion census bound at the admitted pin for declared shape "
+                            "taskspec-conversion-receipt@"
                             f"{info.task_format.value if info.task_format is not None else 'unspecified'}"
                         ),
                     ),
@@ -601,7 +641,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="actor census evidence is missing",
-                        expected="actor census receipt at the current pin",
+                        expected="actor-census-receipt",
                     ),
                 )
             )
@@ -616,7 +656,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="evidence-derived oversight with verification is missing",
-                        expected="derived oversight with recorded verification (QUICK or stronger)",
+                        expected="oversight-review-receipt",
                     ),
                 )
             )
@@ -630,7 +670,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="accepted agentic task format is missing",
-                        expected="a declared TaskFormat shape",
+                        expected="taskspec-conversion-receipt",
                     ),
                 )
             )
@@ -641,7 +681,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="production snapshot identity measurement is missing",
-                        expected="production snapshot identity measurement at the current pin",
+                        expected="snapshot-identity-measurement",
                     ),
                 )
             )
@@ -652,7 +692,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="execution requirement measurement is missing",
-                        expected="execution requirement measurement",
+                        expected="execution-requirement-measurement",
                     ),
                 )
             )
@@ -677,18 +717,33 @@ class RlDataSource[ConfigT: CatalogConfig]:
         ):
             return ()
         reasons = ", ".join(sorted(reason.value for reason in info.daytona_unsafe_reasons)) or "unmeasured"
+        message = (
+            "the sealed actor census measured the backend unsafe: "
+            f"{info.daytona_execution_failures} of {info.daytona_machine_slots} machine slots "
+            f"failed their execution requirement ({reasons}); "
+            f"{info.daytona_snapshot_count} distinct snapshots"
+        )
+        if info.actor_census_input is not None:
+            return (
+                ExclusionClaim(
+                    reason=ExclusionReason.NO_SUPPORTED_BACKEND,
+                    evidence=ExclusionEvidence(
+                        kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                        message=message,
+                        uri=info.actor_census_input.evidence_url,
+                    ),
+                ),
+            )
+        # The census input is absent: the measurement exists (the sealed Daytona
+        # numbers above) but its receipt binding did not survive a rebind. The
+        # claim names the artifact the re-bound census would write.
         return (
             ExclusionClaim(
                 reason=ExclusionReason.NO_SUPPORTED_BACKEND,
                 evidence=ExclusionEvidence(
-                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
-                    message=(
-                        "the sealed actor census measured the backend unsafe: "
-                        f"{info.daytona_execution_failures} of {info.daytona_machine_slots} machine slots "
-                        f"failed their execution requirement ({reasons}); "
-                        f"{info.daytona_snapshot_count} distinct snapshots"
-                    ),
-                    uri=info.actor_census_input.evidence_url if info.actor_census_input else None,
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                    message=message,
+                    expected="actor-census-receipt",
                 ),
             ),
         )

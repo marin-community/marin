@@ -54,7 +54,7 @@ def _overlap_receipt(tmp_path: Path, label: str = "duplicate") -> Path:
 
 
 def _sealed(path: Path):
-    return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    return ArtifactRef(uri=f"file://{path}", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 def _duplicate_config(receipt: Path) -> SourceClosureConfig:
@@ -64,7 +64,7 @@ def _duplicate_config(receipt: Path) -> SourceClosureConfig:
         ruling="close mix_h10 as duplicate-of-source; mix_h8 stays the mix keeper",
         duplicate_of_source=DuplicateOfSourceEvidence(
             canonical_source_id=CANONICAL,
-            receipt=SealedReceipt(uri=str(receipt), sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
+            receipt=SealedReceipt(uri=f"file://{receipt}", sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
         ),
     )
 
@@ -75,7 +75,9 @@ def _license_config(assessment: Path) -> SourceClosureConfig:
         reason="license-ban",
         ruling="the canonical license needs review; doubt fails closed for every use",
         license_ban=LicenseBanEvidence(
-            assessment=SealedReceipt(uri=str(assessment), sha256=hashlib.sha256(assessment.read_bytes()).hexdigest()),
+            assessment=SealedReceipt(
+                uri=f"file://{assessment}", sha256=hashlib.sha256(assessment.read_bytes()).hexdigest()
+            ),
         ),
     )
 
@@ -97,7 +99,7 @@ def test_duplicate_counterpart_check_rejects_partial_and_missing(tmp_path):
 def test_verified_receipt_rejects_a_sha_mismatch(tmp_path):
     receipt = _overlap_receipt(tmp_path)
     with pytest.raises(ValueError, match="sha256 mismatch"):
-        verified_receipt_bytes(SealedReceipt(uri=str(receipt), sha256="1" * 64))
+        verified_receipt_bytes(SealedReceipt(uri=f"file://{receipt}", sha256="1" * 64))
 
 
 def test_duplicate_claim_shape(tmp_path):
@@ -105,8 +107,10 @@ def test_duplicate_claim_shape(tmp_path):
     config = _duplicate_config(receipt)
     claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
     assert claim.reason is ExclusionReason.DUPLICATE_OF_SOURCE
-    assert claim.evidence.kind.value == "check-output"
-    assert claim.evidence.uri == str(receipt)
+    # A terminal exclusion carries its sealed receipt as receipt evidence.
+    assert claim.evidence.kind.value == "receipt"
+    assert claim.evidence.sha256 == config.duplicate_of_source.receipt.sha256
+    assert claim.evidence.uri == f"file://{receipt}"
     assert CANONICAL in claim.evidence.message
     assert "mix_h8 stays the mix keeper" in claim.evidence.message
 
@@ -119,7 +123,7 @@ def test_license_ban_claim_shape(tmp_path):
     assert claim.reason is ExclusionReason.LICENSE_BAN
     assert claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
     assert claim.evidence.kind.value == "receipt"
-    assert claim.evidence.uri == str(assessment)
+    assert claim.evidence.uri == f"file://{assessment}"
     assert "shared policy ruling" in claim.evidence.message
 
 
@@ -133,14 +137,14 @@ def test_delivery_contract_missing_claim_shape(tmp_path):
         reason="delivery-contract-missing",
         ruling="the oracle-1/noop-0 gate is unsatisfiable; close evidenced",
         delivery_contract_missing=DeliveryContractMissingEvidence(
-            census=SealedReceipt(uri=str(census), sha256=hashlib.sha256(census.read_bytes()).hexdigest()),
+            census=SealedReceipt(uri=f"file://{census}", sha256=hashlib.sha256(census.read_bytes()).hexdigest()),
         ),
     )
     claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
     assert claim.reason is ExclusionReason.DELIVERY_CONTRACT_MISSING
     assert claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
     assert claim.evidence.kind.value == "receipt"
-    assert claim.evidence.uri == str(census)
+    assert claim.evidence.uri == f"file://{census}"
     assert "unsatisfiable by construction" in claim.evidence.message
 
 
@@ -185,7 +189,7 @@ def test_config_reason_evidence_pairing_is_enforced(tmp_path):
             ruling="ruled",
             duplicate_of_source=DuplicateOfSourceEvidence(
                 canonical_source_id=CANONICAL,
-                receipt=SealedReceipt(uri=str(receipt), sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
+                receipt=SealedReceipt(uri=f"file://{receipt}", sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
             ),
         ).receipt()
     with pytest.raises(ValueError, match="no duplicate_of_source evidence"):
@@ -194,7 +198,9 @@ def test_config_reason_evidence_pairing_is_enforced(tmp_path):
             reason="duplicate-of-source",
             ruling="ruled",
             license_ban=LicenseBanEvidence(
-                assessment=SealedReceipt(uri=str(receipt), sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
+                assessment=SealedReceipt(
+                    uri=f"file://{receipt}", sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()
+                ),
             ),
         ).receipt()
 

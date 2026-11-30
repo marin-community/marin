@@ -659,7 +659,11 @@ def test_replacement_link_requires_a_deprecated_source(tmp_path):
     with pytest.raises(ValueError, match="Deprecated source carries no ExclusionReason"):
         claim = ExclusionClaim(
             reason=ExclusionReason.LICENSE_BAN,
-            evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.NOTE, message="ruled"),
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.ISSUE_LINK,
+                message="ruled",
+                uri="https://github.com/marin-community/marin/issues/11497",
+            ),
         )
         QualifiedSourceDeclaration.model_validate(
             {**base, "status": SourceStatus.DEPRECATED, "exclusion_claims": [claim.model_dump(mode="json")]}
@@ -696,7 +700,7 @@ def test_claim_only_projection_carries_the_typed_claims(tmp_path, monkeypatch):
         evidence=ExclusionEvidence(
             kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
             message="The measurement receipt chain does not exist at its declared release pin.",
-            expected="the sealed measurement chain at the declared pin",
+            expected="measurement-receipt-set",
         ),
     )
     monkeypatch.setattr(

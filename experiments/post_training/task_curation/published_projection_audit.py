@@ -30,6 +30,7 @@ class PublishedProjectionAudit:
     pending_next_build: tuple[str, ...]
     published_load_id: str
     active_load_id: str
+    published_evidence_drift: tuple[str, ...] = ()
 
     @property
     def in_flight(self) -> bool:
@@ -127,7 +128,7 @@ def audit_published_projections(
     """
     published = read_ref(cut.release.canonical.declarations)
     findings = [*published_catalog_findings(cut, query), *published_curriculum_findings(cut, query)]
-    verify_lifecycle_inventory(cut.release, query)
+    published_evidence_drift = tuple(verify_lifecycle_inventory(cut.release, query))
     gaps = []
     for source_id, row in published.items():
         binding = row.get("actor_census_input")
@@ -156,4 +157,5 @@ def audit_published_projections(
         pending_next_build=pending,
         published_load_id=cut.release.catalog_load_id,
         active_load_id=active_load_id,
+        published_evidence_drift=published_evidence_drift,
     )

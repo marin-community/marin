@@ -33,7 +33,12 @@ class AvailableAdmission(BaseModel):
 
 
 def admission_pending_claims(projection: dict[str, Any]) -> tuple[PendingClaim, ...]:
-    """Turn invalid admission projections into typed preparation work."""
+    """Turn invalid admission projections into typed preparation work.
+
+    An invalid projection has no receipt to cite — that is exactly why the
+    row is Pending — so each claim names the artifact the completing stage
+    would write, keeping the evidence checkable.
+    """
     try:
         AvailableAdmission(examples=projection.get("example_count"), filtration=projection.get("state"))
     except ValidationError as error:
@@ -41,15 +46,20 @@ def admission_pending_claims(projection: dict[str, Any]) -> tuple[PendingClaim, 
             PendingReason.EXAMPLES_UNMEASURED if row["loc"][0] == "examples" else PendingReason.FILTRATION_INCOMPLETE
             for row in error.errors()
         }
+        expected = {
+            PendingReason.EXAMPLES_UNMEASURED: "count-evidence",
+            PendingReason.FILTRATION_INCOMPLETE: "admission-receipt",
+        }
         return tuple(
             PendingClaim(
                 reason=reason,
                 evidence=ExclusionEvidence(
-                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                     message=(
                         f"Admission projection examples={projection.get('example_count')!r}, "
                         f"filtration={projection.get('state')!r}"
                     ),
+                    expected=expected[reason],
                 ),
             )
             for reason in sorted(reasons)
@@ -70,16 +80,26 @@ def guard_available(declaration: dict[str, Any], projection: dict[str, Any]) -> 
         details = declaration.get("daytona_unsafe_details") or {}
         failures = declaration.get("daytona_execution_failures")
         slots = declaration.get("daytona_machine_slots")
+        message = (
+            "An Available declaration carries an unsafe daytona census: "
+            f"{failures} of {slots} machine slots failed their execution requirement "
+            f"({', '.join(reasons) or 'unmeasured'}); {details or 'no detail recorded'}"
+        )
+        census = declaration.get("actor_census_input") or {}
+        census_url = census.get("evidence_url")
+        if census_url:
+            # The demoted row keeps checkable evidence: the census receipt the
+            # declaration already carries produced the unsafe measurement.
+            evidence = ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=census_url)
+        else:
+            # No census binding survives on the row: name the artifact the
+            # re-bound census would write.
+            evidence = ExclusionEvidence(
+                kind=ExclusionEvidenceKind.MISSING_ARTIFACT, message=message, expected="actor-census-receipt"
+            )
         claim = ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
-            evidence=ExclusionEvidence(
-                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
-                message=(
-                    "An Available declaration carries an unsafe daytona census: "
-                    f"{failures} of {slots} machine slots failed their execution requirement "
-                    f"({', '.join(reasons) or 'unmeasured'}); {details or 'no detail recorded'}"
-                ),
-            ),
+            evidence=evidence,
         )
         return {
             **declaration,

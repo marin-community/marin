@@ -491,8 +491,9 @@ def test_retained_rows_require_a_user_decision_before_consumer_status_changes(
                         ExclusionClaim(
                             reason=ExclusionReason.CONSUMER_REJECTED,
                             evidence=ExclusionEvidence(
-                                kind=ExclusionEvidenceKind.NOTE,
+                                kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                                 message="fixture user ruling for this source",
+                                expected="consumer-receipt",
                             ),
                         ),
                     )
@@ -683,15 +684,17 @@ def test_filtered_zero_is_excluded_and_positive_output_without_census_is_pending
                     PendingClaim(
                         reason=PendingReason.EXAMPLES_UNMEASURED,
                         evidence=ExclusionEvidence(
-                            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                             message="Admission projection examples=None, filtration='pending'",
+                            expected="count-evidence",
                         ),
                     ),
                     PendingClaim(
                         reason=PendingReason.FILTRATION_INCOMPLETE,
                         evidence=ExclusionEvidence(
-                            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                             message="Admission projection examples=None, filtration='pending'",
+                            expected="admission-receipt",
                         ),
                     ),
                 ),
@@ -1711,7 +1714,11 @@ def test_release_load_keeps_unpopulated_excluded_inventory_without_fingerprint(
             "exclusion_claims": [
                 {
                     "reason": "environment-artifact-missing",
-                    "evidence": {"kind": "missing-artifact", "message": "No population was published."},
+                    "evidence": {
+                        "kind": "missing-artifact",
+                        "message": "No population was published.",
+                        "expected": "population-release-receipt",
+                    },
                 }
             ],
         }
@@ -2276,15 +2283,17 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
             PendingClaim(
                 reason=PendingReason.EXAMPLES_UNMEASURED,
                 evidence=ExclusionEvidence(
-                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                     message="Admission projection examples=None, filtration='pending'",
+                    expected="count-evidence",
                 ),
             ),
             PendingClaim(
                 reason=PendingReason.FILTRATION_INCOMPLETE,
                 evidence=ExclusionEvidence(
-                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                     message="Admission projection examples=None, filtration='pending'",
+                    expected="admission-receipt",
                 ),
             ),
         ),

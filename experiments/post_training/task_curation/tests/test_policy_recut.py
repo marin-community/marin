@@ -98,7 +98,7 @@ def policy(tmp_path):
             evidence=ExclusionEvidence(
                 kind=ExclusionEvidenceKind.RECEIPT,
                 message="Measured exact duplicate; original canonical",
-                uri=identity.uri,
+                uri=f"file://{identity.uri}",
                 sha256=identity.sha256,
             ),
         ),

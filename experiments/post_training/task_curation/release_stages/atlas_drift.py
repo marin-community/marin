@@ -179,6 +179,44 @@ class DriftEvidence(BaseModel):
     reverification_unavailable: dict[str, ExclusionEvidence] = Field(default_factory=dict)
 
 
+def license_check_evidence(message: str, declaration: dict) -> ExclusionEvidence:
+    """Checkable evidence for one drift license check.
+
+    The check consumes the declaration's license receipt; the claim cites it
+    in every state. A declaration without a receipt names the receipt the
+    license stage would write.
+    """
+    receipt = declaration.get("license_receipt")
+    if receipt and receipt.get("uri") and receipt.get("sha256"):
+        return ExclusionEvidence(
+            kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=receipt["uri"], sha256=receipt["sha256"]
+        )
+    return ExclusionEvidence(
+        kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+        message=message,
+        expected="license-receipt",
+    )
+
+
+def grader_check_evidence(message: str, evidence: "DriftEvidence") -> ExclusionEvidence:
+    """Checkable evidence for one drift grader check.
+
+    The check compares sealed recipes against the qualification bindings;
+    the claim cites the qualification index receipt, or the census binding
+    when no qualification index is sealed.
+    """
+    if evidence.qualification_index is not None:
+        return ExclusionEvidence(
+            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+            message=message,
+            uri=evidence.qualification_index.uri,
+            sha256=evidence.qualification_index.sha256,
+        )
+    return ExclusionEvidence(
+        kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=evidence.census_uri, sha256=evidence.census_sha256
+    )
+
+
 def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftReport:
     """Check Available sources; Deprecated evidence gaps remain informational."""
     admitted = tuple(sorted(source_id for source_id, row in declared.items() if row["status"] == "Available"))
@@ -276,7 +314,7 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 check="license",
                 state=CheckState.CLEAN if license_reason is None else CheckState.DRIFT,
                 reason=license_reason,
-                evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message),
+                evidence=license_check_evidence(message, row),
             )
         )
 
@@ -381,8 +419,7 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 state=state,
                 reason=reason,
                 evidence=(
-                    evidence.reverification_unavailable.get(source_id)
-                    or ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message)
+                    evidence.reverification_unavailable.get(source_id) or grader_check_evidence(message, evidence)
                 ),
             )
         )

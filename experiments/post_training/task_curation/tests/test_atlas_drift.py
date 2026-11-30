@@ -64,7 +64,7 @@ def test_unavailable_grader_check_blocks_instead_of_demoting_or_admitting():
                 evidence=ExclusionEvidence(
                     kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                     message="Explicit recipe provenance is unavailable",
-                    expected="Git recipe binding",
+                    expected="definition-qualification-receipt",
                 ),
             ),
         ),

@@ -48,7 +48,11 @@ def test_unavailable_check_blocks_before_graph_or_cached_stage_selection(mode, m
                 source_id="Fixture:source",
                 check="grader",
                 state=CheckState.UNAVAILABLE,
-                evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.MISSING_ARTIFACT, message="Current proof missing"),
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                    message="Current proof missing",
+                    expected="build-admission-receipt",
+                ),
             ),
         ),
     )

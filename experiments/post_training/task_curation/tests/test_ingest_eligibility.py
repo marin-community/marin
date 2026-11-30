@@ -25,7 +25,11 @@ def excluded():
         "exclusion_claims": [
             {
                 "reason": ExclusionReason.GRADER_DEFECT.value,
-                "evidence": {"kind": "note", "message": "Pinned grader needs repair."},
+                "evidence": {
+                    "kind": "missing-artifact",
+                    "message": "Pinned grader needs repair.",
+                    "expected": "grader-defect-remeasurement-receipt",
+                },
             }
         ],
     }

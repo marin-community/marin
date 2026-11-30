@@ -38,9 +38,32 @@ OTHER = "TaskTrove:laion__magicoder-elsewhere"
 
 
 def _claim(reason: str = "no-supported-backend", message: str = "ruled exclusion") -> dict:
+    """One claims-document row in the shape the evidence invariant writes.
+
+    A no-supported-backend claim carries promised-artifact evidence (the survey
+    the repair lane would produce); a duplicate-of-source ruling is terminal,
+    so it carries a pinned receipt instead.
+    """
+    if reason == "duplicate-of-source":
+        return {
+            "reason": reason,
+            "evidence": {
+                "kind": "receipt",
+                "message": message,
+                "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/claim-retirement-fixture/ruling.json",
+                "sha256": "a" * 64,
+                "expected": None,
+            },
+        }
     return {
         "reason": reason,
-        "evidence": {"kind": "note", "message": message, "uri": None, "sha256": None},
+        "evidence": {
+            "kind": "missing-artifact",
+            "message": message,
+            "uri": None,
+            "sha256": None,
+            "expected": "backend-survey-receipt",
+        },
     }
 
 

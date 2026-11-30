@@ -551,7 +551,17 @@ def test_hosted_check_accepts_the_serving_projection_of_withheld_and_downgraded_
     load's typed backend Pending downgrade, and the declaration's grading evidence; the old
     field-by-field comparison with the raw sealed documents refused every such source."""
     declarations = audit_fixtures.declarations_document()
-    declarations[audit_fixtures.SOURCE_A]["exclusion_claims"] = [{"reason": "license-ban"}]
+    declarations[audit_fixtures.SOURCE_A]["exclusion_claims"] = [
+        {
+            "reason": "license-ban",
+            "evidence": {
+                "kind": "receipt",
+                "message": "Canonical license denied",
+                "uri": "s3://fixture/canonical-license-check.json",
+                "sha256": "a" * 64,
+            },
+        }
+    ]
     survey = audit_fixtures.backend_survey()
     identity = audit_fixtures.identity_survey()
     inputs, _ = _hosted_fixture(tmp_path)
@@ -869,7 +879,12 @@ def test_exposure_lists_bind_payload_and_full_lifecycle(monkeypatch):
     }
     claim = ExclusionClaim(
         reason=ExclusionReason.LICENSE_BAN,
-        evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="Canonical license denied"),
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.RECEIPT,
+            message="Canonical license denied",
+            uri="s3://fixture/canonical-license-check.json",
+            sha256="a" * 64,
+        ),
     )
     lifecycle = (
         LifecycleRow(id=SOURCE_A, display_name="Admitted", status="Available"),
@@ -963,7 +978,12 @@ def test_final_publication_requires_complete_conclusive_exposure(monkeypatch, co
     monkeypatch.setattr(exposure_probe, "PUBLICATION_DECISIONS", (decision,))
     claim = ExclusionClaim(
         reason=ExclusionReason.LICENSE_BAN,
-        evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="Canonical license denied"),
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.RECEIPT,
+            message="Canonical license denied",
+            uri="s3://fixture/canonical-license-check.json",
+            sha256="a" * 64,
+        ),
     )
     lifecycle = (
         LifecycleRow(

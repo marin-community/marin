@@ -6,7 +6,7 @@
 from collections.abc import Mapping
 
 from finestore.rl.status_taxonomy import ExclusionClaim, PendingClaim, SourceStatus
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
@@ -46,8 +46,9 @@ def eligible_source(policy: IngestConfig, declarations: Mapping[str, dict]) -> E
         raise ValueError("Atlas declaration identity differs from its source key")
     if declaration["status"] != SourceStatus.EXCLUDED:
         raise ValueError("atlas-repair requires an Excluded Atlas source")
-    starting = ExcludedSource(
-        source_id=source_id,
+    starting = _starting_declaration(
+        ExcludedSource,
+        source_id,
         dataset_id=declaration["dataset_id"],
         dataset_revision=declaration["dataset_revision"],
         exclusion_claims=declaration.get("exclusion_claims", ()),
@@ -97,13 +98,27 @@ def eligible_continue(policy: IngestConfig, declarations: Mapping[str, dict]) ->
         policy.upstream.revision,
     ):
         raise ValueError("continue config differs from the existing Atlas dataset pin")
-    return PendingSource(
-        source_id=source_id,
+    return _starting_declaration(
+        PendingSource,
+        source_id,
         dataset_id=declaration["dataset_id"],
         dataset_revision=declaration["dataset_revision"],
-        pending_claims=tuple(PendingClaim.model_validate(claim) for claim in claims),
+        pending_claims=claims,
         declaration_sha256=canonical_sha256(declaration),
     )
+
+
+def _starting_declaration[T: BaseModel](model: type[T], source_id: str, **fields) -> T:
+    """Build one starting declaration, naming the source when its claims refuse.
+
+    Reason-without-evidence is unreachable: a declare stage that starts from a
+    declaration carrying unbacked claims fails with the source ID and the
+    claim, not a bare pydantic error.
+    """
+    try:
+        return model.model_validate({"source_id": source_id, **fields})
+    except ValidationError as error:
+        raise ValueError(f"Declare-stage claims on {source_id} are not checkable evidence: {error}") from error
 
 
 class ImprovedSource(BaseModel):

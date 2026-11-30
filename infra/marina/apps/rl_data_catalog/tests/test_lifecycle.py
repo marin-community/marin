@@ -263,7 +263,7 @@ def test_private_metadata_without_population_keeps_its_db_lifecycle_and_unknown_
                 "evidence": {
                     "kind": "missing-artifact",
                     "message": "Measurement chain is absent",
-                    "expected": "current-pin census",
+                    "expected": "measurement-receipt-set",
                 },
             }
         ],

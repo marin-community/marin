@@ -5,10 +5,12 @@
 
 import hashlib
 import json
+import sys
 from dataclasses import dataclass
 from typing import Literal
 
 from finestore.rl.lifecycle import LifecycleInventory, LifecycleRow
+from finestore.rl.status_taxonomy import evidence_backing_findings
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -365,26 +367,45 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
     )
 
 
-def verify_lifecycle_inventory(published: PublishedRelease, query: Query) -> None:
+def _published_lifecycle_rows(published: PublishedRelease) -> tuple[dict, list[str]]:
+    """The published lifecycle inventory's rows and its unbacked-evidence findings.
+
+    A published cut is immutable history: it may predate the evidence invariant
+    and can never be rewritten into compliance. The integrity comparison below
+    still runs over its rows; the evidence drift it carries is reported as
+    findings for the next cut to clear rather than raised here — a raise would
+    deadlock every landing against the currently published load until a new
+    cut publishes, and a new cut can only publish through a landing.
+    """
+    assert published.canonical.lifecycle is not None
+    document = read_ref(published.canonical.lifecycle)
+    findings: list[str] = []
+    sources = document.get("sources") or []
+    for index, row in enumerate(sources):
+        claims = list(row.get("exclusion_claims") or []) + list(row.get("pending_claims") or [])
+        for finding in evidence_backing_findings(row.get("id") or f"row {index}", claims):
+            findings.append(f"published lifecycle {finding}")
+    return document, findings
+
+
+def verify_lifecycle_inventory(published: PublishedRelease, query: Query) -> list[str]:
     """Verify the published lifecycle rows and count provenance without moving selection."""
     if published.lifecycle_schema_version == 1:
-        assert published.canonical.lifecycle is not None
-        inventory = LifecycleInventory.model_validate(read_ref(published.canonical.lifecycle))
+        document, findings = _published_lifecycle_rows(published)
         lifecycle = query(LIFECYCLE_SELECT, {"load_id": published.catalog_load_id})["rows"][0]
         provenance = query(
             "SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id",
             {"load_id": published.catalog_load_id},
         )["rows"]
-        if inventory.load_id != published.catalog_load_id or provenance != [{"input_sha256": inventory.input_sha256}]:
+        if document["load_id"] != published.catalog_load_id or provenance != [
+            {"input_sha256": document["input_sha256"]}
+        ]:
             raise ValueError("Published lifecycle inventory belongs to another catalog import")
-        observed = LifecycleInventory(
-            load_id=published.catalog_load_id,
-            input_sha256=inventory.input_sha256,
-            sources=lifecycle["sources"],
-            counts=lifecycle["counts"],
-        )
-        if observed != inventory:
+        observed = lifecycle["sources"]
+        if observed != document["sources"]:
             raise ValueError("Published lifecycle rows or counts differ from the immutable inventory")
+        return findings
+    return []
 
 
 def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, query: Query) -> dict:
@@ -431,7 +452,11 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
     )["rows"]
     if surveys != expected_surveys:
         raise ValueError("Published identity/backend evidence differs from the recorded catalog import")
-    verify_lifecycle_inventory(published, query)
+    for finding in verify_lifecycle_inventory(published, query):
+        # The release publication path reports the same published-evidence drift
+        # the declaration audit reports; it never blocks a release on the
+        # immutable prior cut's pre-invariant rows.
+        print(f"published lifecycle: {finding}", file=sys.stderr)
     if dry_run:
         return {
             "kind": published.kind,

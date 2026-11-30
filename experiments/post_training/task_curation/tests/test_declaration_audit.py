@@ -475,7 +475,14 @@ def test_typed_status_audit_reports_each_violation(monkeypatch):
     assert "lifecycle Use 'unknown' is outside SourceUse: Test:free-use" in findings
     assert "lifecycle Method tag 'distillation' is outside SourceMethod: Test:free-method" in findings
     assert "lifecycle status 'Not selectable' is outside SourceStatus: Test:free-status" in findings
-    assert len(findings) == 4
+    # The claim-evidence invariant is part of the same audit: both metadata rows
+    # carry a license-ban claim with no evidence at all.
+    assert "Test:meta claim 0 (license-ban): evidence kind None is not a member of ExclusionEvidenceKind" in findings
+    assert (
+        "Test:free-method claim 0 (license-ban): evidence kind None "
+        "is not a member of ExclusionEvidenceKind" in findings
+    )
+    assert len(findings) == 6
 
 
 def test_projection_waivers_cannot_clear_a_served_query_failure(waived_audit_cli, monkeypatch):

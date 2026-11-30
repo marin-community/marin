@@ -157,7 +157,11 @@ def _excluded_metadata() -> dict:
         "exclusion_claims": [
             {
                 "reason": "environment-artifact-missing",
-                "evidence": {"kind": "missing-artifact", "message": "No population was published."},
+                "evidence": {
+                    "kind": "missing-artifact",
+                    "message": "No population was published.",
+                    "expected": "population-release-receipt",
+                },
             }
         ],
     }
