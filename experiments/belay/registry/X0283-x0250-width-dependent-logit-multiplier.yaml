@@ -36,3 +36,9 @@ trials:
   steps: 39210
   baseline: s7n-d1024 2.4106 (same commit, seed 0)
   step_time_change: 0%
+potential:
+  score: 7
+  rationale: −0.0127 vs s7n-d1024 at equal steps, one rung; other rungs, equal time and hero-mfu not run → 7
+  model: claude-opus-5-5
+  date: '2026-11-30'
+  inputs_digest: 94a8350ceb75
