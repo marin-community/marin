@@ -63,8 +63,11 @@ def test_pymethods_binding_config_binds_the_pinned_release():
     sub-population; v2's byte-identical re-census stays notes-only)."""
     config = repair_releases.sealed_receipt_config(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
     assert config.source_id == "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118"
-    assert config.upstream.repository == "open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1"
-    assert config.upstream.revision == "a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df"
+    # the config's upstream = the dedup receipt's recorded provenance (the
+    # TaskTrove tree the original conversion drew from) — the binding requires
+    # the configured dataset to match it exactly
+    assert config.upstream.repository == "open-thoughts/TaskTrove"
+    assert config.upstream.revision == "02923004846e4e73862c20962f823a6d05100e7a"
     assert config.license_lineage.parent_source_id == "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2"
     pins = repair_releases.sealed_receipt_pins(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
     assert sorted(pins) == ["backend-oracle:0", "census:0"]

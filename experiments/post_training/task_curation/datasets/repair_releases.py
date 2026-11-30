@@ -266,10 +266,11 @@ def sources() -> list[RlDataSource]:
             family="unit-test-gen",
             tags=("agentic", "language:python", "repair-release", "converted"),
             upstream_url=TASKTROVE_UPSTREAM_URL,
-            # the cohort's ORIGINAL release: the oracle-admitted release receipt binds
-            # the admitted population (the oracle-filter-v1 output) to this pin
-            upstream_repo="open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1",
-            upstream_revision="a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df",
+            # the cohort's ORIGINAL upstream: the dedup receipt's recorded
+            # provenance (the TaskTrove tree the original conversion drew from) —
+            # the binding requires the configured dataset to match it exactly
+            upstream_repo="open-thoughts/TaskTrove",
+            upstream_revision="02923004846e4e73862c20962f823a6d05100e7a",
             count_basis=(
                 "Production machine_spec census over all 3,754 published TaskSpec+runtime envelopes: "
                 "3,754 machine slots, zero execution failures. Receipt: "
