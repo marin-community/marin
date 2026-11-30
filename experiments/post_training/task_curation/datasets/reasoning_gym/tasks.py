@@ -57,7 +57,7 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.modes.reasoning_gym_scorers import TASK_SOLVING_CLASSES
+from verifyit.modes.reasoning_gym_scorers import PYTHON_COMMENT, TASK_SOLVING_CLASSES
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -250,10 +250,13 @@ class RecordedControls(BaseModel):
 
 
 def _task_solving_reference_defect(task_name: str, reference: str | None) -> ImportRejection | None:
-    """Reject a reference that names a SymPy class the repaired scorer scores 0 on ``task_name``."""
+    """Reject a reference that names a SymPy class the repaired scorer scores 0 on ``task_name``.
+
+    The scorer looks for the class in the reply without its Python comments, so this check does too.
+    """
     if task_name not in TASK_SOLVING_CLASSES or reference is None:
         return None
-    found = TASK_SOLVING_CLASSES[task_name].search(reference)
+    found = TASK_SOLVING_CLASSES[task_name].search(PYTHON_COMMENT.sub("", reference))
     if found is None:
         return None
     return source_defect(

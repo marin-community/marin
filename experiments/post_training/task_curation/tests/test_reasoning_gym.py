@@ -19,6 +19,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import Status, grade
+from verifyit.modes.grade_reasoning_gym import score_reasoning_gym_answer
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
 from experiments.post_training.task_curation.datasets.reasoning_gym import generate
@@ -190,6 +191,19 @@ def test_tasktrove_row_whose_reference_is_an_unevaluated_integral_is_rejected():
     result = convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("task_name", "comment"), [("intermediate_integration", "  # Integral"), ("polynomial_multiplication", "  # Poly")]
+)
+def test_reference_naming_the_class_only_in_a_comment_is_kept(recipe, task_name, comment):
+    row = generated_row(task_name, 0)
+    row["entry"]["answer"] += comment
+    entry = row["entry"]
+    assert score_reasoning_gym_answer(task_name, entry, entry["answer"]) == 1.0
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
 
 
 def test_generator_transport_keeps_symbolic_integers_exact():
