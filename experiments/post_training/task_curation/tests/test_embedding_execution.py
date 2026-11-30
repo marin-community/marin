@@ -42,17 +42,24 @@ def frozen_inputs(tmp_path, monkeypatch):
     descriptions.mkdir()
     pq.write_table(pa.Table.from_pylist(records), descriptions / "tasks.parquet")
 
-    def semantic_record(root, paths):
+    def semantic_record(root, paths, config=None):
         artifact = SemanticArtifact(path=str(root), paths=[str(path) for path in paths])
         write_record(
             ArtifactRecord(
-                output_path=str(root), result_type=result_type_name(SemanticArtifact), result=artifact.result_payload()
+                output_path=str(root),
+                result_type=result_type_name(SemanticArtifact),
+                result=artifact.result_payload(),
+                config=config,
             )
         )
         path = root / ".artifact.json"
         return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
-    description_ref = semantic_record(descriptions, [descriptions / "tasks.parquet"])
+    description_ref = semantic_record(
+        descriptions,
+        [descriptions / "tasks.parquet"],
+        {"inputs_root": str(tmp_path / "inputs"), "output_root": str(descriptions)},
+    )
     population = tmp_path / "inputs"
     population.mkdir()
     input_rows = [{"content_hash": row["content_hash"], "source_id": source} for row in records]
@@ -249,3 +256,17 @@ def test_published_producer_binds_its_exact_legacy_cache_and_model(tmp_path):
         execution.published_cache_source(
             {"lineage": {"task_vectors_root": "s3://foreign/vector"}}, spec, "s3://registered/atlas/"
         )
+
+
+def test_regional_validation_reads_pinned_producers_without_constructing_a_runtime(frozen_inputs, tmp_path, monkeypatch):
+    inputs, _, _ = frozen_inputs
+    corpus = read_ref(inputs.corpus)
+    corpus.pop("prepared_descriptions")
+    reference = seal_json(str(tmp_path / "ordinary-corpus.json"), corpus)
+    inputs = inputs.model_copy(update={"corpus": reference})
+
+    def construct_runtime(*args, **kwargs):
+        raise AssertionError("A regional receipt validator must not construct a graph runtime")
+
+    monkeypatch.setattr(execution, "run_stage", construct_runtime)
+    assert execution.verify_inputs(inputs) == corpus

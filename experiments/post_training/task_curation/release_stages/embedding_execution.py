@@ -268,13 +268,24 @@ def verify_inputs(inputs: EmbeddingExecutionInputs) -> dict:
     for root in (inputs.cache_root, *inputs.cache_read_roots):
         _regional(inputs, root)
     corpus = read_ref(inputs.corpus)
-    roots = semantic_roots(plan, corpus, inputs.corpus, prior_release)
+    curriculum = corpus.get("prepared_curriculum_embeddings") or prior_release["lineage"]["curriculum_vectors_root"]
     if (
-        inputs.descriptions_root != roots.descriptions
-        or inputs.curriculum_root != roots.curriculum
-        or inputs.descriptions.uri != str(StoragePath(roots.descriptions) / ".artifact.json")
+        inputs.curriculum_root != curriculum
+        or inputs.descriptions.uri != str(StoragePath(inputs.descriptions_root) / ".artifact.json")
+        or (
+            corpus.get("prepared_descriptions") is not None
+            and inputs.descriptions_root != corpus["prepared_descriptions"]
+        )
     ):
         raise ValueError("Embedding descriptions differ from the frozen corpus")
+    record = read_record(inputs.descriptions_root)
+    if (
+        record is None
+        or record.config is None
+        or record.config.get("inputs_root") != corpus["prepared_inputs"]
+        or record.config.get("output_root") != inputs.descriptions_root
+    ):
+        raise ValueError("Description producer does not bind the exact frozen semantic inputs")
     read_ref(inputs.descriptions)
     if inputs.semantic_inputs.uri != str(StoragePath(corpus["prepared_inputs"]) / ".artifact.json"):
         raise ValueError("Semantic input record differs from the frozen corpus")
