@@ -5,11 +5,13 @@
 
 import hashlib
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from shellbox.machine import MachineTerminated
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.identity import canonical_sha256, task_identity
 from taskcompendium.models import (
@@ -391,3 +393,47 @@ def test_improve_backend_carries_none_without_parent_receipts(tmp_path, monkeypa
     stub_control_run(monkeypatch, checks=passing)
     outputs = backend.backend_oracle_stage(job)
     assert "control-carry" not in outputs
+
+
+def test_improve_backend_types_a_machine_termination_as_retryable(tmp_path, monkeypatch) -> None:
+    """A claimed row whose task machine ends before its controls run (the provider build
+    failed, the sandbox stopped) reports the control's infrastructure outcome and the pass
+    raises the typed retryable diagnostic — never the admission-defect refusal."""
+    tasks = [task_spec("rst-validated-0")]
+    job = improve_job(tmp_path, tasks)
+    claimed_rows(monkeypatch, [tasks[0].id])
+    monkeypatch.setattr(backend, "regional_worker", lambda *args, **kwargs: "fixture")
+    monkeypatch.setattr(backend, "parent_receipt", lambda *args, **kwargs: None)
+    monkeypatch.setattr(backend, "require_secret", lambda name: '{"stub": true}')
+    monkeypatch.setattr(
+        backend, "RegistryCredential", type("StubCredential", (), {"from_json": classmethod(lambda cls, raw: "cred")})
+    )
+    monkeypatch.setattr(backend, "campaign_machines", lambda: "machines")
+    monkeypatch.setattr(backend, "baked_sample", lambda sampled, **kwargs: (sampled, []))
+    monkeypatch.setattr(backend, "served_judge", lambda sampled: None)
+    monkeypatch.setattr(backend, "get_job_info", lambda: type("Job", (), {"controller_address": "http://c"})())
+
+    @asynccontextmanager
+    async def terminated_machine(task, **kwargs):
+        raise MachineTerminated("Daytona sandbox 9e97c857 cannot execute controls in state build_failed")
+        yield
+
+    monkeypatch.setattr(backend, "daytona_task_machine", terminated_machine)
+    monkeypatch.setattr(backend, "grader_collects_from_task", lambda task: True)
+    with pytest.raises(ValueError, match=r"CONTROL_INFRASTRUCTURE_FAILED.*retryable"):
+        backend.backend_oracle_stage(job)
+    refused = list((Path(job.output_root) / "attempts").glob("**/refused-controls.json"))
+    assert refused, "the refused outcomes seal beside the raise"
+    outcome = json.loads(refused[0].read_text())["outcomes"][0]
+    assert outcome["checks"][0]["status"] == "infra_error"
+
+
+def test_improve_backend_keeps_the_admission_refusal_for_real_failures(tmp_path, monkeypatch) -> None:
+    """A claimed row's genuinely failing control (the oracle returned 0.0) is an admission
+    defect: the typed retryable diagnostic never masks it."""
+    tasks = [task_spec("rst-validated-0")]
+    job = improve_job(tmp_path, tasks)
+    claimed_rows(monkeypatch, [tasks[0].id])
+    stub_control_run(monkeypatch, checks=CheckResult(check="golden", status=CheckStatus.FAIL, detail="reward 0.0"))
+    with pytest.raises(ValueError, match=r"CONTROL_FAILED_ON_CLAIMED_ROW.*Lane A"):
+        backend.backend_oracle_stage(job)

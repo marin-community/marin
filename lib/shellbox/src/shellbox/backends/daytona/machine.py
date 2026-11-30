@@ -757,14 +757,20 @@ class DaytonaMachineFactory:
                     wait_policy=self.provider_wait_policy,
                 )
                 record_sandbox_lifecycle(SandboxLifecycleEvent.CREATED, name, sandbox.id)
+            # The machine owns the typed provider-error conversion for its own execs: a
+            # sandbox that stopped or failed its build before the first control command
+            # surfaces as MachineTerminated, never as the raw provider error.
+            machine = DaytonaMachine(sandbox, spec, lifetime, self.provider_wait_policy)
             effective_spec = spec
             if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
+                default_cwd = await machine._control_exec(
+                    _control_command("pwd -L"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
+                )
                 image_workdir = default_cwd.result.removesuffix("\n")
                 if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
                     raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
                 effective_spec = replace(spec, workdir=image_workdir)
-            machine = DaytonaMachine(sandbox, effective_spec, lifetime, self.provider_wait_policy)
+            machine.spec = effective_spec
             prepared = await machine._control_exec(
                 _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
             )

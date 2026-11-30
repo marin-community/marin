@@ -13,9 +13,11 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from daytona.common.errors import DaytonaError
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import get_secret, require_secret
+from shellbox.backends.daytona.machine import MachineTerminated
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import Command, Machine, NetworkPolicy
 from shellbox.survey import production_checkers
@@ -347,7 +349,10 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
     ``TaskMachineUnavailable``. Machine and grading failures during a control
     report as that control's failing check, never as a pass. A task carrying the
     shared-source contract first runs the in-sandbox protection probe on the
-    prepared machine: a failed probe refuses the task.
+    prepared machine: a failed probe refuses the task. A machine that ends before
+    its controls run — terminated, stopped, or failed by the provider — reports as
+    the control's infrastructure outcome (a retryable diagnostic), never as the
+    raw provider error.
     """
     deadline = grader_deadline(task)
     checks: list[CheckResult] = []
@@ -357,50 +362,57 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
         if golden is None:
             raise ValueError("reference control is missing for a sampled task")
         command = golden(task)
+        try:
+            async with daytona_task_machine(task) as handle:
+                if isinstance(contract, SharedIntegrityContract):
+                    checks.append(await shared_source_protection_check(handle.machine, contract))
+                try:
+                    await upload_resources(
+                        handle.machine,
+                        (*task.resources.all, *task.resources.worker, *task.resources.oracle),
+                        ORACLE_TIMEOUT,
+                        user=setup_user(handle.factory.backend),
+                    )
+                    attempt = await oracle_attempt_on_machine(
+                        task, command, handle.machine, workspace=handle.grading_spec.workdir
+                    )
+                    grade = await grade_in_sandbox(
+                        task,
+                        attempt,
+                        handle.factory,
+                        handle.grading_spec,
+                        timeout=deadline,
+                        task_machine=handle.machine,
+                        host_environment=control_host_environment(),
+                    )
+                except OracleFailed as error:
+                    checks.append(CheckResult(check="golden", status=CheckStatus.FAIL, detail=str(error)))
+                except (RuntimeError, OSError) as error:
+                    checks.append(CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail=str(error)))
+                else:
+                    checks.append(control_result(grade, "golden", 1.0))
+        except (MachineTerminated, DaytonaError) as error:
+            checks.append(CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail=str(error)[:400]))
+            return checks
+    try:
         async with daytona_task_machine(task) as handle:
-            if isinstance(contract, SharedIntegrityContract):
+            if not oracle_bearing and isinstance(contract, SharedIntegrityContract):
                 checks.append(await shared_source_protection_check(handle.machine, contract))
             try:
-                await upload_resources(
-                    handle.machine,
-                    (*task.resources.all, *task.resources.worker, *task.resources.oracle),
-                    ORACLE_TIMEOUT,
-                    user=setup_user(handle.factory.backend),
-                )
-                attempt = await oracle_attempt_on_machine(
-                    task, command, handle.machine, workspace=handle.grading_spec.workdir
-                )
-                grade = await grade_in_sandbox(
+                grade = await grade_empty_in_sandbox(
                     task,
-                    attempt,
                     handle.factory,
                     handle.grading_spec,
                     timeout=deadline,
                     task_machine=handle.machine,
                     host_environment=control_host_environment(),
                 )
-            except OracleFailed as error:
-                checks.append(CheckResult(check="golden", status=CheckStatus.FAIL, detail=str(error)))
             except (RuntimeError, OSError) as error:
-                checks.append(CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail=str(error)))
+                checks.append(CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error)))
             else:
-                checks.append(control_result(grade, "golden", 1.0))
-    async with daytona_task_machine(task) as handle:
-        if not oracle_bearing and isinstance(contract, SharedIntegrityContract):
-            checks.append(await shared_source_protection_check(handle.machine, contract))
-        try:
-            grade = await grade_empty_in_sandbox(
-                task,
-                handle.factory,
-                handle.grading_spec,
-                timeout=deadline,
-                task_machine=handle.machine,
-                host_environment=control_host_environment(),
-            )
-        except (RuntimeError, OSError) as error:
-            checks.append(CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error)))
-        else:
-            checks.append(control_result(grade, "empty", 0.0))
+                checks.append(control_result(grade, "empty", 0.0))
+    except (MachineTerminated, DaytonaError) as error:
+        checks.append(CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error)[:400]))
     return checks
 
 
@@ -496,6 +508,15 @@ def control_pass(
     seal_manifest({"outcomes": outcomes}, prefix_join(root, "control-outcomes.json"))
     if refused:
         seal_manifest({"outcomes": refused}, prefix_join(root, "refused-controls.json"))
+        infra_only = all(
+            check["status"] == CheckStatus.INFRA_ERROR.value for outcome in refused for check in outcome["checks"]
+        )
+        if infra_only:
+            raise ValueError(
+                "CONTROL_INFRASTRUCTURE_FAILED: the controls' machines ended before their "
+                "controls ran (a provider infrastructure outcome — a retryable diagnostic, "
+                "never an admission defect); retry the execution"
+            )
         raise ValueError(refusal)
     return outcomes
 
