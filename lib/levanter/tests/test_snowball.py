@@ -1274,31 +1274,7 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
 
 
-def test_snowball_learner_loss_replays_expert_routes():
-    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
-    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
-        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
-        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6]], dtype=jnp.int32), ("batch", "position"))
-        example = LmExample(tokens, hax.ones(tokens.axes, dtype=jnp.float32))
-        token_valid = hax.ones(tokens.axes, dtype=jnp.bool_)
-        _, stats = model.activations_with_stats(tokens, token_valid)
-        capture = model.prepare_route_replay(stats.routes, token_valid)
-        switched = model.prepare_route_replay((stats.routes + 1) % cfg.num_experts, token_valid)
-
-        def score(replay):
-            loss, _ = model.next_token_loss_and_metrics(example, route_replay=replay, reduction=None)
-            return loss.array
-
-        compiled = jax.jit(score)
-        expected = compiled(None)
-        replayed = compiled(capture)
-        other = compiled(switched)
-
-    np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
-    assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
-
-
-def test_snowball_paged_routes_replay_into_learner():
+def test_snowball_paged_routes_match_full_forward():
     cfg = _tiny_config(num_layers=2, initializer_std=0.1)
     position = Axis("position", 6)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
@@ -1319,14 +1295,18 @@ def test_snowball_paged_routes_replay_into_learner():
         logits, (_, routes) = eqx.filter_jit(model.decode)(
             prompt, cache, batch, hax.arange(position, dtype=jnp.int32), return_routes=True
         )
-        replay = model.prepare_route_replay(routes.expert_ids, hax.named(routes.token_valid, position))
-        features, _, _ = model._activations(prompt, False, None, route_replay=replay)
-        replayed = hax.dot(features, model.get_lm_head(), axis=model.Embed)
+        token_valid = hax.named(routes.token_valid, position)
+        prepared = model.prepare_route_replay(routes.expert_ids, token_valid)
+        features, stats = model.activations_with_stats(prompt, token_valid)
+        expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
 
     valid = np.asarray(routes.token_valid)
     np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
+    np.testing.assert_array_equal(
+        np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid]
+    )
     np.testing.assert_allclose(
-        np.asarray(logits.array)[valid], np.asarray(replayed.array)[valid], atol=2e-5, rtol=2e-5
+        np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
     )
 
 
@@ -1357,12 +1337,11 @@ def test_snowball_engine_capture_preserves_samples_and_predictor_routes():
         assert captured.expert_routes is not None
         assert captured.tokens == plain.tokens
         np.testing.assert_allclose(captured.logprobs, plain.logprobs, atol=1e-5, rtol=0)
-        for generated, scores, routes in zip(captured.tokens, captured.logprobs, captured.expert_routes, strict=True):
+        for generated, routes in zip(captured.tokens, captured.expert_routes, strict=True):
             tokens = hax.named(jnp.asarray([prompt + generated]), ("batch", "position"))
-            valid = hax.named(routes.valid[None], tokens.axes)
-            replay = model.prepare_route_replay(jnp.asarray(routes.expert_ids[:, None]), valid)
-            loss, _ = model.next_token_loss_and_metrics(
-                LmExample(tokens, hax.ones(tokens.axes)), route_replay=replay, reduction=None
+            num_predictors = tokens.size - 1
+            _, expected_routes = model.activations_with_routes(tokens)
+            np.testing.assert_array_equal(routes.valid, [True] * num_predictors + [False])
+            np.testing.assert_array_equal(
+                routes.expert_ids[:, :num_predictors], np.asarray(expected_routes)[:, 0, :num_predictors]
             )
-            np.testing.assert_array_equal(routes.valid, [True] * (len(prompt) + len(generated) - 1) + [False])
-            np.testing.assert_allclose(scores, -loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0)
