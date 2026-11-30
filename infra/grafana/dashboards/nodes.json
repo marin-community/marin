@@ -223,7 +223,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Jobs on the node",
-      "description": "One line per job: 1 while an attempt of the job runs on this node, from the controller rows; stacked so two jobs at once read 2. An attempt still running from before the range is found only if its newest controller row is at most a day old.",
+      "description": "One line per job: 1 while an attempt of the job runs on this node, from the controller rows; stacked so two jobs at once read 2. The controller writes an attempt's row only when it is created, starts or ends, so a job whose attempt started more than 24 h before the range and is still running is not shown.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -338,7 +338,7 @@
       "id": 13,
       "type": "table",
       "title": "Task attempts on the node",
-      "description": "The attempts behind the job lines: their job and request. An attempt still running from before the range is found only if its newest controller row is at most a day old.",
+      "description": "The attempts behind the job lines: their job and request. The job name and request columns are blank for a job submitted more than 24 h before the range. The controller writes an attempt's row only when it is created, starts or ends, so a job whose attempt started more than 24 h before the range and is still running is not shown.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -485,7 +485,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "CPU cores per attempt",
-      "description": "CPU cores each attempt on this node used per bucket, from iris.task.",
+      "description": "CPU cores each attempt on this node used per bucket, from iris.task. Only the attempts in the job lines above are shown.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -605,7 +605,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Memory per attempt",
-      "description": "Memory each attempt on this node used per bucket, from iris.task.",
+      "description": "Memory each attempt on this node used per bucket, from iris.task. Only the attempts in the job lines above are shown.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
