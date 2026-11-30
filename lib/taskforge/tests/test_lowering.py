@@ -58,6 +58,10 @@ class AvailableFactory(MachineFactory):
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError("Lowering must not create a machine")
 
+    @override
+    async def close(self) -> None:
+        pass
+
 
 @pytest.mark.parametrize(
     "image",
