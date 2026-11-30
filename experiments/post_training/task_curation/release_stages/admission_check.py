@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from finestore.rl.curation import QualifiedSourceDeclaration, SamplePanelCurrency
+from finestore.rl.curation import QualifiedSourceDeclaration, SamplePanelCurrency, SourceDeclaration
 from finestore.rl.status_taxonomy import PendingStage, SourceStatus
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -114,8 +114,16 @@ def review_admissions(
     retired = retired_admission_source_ids() & set(declarations)
     if retired:
         raise ValueError(f"Retired sources remain in the release population: {sorted(retired)}")
+    # Remove only known qualification extensions; the strict base still rejects unknown fields.
+    qualification_only_fields = QualifiedSourceDeclaration.model_fields.keys() - SourceDeclaration.model_fields.keys()
     for source_id in sorted(declarations):
-        declaration = QualifiedSourceDeclaration.model_validate(declarations[source_id])
+        raw = declarations[source_id]
+        declaration = SourceDeclaration.model_validate(
+            {key: value for key, value in raw.items() if key not in qualification_only_fields}
+        )
+        qualified = (
+            QualifiedSourceDeclaration.model_validate(raw) if declaration.status is SourceStatus.AVAILABLE else None
+        )
         if canonical_source_id(declaration.id) != source_id:
             raise ValueError(f"declaration identity {declaration.id!r} does not bind population row {source_id!r}")
         backend_row = backend_rows.get(source_id)
@@ -135,23 +143,20 @@ def review_admissions(
             )
         # Available rows must pass full population admission; every other status
         # publishes as metadata without admission or selectability.
-        if (
-            declaration.status is SourceStatus.AVAILABLE
-            and filtration(declaration.model_dump(mode="json"))["state"] != "excluded"
-        ):
+        if qualified is not None and filtration(qualified.model_dump(mode="json"))["state"] != "excluded":
             failures: list[str] = []
             try:
-                require_declaration_admission(declaration)
+                require_declaration_admission(qualified)
             except ValueError as failure:
                 failures.append(f"require_declaration_admission: {failure}")
             if source_id not in previously_available:
                 try:
-                    require_available_lexical_clearance(declaration)
+                    require_available_lexical_clearance(qualified)
                 except ValueError as failure:
                     failures.append(f"require_available_lexical_clearance: {failure}")
             if (
-                declaration.independent_qc is not None
-                and declaration.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
+                qualified.independent_qc is not None
+                and qualified.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
             ):
                 sample_pin_stale[source_id] = True
             if failures:
