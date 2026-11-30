@@ -462,8 +462,6 @@ def _submit_census_route_correction(args, execution, reference) -> int:
                 "uv",
                 "run",
                 "--frozen",
-                "--extra",
-                "daytona",
                 "atlas-release",
                 "--version",
                 args.version,
