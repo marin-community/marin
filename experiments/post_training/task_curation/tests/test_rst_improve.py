@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 from huggingface_hub import hf_hub_download
 from taskcompendium.convert.tasks import workspace_task
@@ -16,12 +17,14 @@ from taskcompendium.pipeline.models import RawRow
 from verifyit.spec import ScriptSpec
 
 from experiments.post_training.task_curation.datasets.rst_improve import (
+    CANDIDATE_ROW_IDS,
     HEREDOC_REPAIRED_IDS,
     IMPROVE_ROW_CLAIMS,
     INGEST_CONVERTER,
     REPOSITORY,
     REVISION,
 )
+from experiments.post_training.task_curation.ingest_stages.improve_plan import ALLOWED_FIELD_PREFIXES
 from experiments.post_training.task_curation.ingest_stages.ingest_config import ImprovementChange
 
 ENVIRONMENT = EnvironmentRequirements(
@@ -54,18 +57,23 @@ def task_spec(doc_id: str) -> tuple[TaskSpec, str]:
 
 
 def test_claims_match_the_pinned_release_inventory() -> None:
-    """The 50 claimed ids are the pinned release's heredoc_repaired rows (the constants are
-    the release's stable TaskSpec identities, which both pins' documents carry)."""
+    """The measured partition is a whole-population environment rebuild: the claims cover
+    every candidate release row (the constants are the release's stable TaskSpec
+    identities), the 50 heredoc_repaired rows are claimed with the rest, and the ruled
+    rows claim nothing."""
     local = hf_hub_download(REPOSITORY, "identity-inventory.jsonl", repo_type="dataset", revision=REVISION)
-    pinned = {
-        json.loads(line)["id"]
-        for line in Path(local).read_text(encoding="utf-8").splitlines()
-        if json.loads(line).get("heredoc_repaired")
-    }
-    assert sorted(HEREDOC_REPAIRED_IDS) == sorted(pinned)
-    assert IMPROVE_ROW_CLAIMS["environment-rebuild"] == sorted(HEREDOC_REPAIRED_IDS)
+    inventory = [json.loads(line) for line in Path(local).read_text(encoding="utf-8").splitlines()]
+    # The inventory documents the parent population (623 rows); the ruled port-3000 rows
+    # carry outcome "blocked-context-pending-ruling" and the release drops them.
+    release_ids = {row["id"] for row in inventory if row.get("outcome") != "blocked-context-pending-ruling"}
+    heredoc = {row["id"] for row in inventory if row.get("heredoc_repaired")}
+    assert CANDIDATE_ROW_IDS == release_ids
+    assert len(release_ids) == 621
+    assert len(inventory) == 623
+    assert HEREDOC_REPAIRED_IDS == heredoc and len(heredoc) == 50
+    assert heredoc <= CANDIDATE_ROW_IDS
+    assert IMPROVE_ROW_CLAIMS["environment-rebuild"] == sorted(CANDIDATE_ROW_IDS)
     assert IMPROVE_ROW_CLAIMS["ruled-row-exclusion"] == []
-    assert len(HEREDOC_REPAIRED_IDS) == 50
 
 
 def test_claims_use_the_stable_row_identity_keys() -> None:
@@ -100,3 +108,62 @@ def test_converter_refuses_a_mismatched_staged_identity() -> None:
     context = ConversionContext.__new__(ConversionContext)
     with pytest.raises(ValueError, match="differs from its TaskSpec"):
         INGEST_CONVERTER.convert(row, context)
+
+
+def test_measured_changed_paths_stay_inside_the_environment_surface() -> None:
+    """The measured partition against the real pins (2026-11-30): every candidate row
+    changes exactly the environment surface — the actor and grader docker_build stripped
+    to the pinned image digests — and only the 50 heredoc-repaired rows carry the repair
+    label and oracle marker. Zero rows escape the environment-rebuild allowed surface."""
+    allowed = ALLOWED_FIELD_PREFIXES[ImprovementChange.ENVIRONMENT_REBUILD]
+
+    def allow_path(path: str) -> bool:
+        return any(path == prefix or path.startswith(prefix + ".") for prefix in allowed)
+
+    def walk(old, new, prefix=""):
+        for key in sorted(set(old) | set(new)):
+            current = f"{prefix}.{key}" if prefix else key
+            left, right = old.get(key), new.get(key)
+            if isinstance(left, dict) and isinstance(right, dict):
+                yield from walk(left, right, current)
+            elif left != right:
+                yield current
+
+    served_rows = {
+        row["id"]: row
+        for row in pq.read_table(
+            hf_hub_download(
+                "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1",
+                "tasks.parquet",
+                revision="3fe05149a182c3d9ab141ccc7ef2b8fb27b44d00",
+                repo_type="dataset",
+            )
+        ).to_pylist()
+    }
+    candidate_rows = {
+        row["id"]: row
+        for row in pq.read_table(
+            hf_hub_download(REPOSITORY, "tasks.parquet", revision=REVISION, repo_type="dataset")
+        ).to_pylist()
+    }
+    assert set(CANDIDATE_ROW_IDS) == set(candidate_rows)
+    escaped = {}
+    histogram = {}
+    for identity, row in candidate_rows.items():
+        served_document = json.loads(served_rows[identity]["task_spec"])
+        candidate_document = json.loads(row["task_spec"])
+        paths = list(walk(served_document, candidate_document))
+        for path in paths:
+            histogram[path] = histogram.get(path, 0) + 1
+        bad = [path for path in paths if not allow_path(path)]
+        if bad:
+            escaped[identity] = bad
+    assert not escaped
+    assert histogram == {
+        "environment_requirements.docker_build": 621,
+        "environment_requirements.docker_image": 621,
+        "grader.environment.docker_build": 621,
+        "grader.environment.docker_image": 621,
+        "labels.heredoc_repair_version": 50,
+        "resources.oracle": 50,
+    }
