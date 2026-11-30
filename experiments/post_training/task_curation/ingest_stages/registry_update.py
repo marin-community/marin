@@ -135,18 +135,14 @@ def verify_update(update: RegistryUpdate) -> None:
             raise ValueError("registry update cannot change the archive repository")
         if update.proposed.dedup != update.expected.dedup:
             # An unchanged dedup pointer is preserved evidence, so the path check is
-            # skipped only when nothing new is proposed. A changed pointer keeps the
-            # repair landing's fixed-path convention — the document registers in
-            # place at its established archive path — and a path move is permitted
-            # only to the content address, the migration direction for documents
-            # that predate the content-addressed convention.
-            if (
-                update.proposed.dedup.path != update.expected.dedup.path
-                and update.proposed.dedup.path != (OBJECT_DIRECTORY / f"{update.proposed.dedup.sha256}.json").as_posix()
-            ):
+            # skipped only when nothing new is proposed. A changed pointer carries a
+            # NEW document and must live at its own content address (the
+            # post-migration registration semantics): the merged bytes' digest
+            # names their archive path, and the legacy fixed path is retired.
+            if update.proposed.dedup.path != (OBJECT_DIRECTORY / f"{update.proposed.dedup.sha256}.json").as_posix():
                 raise ValueError(
                     "registry update cannot move the dedup document path: "
-                    "a moved dedup document must be content-addressed"
+                    "a changed dedup document must be content-addressed"
                 )
         old_dedup = read_registry_document(update.expected.dedup)
         new_dedup = read_registry_document(update.proposed.dedup)
@@ -181,12 +177,14 @@ def publish_update(
         files={**old_locations.files, **locators.files},
         prepared={**old_locations.prepared, **locators.prepared},
     )
-    # The dedup family is one registry document at a fixed archive path, moved by
-    # revision (the native admission's stage_dedup_evidence convention): the
-    # repair's fresh rows merge over the registered rows and the new revision
-    # carries the merged document at the same path. An unchanged merge keeps the
-    # expected pointer. The dedup document publishes last, after the
-    # content-addressed fingerprints and locators, to keep the published indices.
+    # The dedup family is one registry document moved by revision (the native
+    # admission's stage_dedup_evidence convention): the repair's fresh rows
+    # merge over the registered rows and the merged document publishes at the
+    # content address of the merged bytes (the post-migration registration
+    # semantics — the content-addressing migration retired the legacy fixed
+    # path). An unchanged merge keeps the expected pointer. The dedup document
+    # publishes last, after the content-addressed fingerprints and locators, to
+    # keep the published indices.
     documents = []
     for document in (
         {key: reference.model_dump(mode="json") for key, reference in merged.items()},
@@ -203,8 +201,10 @@ def publish_update(
             raise ValueError("the dedup registry must share the archive repository")
         merged_dedup = {**read_registry_document(expected.dedup), **dedup_rows}
         dedup_payload = (json.dumps(merged_dedup, indent=2, sort_keys=True) + "\n").encode()
-        if expected.dedup.sha256 != hashlib.sha256(dedup_payload).hexdigest():
-            documents.append((expected.dedup.path, dedup_payload))
+        dedup_digest = hashlib.sha256(dedup_payload).hexdigest()
+        if expected.dedup.sha256 != dedup_digest:
+            # A changed merge publishes at the merged bytes' content address.
+            documents.append(((OBJECT_DIRECTORY / f"{dedup_digest}.json").as_posix(), dedup_payload))
         else:
             dedup_reference = expected.dedup
     with TemporaryDirectory(prefix="atlas-ingest-registry-") as temporary:
@@ -224,11 +224,10 @@ def publish_update(
                 path=path_name,
                 sha256=digest,
             )
-            # The content-addressed fast path only holds for digest-named files:
-            # a file present at head with that name carries those exact bytes.
-            # The dedup family's fixed path can exist at head with older bytes.
-            content_addressed = Path(path_name).parent == OBJECT_DIRECTORY
-            if content_addressed and api.file_exists(
+            # The content-addressed fast path: a file present at head with a
+            # digest name carries those exact bytes, so a re-publish skips the
+            # append. Every document this update publishes is content-addressed.
+            if api.file_exists(
                 repo_id=reference.repo, repo_type="dataset", revision=registry_head, filename=reference.path
             ):
                 read_registry_document(reference)

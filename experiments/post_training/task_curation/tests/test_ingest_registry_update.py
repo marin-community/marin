@@ -301,9 +301,10 @@ def test_a_new_content_addressed_dedup_document_passes(archive):
     verify_update(update)
 
 
-def test_a_dedup_receipt_registers_in_place_at_its_established_path(archive):
-    """The repair landing's own rule (2026-11-30): a fresh dedup receipt updates the
-    dedup document in place at its established archive path, without moving it."""
+def test_a_changed_dedup_pointer_refuses_the_retired_in_place_registration(archive):
+    """The retired pre-migration rule, now refused: a fresh dedup receipt used to
+    update the dedup document in place at its established archive path. Post-
+    migration, a changed pointer must carry its merged bytes' content address."""
     pointers = content_addressed_pointers(archive)
     established = archive.store({"Source:first": {"value": 1}}, DEDUP_POINTER.as_posix())
     updated = archive.store({"Source:first": {"value": 1}, "Source:repaired": {"value": 5}}, DEDUP_POINTER.as_posix())
@@ -312,7 +313,8 @@ def test_a_dedup_receipt_registers_in_place_at_its_established_path(archive):
         expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=established),
         proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=updated),
     )
-    verify_update(update)
+    with pytest.raises(ValueError, match="cannot move the dedup document path"):
+        verify_update(update)
 
 
 @pytest.mark.parametrize("dropped_map", ["fingerprints", "files", "prepared"])
@@ -370,7 +372,7 @@ def pointers_with_dedup(archive: RegistryArchive, fingerprint, locators_referenc
     return RegistryPointers(fingerprints=fingerprint, locators=locators_reference, dedup=dedup)
 
 
-def test_publish_update_merges_dedup_rows_at_the_fixed_document_path(archive, selected):
+def test_publish_update_registers_merged_dedup_rows_at_the_content_address(archive, selected):
     _, pointers, fingerprint = selected
     registered = {"Source:first": {"receipt": "old"}}
     expected = pointers_with_dedup(archive, pointers.fingerprints, pointers.locators, registered)
@@ -382,7 +384,9 @@ def test_publish_update_merges_dedup_rows_at_the_fixed_document_path(archive, se
         registry_head=archive.head,
         dedup_rows=fresh,
     )
-    assert update.proposed.dedup.path == expected.dedup.path
+    # Post-migration semantics: a changed merge registers at the merged bytes'
+    # content address, never in place at the expected pointer's path.
+    assert update.proposed.dedup.path == (OBJECT_DIRECTORY / f"{update.proposed.dedup.sha256}.json").as_posix()
     assert update.proposed.dedup.revision != expected.dedup.revision
     merged = read_registry_document(update.proposed.dedup)
     assert merged == {**registered, **fresh}
@@ -468,7 +472,6 @@ def test_stage_update_writes_a_moved_dedup_pointer(archive, selected):
     expected = RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=registered)
     moved = archive.store(
         {"Source:first": {"receipt": "old"}, "Source:repaired": {"receipt": "fresh"}},
-        "experiments/post_training/task_curation/datasets/within_source_dedup.json",
     )
     baseline = publish_update(
         expected, {"Source:second": fingerprint}, PopulationLocations(), registry_head=archive.head
