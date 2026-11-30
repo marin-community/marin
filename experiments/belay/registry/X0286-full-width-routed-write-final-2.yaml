@@ -4,7 +4,7 @@ name: Full-width routed write, final 2 layers
 category: MoE and routing
 summary: 🤖
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7265635909
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - ae072c179cb5e0525091c6719bf46f4142a35524
+trials:
+- id: t001
+  variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0286
+  date: '2026-11-30'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0286
+  wandb: []
+  settings:
+    latent_out_full_final_layers: '2'
+  commit: 5152fc1e9e
+  priority: interactive
