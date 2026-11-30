@@ -200,7 +200,13 @@ def _local_entry_dir(cache_key: str) -> Path:
     return _LOCAL_CACHE_ROOT / f"v{ARCHIVE_SCHEMA_VERSION}" / "entries" / cache_key
 
 
-def _create_local_workspace(cache_key: str) -> tuple[Path, BinaryIO]:
+def _create_local_workspace(cache_key: str, *, fresh_only: bool = False) -> tuple[Path, BinaryIO] | None:
+    """Lock and create this host's workspace for ``cache_key``.
+
+    With ``fresh_only``, return ``None`` instead of replacing an existing
+    workspace: on a follower, an existing path may hold files that live Ray
+    workers are already writing, so it must never be deleted.
+    """
     version_root = _LOCAL_CACHE_ROOT / f"v{ARCHIVE_SCHEMA_VERSION}"
     lock_dir = version_root / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
@@ -213,9 +219,17 @@ def _create_local_workspace(cache_key: str) -> tuple[Path, BinaryIO]:
 
     local_temp_dir = _local_entry_dir(cache_key)
     try:
-        if local_temp_dir.exists():
-            shutil.rmtree(local_temp_dir)
-        local_temp_dir.mkdir(parents=True)
+        if fresh_only:
+            local_temp_dir.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                local_temp_dir.mkdir()
+            except FileExistsError:
+                lock_file.close()
+                return None
+        else:
+            if local_temp_dir.exists():
+                shutil.rmtree(local_temp_dir)
+            local_temp_dir.mkdir(parents=True)
     except Exception:
         lock_file.close()
         raise
@@ -541,6 +555,7 @@ class VllmCompilationCache:
             environment=child_environment,
             restore_only=False,
         )
+        assert cache is not None, "a leader workspace is always replaced, never skipped"
         cache._restore()
         return cache
 
@@ -570,6 +585,13 @@ class VllmCompilationCache:
             environment={},
             restore_only=True,
         )
+        if cache is None:
+            logger.warning(
+                "Skipping vLLM compilation cache restore key=%s: %s already exists, so vLLM workers may be using it",
+                reference.cache_key,
+                local_cache_dir,
+            )
+            return None
         cache._restore()
         return cache
 
@@ -582,8 +604,11 @@ class VllmCompilationCache:
         remote_cache_dir: str,
         environment: dict[str, str],
         restore_only: bool,
-    ) -> "VllmCompilationCache":
-        local_temp_dir, lock_file = _create_local_workspace(cache_key)
+    ) -> "VllmCompilationCache | None":
+        workspace = _create_local_workspace(cache_key, fresh_only=restore_only)
+        if workspace is None:
+            return None
+        local_temp_dir, lock_file = workspace
         local_cache_dir = local_temp_dir / "cache"
         local_cache_dir.mkdir()
 

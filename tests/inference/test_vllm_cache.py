@@ -339,6 +339,24 @@ def test_follower_restore_keeps_files_workers_wrote_after_leader_timeout(
         follower.close()
 
 
+def test_follower_restore_skips_a_workspace_workers_already_created(local_marin_prefix: Path) -> None:
+    leader = _prepare_cache()
+    _write_compiler_cache_entries(leader)
+    leader.publish()
+    reference = leader.reference()
+    assert reference is not None
+    leader.close()
+
+    # The leader timed out and launched vLLM before this follower started restoring.
+    worker_file = Path(reference.local_cache_dir) / "xla" / "worker-entry.bin"
+    worker_file.parent.mkdir(parents=True)
+    worker_file.write_bytes(b"worker entry")
+
+    assert VllmCompilationCache.restore_reference(reference) is None
+    assert worker_file.read_bytes() == b"worker entry"
+    assert sorted(p.name for p in Path(reference.local_cache_dir).rglob("*")) == ["worker-entry.bin", "xla"]
+
+
 def test_follower_reference_rejects_mismatched_key_and_path(local_marin_prefix: Path) -> None:
     leader = _prepare_cache()
     reference = leader.reference()

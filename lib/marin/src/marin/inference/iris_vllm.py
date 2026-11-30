@@ -419,6 +419,12 @@ def restore_iris_vllm_compilation_cache(
             acknowledge_restore,
             error_message="Timed out acknowledging the vLLM compilation cache restore",
         )
+    except Exception:
+        # The leader treats missing acknowledgements as best effort, so a failed
+        # ack must not stop this follower's Ray process.
+        logger.warning(
+            "vLLM follower %d failed to acknowledge the compilation cache restore", launch.task_index, exc_info=True
+        )
     except BaseException:
         if cache is not None:
             cache.close()

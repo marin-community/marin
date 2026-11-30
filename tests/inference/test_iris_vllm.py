@@ -162,6 +162,30 @@ def test_cache_handshake_shares_restores_and_acknowledges(monkeypatch):
     assert {task_index: cache.restored for task_index, cache in results.items()} == {1: True, 2: False}
 
 
+def test_follower_keeps_its_cache_when_the_acknowledgement_fails(monkeypatch, caplog):
+    coordinator = iris_vllm.VllmCoordinatorActor("10.0.0.1")
+    follower = iris_vllm.IrisGangCoordinator("vllm", task_index=1, num_tasks=2)
+    coordinator.share_compilation_cache(_cache_reference().model_dump_json())
+    closed = []
+    restored_cache = SimpleNamespace(restored=True, close=lambda: closed.append(True))
+
+    def failing_ack(task_index, restored):
+        raise RuntimeError("controller unavailable")
+
+    monkeypatch.setattr(coordinator, "compilation_cache_restored", failing_ack)
+    monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
+    monkeypatch.setattr(iris_vllm, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(iris_vllm.VllmCompilationCache, "restore_reference", lambda _: restored_cache)
+
+    with caplog.at_level(logging.WARNING, logger=iris_vllm.__name__):
+        cache = iris_vllm.restore_iris_vllm_compilation_cache(follower, lambda: None, maximum_poll_seconds=0.001)
+
+    # The leader treats acks as best effort, so the follower keeps serving with its cache.
+    assert cache is restored_cache
+    assert closed == []
+    assert "failed to acknowledge" in caplog.text
+
+
 def test_leader_proceeds_after_cache_restore_timeout(monkeypatch):
     coordinator = iris_vllm.VllmCoordinatorActor("10.0.0.1")
     leader = iris_vllm.IrisGangCoordinator("vllm", task_index=0, num_tasks=3)
