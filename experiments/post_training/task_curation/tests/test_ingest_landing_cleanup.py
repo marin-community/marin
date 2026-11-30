@@ -15,7 +15,7 @@ from experiments.post_training.task_curation.ingest_stages.graph import IngestEx
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 
-CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/multiturnchat-repair.json"
+CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/tasktrove-math-stack-qa-repair.json"
 REPORT = "memory://completed-worker-report"
 
 
