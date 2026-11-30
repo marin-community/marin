@@ -22,6 +22,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import DockerBuildExecution, TaskSpec
 from taskcompendium.pipeline.oracle_filter import has_oracle_solution
 
+from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_capabilities import source_map
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -35,7 +36,10 @@ from experiments.post_training.task_curation.release_stages.census import (
     static_task_blockers,
 )
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref, seal_json
-from experiments.post_training.task_curation.release_stages.qualification_physical import observed_physical_pair
+from experiments.post_training.task_curation.release_stages.qualification_physical import (
+    observed_physical_pair,
+    verify_driver_archive,
+)
 from experiments.post_training.task_curation.release_stages.reverification import (
     ComparisonState,
     DefinitionComparison,
@@ -246,6 +250,104 @@ def control_build_route(declaration: dict, reference: ArtifactRef) -> DockerBuil
     return DockerBuildExecution.DECLARATIVE
 
 
+def verify_submission_routes(inputs: RouteCorrectionInputs, repo: Path) -> None:
+    """Verify producer archives against their git trees before queuing the frozen worker."""
+    for source in inputs.sources:
+        if source.static_route is not None:
+            document = read_ref(source.static_route)
+            if document.get("kind") == "atlas-static-route-derived-from-ingest-v1":
+                proof = DerivedStaticRoute.model_validate(document)
+                verify_driver_archive(
+                    repo,
+                    proof.producer_revision,
+                    proof.producer_tree_sha,
+                    proof.producer_code.uri,
+                    proof.producer_code.sha256,
+                )
+            static_build_route(source.declaration, source.static_route)
+        elif source.controls_route is not None:
+            control_build_route(source.declaration, source.controls_route)
+
+
+def static_population_audit(
+    source: SourceRouteCorrection,
+    population: SourceTextPopulation,
+    binding: ActorCensusInput,
+    mode: DockerBuildExecution,
+    route_reference: ArtifactRef,
+    digests: dict[str, str],
+    old_audit: dict,
+) -> dict:
+    """Count every frozen task under its source-bound recorded route."""
+    old = source.census_result
+    reasons, partitions = Counter(), Counter()
+    identifiers = set()
+    oracle_count = blocked_count = 0
+    for document in population_documents(population):
+        task = TaskSpec.model_validate(document)
+        if task.id in identifiers:
+            raise ValueError("Route correction repeats a frozen task ID")
+        identifiers.add(task.id)
+        oracle = has_oracle_solution(task)
+        oracle_count += int(oracle)
+        if not oracle:
+            blockers = static_task_blockers(task, mode)
+            if blockers - STATIC_REASONS.keys():
+                raise ValueError(f"Unclassified static blockers: {sorted(blockers)}")
+            blocked_count += bool(blockers)
+            reasons.update(blockers)
+            partitions[tuple(sorted(blockers))] += 1
+    if len(identifiers) != binding.measured_tasks or oracle_count != old["oracle_tasks"]:
+        raise ValueError("Route correction changed population or oracle presence")
+    return {
+        "source_id": source.source_id,
+        "input": binding.model_dump(mode="json"),
+        "tasks": len(identifiers),
+        "oracle_tasks": oracle_count,
+        "unique_static_blocked_tasks": None if oracle_count else blocked_count,
+        "overlapping_reason_counts": dict(reasons),
+        "unique_reason_partitions": [
+            {"reasons": list(key), "tasks": count} for key, count in sorted(partitions.items())
+        ],
+        "docker_build_execution": mode.value,
+        "route": route_reference.model_dump(mode="json"),
+        "superseded_static_audit": old["static_audit"],
+        "task_part_sha256": digests,
+        "scanned_task_specs_sha256": old_audit["scanned_task_specs_sha256"],
+        "scan_digest_carried_by_exact_part_equality": True,
+        "source_commands": 0,
+        "provider_creations": 0,
+        "model_requests": 0,
+        "executability": "unmeasured",
+    }
+
+
+def source_backend_correction(
+    source: SourceRouteCorrection,
+    population: SourceTextPopulation,
+    survey: BackendSurvey,
+    digests: dict[str, str],
+    mode: DockerBuildExecution,
+) -> BackendSourceMap:
+    """Validate the frozen source against backend factories with its recorded route."""
+    checkers = production_checkers()
+    matrix = survey.matrix
+    backend = source_map(
+        source.source_id,
+        population_documents(population),
+        matrix,
+        checkers,
+        digests,
+        {role: RuntimeProfile.model_validate(value) for role, value in survey.runtime_defaults.items()},
+        source.backend.grading_environment,
+        source.backend.integrity_contracts,
+        docker_build=mode,
+    )
+    if backend.task_count != source.declaration["actor_census_input"]["measured_tasks"]:
+        raise ValueError("Corrected backend survey changed the frozen population")
+    return backend
+
+
 def corrected_source(
     source: SourceRouteCorrection,
     survey: BackendSurvey,
@@ -282,69 +384,16 @@ def corrected_source(
     old_audit = read_ref(ArtifactRef.model_validate(old["static_audit"]))
     if old_audit["source_id"] != source.source_id or ActorCensusInput.model_validate(old_audit["input"]) != binding:
         raise ValueError("Route correction differs from the frozen actor input")
-    reasons, partitions = Counter(), Counter()
-    identifiers = set()
-    oracle_count = blocked_count = 0
-    for document in population_documents(population):
-        task = TaskSpec.model_validate(document)
-        if task.id in identifiers:
-            raise ValueError("Route correction repeats a frozen task ID")
-        identifiers.add(task.id)
-        oracle = has_oracle_solution(task)
-        oracle_count += int(oracle)
-        if not oracle:
-            blockers = static_task_blockers(task, mode)
-            if blockers - STATIC_REASONS.keys():
-                raise ValueError(f"Unclassified static blockers: {sorted(blockers)}")
-            blocked_count += bool(blockers)
-            reasons.update(blockers)
-            partitions[tuple(sorted(blockers))] += 1
-    if len(identifiers) != binding.measured_tasks or oracle_count != old["oracle_tasks"]:
-        raise ValueError("Route correction changed population or oracle presence")
     source_root = str(StoragePath(root) / "sources" / canonical_sha256(source.source_id))
-    audit = {
-        "source_id": source.source_id,
-        "input": binding.model_dump(mode="json"),
-        "tasks": len(identifiers),
-        "oracle_tasks": oracle_count,
-        "unique_static_blocked_tasks": None if oracle_count else blocked_count,
-        "overlapping_reason_counts": dict(reasons),
-        "unique_reason_partitions": [
-            {"reasons": list(key), "tasks": count} for key, count in sorted(partitions.items())
-        ],
-        "docker_build_execution": mode.value,
-        "route": route_reference.model_dump(mode="json"),
-        "superseded_static_audit": old["static_audit"],
-        "task_part_sha256": digests,
-        "scanned_task_specs_sha256": old_audit["scanned_task_specs_sha256"],
-        "scan_digest_carried_by_exact_part_equality": True,
-        "source_commands": 0,
-        "provider_creations": 0,
-        "model_requests": 0,
-        "executability": "unmeasured",
-    }
+    audit = static_population_audit(source, population, binding, mode, route_reference, digests, old_audit)
     audit_ref = seal_json(str(StoragePath(source_root) / "static-audit.json"), audit)
-    checkers = production_checkers()
-    matrix = survey.matrix
-    backend = source_map(
-        source.source_id,
-        population_documents(population),
-        matrix,
-        checkers,
-        digests,
-        {role: RuntimeProfile.model_validate(value) for role, value in survey.runtime_defaults.items()},
-        source.backend.grading_environment,
-        source.backend.integrity_contracts,
-        docker_build=mode,
-    )
-    if backend.task_count != binding.measured_tasks:
-        raise ValueError("Corrected backend survey changed the frozen population")
+    backend = source_backend_correction(source, population, survey, digests, mode)
     result = {
         **{key: value for key, value in old.items() if key != "result_ref"},
         "prior_result_ref": old.get("result_ref"),
         "static_audit": audit_ref.model_dump(mode="json"),
         "static_blocked_tasks": audit["unique_static_blocked_tasks"],
-        "static_reason_counts": dict(reasons),
+        "static_reason_counts": audit["overlapping_reason_counts"],
     }
     result_reference = seal_json(str(StoragePath(source_root) / "census-result.json"), result)
     result["result_ref"] = result_reference.model_dump(mode="json")
@@ -353,7 +402,7 @@ def corrected_source(
         "state": "MEASURED",
         "route": audit["route"],
         "docker_build_execution": mode.value,
-        "tasks": len(identifiers),
+        "tasks": audit["tasks"],
         "census_result": result,
         "backend": backend.model_dump(mode="json"),
         "superseded_backend": source.backend.model_dump(mode="json"),
@@ -369,9 +418,13 @@ def run_correction(inputs: RouteCorrectionInputs, reference: ArtifactRef) -> Art
     survey = BackendSurvey.model_validate(read_ref(inputs.backend))
     rows = {row["source_id"]: row for row in census["results"]}
     backend = {row.source_id: row for row in survey.sources}
+    regional_prefix = StoragePath(region_deployment(inputs.cluster).region_prefix)
     for source in inputs.sources:
         if rows.get(source.source_id) != source.census_result or backend.get(source.source_id) != source.backend:
             raise ValueError("Route correction inputs differ from their sealed source evidence")
+        population = source.census_result["population"]
+        for name in ("path", "specs_output_dir", "main_output_dir"):
+            StoragePath(population[name]).relative_to(regional_prefix)
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda source: corrected_source(source, survey, inputs.artifact_root), inputs.sources))
     document = {

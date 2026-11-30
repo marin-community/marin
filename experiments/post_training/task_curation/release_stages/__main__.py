@@ -406,55 +406,50 @@ def mode_run(args) -> int:
     return 0
 
 
-def mode_census_route_correction(args) -> int:
-    """Freeze, submit, or execute a registered source-scoped build-route correction."""
+def _prepare_census_route_correction(args) -> int:
+    """Freeze correction inputs from the approved plan and sealed qualification receipts."""
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        require_clean_landed_checkout,
+    )
+
+    _plan_document(args)
+    require_clean_landed_checkout()
+    if not args.source or not args.cluster or not args.output_root or args.output_ref is None:
+        raise ValueError("Route correction requires sources, cluster, output root and output reference")
+    controls = {
+        key: ArtifactRef.model_validate(value)
+        for key, value in (json.loads(args.controls.read_text()) if args.controls is not None else {}).items()
+    }
+    execution = census_route_correction.prepare_correction(
+        policy_recut.reference_at(args.plan),
+        tuple(args.source),
+        controls,
+        repo=REPO_ROOT,
+        cluster=args.cluster,
+        root=args.output_root,
+    )
+    payload = execution.model_dump(mode="json")
+    reference = seal_json(
+        str(StoragePath(execution.artifact_root) / "inputs" / f"{canonical_sha256(payload)}.json"), payload
+    )
+    args.output_ref.write_text(reference.model_dump_json() + "\n")
+    print(reference.model_dump_json())
+    return 0
+
+
+def _submit_census_route_correction(args, execution, reference) -> int:
+    """Verify route provenance before queuing the registered regional correction."""
     from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
         WorkerSubmission,
         require_clean_landed_checkout,
         submit_worker,
     )
 
-    configure_coreweave_s3()
-    if args.action == "prepare":
-        _plan_document(args)
-        require_clean_landed_checkout()
-        if not args.source or not args.cluster or not args.output_root or args.output_ref is None:
-            raise ValueError("Route correction requires sources, cluster, output root and output reference")
-        controls = {
-            key: ArtifactRef.model_validate(value)
-            for key, value in (json.loads(args.controls.read_text()) if args.controls is not None else {}).items()
-        }
-        execution = census_route_correction.prepare_correction(
-            policy_recut.reference_at(args.plan),
-            tuple(args.source),
-            controls,
-            repo=REPO_ROOT,
-            cluster=args.cluster,
-            root=args.output_root,
-        )
-        payload = execution.model_dump(mode="json")
-        reference = seal_json(
-            str(StoragePath(execution.artifact_root) / "inputs" / f"{canonical_sha256(payload)}.json"), payload
-        )
-        args.output_ref.write_text(reference.model_dump_json() + "\n")
-        print(reference.model_dump_json())
-        return 0
-    if args.inputs is None:
-        raise ValueError("Route correction submission and execution require sealed inputs")
-    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
-    execution = census_route_correction.RouteCorrectionInputs.model_validate(read_ref(reference))
-    if args.plan != execution.plan.uri or args.version != read_ref(execution.plan)["release_id"]:
-        raise ValueError("Route correction CLI differs from its frozen release")
-    if args.action == "run":
-        if guard.attested_revision() != execution.producer_revision:
-            raise ValueError("Route correction worker differs from the frozen producer")
-        result = census_route_correction.run_correction(execution, reference)
-        print("SEALED_ROUTE_CORRECTION " + result.model_dump_json())
-        return 0
     if not args.job_name or args.cluster != execution.cluster:
         raise ValueError("Route correction requires the registered name and exact region")
     if require_clean_landed_checkout() != execution.producer_revision:
         raise ValueError("Route correction submitter differs from its frozen producer")
+    census_route_correction.verify_submission_routes(execution, REPO_ROOT)
     job = submit_worker(
         execution,
         WorkerSubmission(
@@ -484,6 +479,26 @@ def mode_census_route_correction(args) -> int:
     )
     print("SUBMITTED_ROUTE_CORRECTION " + job)
     return 0
+
+
+def mode_census_route_correction(args) -> int:
+    """Dispatch source-scoped preparation, submission, or regional correction."""
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        return _prepare_census_route_correction(args)
+    if args.inputs is None:
+        raise ValueError("Route correction submission and execution require sealed inputs")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    execution = census_route_correction.RouteCorrectionInputs.model_validate(read_ref(reference))
+    if args.plan != execution.plan.uri or args.version != read_ref(execution.plan)["release_id"]:
+        raise ValueError("Route correction CLI differs from its frozen release")
+    if args.action == "run":
+        if guard.attested_revision() != execution.producer_revision:
+            raise ValueError("Route correction worker differs from the frozen producer")
+        result = census_route_correction.run_correction(execution, reference)
+        print("SEALED_ROUTE_CORRECTION " + result.model_dump_json())
+        return 0
+    return _submit_census_route_correction(args, execution, reference)
 
 
 def mode_identity_overlap_refresh(args) -> int:

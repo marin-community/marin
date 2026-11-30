@@ -8,15 +8,22 @@ from types import SimpleNamespace
 
 import pytest
 from finestore.rl.curation import NoOracleStaticRetentionEvidence, SourceOrigin, source_display_name
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import DockerBuildContext, DockerBuildExecution
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.backend_capabilities import production_matrix, source_map
 from experiments.post_training.task_curation.release_stages import census
+from experiments.post_training.task_curation.release_stages import census_route_correction as correction
 from experiments.post_training.task_curation.release_stages.census_route_correction import control_build_route
 from experiments.post_training.task_curation.release_stages.reverification import compare_definitions
 from experiments.post_training.task_curation.static_retention import NO_ORACLE_POLICY
-from experiments.post_training.task_curation.tests.test_backend_capabilities import RUNTIME, _unit_checkers
+from experiments.post_training.task_curation.tests.test_backend_capabilities import (
+    RUNTIME,
+    _survey_with_source,
+    _unit_checkers,
+)
 from experiments.post_training.task_curation.tests.test_release_census_corpus import (
     _declaration_at,
     _population_at,
@@ -44,7 +51,7 @@ def declarative_task(task_id):
     )
 
 
-def test_jest_424_declarative_tasks_remain_available_under_the_sealed_route(tmp_path):
+def test_jest_424_declarative_tasks_remain_available_under_the_sealed_route(tmp_path, monkeypatch):
     tasks = [declarative_task(f"jest-{index}") for index in range(424)]
     population, digest = _population_at(tmp_path, JEST, tasks)
     declaration = _declaration_at(tmp_path, digest, measured_tasks=424).model_copy(
@@ -100,6 +107,54 @@ def test_jest_424_declarative_tasks_remain_available_under_the_sealed_route(tmp_
     assert result["static_reason_counts"] == {}
     assert result["declaration"]["status"] == "Available"
     assert result["inventory"]["retained_tasks"] == 424
+    old_audit = _seal_json(
+        tmp_path,
+        "old-zero-audit.json",
+        {
+            "source_id": JEST,
+            "input": declaration.actor_census_input.model_dump(mode="json"),
+            "scanned_task_specs_sha256": result["inventory"]["scanned_task_specs_sha256"],
+            "unique_static_blocked_tasks": 424,
+            "docker_build_execution": "reject",
+        },
+    )
+    before = StoragePath(old_audit.uri).read_bytes()
+    old = {key: value for key, value in result.items() if key != "result_ref"}
+    old.update(
+        static_audit=old_audit.model_dump(mode="json"),
+        static_blocked_tasks=424,
+        static_reason_counts={"task_spec_unresolved_build": 424},
+    )
+    old["result_ref"] = _seal_json(tmp_path, "old-census.json", old).model_dump(mode="json")
+    checkers = _unit_checkers()
+    digests = {
+        f"{index}:{part.name}": file_sha256(part)
+        for index, part in enumerate(sorted((StoragePath(population.specs_output_dir) / "*.parquet").glob(), key=str))
+    }
+    backend = source_map(
+        JEST,
+        census.population_documents(population),
+        production_matrix(checkers),
+        checkers,
+        digests,
+        {"agent": RUNTIME, "grader": RUNTIME},
+    )
+    monkeypatch.setattr(correction, "production_checkers", lambda: checkers)
+    fixed = correction.corrected_source(
+        correction.SourceRouteCorrection(
+            source_id=JEST,
+            declaration=declaration.model_dump(mode="json"),
+            census_result=old,
+            backend=backend,
+            static_route=route,
+        ),
+        _survey_with_source(backend, checkers),
+        str(tmp_path / "corrected"),
+    )
+    assert fixed["state"] == "MEASURED" and fixed["tasks"] == 424
+    assert fixed["census_result"]["static_blocked_tasks"] == 0
+    assert fixed["census_result"]["prior_result_ref"] == old["result_ref"]
+    assert StoragePath(old_audit.uri).read_bytes() == before
 
 
 def test_a_build_without_a_recorded_route_is_unavailable_instead_of_zero_retained():
