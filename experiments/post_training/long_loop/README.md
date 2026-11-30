@@ -1380,9 +1380,11 @@ The builders enable the guard at 131,072 context / 98,304 response tokens,
 whole-probe host peak was 512.45 GiB. These measurements do not qualify larger
 context budgets or another layout. See
 [campaign evidence](https://github.com/marin-community/marin-logbooks/issues/91).
-Running arms retain their frozen launch documents. Native `dp_reshardable`
-optimizer checkpoints cannot switch pipeline geometry directly: a continuation
-requires a separately verified full-state conversion, never a new optimizer.
+Running arms retain their frozen launch documents. DistributedOptimizer's
+`dp_reshardable` format cannot switch pipeline geometry directly. MuonH's
+full-matrix path instead names its masters and moments; the format setting
+alone does not prove or rule out compatibility. A continuation still requires
+a separately verified full-state conversion, never a new optimizer.
 
 For a qualified Megatron PPO recipe, set
 `trainer.policy.megatron_config.memory_profile.enabled: true` before launch.

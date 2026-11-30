@@ -66,9 +66,10 @@ from skyrl_train.telemetry import record_event
 from skyrl_train.distributed.megatron.grug_muonh import MegatronGrugMuonH
 
 
-# Both formats make non-flattened ShardedTensors accepted by torch_dist. The default
-# fully_reshardable format gathers optimizer state onto DP rank zero's CPU; dp_reshardable
-# writes DP-local optimizer shards without a gather but cannot change non-DP geometry on load.
+# DistributedOptimizer's fully_reshardable format gathers state onto DP rank
+# zero's CPU; dp_reshardable avoids the gather but fixes the non-DP geometry.
+# MuonH uses the full-matrix Float16 optimizer path, which names its masters and
+# moments independently; changing its PP geometry requires separate qualification.
 _OPTIMIZER_CHECKPOINT_SHARDING_TYPES = {"fully_reshardable", "dp_reshardable"}
 _PARAM_STATE_SHARDING_TYPE_KEY = "param_state_sharding_type"
 
