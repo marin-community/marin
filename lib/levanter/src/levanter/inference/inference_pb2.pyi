@@ -7,17 +7,26 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class ExpertIdDtype(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EXPERT_ID_DTYPE_UNSPECIFIED: _ClassVar[ExpertIdDtype]
+    EXPERT_ID_DTYPE_UINT8: _ClassVar[ExpertIdDtype]
+    EXPERT_ID_DTYPE_UINT16_LE: _ClassVar[ExpertIdDtype]
+
 class FinishReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     FINISH_REASON_UNSPECIFIED: _ClassVar[FinishReason]
     FINISH_REASON_STOP: _ClassVar[FinishReason]
     FINISH_REASON_LENGTH: _ClassVar[FinishReason]
+EXPERT_ID_DTYPE_UNSPECIFIED: ExpertIdDtype
+EXPERT_ID_DTYPE_UINT8: ExpertIdDtype
+EXPERT_ID_DTYPE_UINT16_LE: ExpertIdDtype
 FINISH_REASON_UNSPECIFIED: FinishReason
 FINISH_REASON_STOP: FinishReason
 FINISH_REASON_LENGTH: FinishReason
 
 class GenerateRequest(_message.Message):
-    __slots__ = ("prompt_token_ids", "max_new_tokens", "temperature", "top_p", "seed", "stop_sequences", "num_choices")
+    __slots__ = ("prompt_token_ids", "max_new_tokens", "temperature", "top_p", "seed", "stop_sequences", "num_choices", "capture_router_replay")
     PROMPT_TOKEN_IDS_FIELD_NUMBER: _ClassVar[int]
     MAX_NEW_TOKENS_FIELD_NUMBER: _ClassVar[int]
     TEMPERATURE_FIELD_NUMBER: _ClassVar[int]
@@ -25,6 +34,7 @@ class GenerateRequest(_message.Message):
     SEED_FIELD_NUMBER: _ClassVar[int]
     STOP_SEQUENCES_FIELD_NUMBER: _ClassVar[int]
     NUM_CHOICES_FIELD_NUMBER: _ClassVar[int]
+    CAPTURE_ROUTER_REPLAY_FIELD_NUMBER: _ClassVar[int]
     prompt_token_ids: _containers.RepeatedScalarFieldContainer[int]
     max_new_tokens: int
     temperature: float
@@ -32,7 +42,8 @@ class GenerateRequest(_message.Message):
     seed: int
     stop_sequences: _containers.RepeatedCompositeFieldContainer[TokenSequence]
     num_choices: int
-    def __init__(self, prompt_token_ids: _Optional[_Iterable[int]] = ..., max_new_tokens: _Optional[int] = ..., temperature: _Optional[float] = ..., top_p: _Optional[float] = ..., seed: _Optional[int] = ..., stop_sequences: _Optional[_Iterable[_Union[TokenSequence, _Mapping]]] = ..., num_choices: _Optional[int] = ...) -> None: ...
+    capture_router_replay: bool
+    def __init__(self, prompt_token_ids: _Optional[_Iterable[int]] = ..., max_new_tokens: _Optional[int] = ..., temperature: _Optional[float] = ..., top_p: _Optional[float] = ..., seed: _Optional[int] = ..., stop_sequences: _Optional[_Iterable[_Union[TokenSequence, _Mapping]]] = ..., num_choices: _Optional[int] = ..., capture_router_replay: bool = ...) -> None: ...
 
 class TokenSequence(_message.Message):
     __slots__ = ("token_ids",)
@@ -49,11 +60,29 @@ class GenerateResponse(_message.Message):
     def __init__(self, prompt_token_ids: _Optional[_Iterable[int]] = ..., choices: _Optional[_Iterable[_Union[Choice, _Mapping]]] = ...) -> None: ...
 
 class Choice(_message.Message):
-    __slots__ = ("token_ids", "behavior_logprobs", "finish_reason")
+    __slots__ = ("token_ids", "behavior_logprobs", "finish_reason", "router_replay")
     TOKEN_IDS_FIELD_NUMBER: _ClassVar[int]
     BEHAVIOR_LOGPROBS_FIELD_NUMBER: _ClassVar[int]
     FINISH_REASON_FIELD_NUMBER: _ClassVar[int]
+    ROUTER_REPLAY_FIELD_NUMBER: _ClassVar[int]
     token_ids: _containers.RepeatedScalarFieldContainer[int]
     behavior_logprobs: _containers.RepeatedScalarFieldContainer[float]
     finish_reason: FinishReason
-    def __init__(self, token_ids: _Optional[_Iterable[int]] = ..., behavior_logprobs: _Optional[_Iterable[float]] = ..., finish_reason: _Optional[_Union[FinishReason, str]] = ...) -> None: ...
+    router_replay: RouterReplay
+    def __init__(self, token_ids: _Optional[_Iterable[int]] = ..., behavior_logprobs: _Optional[_Iterable[float]] = ..., finish_reason: _Optional[_Union[FinishReason, str]] = ..., router_replay: _Optional[_Union[RouterReplay, _Mapping]] = ...) -> None: ...
+
+class RouterReplay(_message.Message):
+    __slots__ = ("num_layers", "num_positions", "experts_per_token", "valid", "expert_ids", "expert_id_dtype")
+    NUM_LAYERS_FIELD_NUMBER: _ClassVar[int]
+    NUM_POSITIONS_FIELD_NUMBER: _ClassVar[int]
+    EXPERTS_PER_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    VALID_FIELD_NUMBER: _ClassVar[int]
+    EXPERT_IDS_FIELD_NUMBER: _ClassVar[int]
+    EXPERT_ID_DTYPE_FIELD_NUMBER: _ClassVar[int]
+    num_layers: int
+    num_positions: int
+    experts_per_token: int
+    valid: _containers.RepeatedScalarFieldContainer[bool]
+    expert_ids: bytes
+    expert_id_dtype: ExpertIdDtype
+    def __init__(self, num_layers: _Optional[int] = ..., num_positions: _Optional[int] = ..., experts_per_token: _Optional[int] = ..., valid: _Optional[_Iterable[bool]] = ..., expert_ids: _Optional[bytes] = ..., expert_id_dtype: _Optional[_Union[ExpertIdDtype, str]] = ...) -> None: ...

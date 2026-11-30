@@ -1177,6 +1177,11 @@ class InferenceEngine:
             ),
         )
 
+    @property
+    def supports_route_capture(self) -> bool:
+        """Whether generation can retain this model's selected expert IDs."""
+        return isinstance(self.model, SnowballLMHeadModel)
+
     def _validate_generation_requests(self, requests: Sequence[Request]) -> None:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
@@ -1201,7 +1206,7 @@ class InferenceEngine:
         """Generate tokens for a batch of Requests.
 
         Each Request provides prompt_tokens, decode_params, and n_generations (clones).
-        Returns a GenerationResult with choices in request order.
+        Return tokens, log probabilities, and optional captured routes in choice order.
 
         Args:
             requests: Sequence of generation requests
@@ -1217,7 +1222,7 @@ class InferenceEngine:
                 finish_reasons=[],
                 expert_routes=[] if capture_routes else None,
             )
-        if capture_routes and not isinstance(self.model, SnowballLMHeadModel):
+        if capture_routes and not self.supports_route_capture:
             raise ValueError("Expert route capture requires a Snowball model")
         self._validate_generation_requests(requests)
         page_requirements = {request.request_id: self._kv_page_reservation(request) for request in requests}
