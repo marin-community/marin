@@ -141,9 +141,19 @@ def candidate_platform_gate(policy: IngestConfig) -> dict[str, list[str]]:
                 if isinstance(record[TASK_SPEC_COLUMN], str)
                 else record[TASK_SPEC_COLUMN]
             )
-            image = (document.get("environment_requirements") or {}).get("docker_image")
-            if image:
-                claimed_images.append(image)
+            # Every environment the row pins must run on the consumer platform: the actor
+            # environment AND the grader's (the v5 first cut measured the gap — the actor
+            # images were merged manifest lists while the grader environment kept the
+            # parent's arm64-only digests, and the collect-grader controls refused the
+            # mismatch at the machine check).
+            environments = [
+                document.get("environment_requirements") or {},
+                (document.get("grader") or {}).get("environment") or {},
+            ]
+            for environment in environments:
+                image = environment.get("docker_image")
+                if image:
+                    claimed_images.append(image)
     try:
         docker_config = resolve_secret_spec(GHCR_PULL_DOCKER_CONFIG_SPEC).value.encode()
     except Exception as error:

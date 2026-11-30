@@ -6,6 +6,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pyarrow as pa
@@ -15,6 +16,7 @@ from rigging.secrets import resolve_secret_spec
 from taskcompendium.identity import canonical_sha256
 
 import experiments.post_training.task_curation.datasets.rst as rst_module
+import experiments.post_training.task_curation.ingest_stages.host_inputs as host_inputs
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
     CandidatePlatformRefused,
@@ -710,3 +712,68 @@ def test_v5_merged_digests_probe_with_the_sha256_prefix() -> None:
     )
     platforms = _manifest_platforms("ghcr.io", "marin-community/rl-data-rst-rts-1k", full_digest, token)
     assert platforms == ["linux/arm64", "linux/amd64"]
+
+
+def test_candidate_platform_gate_reads_the_grader_environment_too(monkeypatch, tmp_path) -> None:
+    """The v5 first cut's measured gap, as a regression: the gate read only the actor
+    environment's docker_image, so a candidate whose grader environment kept the parent's
+    arm64-only digests passed the gate and failed the collect-grader controls' machine
+    check at backend-oracle. The gate must verify every pinned docker_image the claimed
+    rows carry — actor AND grader environments."""
+
+    def collect(images, *, docker_config):
+        # The probe sees actor and grader pins alike; record what the collector gathered.
+        collect.images = list(images)
+        return {"probes": {}}
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.hf_hub_download",
+        lambda repository, path, revision, repo_type: str(_gate_parquet(tmp_path)),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.importlib.import_module",
+        lambda name: SimpleNamespace(IMPROVE_ROW_CLAIMS={"environment-rebuild": [_gate_row_id()]}),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.resolve_secret_spec",
+        lambda spec: SimpleNamespace(value='{"auths": {}}'),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.verify_candidate_platform",
+        collect,
+    )
+    policy = SimpleNamespace(
+        converter_module="experiments.post_training.task_curation.datasets.rst_improve",
+        upstream=SimpleNamespace(
+            repository="open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v5",
+            path="tasks.parquet",
+            revision="1fd9a2235a971728181fde54630ec4d024aab981",
+        ),
+    )
+    platforms = host_inputs.candidate_platform_gate(policy)
+    assert platforms == {"probes": {}}
+    actor = "ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:" + "a" * 64
+    grader = "ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:" + "b" * 64
+    assert collect.images.count(actor) == 1 and collect.images.count(grader) == 1
+
+
+def _gate_row_id() -> str:
+    return "rst-validated-004948799384dd00837e6f3ce83a674917f10652c465abff3bf8004e50e6ae64"
+
+
+def _gate_parquet(tmp_path):
+    """One claimed row carrying distinct actor and grader image pins, as the v5 rows do."""
+    row_id = _gate_row_id()
+    actor = "ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:" + "a" * 64
+    grader = "ghcr.io/marin-community/rl-data-rst-rts-1k@sha256:" + "b" * 64
+    task_spec = json.dumps(
+        {
+            "id": row_id,
+            "environment_requirements": {"docker_image": actor},
+            "grader": {"environment": {"docker_image": grader}},
+        }
+    )
+    table = pa.table({"id": pa.array([row_id]), "task_spec": pa.array([task_spec])})
+    path = tmp_path / "tasks.parquet"
+    pq.write_table(table, path)
+    return path
