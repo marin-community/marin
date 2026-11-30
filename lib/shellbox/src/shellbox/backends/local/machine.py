@@ -40,7 +40,7 @@ from shellbox.backends.local.cgroup import (
     delegated_cgroup_parent,
 )
 from shellbox.backends.local.disk import LocalDisk, LocalDiskPool
-from shellbox.backends.local.images import PreparedLocalImage, cached_local_image, prepare_local_image
+from shellbox.backends.local.images import PreparedLocalImage, cached_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, host_image_architecture, process_image_cache
@@ -511,6 +511,7 @@ class LocalMachine:
         environment: dict[str, str],
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
+        image_overlay: Path | None = None,
         cgroup_parent: Path | None = None,
         cgroup: MachineCgroup | None = None,
         disk: LocalDisk | None = None,
@@ -521,6 +522,7 @@ class LocalMachine:
         self.mounts = mounts
         self.image = image
         self._bundle = bundle
+        self._image_overlay = image_overlay
         self._disk = disk
         self._cgroup_parent = cgroup_parent
         self._cgroup = cgroup
@@ -578,6 +580,16 @@ class LocalMachine:
             # As root, a user namespace adds no isolation (uid 0 maps to uid 0 and capabilities are
             # dropped), and it forbids mounting a fresh /proc where the runtime overmounts /proc paths
             # (GPU pods bind /proc/driver/nvidia). The non-root rule below still adds one when needed.
+            root_mount = ["--bind", str(self.root), "/"]
+            if self._image_overlay is not None:
+                root_mount = [
+                    "--overlay-src",
+                    str(self.image.root),
+                    "--overlay",
+                    str(self._image_overlay / "upper"),
+                    str(self._image_overlay / "work"),
+                    "/",
+                ]
             arguments = [
                 str(self._bwrap),
                 *(() if os.geteuid() == 0 else ("--uid", "0", "--gid", "0")),
@@ -590,9 +602,7 @@ class LocalMachine:
                 "--die-with-parent",
                 "--cap-drop",
                 "ALL",
-                "--bind",
-                str(self.root),
-                "/",
+                *root_mount,
                 "--dev",
                 "/dev",
                 "--proc",
@@ -1548,11 +1558,15 @@ class LocalMachineFactory:
                 if isinstance(source, PreparedImage)
                 else await asyncio.to_thread(self.image_cache.prepare, source)
             )
-            if disk is None:
-                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
             image = await asyncio.to_thread(
                 cached_local_image, prepared, self.image_cache.directory / "local-lowers", umoci=self.umoci
             )
+            if disk is None:
+                # Keep the immutable image once per digest. Every guest gets only
+                # its own writable upper layer, including guests without a quota.
+                for name in ("rootfs", "upper", "work"):
+                    (bundle / name).mkdir(parents=True)
+                return image
             root = await asyncio.to_thread(disk.overlay, image.root)
             return replace(image, root=root)
 
@@ -1565,12 +1579,13 @@ class LocalMachineFactory:
             machine = LocalMachine(
                 effective,
                 bwrap=self.bwrap,
-                root=image.root,
+                root=bundle / "rootfs" if disk is None else image.root,
                 layers=None,
                 mounts=(),
                 environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
                 image=image,
                 bundle=parent,
+                image_overlay=bundle if disk is None else None,
                 cgroup_parent=self.cgroup_parent,
                 cgroup=cgroup,
                 disk=disk,

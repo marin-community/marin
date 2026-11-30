@@ -74,7 +74,7 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
 
 
 def cached_local_image(image: PreparedImage, cache: Path, *, umoci: Path) -> PreparedLocalImage:
-    """Unpack one trusted immutable lower layer, shared by quota-backed machines."""
+    """Unpack one trusted immutable lower layer, shared by local image machines."""
     cache.mkdir(parents=True, exist_ok=True)
     name = image.manifest_digest.replace(":", "-")
     directory = cache / name

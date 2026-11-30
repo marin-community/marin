@@ -690,7 +690,7 @@ def test_cancelled_creation_reclaims_a_process_before_its_handle_is_returned(fac
 def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_removes_bundle(tmp_path, oci_image):
     image = oci_image((), {})
     unpacker = tmp_path / "umoci"
-    factory = make_factory(umoci=unpacker)
+    factory = make_factory(umoci=unpacker, image_cache=tmp_path / "images")
 
     async def scenario():
         connected = asyncio.get_running_loop().create_future()
@@ -1668,7 +1668,7 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     umoci = shutil.which("umoci")
     if umoci is None:
         pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    factory = make_factory(umoci=Path(umoci))
+    factory = make_factory(umoci=Path(umoci), image_cache=tmp_path / "images")
     image = executable_oci_image
     original = {path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()}
     task = MachineSpec(image, workdir="", network=NetworkPolicy.DENY)
@@ -1709,3 +1709,45 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_concurrent_local_image_guests_share_disk_without_sharing_writes(executable_oci_image, tmp_path):
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    cache = tmp_path / "images"
+    factory = make_factory(umoci=Path(umoci), image_cache=cache)
+
+    async def scenario():
+        machines = []
+        try:
+            for _ in range(8):
+                machines.append(await factory.create(MachineSpec(executable_oci_image, network=NetworkPolicy.DENY)))
+            bundles = [cast(LocalMachine, machine).root.parent for machine in machines]
+            for index, machine in enumerate(machines):
+                result = await machine.run(Command(("sh", "-c", f"printf {index} > /app/private")))
+                assert result.exit_code == 0, result.stderr
+            for index, machine in enumerate(machines):
+                result = await machine.run(Command(("cat", "/app/private")))
+                assert result.stdout == str(index).encode()
+            lowers = list((cache / "local-lowers").glob("*/bundle/rootfs"))
+            assert len(lowers) == 1
+            assert not (lowers[0] / "app/private").exists()
+            lower_bytes = sum(path.stat().st_blocks * 512 for path in lowers[0].rglob("*") if path.is_file())
+            private_bytes = sum(
+                path.stat().st_blocks * 512 for bundle in bundles for path in bundle.rglob("*") if path.is_file()
+            )
+            # Eight guests must not unpack eight copies of the executable image.
+            assert private_bytes < 2 * lower_bytes
+        finally:
+            await asyncio.gather(*(machine.close() for machine in machines))
+        assert not any(bundle.exists() for bundle in bundles)
+        # Closing a guest must leave the immutable image usable by later guests.
+        machine = await factory.create(MachineSpec(executable_oci_image, network=NetworkPolicy.DENY))
+        try:
+            result = await machine.run(Command(("sh", "-c", "test ! -e /app/private; printf clean")))
+            assert (result.exit_code, result.stdout) == (0, b"clean")
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
