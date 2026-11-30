@@ -27,7 +27,13 @@ from rigging.filesystem.storage_path import prefix_join
 from skyrl_train.batch_invariant import BATCH_INVARIANT_NCCL_ENV
 from skyrl_train.io import io
 from skyrl_train.telemetry import record_event
-from skyrl_train.trainer_memory_profile import preserve_training_state, sizing_replay_routes, warm_state_profile
+from skyrl_train.trainer_memory_profile import (
+    load_sizing_replay_templates,
+    preserve_training_state,
+    sizing_captured_replay_routes,
+    sizing_replay_routes,
+    warm_state_profile,
+)
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train.distributed.megatron.megatron_strategy import MegatronStrategy
 from skyrl_train.distributed.megatron.megatron_utils import (
@@ -628,12 +634,21 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         modes = [(module, module.training) for chunk in self.actor_module for module in chunk.modules()]
         reports = []
         destination = prefix_join(self.cfg.trainer.export_path, f"trainer-sizing/rank-{self._rank}.json")
+        templates = [("synthetic_balanced_replay", None)]
+        manifest_uri = config.get("replay_manifest_uri")
+        if manifest_uri is not None:
+            templates.extend(load_sizing_replay_templates(manifest_uri, config.replay_manifest_sha256))
+        active_template_name, active_template = templates[0]
 
         def publish():
             report = {
                 "rank": self._rank,
                 "max_seq_len": maximum,
-                "routing": "synthetic_balanced_replay" if self.model.router_replay is not None else "native_topk",
+                "routing": (
+                    "balanced_and_frozen_response_replay" if manifest_uri is not None
+                    else "synthetic_balanced_replay" if self.model.router_replay is not None else "native_topk"
+                ),
+                "replay_manifest_uri": manifest_uri,
                 "measurements": reports,
             }
             io.write_bytes_atomic(destination, (json.dumps(report, sort_keys=True) + "\n").encode())
@@ -646,7 +661,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 self.strategy.hf_config.vocab_size, (batch_size, tokens), generator=generator, dtype=torch.long
             ).to(device)
             attention = torch.ones_like(sequences, dtype=torch.bool)
-            action_shape = (batch_size, tokens - 1)
+            response_tokens = min(config.get("max_response_length", tokens - 1), tokens - 1)
+            action_shape = (batch_size, response_tokens)
             old = torch.full(action_shape, -math.log(self.strategy.hf_config.vocab_size), device=device)
             advantages = torch.ones(action_shape, device=device)
             advantages[:, 1::2] = -1
@@ -654,15 +670,21 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             routes = None
             if replay is not None:
                 assert replay.num_moe_layers_total is not None and replay.topk is not None
-                routes = sizing_replay_routes(
-                    batch_size, tokens - 1, replay.num_moe_layers_total,
-                    get_model_config(self.actor_module[0]).num_moe_experts, replay.topk,
-                ).to(device)
+                experts = get_model_config(self.actor_module[0]).num_moe_experts
+                if active_template is None:
+                    routes = sizing_replay_routes(
+                        batch_size, response_tokens, replay.num_moe_layers_total, experts, replay.topk,
+                    ).to(device)
+                else:
+                    routes = sizing_captured_replay_routes(
+                        active_template, batch_size=batch_size, response_tokens=response_tokens,
+                        layers=replay.num_moe_layers_total, experts=experts, topk=replay.topk,
+                    ).to(device)
             micro = MegatronPolicyMicroBatch(
                 sequences=sequences,
                 attention_mask=attention,
                 position_ids=torch.arange(tokens, device=device).expand(batch_size, -1),
-                num_actions=tokens - 1,
+                num_actions=response_tokens,
                 old_action_log_probs=old,
                 base_action_log_probs=old.clone() if self.cfg.trainer.algorithm.use_kl_loss else None,
                 advantages=advantages,
@@ -709,6 +731,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 headroom = total - estimated_used
                 report = {
                     "valid_tokens": tokens,
+                    "response_tokens": min(config.get("max_response_length", tokens - 1), tokens - 1),
+                    "replay_template": active_template_name,
                     "warm_optimizer": warm_optimizer,
                     "seconds": time.monotonic() - started,
                     "peak_allocated_bytes": allocated,
@@ -739,12 +763,15 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 if isinstance(child, MixedPrecisionOptimizer) and child.grad_scaler is not None
             ]
             master_shards = [parameter for optimizer in optimizers for group in optimizer.param_groups for parameter in group["params"]]
-            with preserve_training_state(
-                [*self.actor_module, *optimizers, *scalers, self.scheduler],
-                optimizer_parameters=master_shards,
-                cuda_devices=[device],
-            ):
-                reports = warm_state_profile(token_counts, step=step, measure=measure)
+            for active_template_name, active_template in templates:
+                MegatronStrategy.load_rng_state(rng_state)
+                rng_tracker.set_states(copy.deepcopy(tracker_states))
+                with preserve_training_state(
+                    [*self.actor_module, *optimizers, *scalers, self.scheduler],
+                    optimizer_parameters=master_shards,
+                    cuda_devices=[device],
+                ):
+                    warm_state_profile(token_counts, step=step, measure=measure)
         finally:
             for module, was_training in modes:
                 module.training = was_training

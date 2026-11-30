@@ -42,5 +42,10 @@ def compiled_config(args):
             "valid_token_counts": [85557],
             "minimum_headroom_fraction": 0.1,
         }
+        if args.max_response_length is not None:
+            megatron.memory_profile.max_response_length = args.max_response_length
+        if args.replay_manifest_uri is not None:
+            megatron.memory_profile.replay_manifest_uri = args.replay_manifest_uri
+            megatron.memory_profile.replay_manifest_sha256 = args.replay_manifest_sha256
     validate_cfg(cfg, check_runtime_resources=False)
     return cfg

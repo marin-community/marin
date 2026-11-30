@@ -1,11 +1,17 @@
 """Sizing cannot consume a training update or change the next stochastic update."""
 
 import copy
+import hashlib
+import json
 
+import numpy as np
 import pytest
 import torch
 
-from skyrl_train.trainer_memory_profile import preserve_training_state, sizing_replay_routes, warm_state_profile
+from skyrl_train.trainer_memory_profile import (
+    load_sizing_replay_templates,
+    preserve_training_state, sizing_captured_replay_routes, sizing_replay_routes, warm_state_profile,
+)
 from skyrl_train.models.megatron_router_replay import validate_replay_geometry, dense_replay_targets
 
 
@@ -21,6 +27,40 @@ def test_sizing_routes_exercise_replay_without_missing_capture_or_duplicate_expe
     counts = torch.bincount(routes.flatten().long(), minlength=8)
     assert counts.min() == counts.max()
     torch.testing.assert_close(dense[:, :16], routes.long())
+
+
+def test_captured_sizing_preserves_hot_experts_and_the_full_response_window():
+    template = torch.tensor([[[0, 1], [2, 3]], [[0, 2], [2, 3]], [[0, 1], [2, 3]]])
+    routes = sizing_captured_replay_routes(
+        template, batch_size=1, response_tokens=5, layers=2, experts=4, topk=2,
+    )
+    torch.testing.assert_close(routes[0], template[torch.tensor([0, 1, 2, 0, 1])].to(torch.int16))
+    dense, mask = dense_replay_targets(routes, batch_size=1, seq_len=8, num_actions=5)
+    assert mask.tolist() == [[False, False, True, True, True, True, True, False]]
+    assert (dense[0, 2:7, 1] == torch.tensor([2, 3])).all()
+    assert torch.bincount(routes[0, :, 0].flatten().long(), minlength=4).tolist() == [5, 3, 2, 0]
+    with pytest.raises(ValueError, match="complete distinct top-k"):
+        sizing_captured_replay_routes(
+            torch.zeros((3, 2, 2), dtype=torch.int16),
+            batch_size=1, response_tokens=5, layers=2, experts=4, topk=2,
+        )
+
+
+def test_sizing_reads_the_qualified_route_array_and_rejects_changed_content(tmp_path):
+    routes = np.array([[[0, 1]], [[0, 2]]], dtype=np.int16)
+    payload = tmp_path / "routes.npz"
+    np.savez_compressed(payload, routes=routes)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "verified_complete": True,
+        "fixtures": [{"uri": str(payload), "sha256": hashlib.sha256(payload.read_bytes()).hexdigest()}],
+    }))
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    templates = load_sizing_replay_templates(str(manifest), digest)
+    torch.testing.assert_close(templates[0][1], torch.from_numpy(routes))
+    payload.write_bytes(b"changed-after-qualification")
+    with pytest.raises(ValueError, match="replay-template SHA256 mismatch"):
+        load_sizing_replay_templates(str(manifest), digest)
 
 
 @pytest.mark.parametrize("fails", [None, "warmup", "measured"])
