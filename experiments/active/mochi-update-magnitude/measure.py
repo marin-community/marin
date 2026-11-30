@@ -952,8 +952,7 @@ def _checkpoint_exists(uri: str) -> bool:
     marker = f"{uri}/.metadata" if uri.rstrip("/").endswith("/policy") else uri
     fs, _ = fsspec.url_to_fs(marker)
     try:
-        fs.exists(marker)
-        return True
+        return bool(fs.exists(marker))
     except (FileNotFoundError, OSError, ClientError, BotoCoreError):
         return False
 
