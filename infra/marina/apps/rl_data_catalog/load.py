@@ -6,7 +6,7 @@
 import json
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -489,6 +489,7 @@ def load_catalog(
     display_policy: CatalogDisplayPolicy = CatalogDisplayPolicy.STRICT,
     full_reviews: dict[str, FullContentResultBinding] | None = None,
     resume_load_id: str | None = None,
+    compatibility_probe: Callable[[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Stage and validate a snapshot, then select it if the serving pointer is unchanged.
 
@@ -497,6 +498,11 @@ def load_catalog(
     stages the pinned per-task review rows as a browseable assessment.
     ``resume_load_id`` continues a previous attempt of the same load: the staged
     prefixes per table are skipped and the fixed load identifier is reused.
+    ``compatibility_probe`` runs after every staged row validates, but before
+    the lifecycle seal and selection: the maintained release pipeline always
+    passes one, so a staged load the currently released package cannot serve
+    fails while the candidate is still resumable and unsealed. Injection stays
+    optional only so isolated low-level tests can omit it.
     """
     started = time.monotonic()
     backend_map = canonical_backend_survey(backend_map.model_dump(mode="json"))
@@ -878,6 +884,14 @@ def load_catalog(
     observed = {row["id"]: LifecycleRow.model_validate(row) for row in lifecycle_readback["sources"]}
     if observed != lifecycle_rows:
         raise ValueError("Catalog lifecycle readback differs from the complete typed inventory")
+    if compatibility_probe is not None:
+        # Before the seal: a failed candidate stays resumable, and nothing about the
+        # load is committed as sealed until the released package can serve it.
+        probe_result = compatibility_probe(load_id, snapshot.snapshot_id)
+        if not isinstance(probe_result, dict):
+            raise ValueError("the released-factory probe must return its provenance record")
+    else:
+        probe_result = None
     execute(
         "INSERT INTO atlas_lifecycle_loads(load_id,input_sha256) VALUES (:load_id,:input_sha256) "
         "ON CONFLICT (load_id) DO NOTHING",
@@ -914,6 +928,7 @@ def load_catalog(
         "lifecycle_counts": lifecycle_readback["counts"],
         "full_reviews": full_counts,
         "grading_evidence_rebound": sorted(grading_evidence_rebound),
+        "compatibility_probe": probe_result,
         **packet_sizes,
         "sql_requests": requests,
         "seconds": time.monotonic() - started,

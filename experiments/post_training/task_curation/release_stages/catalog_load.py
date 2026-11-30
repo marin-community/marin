@@ -64,8 +64,17 @@ from experiments.post_training.task_curation.release_stages.manifest import (
     read_ref,
     sealed_contract_rows,
 )
-from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
+from experiments.post_training.task_curation.release_stages.paced_query import (
+    RetryControl,
+    open_paced_query,
+    open_read_only_paced_query,
+)
 from experiments.post_training.task_curation.release_stages.package_inputs import derive_package_inputs, ruling_citations
+from experiments.post_training.task_curation.release_stages.probe_released_factory import (
+    released_factory_probe_callback,
+    verify_hosted_catalog,
+)
+from experiments.post_training.task_curation.release_stages.published_release import read_current_publication
 from experiments.post_training.task_curation.release_stages.qc_browse import pin_currency, selected_uri
 from experiments.post_training.task_curation.release_stages.sizing import catalog_replay_sizing
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
@@ -288,9 +297,19 @@ def run_catalog_load(
     contracts_loader: Callable[..., dict] | None = None,
     reviews_loader: Callable[..., dict] | None = None,
     coverage_publisher: Callable[..., dict] | None = None,
+    compatibility_probe_factory: Callable[..., Callable[[str, str], dict]] | None = None,
+    compatibility_probe_query_factory: Callable[[], Query] | None = None,
+    hosted_smoke: Callable[[dict[str, str]], dict] | None = None,
     feeds: tuple[Path, ...] | None = None,
 ) -> dict:
-    """Run one catalog load; ``dry_run`` validates with zero SQL (DESIGN.md §8b)."""
+    """Run one catalog load; ``dry_run`` validates with zero SQL (DESIGN.md §8b).
+
+    The maintained write path always probes the released package against the
+    staged load before selection, and always smokes the hosted release after
+    it; the injection points exist only so isolated tests against a local
+    database — with no released package or hosted applet — can substitute
+    stubs, exactly like ``retain`` and ``coverage_publisher``.
+    """
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     alerts.stage_started(inputs.release_id, "catalog_load", {"mode": "dry-run" if dry_run else "write"}, alert_feeds)
     try:
@@ -313,6 +332,9 @@ def run_catalog_load(
             contracts_loader,
             reviews_loader,
             coverage_publisher,
+            compatibility_probe_factory,
+            compatibility_probe_query_factory,
+            hosted_smoke,
             alert_feeds,
         )
     except Exception as error:
@@ -321,7 +343,18 @@ def run_catalog_load(
 
 
 def _run_write(
-    inputs, query, query_factory, retain, catalog, contracts_loader, reviews_loader, coverage_publisher, alert_feeds
+    inputs,
+    query,
+    query_factory,
+    retain,
+    catalog,
+    contracts_loader,
+    reviews_loader,
+    coverage_publisher,
+    compatibility_probe_factory,
+    compatibility_probe_query_factory,
+    hosted_smoke,
+    alert_feeds,
 ):
     run_dry_run(inputs)
     control = RetryControl()
@@ -330,6 +363,11 @@ def _run_write(
         query_factory
         if query_factory is not None
         else (lambda: open_paced_query(inputs.service_url, inputs.applet_id, control))
+    )
+    probe_query_factory = (
+        compatibility_probe_query_factory
+        if compatibility_probe_query_factory is not None
+        else (lambda: open_read_only_paced_query(inputs.service_url, inputs.applet_id, control))
     )
     selection = query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
     if selection not in ([{"load_id": inputs.prior_load_id}], [{"load_id": inputs.target_load_id}]):
@@ -395,6 +433,10 @@ def _run_write(
         counts = derive_package_inputs(
             read_ref(inputs.census), inputs.expected_source_count, ruling_citations(read_ref(inputs.prior_source_counts))
         )
+        probe_factory = compatibility_probe_factory or released_factory_probe_callback
+        compatibility_probe = probe_factory(
+            probe_query_factory(), applet_id=inputs.applet_id, service_url=inputs.service_url
+        )
         result = load_module.load_catalog(
             catalog,
             query,
@@ -404,12 +446,35 @@ def _run_write(
             lifecycle=inputs.lifecycle,
             display_policy=CATALOG_DISPLAY_POLICY,
             resume_load_id=inputs.target_load_id,
+            compatibility_probe=compatibility_probe,
         )
     finally:
         load_module.retain_prior_assessments = original_retain
     selected = query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
     if selected != [{"load_id": inputs.target_load_id}]:
         raise ValueError(f"serving pointer is {selected!r}, expected the target load")
+    # The hosted smoke verifies the publication that is now selected: the same
+    # immutable cut the pre-seal probe served through the released factory. An
+    # injected smoke keeps its own view of the world (isolated tests run against
+    # a database that never recorded a publication); the maintained default
+    # resolves the selected publication through the applet's own tables.
+    if hosted_smoke is not None:
+        smoke_result = hosted_smoke(
+            {
+                "publication": read_ref(inputs.publication),
+                "applet_id": inputs.applet_id,
+                "service_url": inputs.service_url,
+                "snapshot_id": inputs.snapshot_id,
+            }
+        )
+    else:
+        smoke_result = verify_hosted_catalog(
+            read_current_publication(query, inputs.applet_id),
+            inputs.applet_id,
+            service_url=inputs.service_url,
+            snapshot_id=inputs.snapshot_id,
+        )
+    hosted_smoke_result = smoke_result
 
     qc_results: list[dict] = []
     if reviews_loader is not None:
@@ -481,6 +546,8 @@ def _run_write(
         "orphaned_review_panels_dropped": orphaned_panels,
         "difficulty_coverage": coverage_result,
         "sealed_difficulty": sealed_difficulty,
+        "released_compatibility": result.get("compatibility_probe"),
+        "hosted_smoke": hosted_smoke_result,
         "result": result,
         "measured_dependency": {
             "module": inputs.measured_module,
