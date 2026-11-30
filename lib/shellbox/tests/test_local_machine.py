@@ -1722,7 +1722,9 @@ def test_concurrent_local_image_guests_share_disk_without_sharing_writes(executa
         machines = []
         try:
             for _ in range(8):
-                machines.append(await factory.create(MachineSpec(executable_oci_image, network=NetworkPolicy.DENY)))
+                machines.append(
+                    await factory.create(MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY))
+                )
             bundles = [cast(LocalMachine, machine).root.parent for machine in machines]
             for index, machine in enumerate(machines):
                 result = await machine.run(
@@ -1752,7 +1754,7 @@ def test_concurrent_local_image_guests_share_disk_without_sharing_writes(executa
             await asyncio.gather(*(machine.close() for machine in machines))
         assert not any(bundle.exists() for bundle in bundles)
         # Closing a guest must leave the immutable image usable by later guests.
-        machine = await factory.create(MachineSpec(executable_oci_image, network=NetworkPolicy.DENY))
+        machine = await factory.create(MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY))
         try:
             result = await machine.run(Command(("sh", "-c", "test ! -e /app/private; printf clean")))
             assert (result.exit_code, result.stdout) == (0, b"clean")
