@@ -18,7 +18,8 @@ trials:
   batch: X0285
   date: '2026-11-30'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0285
-  wandb: []
+  wandb:
+  - belay-X0285-seed0
   settings:
     num_experts: '512'
   commit: 060f7e2277
