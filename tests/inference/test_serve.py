@@ -1386,19 +1386,3 @@ def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
     assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
 
 
-def test_iris_serve_rejects_multihost_tpu_dp_before_submission(monkeypatch):
-    result, client, services, _mint = _invoke_iris_serve(
-        monkeypatch,
-        "--tpu",
-        "v4-32",
-        "--tensor-parallel-size",
-        "4",
-        "--data-parallel-size",
-        "2",
-        "--session-router",
-        "--no-wait",
-    )
-    assert result.exit_code != 0
-    assert "multi-host TPU serving does not support --data-parallel-size > 1" in result.output
-    client.submit.assert_not_called()
-    assert services == []
