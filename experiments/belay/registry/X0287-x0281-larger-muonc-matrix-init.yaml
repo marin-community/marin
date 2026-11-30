@@ -1,0 +1,12 @@
+id: X0287
+slug: x0281-larger-muonc-matrix-init
+name: X0281 + larger MuonC matrix init
+category: Optimizers
+summary: 🤖 Posted on behalf of @armorfaye.
+source: intake
+status: approved
+track: competitive-d768
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7266595705
+  author: armorfaye
+  approved_by: armorfaye (trusted)
