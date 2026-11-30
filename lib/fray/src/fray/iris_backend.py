@@ -39,9 +39,11 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.platforms.k8s.coreweave_topology import COSCHEDULE_LEAFGROUP, gpu_gang_coscheduling_level
 from iris.cluster.types import (
+    JOB_CATEGORIES,
     CoschedulingConfig,
     EnvironmentSpec,
     ResourceSpec,
+    gh_issue_url,
     tpu_device,
 )
 from iris.cluster.types import Entrypoint as IrisEntrypoint
@@ -162,6 +164,22 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
             all_variants = [resources.device.variant, *resources.device_alternatives]
             constraints.append(device_variant_constraint(all_variants))
     return constraints
+
+
+def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | None) -> job_pb2.JobTags | None:
+    """Iris job tags for a Fray tracking category and GitHub issue; None when neither is set.
+
+    The issue may be a URL or ``<owner>/<repo>#<n>``; it is stored as the lowercase URL, as
+    ``iris job run --tracking-gh-issue`` stores it. A bad category or issue raises ValueError.
+    """
+    if tracking_category is None and tracking_gh_issue is None:
+        return None
+    if tracking_category is not None and tracking_category not in JOB_CATEGORIES:
+        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {sorted(JOB_CATEGORIES)}")
+    return job_pb2.JobTags(
+        category=JOB_CATEGORIES[tracking_category] if tracking_category is not None else None,
+        gh_issue=gh_issue_url(tracking_gh_issue) if tracking_gh_issue is not None else None,
+    )
 
 
 def convert_container_profile(resources: ResourceConfig) -> int:
@@ -714,6 +732,7 @@ class FrayIrisClient:
                 priority_band=request.priority,
                 timeout=request.timeout,
                 termination_grace=request.termination_grace,
+                tags=convert_job_tags(request.tracking_category, request.tracking_gh_issue),
             )
         except IrisJobAlreadyExists as e:
             raise FrayJobAlreadyExists(request.name) from e
@@ -834,6 +853,7 @@ class FrayIrisClient:
             task_image=resources.image,
             container_profile=convert_container_profile(resources),
             priority_band=actor_config.priority,
+            tags=convert_job_tags(actor_config.tracking_category, None),
             **retry_kwargs,
         )
 
