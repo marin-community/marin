@@ -8,6 +8,7 @@ Exit codes for ``one``:
 - 3: another writer owns the root (superseded)
 - 4: root holds another state/journal format (rerun at a fresh output prefix)
 - 5: root state or cache failed to decode (corrupt)
+- 75: held only on a decision-model outage (deferred; ``run`` parks it and resumes it once the model is healthy)
 - 143: SIGTERM or parent lifeline EOF (crash exit; last committed state and cache survive)
 """
 
@@ -25,11 +26,14 @@ import threading
 import traceback
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from types import MappingProxyType
+from typing import cast
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import TypeAdapter
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -41,6 +45,7 @@ from taskforge.coordinator import run_workpiece
 from taskforge.effects.cache import ObjectEffectCache, ObjectTraceSink
 from taskforge.effects.issues import (
     CorruptState,
+    DecisionModelUnavailable,
     Hold,
     LogFailure,
     PublicationFailed,
@@ -55,6 +60,7 @@ from taskforge.models import Incomplete, Stage, Terminal, Workpiece
 from taskforge.policy import DEFAULTS_DIR, Policy, load_policy, parse_overlay
 from taskforge.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.report import report
+from taskforge.resources.decision_model import DEFERRED, OutagePark, clef_reader
 from taskforge.state import RunStatus, StateWriter, read_state
 from taskforge.wiring import install, runtime
 
@@ -66,6 +72,7 @@ OUTCOMES: Mapping[int, tuple[str, str]] = MappingProxyType(
         SUPERSEDED: ("superseded", "another writer owns this root now; nothing to do"),
         NEEDS_MIGRATION: ("needs_migration", "rerun at a fresh output prefix (no migration ships)"),
         CORRUPT: ("corrupt", "move this root aside, then rerun the proposal"),
+        DEFERRED: ("deferred", "the decision model was unavailable; rerun with --resume-held once it recovers"),
     }
 )
 
@@ -126,6 +133,14 @@ def eligible(proposal: TaskProposal, policy: Policy) -> bool:
     return True
 
 
+def awaits_decision_model(wp: Workpiece) -> bool:
+    """Return whether ``wp`` is held only on a decision-model outage, so a batch parks and resumes it."""
+    last = wp.decisions[-1] if wp.decisions else None
+    return (
+        wp.terminal is Terminal.HELD and isinstance(last, Incomplete) and last.awaits == DecisionModelUnavailable.awaits
+    )
+
+
 def glm_source(policy: Policy, args: argparse.Namespace) -> EndpointSource:
     """Resolve the GLM gateway from explicit ``--glm-base-url`` or ``--glm-relay-job`` flags."""
     return endpoint_source(
@@ -153,7 +168,13 @@ async def run_one(args: argparse.Namespace, controller_url: str | None = None) -
     existing = await asyncio.to_thread(read_state, destination)
     if existing is not None:
         status = existing.head.status
-        if status.finished or (status.terminal is Terminal.HELD and not args.resume_held):
+        if status.finished:
+            logger.info("SKIP %s: published terminal=%s", identity, status.terminal)
+            return 0
+        if status.terminal is Terminal.HELD and not args.resume_held:
+            if awaits_decision_model(existing.head.workpiece):
+                logger.info("DEFER %s: published held awaiting decision_model", identity)
+                return DEFERRED
             logger.info("SKIP %s: published terminal=%s", identity, status.terminal)
             return 0
 
@@ -193,7 +214,8 @@ async def run_one(args: argparse.Namespace, controller_url: str | None = None) -
         if writer.stopped is not None:
             raise
         reasons_list = exception_reasons(error)
-        wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons_list)))
+        awaits = DecisionModelUnavailable.awaits if error.split(DecisionModelUnavailable)[1] is None else None
+        wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons_list, awaits=awaits)))
         logger.warning("Taskforge workpiece %s held: %s", proposal.header.id, reasons_list)
     except* Exception as error:
         if writer.stopped is not None:
@@ -208,11 +230,15 @@ async def run_one(args: argparse.Namespace, controller_url: str | None = None) -
         if writer.stopped is None:
             chunk = await trace.flush()
             await writer.publish(RunStatus(last_stage, wp.round, wp.terminal), wp, trace_chunk=chunk, final=True)
-    return 0
+    return DEFERRED if awaits_decision_model(wp) else 0
 
 
 async def run_batch(args: argparse.Namespace) -> None:
-    """Run a shard of proposals, each in an isolated ``one`` subprocess with a parent lifeline pipe."""
+    """Run a shard of proposals, each in an isolated ``one`` subprocess with a parent lifeline pipe.
+
+    A proposal deferred on a decision-model outage is parked, and so is every later decision-model proposal, until
+    the decision model's health endpoint answers; parked proposals then resume with ``--resume-held``.
+    """
     configure_coreweave_s3()
     logger.info("Secret files (names only): %s", ", ".join(list_secret_names()) or "none")
     start, end = args.bucket_range or (0, args.buckets)
@@ -227,48 +253,79 @@ async def run_batch(args: argparse.Namespace) -> None:
     policy = run_policy(args.policy)
     skipped = completed = submitted = 0
     lifeline, kept = os.pipe()
-    try:
-        exhausted = False
-        while active or not exhausted:
-            while len(active) < args.concurrency and not exhausted:
-                path = next(proposals, None)
-                if path is None:
-                    exhausted = True
-                    break
-                with open_url(path, "rt") as source:
-                    proposal = TASK_PROPOSAL.validate_json(source.read())
-                if not eligible(proposal, policy):
-                    skipped += 1
+
+    def launch(path: str, resume_held: bool) -> None:
+        nonlocal submitted
+        command = [sys.executable, "-u", "-m", "taskforge.driver", "one", "--proposals", path]
+        command += ["--die-with-parent", str(lifeline)]
+        for name in ("output", "policy", "glm_base_url", "glm_relay_job", "controller_url"):
+            if (value := getattr(args, name, None)) is not None:
+                command += [f"--{name.replace('_', '-')}", value]
+        if resume_held:
+            command.append("--resume-held")
+        process = subprocess.Popen(command, pass_fds=(lifeline,))
+        submitted += 1
+        active[asyncio.create_task(asyncio.to_thread(process.wait))] = (path, process)
+
+    park: OutagePark | None = None
+    async with AsyncExitStack() as owned:
+        if policy.settings.decision_model.enabled:
+            http = await owned.enter_async_context(httpx.AsyncClient())
+            reader = clef_reader(glm_source(policy, args), policy.settings.decision_model.route, http)
+            park = OutagePark(
+                reader,
+                policy.settings.decision_model.retry_interval,
+                max_deferrals=policy.settings.decision_model.max_deferrals,
+            )
+            owned.push_async_callback(park.close)
+        try:
+            exhausted = False
+            while active or not exhausted or (park is not None and (park.parked or park.ready)):
+                while park is not None and len(active) < args.concurrency and (entry := park.next_ready()):
+                    launch(*entry)
+                while len(active) < args.concurrency and not exhausted:
+                    path = next(proposals, None)
+                    if path is None:
+                        exhausted = True
+                        break
+                    with open_url(path, "rt") as source:
+                        proposal = TASK_PROPOSAL.validate_json(source.read())
+                    if not eligible(proposal, policy):
+                        skipped += 1
+                        continue
+                    if park is not None and park.should_park(proposal.header.verification.value == "decision_model"):
+                        park.park(path, resume_held=args.resume_held)
+                        continue
+                    launch(path, args.resume_held)
+                waits: set[asyncio.Task[int] | asyncio.Task[None]] = set(active)
+                if park is not None and park.waiting is not None:
+                    waits.add(park.waiting)
+                if not waits:
                     continue
-                command = [sys.executable, "-u", "-m", "taskforge.driver", "one", "--proposals", path]
-                command += ["--die-with-parent", str(lifeline)]
-                for name in ("output", "policy", "glm_base_url", "glm_relay_job", "controller_url"):
-                    if (value := getattr(args, name, None)) is not None:
-                        command += [f"--{name.replace('_', '-')}", value]
-                if args.resume_held:
-                    command.append("--resume-held")
-                process = subprocess.Popen(command, pass_fds=(lifeline,))
-                submitted += 1
-                active[asyncio.create_task(asyncio.to_thread(process.wait))] = (path, process)
-            if active:
-                done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
-                    path, _ = active.pop(task)
+                    if park is not None and task is park.waiting:
+                        task.result()
+                        park.on_recovered()
+                        continue
+                    path, _ = active.pop(cast(asyncio.Task[int], task))
+                    code = cast(int, task.result())
+                    if code == DEFERRED and park is not None and park.defer(path):
+                        continue
                     completed += 1
-                    code = task.result()
                     if code != 0:
                         label, action = OUTCOMES.get(code, ("failed", "see its log"))
                         labels[label] += 1
                         print(f"OUTCOME {label} exit={code} proposal={path}: {action}", flush=True)
                         if code != SUPERSEDED:
                             failures.append(path)
-    finally:
-        os.close(lifeline)
-        os.close(kept)
-        for _, process in active.values():
-            if process.poll() is None:
-                process.terminate()
-        await asyncio.gather(*active, return_exceptions=True)
+        finally:
+            os.close(lifeline)
+            os.close(kept)
+            for _, process in active.values():
+                if process.poll() is None:
+                    process.terminate()
+            await asyncio.gather(*active, return_exceptions=True)
     outcomes = " ".join(f"{label}={labels[label]}" for label, _ in OUTCOMES.values())
     print(
         f"SUMMARY submitted={submitted} completed={completed} failed={len(failures)} skipped={skipped} {outcomes}",

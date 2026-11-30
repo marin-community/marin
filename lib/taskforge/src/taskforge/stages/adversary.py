@@ -19,7 +19,7 @@ from taskforge.config import TaskforgeConfig
 from taskforge.content_hash import digest
 from taskforge.effects.context import Context
 from taskforge.effects.events import Billing, Note
-from taskforge.effects.issues import Hold, OutputBudgetExhausted, exception_reasons
+from taskforge.effects.issues import DecisionModelUnavailable, Hold, OutputBudgetExhausted, exception_reasons
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Tool
 from taskforge.harness.role import Answer, Files, Fresh, Visit, sitting
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
@@ -91,6 +91,8 @@ async def _reproduce_claim(
     try:
         async with ctx.scope(f"claim:{index}"):
             return await claim_result(ctx, spec, claim, on_graded=on_graded), ()
+    except* DecisionModelUnavailable:
+        raise
     except* (OutputBudgetExhausted, Hold) as error:
         reasons = exception_reasons(error)
     return AdversaryFinding(claim.claim, claim.candidate, claim.defect, None, False), reasons
@@ -200,6 +202,8 @@ async def _run_adversary(
             exhausted_output = False
             try:
                 ended = await run(Answer(report.session, _replay_feedback(missed, revisions - rev)))
+            except* DecisionModelUnavailable:
+                raise
             except* OutputBudgetExhausted:
                 exhausted_output = True
                 ended = None
@@ -241,6 +245,8 @@ async def adversary_result(
         result: AdversaryResult | None = None
         try:
             result = await _run_adversary(ctx, workpiece, config, resources, spec, name)
+        except* DecisionModelUnavailable:
+            raise
         except* Hold as error:
             result = AdversaryResult(name, AdversaryOutcome.FAILED, (), exception_reasons(error))
         if result is not None:

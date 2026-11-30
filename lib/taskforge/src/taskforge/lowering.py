@@ -18,9 +18,11 @@ from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutS
 from rolloutengine.validation import task_machine_reason
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineFactory, NetworkPolicy, PackageSpec
+from taskcompendium.decision_model import DecisionModelConnection, DecisionModelRequest
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     CommandSemantics,
+    DecisionModelGrader,
     EnvironmentRequirements,
     Grader,
     ScriptGrader,
@@ -233,6 +235,12 @@ class LoweringSettings:
     limits: RolloutLimits
     judge_model: str = ""
     judge_wait: float = 0.0
+    decision_model: str = ""
+    decision_model_wait: float = 0.0
+
+
+async def _unbound_read(request: DecisionModelRequest) -> float:
+    raise RuntimeError(f"Decision-model read for {request.model} was not bound to a DecisionModelRead effect")
 
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
@@ -250,7 +258,15 @@ def lowering_settings(policy: Policy) -> LoweringSettings:
     )
     machine = GRADING_MACHINE.model_copy(update={"memory_mb": cfg.sandbox.memory_mb, "cpus": 1})
     judge_wait = max(cfg.provider.unavailable_wait + cfg.provider.stall_timeout, cfg.solver.time_limit)
-    return LoweringSettings(machine, machine, limits, cfg.judge.model, judge_wait)
+    return LoweringSettings(
+        machine,
+        machine,
+        limits,
+        cfg.judge.model,
+        judge_wait,
+        cfg.decision_model.model,
+        cfg.decision_model.unavailable_wait,
+    )
 
 
 def lower(task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, MachineFactory]) -> TaskRolloutSpec:
@@ -270,6 +286,13 @@ def lower(task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, Ma
         connection = JudgeConnection(
             "http://forge-judge.invalid/v1", "inference-effect", default_model=settings.judge_model
         )
+    decision_model = None
+    if isinstance(task.grader, DecisionModelGrader):
+        if not settings.decision_model:
+            raise InvalidTaskSpec(
+                "Decision-model grading is disabled: set policy decision_model.model or use another grader"
+            )
+        decision_model = DecisionModelConnection(settings.decision_model, _unbound_read)
     task_update: dict[str, object] = {"environment_requirements": host_requirements(task.environment_requirements)}
     grading = grading_environment(task)
     if grading is not None:
@@ -283,11 +306,14 @@ def lower(task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, Ma
     timeout = verifier_timeout(hosted.grader)
     if judge is not None:
         timeout = max(timeout, settings.judge_wait)
+    if decision_model is not None:  # the read's typed outage window, then the grade's finalisation
+        timeout += settings.decision_model_wait
     has_shell = SHELL_CAPABILITY in hosted.environment_requirements.capabilities
     spec = TaskRolloutSpec(
         task=hosted,
         harness=TOOL_HARNESS,
         judge_connection=connection,
+        decision_model=decision_model,
         task_machine=machine_runtime(settings.task_machine, hosted.environment_requirements) if has_shell else None,
         verifier_machine=machine_runtime(settings.verifier_machine, grading) if grading is not None else None,
         limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),

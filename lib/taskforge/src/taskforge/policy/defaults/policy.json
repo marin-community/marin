@@ -85,6 +85,7 @@
     "unavailable_wait": 900.0,
     "backoff_initial": 1.0,
     "backoff_maximum": 60.0,
-    "retry_interval": 300.0
+    "retry_interval": 300.0,
+    "max_deferrals": 3
   }
 }

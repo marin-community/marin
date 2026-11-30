@@ -14,7 +14,6 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     GenerationLimitReached,
     GradedRollout,
-    GradedRolloutInterrupted,
     Model,
     ModelRequest,
     ModelTurn,
@@ -25,6 +24,7 @@ from rolloutengine.models import (
 )
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import DecisionModelGrader
 
 from taskforge.coordinator import apply_decision
 from taskforge.effects.cache import CacheKey, MemoryCache, ObjectEffectCache
@@ -143,15 +143,16 @@ async def test_solver_wave_slot_numbering_concurrency_resume_and_heartbeat() -> 
 
 
 async def test_split_generate_and_grade_caches_generation_across_deferred_clef_outage() -> None:
-    spec = rollout_spec(arithmetic_task())
-    outage = GradedRolloutInterrupted(
-        Rollout("r0", (), "stop"), RolloutOperation.GRADE, GradeResult(Outcome.UNAVAILABLE, None, "clef unreachable")
-    )
-    outage.__cause__ = DecisionModelUnavailable("clef unreachable")
-    engine = FakeEngine((outage,))
+    grader = DecisionModelGrader(deliverable="Six plus six.", rubric="Sum as number.", reference="12", cut=3.0)
+    spec = rollout_spec(arithmetic_task(grader=grader))
+    engine = FakeEngine((GradedRollout(Rollout("r0", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None, "deferred")),))
+
+    async def down_grader(_spec: TaskRolloutSpec, _rollout: Rollout) -> GradeResult:
+        raise DecisionModelUnavailable("clef unreachable")
+
     cache = MemoryCache()
     ctx = Context(cache=cache)
-    _install_rollouts(ctx, RolloutResource(engine, fixed_model, "clef-cfg"))
+    _install_rollouts(ctx, RolloutResource(engine, fixed_model, "clef-cfg", grader=down_grader))
 
     with pytest.raises(DecisionModelUnavailable):
         await solver_result(ctx, spec, 0, 0)

@@ -144,6 +144,11 @@ class DecisionModelSettings(_Section):
     backoff_initial: float = Field(default=1.0, gt=0.0)
     backoff_maximum: float = Field(default=60.0, gt=0.0)
     retry_interval: float = Field(default=300.0, gt=0.0)
+    max_deferrals: StrictInt = Field(default=3, ge=1)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.model)
 
     @model_validator(mode="after")
     def _check_backoff(self) -> "DecisionModelSettings":

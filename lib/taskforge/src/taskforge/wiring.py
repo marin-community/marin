@@ -50,6 +50,14 @@ from taskforge.lowering import (
 from taskforge.models import CONTROLS_FILENAME, TASK_FILENAME, Submission
 from taskforge.policy import DEFAULTS_DIR, Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
+from taskforge.resources.decision_model import (
+    DecisionModel,
+    DecisionModelEngine,
+    DecisionModelRead,
+    clef_reader,
+    read_level,
+    regraded,
+)
 from taskforge.resources.env import Env, EnvFactory, ShellboxEnvFactory
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
@@ -91,6 +99,14 @@ def install(ctx: Context, resources: Resources) -> None:
             engine=JudgeEngine(grading.engine, ctx, judge),
             fresh_engine=JudgeEngine(grading.fresh_engine, ctx, judge) if grading.fresh_engine is not None else None,
         )
+    if (decision_model := resources.decision_model) is not None:
+        rollouts = replace(rollouts, grader=partial(regraded, ctx=ctx))
+        grading = replace(
+            grading,
+            engine=DecisionModelEngine(grading.engine, ctx),
+            fresh_engine=DecisionModelEngine(grading.fresh_engine, ctx) if grading.fresh_engine is not None else None,
+        )
+        ctx.handle(DecisionModelRead, partial(read_level, notify=ctx.notify), decision_model)
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
         resources.verifiers.notify = ctx.notify
@@ -146,7 +162,11 @@ def retry_policy(policy: Policy, role: str) -> RetryPolicy:
 
 
 def build_resources(
-    policy: Policy, clients: Mapping[str, CompletionBackend], factories: Mapping[str, MachineFactory], web: WebClient
+    policy: Policy,
+    clients: Mapping[str, CompletionBackend],
+    factories: Mapping[str, MachineFactory],
+    web: WebClient,
+    decision_model: DecisionModel | None = None,
 ) -> Resources:
     """Assemble live ``Resources`` from ``policy``, model clients, factories, and web client."""
     settings = lowering_settings(policy)
@@ -170,6 +190,7 @@ def build_resources(
         web,
         inference,
         verifiers,
+        decision_model,
     )
 
 
@@ -279,4 +300,9 @@ async def runtime(
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
-        yield build_config(policy, factories), build_resources(policy, clients, factories, ParallelWeb(http))
+        decision_model = None
+        if cfg.decision_model.enabled:
+            clef_http = await owned.enter_async_context(httpx.AsyncClient())
+            decision_model = DecisionModel(clef_reader(source, cfg.decision_model.route, clef_http), cfg.decision_model)
+        resources = build_resources(policy, clients, factories, ParallelWeb(http), decision_model)
+        yield build_config(policy, factories), resources
