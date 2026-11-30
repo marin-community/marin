@@ -83,11 +83,7 @@ from infra.marina.apps.rl_data_catalog.load_reviews import (
 )
 from infra.marina.apps.rl_data_catalog.load_reviews import ensure_tables as load_review_ensure_tables
 from infra.marina.apps.rl_data_catalog.parallel_history import retain_prior_assessments_parallel
-from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
-from infra.marina.apps.rl_data_catalog.server.consumer import consumer_lifecycle
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
-from infra.marina.apps.rl_data_catalog.server.filtration import filtration
-from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle
 from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
@@ -204,13 +200,16 @@ def run_dry_run(inputs: CatalogLoadInputs) -> dict:
     lifecycle_ids = {row.id for row in inputs.lifecycle}
     if len(lifecycle_ids) != len(inputs.lifecycle) or {row.id for row in snapshot_sources} - lifecycle_ids:
         raise ValueError("Catalog dry run requires a complete, distinct typed lifecycle inventory")
-    declarations = {}
-    for row in snapshot_sources:
-        declared = license_lifecycle(consumer_lifecycle(row.declaration.model_dump(mode="json")))
-        declarations[row.id] = guard_available(declared, filtration(declared, by_id.get(row.id)))
     backend_document = read_ref(ArtifactRef(**publication["backend"]))
     survey = canonical_backend_survey(backend_document)
     verify_backend_blocker_reasons(survey)
+    backend_rows = {row.source_id: row for row in survey.sources}
+    declarations = {}
+    for row in snapshot_sources:
+        declarations[row.id] = load_module.project_catalog_declaration(
+            row.declaration.model_dump(mode="json"), by_id.get(row.id), backend_rows[row.id], survey.deployment_classes
+        )
+    load_module.require_frozen_lifecycle(declarations, inputs.lifecycle)
     review_admissions(
         declarations,
         survey,
@@ -324,6 +323,7 @@ def run_catalog_load(
 def _run_write(
     inputs, query, query_factory, retain, catalog, contracts_loader, reviews_loader, coverage_publisher, alert_feeds
 ):
+    run_dry_run(inputs)
     control = RetryControl()
     query = query if query is not None else open_paced_query(inputs.service_url, inputs.applet_id, control)
     query_factory = (

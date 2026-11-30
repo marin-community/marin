@@ -25,7 +25,12 @@ from experiments.post_training.task_curation.release_stages import catalog_load 
 from experiments.post_training.task_curation.release_stages import sizing
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from infra.marina.apps.rl_data_catalog import load_reviews as load_reviews_module
-from infra.marina.apps.rl_data_catalog.server.source_counts import ACTORLESS_POLICY_SHA256, NO_ORACLE_POLICY_SHA256
+from infra.marina.apps.rl_data_catalog.server.source_counts import (
+    ACTORLESS_POLICY_SHA256,
+    NO_ORACLE_POLICY_SHA256,
+    SourceCountEvidence,
+    SourceCounts,
+)
 
 PRIOR = "b" * 32
 TARGET = "c" * 32
@@ -171,7 +176,15 @@ def _aligned_state(tmp_path, monkeypatch):
             {
                 "id": row["id"],
                 "declaration": type(
-                    "D", (), {"model_dump": lambda self, mode=None: {"id": row["id"], "status": "Pending"}}
+                    "D",
+                    (),
+                    {
+                        "model_dump": lambda self, mode=None: {
+                            "id": row["id"],
+                            "status": "Pending",
+                            "stage": PendingStage.MEASUREMENTS_PENDING.value,
+                        }
+                    },
                 )(),
             },
         )(),
@@ -187,7 +200,17 @@ def _aligned_state(tmp_path, monkeypatch):
     )
     # The survey model itself is exercised in test_release_admission_check; this
     # test pins the load-level wiring.
-    monkeypatch.setattr(cl, "canonical_backend_survey", lambda document: BackendSurvey.model_construct(sources=[]))
+    monkeypatch.setattr(
+        cl,
+        "canonical_backend_survey",
+        lambda document: BackendSurvey.model_construct(
+            sources=[
+                BackendSourceMap.model_construct(source_id=source_id, basis="unassessed", backends={})
+                for source_id in ("s1", "s2")
+            ],
+            deployment_classes={},
+        ),
+    )
 
     backend_path = tmp_path / "backend.json"
     backend_path.write_text(json.dumps({"sources": [{"source_id": "s1"}, {"source_id": "s2"}]}))
@@ -293,24 +316,130 @@ def test_dry_run_refuses_incomplete_count_or_lifecycle_bindings_before_sql(tmp_p
     assert not StoragePath(inputs.receipt_root).exists()
 
 
-def test_dry_run_projects_unmeasured_available_source_to_typed_pending(tmp_path, monkeypatch):
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_load_refuses_unplanned_admission_demotion_before_any_sql(tmp_path, monkeypatch, dry_run):
     inputs, _ = _aligned_state(tmp_path, monkeypatch)
     reviewed = {}
+    inputs = dataclasses.replace(
+        inputs,
+        lifecycle=(
+            inputs.lifecycle[0].model_copy(update={"status": cl.load_module.SourceStatus.AVAILABLE, "stage": None}),
+            inputs.lifecycle[1],
+        ),
+    )
 
     def source_row(row):
-        declaration = {"id": row["id"], "status": "Available" if row["id"] == "s1" else "Pending"}
+        declaration = {
+            "id": row["id"],
+            "status": "Available" if row["id"] == "s1" else "Pending",
+            "stage": None if row["id"] == "s1" else PendingStage.MEASUREMENTS_PENDING.value,
+        }
         return SimpleNamespace(id=row["id"], declaration=SimpleNamespace(model_dump=lambda mode=None: declaration))
 
     monkeypatch.setattr(cl, "canonical_snapshot_source", source_row)
     monkeypatch.setattr(cl, "review_admissions", lambda declarations, *args: reviewed.update(declarations))
-    proof = cl.run_dry_run(inputs)
-    assert proof["sql_writes"] == 0
-    assert reviewed["s1"]["status"] == "Pending"
-    assert {claim["reason"] for claim in reviewed["s1"]["pending_claims"]} == {
-        "examples-unmeasured",
-        "filtration-incomplete",
-    }
+
+    def refuse_sql(*args):
+        pytest.fail("A frozen lifecycle mismatch must fail before opening a SQL client")
+
+    monkeypatch.setattr(cl, "open_paced_query", refuse_sql)
+    with pytest.raises(ValueError, match=r"Frozen payload/lifecycle mismatch:.*s1"):
+        cl.run_catalog_load(inputs, dry_run=dry_run, feeds=())
+    assert reviewed == {}
     assert not StoragePath(inputs.receipt_root).exists()
+
+
+@pytest.mark.parametrize("change", ["none", "value", "source", "duplicate"])
+def test_stored_count_equality_uses_source_identity_instead_of_database_collation(change):
+    row = SourceCountEvidence.model_validate(
+        {
+            "source_id": "Marin:Z-source",
+            "input": {
+                "dataset_id": "fixture/data",
+                "dataset_revision": "pin",
+                "converter_version": "1",
+                "converter_revision": "a" * 40,
+                "measured_tasks": 2,
+                "task_specs_sha256": "b" * 64,
+                "evidence_url": "s3://fixture/actor/.artifact.json",
+            },
+            "intended_use": "train",
+            "oracle_tasks": 0,
+            "static_blocked_tasks": 0,
+            "policy": {"uri": "s3://fixture/policy.json", "sha256": NO_ORACLE_POLICY_SHA256},
+            "oracle_inventory": {"uri": "s3://fixture/inventory.json", "sha256": "c" * 64},
+            "static_audit": {"uri": "s3://fixture/static.json", "sha256": "d" * 64},
+        }
+    )
+    other = row.model_copy(update={"source_id": "Marin:a_source"})
+    counts = SourceCounts(sources=(row, other))
+    # Locale-aware SQL ordering can put a_source before Z-source.
+    stored = [{"id": value.source_id, "record": value.model_dump(mode="json")} for value in (other, row)]
+    if change == "none":
+        cl.load_module.require_source_count_rows(stored, counts)
+        return
+    if change == "value":
+        stored[0]["record"]["static_blocked_tasks"] = 1
+    elif change == "source":
+        stored[0]["id"] = "Marin:foreign"
+    else:
+        stored.append(stored[0])
+    with pytest.raises(ValueError, match="count evidence differs"):
+        cl.load_module.require_source_count_rows(stored, counts)
+
+
+def test_frozen_lifecycle_refuses_an_omitted_available_source():
+    row = LifecycleRow(id="Marin:omitted", display_name="omitted", status="Available")
+    with pytest.raises(ValueError, match=r"Available payload missing=.*Marin:omitted"):
+        cl.load_module.require_frozen_lifecycle({}, (row,))
+
+
+def test_dry_run_refuses_backend_preparation_delta_in_the_frozen_inventory(tmp_path, monkeypatch):
+    inputs, reviewed = _aligned_state(tmp_path, monkeypatch)
+    inputs = dataclasses.replace(
+        inputs,
+        lifecycle=tuple(
+            row.model_copy(update={"status": cl.load_module.SourceStatus.AVAILABLE, "stage": None})
+            for row in inputs.lifecycle
+        ),
+    )
+    monkeypatch.setattr(
+        cl,
+        "canonical_snapshot_source",
+        lambda row: SimpleNamespace(
+            id=row["id"],
+            declaration=SimpleNamespace(
+                model_dump=lambda mode=None: {
+                    "id": row["id"],
+                    "status": "Available",
+                    "stage": None,
+                }
+            ),
+        ),
+    )
+    monkeypatch.setattr(cl.load_module, "filtration", lambda *args: {"example_count": 1, "state": "complete"})
+    backend = BackendSourceMap.model_construct(
+        source_id="s1",
+        basis="unassessed",
+        backends={
+            "daytona": BackendFit.model_construct(
+                support=FitSupport.UNSUPPORTED,
+                roles={"grader": {"unsupported": 1}},
+                validation_errors={
+                    "grader: Unresolved Docker build context must be built and pinned before execution": 1
+                },
+            )
+        },
+    )
+    other = BackendSourceMap.model_construct(source_id="s2", basis="unassessed", backends={})
+    monkeypatch.setattr(
+        cl,
+        "canonical_backend_survey",
+        lambda _: BackendSurvey.model_construct(sources=[backend, other], deployment_classes={"daytona": "production"}),
+    )
+    with pytest.raises(ValueError, match=r"Frozen payload/lifecycle mismatch:.*Backend preparation pending"):
+        cl.run_dry_run(inputs)
+    assert reviewed == {}
 
 
 def test_dry_run_refuses_a_backend_blocker_without_a_mapped_reason(tmp_path, monkeypatch):
