@@ -95,7 +95,16 @@ def test_tasktrove_rejects_rows_without_an_entry_or_grader(row, kind, reason):
 
 @pytest.mark.parametrize(
     "task_name",
-    ["coin_flip", "complex_arithmetic", "game_of_life_halting", "propositional_logic", "puzzle24"],
+    [
+        "coin_flip",
+        "complex_arithmetic",
+        "game_of_life_halting",
+        "intermediate_integration",
+        "polynomial_multiplication",
+        "propositional_logic",
+        "puzzle24",
+        "simple_integration",
+    ],
 )
 def test_tasktrove_keeps_tasks_with_repaired_scorers(task_name):
     entry = reasoning_gym.create_dataset(task_name, size=1, seed=42)[0]
@@ -146,8 +155,11 @@ def test_generated_row_whose_scorer_pays_the_recorded_wrong_answer_is_rejected()
     [
         "coin_flip",
         "complex_arithmetic",
+        "intermediate_integration",
+        "polynomial_multiplication",
         "propositional_logic",
         "puzzle24",
+        "simple_integration",
     ],
 )
 def test_generated_row_with_repaired_scorer_is_kept(task_name):
@@ -157,6 +169,27 @@ def test_generated_row_with_repaired_scorer_is_kept(task_name):
     assert controls["negative"]["reward"] == 0.0
     result = convert_row(RECIPES["reasoning_gym_generated"], row)
     assert isinstance(result, TaskSpec)
+
+
+# The generator builds this entry's sin factor as an undefined function, so SymPy leaves its integral unevaluated.
+UNEVALUATED_INTEGRAL_ENTRY = ("intermediate_integration", 11)
+UNEVALUATED_INTEGRAL_REFERENCE = "-Integral(x**2*sin(2*x), x) + C"
+
+
+def test_generated_row_whose_reference_is_an_unevaluated_integral_is_rejected():
+    row = generated_row(*UNEVALUATED_INTEGRAL_ENTRY)
+    assert row["entry"]["answer"] == UNEVALUATED_INTEGRAL_REFERENCE
+    result = convert_row(RECIPES["reasoning_gym_generated"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
+
+
+def test_tasktrove_row_whose_reference_is_an_unevaluated_integral_is_rejected():
+    entry = generated_row(*UNEVALUATED_INTEGRAL_ENTRY)["entry"]
+    assert entry["answer"] == UNEVALUATED_INTEGRAL_REFERENCE
+    result = convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
 
 
 def test_generator_transport_keeps_symbolic_integers_exact():

@@ -11,6 +11,8 @@ Python values, and rows whose entry a fresh dataset does not reproduce are rejec
 wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to five pinned scorers.
+Both reject a row whose reference names a SymPy class that the repaired scorer scores 0 on its task, such
+as an ``Integral`` the generator left unevaluated.
 """
 
 import json
@@ -55,6 +57,7 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.modes.reasoning_gym_scorers import TASK_SOLVING_CLASSES
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -246,6 +249,19 @@ class RecordedControls(BaseModel):
     execution: str
 
 
+def _task_solving_reference_defect(task_name: str, reference: str | None) -> ImportRejection | None:
+    """Reject a reference that names a SymPy class the repaired scorer scores 0 on ``task_name``."""
+    if task_name not in TASK_SOLVING_CLASSES or reference is None:
+        return None
+    found = TASK_SOLVING_CLASSES[task_name].search(reference)
+    if found is None:
+        return None
+    return source_defect(
+        "task_solving_reference",
+        f"The {task_name} reference {reference!r} names {found.group()}, which the repaired scorer scores 0",
+    )
+
+
 def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         entry = row.data["entry"]
@@ -266,6 +282,8 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
             "wrong_answer_scores_full",
             f"The {task_name} scorer gave the wrong answer {recorded.negative.candidate!r} the full reward",
         )
+    if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
+        return rejection
     contract = {
         "task": task_name,
         "entry": entry,
@@ -323,6 +341,8 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         dataset == "propositional_logic" and data.get("answer") is None
     ):
         return source_defect("invalid_entry", "Entry answer must be a string")
+    if rejection := _task_solving_reference_defect(dataset, data.get("answer")):
+        return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),
         (inline_resource("entry.json", json.dumps(data).encode()),),
@@ -378,7 +398,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     parts=GeneratedRows(GENERATOR_VERSION, EXCLUDED_GENERATORS, PYTHON_HASH_SEED, GENERATOR_PARTS),
                 ),
                 convert=convert_generated,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GENERATED_RUBRIC,
                 controls=GENERATED_CONTROLS,
@@ -404,7 +424,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-reasoning-gym",
                 source=tasktrove_source(TASKTROVE_CONFIG),
                 convert=TaskTroveConverter(TASKTROVE_CONFIG, convert_tasktrove),
-                version="5",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,
