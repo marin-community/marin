@@ -1,4 +1,4 @@
-# atlas-ingest, atlas-repair and atlas-improve
+# atlas-ingest, atlas-repair, atlas-improve and atlas-continue
 
 These commands qualify one source through the same sealed artifact graph. Each
 has its own eligibility gate, checked before a queue claim, issue comment or
@@ -16,6 +16,13 @@ payload transfer:
   status is never violated: the served release keeps serving until the improved evidence
   passes every required check and lands atomically. Any other starting state is refused,
   and a change outside the allowlist defaults to exclude + repair.
+- `atlas-continue` accepts an existing, immutable pinned Pending source whose declaration
+  carries at least one typed pending claim (`PendingClaim`): it claims that declaration
+  and reasons, and reuses prior sealed stage receipts through the shared carry-forward
+  verifier — each listed receipt binds by byte identity and exact-input digest, and a
+  receipt recorded under an older stage implementation version refuses. Everything else
+  re-measures. An intake-queued row with no pinned declaration enters through
+  `atlas-ingest`'s `CANDIDATES` row instead.
 
 An Available, Pending, Deprecated, unpinned or reasonless source cannot enter
 repair. A known source cannot enter ingest. These commands do not change the

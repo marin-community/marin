@@ -200,6 +200,21 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
                 )
             )
             label = "Improve " + "+".join(change.value for change in policy.improvement.changes)
+        elif policy.mode is IngestMode.CONTINUE:
+            # The continue work claim names the declared pin the continuation continues:
+            # the claim re-validation runs select_queue against the configured upstream,
+            # so the row must carry the upstream's HF tree link. The declaration-derived
+            # claim carries no queue row and no requester issue.
+            url = urlunsplit(
+                (
+                    "https",
+                    "huggingface.co",
+                    f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}" f"/{policy.upstream.path}",
+                    "",
+                    "",
+                )
+            )
+            label = "Pending continuation"
         else:
             url = declaration["dataset_url"]
             label = "Excluded repair"

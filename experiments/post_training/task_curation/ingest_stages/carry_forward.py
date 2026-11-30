@@ -34,6 +34,14 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
 from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt, verify_evidence
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
+STAGE_VERSIONS: dict[IngestStage, str] = {stage: "v1" for stage in IngestStage}
+"""Each stage's implementation version, bumped when that stage's semantics change.
+
+A carry-forward receipt recorded under an older stage version stops applying: the
+config's carried receipt names the version it was produced under and the verifier
+refuses a mismatch, so a semantic change invalidates that stage's older receipts
+mechanically instead of relying on composer diligence."""
+
 
 def measurement_identity(stage: IngestStage, source_id: str, artifacts: Mapping[str, ArtifactRef]) -> str:
     """The execution-independent input identity of a stage: stage, source, artifact digests.
@@ -84,6 +92,12 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
     verify_evidence([ArtifactRef(uri=entry.uri, sha256=entry.sha256) for entry in listed])
     bindings: list[CarryReceiptBinding] = []
     for entry in listed:
+        if entry.stage_version is not None and entry.stage_version != STAGE_VERSIONS[stage]:
+            raise ValueError(
+                f"CARRY_APPLICABILITY_FAILED: receipt {entry.uri} was produced under stage "
+                f"version {entry.stage_version}; the current {stage.value} implementation is "
+                f"{STAGE_VERSIONS[stage]}"
+            )
         reference = ArtifactRef(uri=entry.uri, sha256=entry.sha256)
         try:
             document = read_ref(reference)

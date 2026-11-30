@@ -692,8 +692,16 @@ all other starting states. Use `atlas-improve` for one existing pinned Available
 (`environment-rebuild`, `grader-repair`, `row-content-repair`, `ruled-row-exclusion`,
 `binding-reconciliation`) whose measured steps preserve Available status — the served
 release keeps serving until the improved evidence passes every required check and lands
-atomically; a change outside the allowlist defaults to exclusion plus repair.
-All three expose `preflight`, `dry-run` and `run` modes and
+atomically; a change outside the allowlist defaults to exclusion plus repair. Use
+`atlas-continue` for one existing pinned Pending source with typed pending claims
+(`PendingClaim` reasons on its declaration): it claims that declaration and reasons, and
+carries prior sealed stage receipts forward only when each receipt's exact stage inputs
+match the current execution (the carry-forward verifier binds every listed receipt by
+byte identity and exact-input digest, and a stage whose implementation version changed
+refuses its older receipts); everything else re-measures. An intake-queued row with no
+pinned declaration and no typed claims enters through `atlas-ingest`'s `CANDIDATES` row
+instead.
+All four expose `preflight`, `dry-run` and `run` modes and
 share the sealed stages. See the [command README](https://github.com/marin-community/marin/blob/atlas-env-audit/experiments/post_training/task_curation/ingest_stages/README.md)
 for configs, credentials, exact commands, resume behavior and evidence scope.
 

@@ -12,7 +12,9 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.host_inputs import catalog_snapshot
 from experiments.post_training.task_curation.ingest_stages.landing import (
     commit_qualification,
     prepare_landing_environment,
@@ -65,6 +67,12 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         # sealed receipts' data, so landed workflow improvements (claim
         # retirement, family supersession, gate fixes) apply to older sealed
         # executions. Both identities seal into the landing receipt below.
+        # The landing re-runs the eligibility gate against the LIVE rebased tip's
+        # declarations before any commit or push: a status flipped by another workflow
+        # between entry and landing refuses here (the intended exit — this execution's
+        # own Pending→Available transition — happens after this gate, so it passes).
+        state = catalog_snapshot(checkout)
+        require_starting_state(execution.policy, state["starting"])
         landing_code_revision = _git(checkout, "rev-parse", "HEAD")
         subprocess.run(
             ["git", "worktree", "add", "-b", branch, str(target), landing_code_revision], cwd=checkout, check=True

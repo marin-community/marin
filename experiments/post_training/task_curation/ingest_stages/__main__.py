@@ -284,6 +284,10 @@ def repair_main() -> int:
     return main([IngestMode.REPAIR.value, *argv])
 
 
+def continue_main() -> int:
+    return main([IngestMode.CONTINUE.value, *sys.argv[1:]])
+
+
 def improve_main() -> int:
     return main([IngestMode.IMPROVE.value, *sys.argv[1:]])
 

@@ -21,6 +21,7 @@ class IngestMode(StrEnum):
     INGEST = "ingest"
     REPAIR = "repair"
     IMPROVE = "improve"
+    CONTINUE = "continue"
 
 
 class ImprovementChange(StrEnum):
@@ -92,6 +93,10 @@ class CarriedReceipt(BaseModel):
 
     uri: str = Field(min_length=1)
     sha256: str = Field(pattern=SHA256_PATTERN)
+    stage_version: str | None = None
+    """The stage implementation version the receipt was produced under. When set, the
+    verifier refuses a receipt whose version differs from the current stage's constant —
+    a stage whose semantics changed invalidates its older receipts mechanically."""
 
 
 class CarryForward(BaseModel):

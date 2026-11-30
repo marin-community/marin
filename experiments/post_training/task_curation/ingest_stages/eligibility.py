@@ -5,7 +5,7 @@
 
 from collections.abc import Mapping
 
-from finestore.rl.status_taxonomy import ExclusionClaim, SourceStatus
+from finestore.rl.status_taxonomy import ExclusionClaim, PendingClaim, SourceStatus
 from pydantic import BaseModel, ConfigDict, Field
 from taskcompendium.identity import canonical_sha256
 
@@ -56,6 +56,54 @@ def eligible_source(policy: IngestConfig, declarations: Mapping[str, dict]) -> E
     if (starting.dataset_id, starting.dataset_revision) != (policy.upstream.repository, policy.upstream.revision):
         raise ValueError("ingest config differs from the existing Atlas dataset pin")
     return starting
+
+
+class PendingSource(BaseModel):
+    """Authoritative starting declaration for a Pending source's continuation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    dataset_id: str
+    dataset_revision: str = Field(pattern=GIT_REVISION)
+    pending_claims: tuple[PendingClaim, ...] = Field(min_length=1)
+    declaration_sha256: str
+
+
+def eligible_continue(policy: IngestConfig, declarations: Mapping[str, dict]) -> PendingSource:
+    """Reject unknown, unpinned, non-Pending or reasonless continuation inputs.
+
+    A continuation claims a source's existing Pending declaration and typed pending
+    reasons: the declaration must exist, its status must be Pending, the config's
+    upstream pin must equal the declaration's immutable pin, and the declaration must
+    carry at least one typed PendingClaim. An Available source cannot continue (it is
+    finished or re-enters through another workflow), an Excluded source belongs to
+    atlas-repair, and a source without typed pending reasons has nothing to continue.
+    The config cannot create a declaration or supply its own status or reasons.
+    """
+    source_id = canonical_source_id(policy.source_id)
+    declaration = canonical_source_map(declarations).get(source_id)
+    if declaration is None:
+        raise ValueError("atlas-continue requires a source already declared in Atlas")
+    if canonical_source_id(declaration["id"]) != source_id:
+        raise ValueError("Atlas declaration identity differs from its source key")
+    if declaration["status"] != SourceStatus.PENDING:
+        raise ValueError("atlas-continue requires a Pending Atlas source")
+    claims = declaration.get("pending_claims") or ()
+    if not claims:
+        raise ValueError("atlas-continue requires typed pending reasons on the declaration")
+    if (declaration["dataset_id"], declaration["dataset_revision"]) != (
+        policy.upstream.repository,
+        policy.upstream.revision,
+    ):
+        raise ValueError("continue config differs from the existing Atlas dataset pin")
+    return PendingSource(
+        source_id=source_id,
+        dataset_id=declaration["dataset_id"],
+        dataset_revision=declaration["dataset_revision"],
+        pending_claims=tuple(PendingClaim.model_validate(claim) for claim in claims),
+        declaration_sha256=canonical_sha256(declaration),
+    )
 
 
 class ImprovedSource(BaseModel):
@@ -152,9 +200,10 @@ def eligible_improve(
 
 def require_starting_state(
     policy: IngestConfig, declarations: Mapping[str, dict]
-) -> ExcludedSource | ImprovedSource | None:
+) -> ExcludedSource | ImprovedSource | PendingSource | None:
     """Ingest accepts unknown and pending-intake sources; repair accepts only pinned exclusions;
-    improve accepts only pinned Available sources with a typed improvement.
+    improve accepts only pinned Available sources with a typed improvement; continue accepts
+    only pinned Pending sources with typed pending reasons.
 
     A pending-intake source is declared Pending in the starting map — the Atlas measures it
     through the claimed candidates row before admission — so only a known non-Pending
@@ -164,6 +213,8 @@ def require_starting_state(
         return eligible_source(policy, declarations)
     if policy.mode is IngestMode.IMPROVE:
         return eligible_improve(policy, declarations)
+    if policy.mode is IngestMode.CONTINUE:
+        return eligible_continue(policy, declarations)
     entry = canonical_source_map(declarations).get(canonical_source_id(policy.source_id))
     if entry is not None and entry.get("status") != "Pending":
         raise ValueError("atlas-ingest requires an unknown or pending source; use atlas-repair for an Excluded source")
