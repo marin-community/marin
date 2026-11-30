@@ -1035,3 +1035,30 @@ Requested exact rerun root `/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130`: same96
 Coordinator655 registered/approved `/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130` on fixsourceaf2ba9e0f5. It was accepted **00:41:36.881931 EST**,96GPU INTERACTIVE in12+12 slices, same immutable HF15/fresh-warmed-optimizer policy and813GiB/2TB/2h bounds. The approval-bound operator was published atae3e386383318d279f84ea948683ec400bb8dd60 before compute. Separate result prefix `20261129-maxlen/pp24-cp4-r2/`; regional receipt `pp24-r2-submission.json` at the parent prefix. No threshold, numerical tolerance, layout or training run changed. Balanced and all captured legal-max cases plus real-batch timing still decide qualification; the previous balanced-only pass does not complete it.
 
 Hub00:38: L3r .735 full71@00:36:46, train62–71 mean0.5825617842268382, KLk3 .0005396423, length-stop .11328125; best50 remains pending75 validation. Low .737 full18@00:36:06, train9–18 mean0.510459957164313, KL .0004328140, length-stop .013671875. No clear policy degradation; both continue. All three existing Micro210 GPU children are running00:38, no sealed scores. Typed tracker rows updated71/18.
+
+
+### 2026-11-30 01:50 EST — PP24 qualifies at legal maximum; adoption approved
+
+`/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130` succeeded24/24 at01:33 EST on published runtimeaf2ba9e0f5. The sealed receipt has `qualification_passed=true`: all96 policy ranks pass all five131072-context/98304-response cases with the frozen step15 policy and a warmed fresh optimizer. No chunking or tolerance change was used.
+
+| Route template | GPU allocated / reserved peak GiB | Minimum GPU margin GiB (%) | Approximate case-window sampled pod maximum GiB |
+| --- | --- | --- | --- |
+| Balanced |103.33 /115.03|39.95 (21.68%)|449.60|
+| L10r update17 row461 |114.84 /120.68|34.55 (18.75%)|452.40|
+| L10r update17 row471 |118.53 /125.87|28.93 (15.69%)|475.38|
+| L10 update33 row42 |123.63 /130.12|24.18 (13.12%), rank2|453.70|
+| L10 update33 row444 |119.14 /125.96|29.79 (16.16%)|453.18|
+
+GPU values are maxima across96 ranks. Host data covers all24 pods, from hub `iris.task.memory_mb` and `memory_peak_mb` (MiB/1024). Case intervals are approximate: only rank0/95 sizing log events are emitted to the driver; intervals include15s padding. Kernel peaks are cumulative, not reset per case:475.38GiB through the captured cases and **512.45GiB across the whole probe**, leaving300.55GiB below the requested813GiB limit. Do not treat sampled case-window values as exact instantaneous case peaks.
+
+The same512-sequence real update17 batch took **557.684648s cold**, then **256.849371s warm**. Both applied the update with zero skips, finite gradient norms and zero DP weight-checksum mismatch. There is no successful PP16 max-batch timing baseline, so no measured slowdown ratio is claimed. Synthetic pipeline-filled durations are not full RL step times.
+
+[Sealed outputs](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-step-results%2F20261129-maxlen%2Fpp24-cp4-r2): `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-maxlen/pp24-cp4-r2/` (`receipt.json`, `matched-batch-timing.json`, rank sizing receipts). [Derived summary](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-step-results%2F20261129-maxlen%2Fpp24-qualified-summary.json) at the sibling `pp24-qualified-summary.json` records host alignment limitations and bounded hub queries preserved in the operator campaign directory.
+
+Coordinator667 approved **PP24/CP4/TP1/BF16/EP4, unchunked**, for future Mochi runs, with sizing enabled at131072/98304, pinned stress routes and minimum10% margin. Keeping80 rollout GPUs makes176 total GPUs/44 nodes versus144/36 previously (+22.2% total; policy96 vs64). This cost is approved. Layout/guard landing through loop-push and behavior tests is next; existing .735/.737 runs remain unchanged.
+
+.734 remains held. Its original native45 optimizer is `dp_reshardable` and cannot directly change PP16→24; PP16 misses the margin gate. Coordinator667 approved developing a deliberate conversion through maintained checkpoint load/save, preserving moments, scheduler, dataloader and rollout state at45. A round-trip plus next-update equivalence test must pass before any recovery submission. No converter is claimed tested and no .734 job was submitted. Conversion/proof jobs require exact-name registration first.
+
+Hub01:46: .735 full76@01:46:02, latest67–76 train mean **0.5858782930128124**. Validation75 raw **0.5272282608695652** (184 scored/194 attempted), adjusted EMA5 **0.5183620781283215**, now selected best75, independently confirmed in native `best_checkpoint.json`. Unseen-so-far174/184 score0.5344827586206896; already-trained10/10 score0.401. Validation remains an in-training cohort. Task0 cgroup01:47 current502.795/peak716.328GiB, anon166.372/shmem298.471GiB, dying0; no750GiB alert. .737 full25@01:46:18, latest16–25 mean **0.5067781610165479**; no clear degradation.
+
+Exact eval-child logs01:46 show .728433/434, L3r50401/434, L10r15419/434 completed tasks (not scored counts). Last-hour increases10/23/25; provisional L3r/L10r tail ETAs03:11/02:22 EST. .728's final task432 has continued tool turns, new first-token events and context34955→35389 tokens between01:45:50 and01:46:36; no engine stall demonstrated. Its last completion was01:23:57, so an aggregate-rate final-item ETA is unreliable. All evals continue unchanged; sealed scores remain pending. .728 carries the established Calibforge missing-grader contamination caveat.
