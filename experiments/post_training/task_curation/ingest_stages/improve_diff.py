@@ -15,14 +15,22 @@ row that disappears without a ruling is a conservation violation. A changed row'
 differing field paths must stay inside its change class's allowed prefixes.
 """
 
+import json
 from collections.abc import Mapping
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 from taskcompendium.identity import canonical_sha256
+from zephyr.readers import load_parquet
 
 from experiments.post_training.task_curation.ingest_stages.improve_plan import ALLOWED_FIELD_PREFIXES
 from experiments.post_training.task_curation.ingest_stages.ingest_config import ImprovementChange
+
+ROW_LOCATOR_COLUMN = "locator"
+"""The normalized-shard column carrying the row locator (``Source.row``)."""
+
+TASK_COLUMN = "normalized"
+"""The normalized-shard column carrying the row's TaskSpec document."""
 
 
 class RowChange(StrEnum):
@@ -150,3 +158,18 @@ def partition(
         dropped_count=dropped,
         rows=tuple(rows),
     )
+
+
+def rows_from_parquet(uri: str) -> dict[str, dict]:
+    """The row-locator → TaskSpec-document map of one normalized population shard."""
+    rows: dict[str, dict] = {}
+    for row in load_parquet(uri):
+        task = row[TASK_COLUMN]
+        rows[row[ROW_LOCATOR_COLUMN]] = task if isinstance(task, dict) else json.loads(task)
+    return rows
+
+
+def ruled_survivors(manifest: RowDiffManifest, ruled: set[str]) -> tuple[str, ...]:
+    """The ruled locators that survive into the candidate; a ruling must drop its row."""
+    kept = {row.row_locator for row in manifest.rows if row.change is not RowChange.DROPPED_RULED}
+    return tuple(sorted(ruled & kept))

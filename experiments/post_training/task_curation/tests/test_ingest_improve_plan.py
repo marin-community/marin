@@ -103,8 +103,10 @@ def test_execution_handlers_guard_census_reentry_classes() -> None:
     plan = improve_plan(policy)
     generic = {stage: lambda job: {"out": None} for stage in IngestStage}
     handlers = execution_handlers(policy, plan, generic)
-    with pytest.raises(ValueError, match="carries convert forward"):
-        handlers[IngestStage.CONVERT](None)
+    # CONVERT is never guarded for improve: it computes the conservation diff.
+    assert handlers[IngestStage.CONVERT] is generic[IngestStage.CONVERT]
+    with pytest.raises(ValueError, match="carries dedup forward"):
+        handlers[IngestStage.DEDUP](None)
     assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
     with pytest.raises(ValueError, match="conservation declare body"):
         handlers[IngestStage.DECLARE](None)

@@ -3,6 +3,8 @@
 
 """Bind sealed upstream files to maintained TaskSpec conversion and its drop evidence."""
 
+import importlib
+from collections.abc import Mapping
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -34,9 +36,21 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     publish_with_builder,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode, IngestStage
+from experiments.post_training.task_curation.ingest_stages.improve_diff import (
+    RowChange,
+    assert_allowed_fields,
+    partition,
+    rows_from_parquet,
+    ruled_survivors,
+)
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    ImprovementChange,
+    IngestMode,
+    IngestStage,
+)
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, verify_evidence
+from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
 from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream, UpstreamInventory
 from experiments.post_training.task_curation.local import artifact_prefix, local_client
 from experiments.post_training.task_curation.pipeline import environment_requirements
@@ -183,6 +197,61 @@ def converted_outputs(job: StageJob, result: ConversionResult, grader: dict[str,
     )
 
 
+def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> dict[str, ArtifactRef]:
+    """The improve CONVERT branch: partition served vs candidate rows; fail closed.
+
+    The served release is staged as ``initial_artifacts['served-release']`` (a normalized
+    population shard bound by URI + sha256). The partition is the stored-byte conservation
+    proof (DESIGN section 4.2); every improved row must be claimed by exactly one of the
+    converter's ``IMPROVE_ROW_CLAIMS`` change classes and stay inside that class's allowed
+    changed fields, claimed rows must actually change, and every ruled row must drop.
+    """
+    policy = job.execution.policy
+    if policy.mode is not IngestMode.IMPROVE or policy.improvement is None:
+        raise ValueError("the improve diff requires an improve policy with a typed improvement block")
+    served_ref = job.execution.initial_artifacts.get("served-release")
+    if served_ref is None:
+        raise ValueError(
+            "the improve execution requires the served release staged as initial_artifacts['served-release']"
+        )
+    verify_evidence([served_ref])
+    served = rows_from_parquet(served_ref.uri)
+    candidate: dict[str, dict] = {}
+    for _, shard in sorted(converted.normalized.items()):
+        candidate.update(rows_from_parquet(shard.uri))
+    ruled = {entry.task_id for entry in load_ruled_exclusions(policy.source_id)}
+    manifest = partition(served, candidate, ruled)
+    survivors = ruled_survivors(manifest, ruled)
+    if survivors:
+        raise ValueError(f"CONSERVATION_VIOLATION: ruled rows survive in the candidate: {survivors}")
+    module = importlib.import_module(policy.converter_module)
+    claims = getattr(module, "IMPROVE_ROW_CLAIMS", None)
+    if not isinstance(claims, Mapping):
+        raise ValueError("the improve converter must claim its rows: IMPROVE_ROW_CLAIMS is missing")
+    claimed: dict[str, ImprovementChange] = {}
+    for change_value, locators in claims.items():
+        change = ImprovementChange(change_value)
+        for locator in locators:
+            previous = claimed.setdefault(locator, change)
+            if previous is not change:
+                raise ValueError(f"DISJOINT_CLAIMS_REFUSED: {locator} is claimed by two change classes")
+    improved_locators = {row.row_locator for row in manifest.rows if row.change is RowChange.IMPROVED}
+    for row in manifest.rows:
+        if row.change is not RowChange.IMPROVED:
+            continue
+        change = claimed.get(row.row_locator)
+        if change is None:
+            raise ValueError(
+                f"CHANGE_CLASS_REFUSED: improved row {row.row_locator} is not claimed by the improve converter"
+            )
+        assert_allowed_fields(change, row.changed_paths)
+    unclaimed = sorted(locator for locator in claimed if locator not in improved_locators)
+    if unclaimed:
+        raise ValueError(f"CONSERVATION_VIOLATION: the improve converter claims rows that did not change: {unclaimed}")
+    reference = seal_manifest(manifest.model_dump(mode="json"), prefix_join(job.output_root, "improve-diff.json"))
+    return {"improve-diff": reference}
+
+
 def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Convert staged bytes through QUICK; unsealed attempts cannot mix partial shards."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
@@ -236,4 +305,7 @@ def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
             raise ValueError("QUICK did not return completed conversion evidence")
         converted = converted_outputs(job, result, references)
     reference = seal_manifest(converted.model_dump(mode="json"), output)
-    return {"converted": reference, **converted.artifacts()}
+    outputs = {"converted": reference, **converted.artifacts()}
+    if job.execution.policy.mode is IngestMode.IMPROVE:
+        outputs.update(improve_conversion_diff(job, converted))
+    return outputs

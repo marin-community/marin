@@ -112,9 +112,9 @@ def execution_handlers(
 
     A stage the config's carry-forward input covers runs the shared carry-forward
     verifier in every workflow. Improve keeps its fail-closed guards: uncovered stages
-    before the plan's re-entry point and the declare stage must not run ingest work —
-    the carry verifiers bind the parent receipts, and the conservation declare body is
-    still to land.
+    before the plan's re-entry point (except CONVERT, which computes the conservation
+    diff) and the declare stage must not run ingest work — the conservation declare
+    body is still to land.
     """
     covered = set(policy.carry_forward.receipts) if policy.carry_forward is not None else set()
 
@@ -135,6 +135,7 @@ def execution_handlers(
             policy.mode is IngestMode.IMPROVE
             and plan is not None
             and stage is not IngestStage.CLAIM
+            and stage is not IngestStage.CONVERT
             and (not plan.re_measures(stage) or stage is IngestStage.DECLARE)
         ):
             handlers[stage] = refuse(stage)
