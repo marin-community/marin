@@ -71,7 +71,7 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
     # bundle and the worker would die at startup reading its request. The
     # documents are written into the bundle worktree at submission time, so the
     # guard is the pattern, not the checkout tree.
-    for name in ("atlas-ingest-request.json", "atlas-ingest-landings.jsonl"):
+    for name in ("atlas-ingest-request.json", "atlas-ingest-landings.jsonl", "atlas-resurvey-request.json"):
         assert not exclude.search(name), f"the bundle exclude vetoes the submission include {name}"
     for root in BUNDLE_SOURCE_ROOTS:
         assert any(relative.startswith(root) for relative in relatives), f"bundle lacks {root}"

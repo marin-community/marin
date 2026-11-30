@@ -78,7 +78,7 @@ BUNDLE_EXCLUDE_PATTERN = (
     "^(?!("
     + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS)
     + "|pyproject\\.toml$|uv\\.lock$|LICENSE$|.python-version$"
-    + "|atlas-ingest-request\\.json$|atlas-ingest-landings\\.jsonl$))"
+    + "|atlas-ingest-request\\.json$|atlas-ingest-landings\\.jsonl$|atlas-resurvey-request\\.json$))"
 )
 WORKER_SECRETS = (
     "HF_TOKEN",
