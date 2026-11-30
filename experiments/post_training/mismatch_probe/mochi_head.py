@@ -55,7 +55,7 @@ CLUSTER = "cw-us-east-08a"
 # reduction is chunked to bound that stage's peak memory.
 LOGPROB_CHUNK_SIZE = 1024
 TOKENIZER = "marin-community/marin-tokenizer-tools"
-TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
+TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09"
 # Context budget the Pi agent and every turn share: request window, per-turn
 # generation cap, and the reserve kept free for in-context compaction.
 REQUEST_WINDOW_TOKENS = 131072

@@ -13,6 +13,7 @@ from marin.rl.skyrl import SkyRLSpec, skyrl_cpu_command
 from marin.rl.skyrl import _run_launcher as run_launcher_for_test
 
 from experiments.post_training import rl_compose
+from experiments.post_training.mismatch_probe import mochi_head
 from tests.rl.launch_document_census import generation_geometry_step, render_launch_census, runtime_launch
 
 
@@ -50,6 +51,21 @@ def test_rl_launch_documents_render_from_authored_specs(tmp_path: Path, monkeypa
     assert generation["iris"]["allocation"]["num_nodes"] == 1
     assert generation["skyrl"]["generator"]["num_inference_engines"] == 4
     assert generation["skyrl"]["entrypoint"] == "generate"
+
+
+def test_mochi_head_probe_pins_the_production_tokenizer() -> None:
+    """The probe's tokenizer revision must be the pinned one the training round cites.
+
+    A dropped character in the 40-hex revision silently 404s on the Hub at
+    submission time; the round config is the authority the probe reuses.
+    """
+    round_config = yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[2] / "experiments/post_training/long_loop/rounds/mochi-exp4-dspark-rl.yaml"
+        ).read_text()
+    )
+    assert mochi_head.TOKENIZER == round_config["adopted_model"]["tokenizer_uri"]
+    assert mochi_head.TOKENIZER_REVISION == round_config["adopted_model"]["tokenizer_revision"]
 
 
 # A cold SkyRL environment sync and the full batch of compositions share this deadline.
