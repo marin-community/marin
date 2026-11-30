@@ -85,7 +85,8 @@ it; every other shard is copied again in full. A
 shard's ID covers its files' keys, sizes, and source ETags, so a changed source
 file is copied again. Destination files outside the source are left untouched
 and unchecked. `--max-workers` (default 50, at 2 CPUs and 8 GB each) bounds the
-Zephyr pool so the copy fits in the CPU node pool.
+Zephyr pool so the copy fits in the CPU node pool. `--priority batch` runs the
+job and its workers in the preemptible batch band; the default is interactive.
 
 CoreWeave rejects `CopyObject` between buckets in different regions
 (`InvalidRegion`), so every byte passes through a worker. The source must be

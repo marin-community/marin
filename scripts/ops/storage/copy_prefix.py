@@ -75,6 +75,7 @@ from iris.cli.connect import open_iris_client
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.rpc import job_pb2
 from rigging.filesystem.buckets import S3UploadPolicy, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, data_buckets
 from rigging.filesystem.storage_path import StoragePath
@@ -82,8 +83,8 @@ from rigging.filesystem.transfer import TransferError
 from rigging.fsutil.huggingface import (
     XET_IDENTITY_PREFIX,
     bucket_file_info,
-    bucket_path,
     delete_bucket_files,
+    parse_bucket_url,
     read_bucket_file,
     upload_verified_bucket_files,
     write_bucket_file,
@@ -123,6 +124,19 @@ STATUS_SUFFIX = ".copy-status"
 SHARD_RECORDS = "shards"
 SHARD_RECORD_SUFFIX = ".json"
 COMPLETION_RECORD = "complete.json"
+
+
+class Priority(StrEnum):
+    """The Iris priority band of the copy job and its workers."""
+
+    INTERACTIVE = "interactive"
+    BATCH = "batch"
+
+
+PRIORITY_BANDS = {
+    Priority.INTERACTIVE: job_pb2.PRIORITY_BAND_INTERACTIVE,
+    Priority.BATCH: job_pb2.PRIORITY_BAND_BATCH,
+}
 
 
 class RunNear(StrEnum):
@@ -181,17 +195,17 @@ def storage_prefix(url: str) -> str:
     return f"s3://{parsed.bucket}/{parsed.key}"
 
 
-def is_bucket_url(url: str) -> bool:
+def is_hugging_face_url(url: str) -> bool:
     """Whether *url* names a Hugging Face location."""
     return StoragePath(url).scheme == HF_SCHEME
 
 
 def destination_prefix(url: str) -> str:
     """Return a CoreWeave or Hugging Face bucket destination without a trailing slash."""
-    if not is_bucket_url(url):
+    if not is_hugging_face_url(url):
         return storage_prefix(url)
     try:
-        uri = bucket_path(url)
+        uri = parse_bucket_url(url)
     except TransferError as error:
         raise click.BadParameter(str(error)) from error
     return f"hf://buckets/{uri.id}/{uri.path_in_repo}"
@@ -217,6 +231,10 @@ def cluster_for(url: str) -> str:
     return cluster
 
 
+def completion_record_url(destination_url: str) -> str:
+    return f"{status_url(destination_url)}/{COMPLETION_RECORD}"
+
+
 def status_url(destination_url: str) -> str:
     return destination_url + STATUS_SUFFIX
 
@@ -234,7 +252,7 @@ def listed_objects(url: str, paths: Iterable[str]) -> dict[str, dict[str, Any]]:
 
     A Hugging Face bucket is asked for exactly *paths*; an object store lists the whole prefix.
     """
-    if not is_bucket_url(url):
+    if not is_hugging_face_url(url):
         return list_objects(url)
     return {
         path: {"size": file.size, "xet_hash": file.xet_hash, "LastModified": file.uploaded_at}
@@ -316,7 +334,7 @@ def shard_record_objects(destination_url: str, shards: Iterable[CopyShard]) -> d
 
 
 def _write_json(url: str, value: Any) -> None:
-    if is_bucket_url(url):
+    if is_hugging_face_url(url):
         write_bucket_file(url, json.dumps(value).encode())
         return
     filesystem, path = filesystem_for(url)
@@ -325,7 +343,7 @@ def _write_json(url: str, value: Any) -> None:
 
 
 def _read_json(url: str) -> Any:
-    if is_bucket_url(url):
+    if is_hugging_face_url(url):
         return json.loads(read_bucket_file(url))
     filesystem, path = filesystem_for(url)
     with filesystem.open(path, "r") as file:
@@ -340,7 +358,7 @@ def _copy_shard(shard: CopyShard) -> int:
         f"{shard.source_url} -> {shard.destination_url}"
     )
 
-    copied = _copy_to_bucket(shard) if is_bucket_url(shard.destination_url) else _copy_to_object_store(shard)
+    copied = _copy_to_bucket(shard) if is_hugging_face_url(shard.destination_url) else _copy_to_object_store(shard)
     _write_json(shard_record_url(shard.destination_url, shard.shard_id), [asdict(c) for c in copied])
     _report(f"shard {shard.shard_id}: recorded {len(copied)} verified files")
     return len(copied)
@@ -462,7 +480,7 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     if not files:
         raise ValueError(f"{source_url} holds no files")
     largest = max(files, key=lambda file: file.size)
-    if is_bucket_url(destination_url) and largest.size > BUCKET_MAX_FILE_BYTES:
+    if is_hugging_face_url(destination_url) and largest.size > BUCKET_MAX_FILE_BYTES:
         raise ValueError(
             f"{source_url}/{largest.path} is {format_size(largest.size)}; "
             f"Hugging Face accepts no file above {format_size(BUCKET_MAX_FILE_BYTES)}"
@@ -482,7 +500,7 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
 
 def worker_resources(destination_url: str, pending: Sequence[CopyShard]) -> ResourceConfig:
     """Worker resources for the copy; a Hugging Face copy needs disk for its largest pending shard."""
-    if not is_bucket_url(destination_url) or not pending:
+    if not is_hugging_face_url(destination_url) or not pending:
         return WORKER_RESOURCES
     largest_shard = max(_shard_bytes([shard]) for shard in pending)
     return replace(WORKER_RESOURCES, disk=f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g")
@@ -564,11 +582,11 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
 
 def _remove_completion_record(destination_url: str) -> None:
     """Remove a completion record left by an earlier run, so it cannot vouch for this one."""
-    if is_bucket_url(destination_url):
+    if is_hugging_face_url(destination_url):
         if bucket_file_info(status_url(destination_url), [COMPLETION_RECORD]):
             delete_bucket_files(status_url(destination_url), [COMPLETION_RECORD])
         return
-    filesystem, completion = filesystem_for(f"{status_url(destination_url)}/{COMPLETION_RECORD}")
+    filesystem, completion = filesystem_for(completion_record_url(destination_url))
     if filesystem.exists(completion):
         filesystem.rm(completion)
 
@@ -576,7 +594,6 @@ def _remove_completion_record(destination_url: str) -> None:
 def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     """Iris-side entrypoint: plan, copy the pending shards, verify, and write the completion record."""
     shards, pending = _plan(source_url, destination_url)
-    completion_url = f"{status_url(destination_url)}/{COMPLETION_RECORD}"
     if pending:
         _remove_completion_record(destination_url)
         _report(f"copying {len(pending)} shards on up to {max_workers} workers")
@@ -594,7 +611,7 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
         )
     total_files = sum(len(shard.files) for shard in shards)
     _write_json(
-        completion_url,
+        completion_record_url(destination_url),
         {
             "source": source_url,
             "destination": destination_url,
@@ -625,14 +642,21 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     type=click.IntRange(min=1),
     help=f"Zephyr workers; each copies {COPY_THREADS_PER_WORKER} files at a time.",
 )
+@click.option(
+    "--priority",
+    type=click.Choice(list(Priority), case_sensitive=False),
+    default=Priority.INTERACTIVE,
+    show_default=True,
+    help="Iris priority band; batch work is preemptible, and a preempted shard is copied again.",
+)
 @click.option("--dry-run", is_flag=True, help="List the source and shard records from this machine and report.")
-def main(source_url: str, destination_url: str, run_near: str, max_workers: int, dry_run: bool) -> None:
+def main(source_url: str, destination_url: str, run_near: str, max_workers: int, priority: str, dry_run: bool) -> None:
     """Copy a CoreWeave prefix to a CoreWeave prefix or a Hugging Face bucket prefix on an Iris cluster."""
     # Iris reports submission progress and streams the job's log lines through logging.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     source = storage_prefix(source_url)
     destination = destination_prefix(destination_url)
-    if is_bucket_url(destination) and RunNear(run_near) == RunNear.DESTINATION:
+    if is_hugging_face_url(destination) and RunNear(run_near) == RunNear.DESTINATION:
         raise click.BadParameter("a Hugging Face destination has no cluster; the copy runs near the source")
     if prefixes_overlap(source, destination) or prefixes_overlap(source, status_url(destination)):
         raise click.BadParameter("source and destination prefixes overlap")
@@ -648,6 +672,7 @@ def main(source_url: str, destination_url: str, run_near: str, max_workers: int,
             name=f"copy-prefix-{datetime.now(UTC):%Y%m%d-%H%M%S}",
             resources=COORDINATOR_RESOURCES,
             environment=EnvironmentSpec(env_vars={}),
+            priority_band=PRIORITY_BANDS[Priority(priority)],
             constraints=[Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=cluster)],
         )
         print(f"Submitted {job.job_id} through {HUB_CLUSTER} to {cluster}", file=sys.stderr)

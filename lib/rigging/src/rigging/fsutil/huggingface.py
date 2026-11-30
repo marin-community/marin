@@ -5,6 +5,7 @@
 
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import hf_xet
@@ -34,10 +35,7 @@ def prepare_hf_destination(url: str) -> None:
     if StoragePath(url).scheme != "hf":
         return
 
-    try:
-        uri = parse_hf_uri(url)
-    except HfUriError as error:
-        raise TransferError(f"Invalid HF destination: {error}") from error
+    uri = _hf_uri(url)
     if uri.is_bucket:
         try:
             bucket_info(uri.id)
@@ -49,28 +47,40 @@ def prepare_hf_destination(url: str) -> None:
         create_repo(uri.id, repo_type=uri.type, private=True, exist_ok=True)
 
 
-def bucket_path(url: str) -> HfUri:
-    """Parse ``hf://buckets/<owner>/<bucket>/<path>``, or raise if *url* names anything else."""
+def _hf_uri(url: str) -> HfUri:
     try:
-        uri = parse_hf_uri(url)
+        return parse_hf_uri(url)
     except HfUriError as error:
         raise TransferError(f"Invalid HF destination: {error}") from error
-    if not uri.is_bucket or not uri.path_in_repo:
+
+
+def parse_bucket_url(url: str) -> HfUri:
+    """Parse ``hf://buckets/<owner>/<bucket>/<path>``, or raise if *url* names anything else.
+
+    The returned ``path_in_repo`` has no leading or trailing slash.
+    """
+    uri = _hf_uri(url)
+    path = uri.path_in_repo.strip("/")
+    if not uri.is_bucket or not path:
         raise TransferError(f"{url}: expected hf://buckets/<owner>/<bucket>/<path>")
-    return uri
+    return replace(uri, path_in_repo=path)
+
+
+def _bucket_key(uri: HfUri, path: str) -> str:
+    return f"{uri.path_in_repo}/{path}"
 
 
 def bucket_file_info(url: str, paths: Iterable[str]) -> dict[str, BucketFile]:
     """Map each of *paths*, relative to the bucket prefix *url*, to its listing; missing files are left out."""
-    uri = bucket_path(url)
-    root = f"{uri.path_in_repo}/"
-    listed = HfApi().get_bucket_paths_info(uri.id, [root + path for path in paths])
+    uri = parse_bucket_url(url)
+    root = _bucket_key(uri, "")
+    listed = HfApi().get_bucket_paths_info(uri.id, [_bucket_key(uri, path) for path in paths])
     return {file.path.removeprefix(root): file for file in listed}
 
 
 def read_bucket_file(url: str) -> bytes:
     """Return the content of one bucket file."""
-    uri = bucket_path(url)
+    uri = parse_bucket_url(url)
     with tempfile.TemporaryDirectory() as scratch:
         local = Path(scratch) / "file"
         HfApi().download_bucket_files(uri.id, [(uri.path_in_repo, local)], raise_on_missing_files=True)
@@ -79,14 +89,14 @@ def read_bucket_file(url: str) -> bytes:
 
 def write_bucket_file(url: str, content: bytes) -> None:
     """Write one small bucket file."""
-    uri = bucket_path(url)
+    uri = parse_bucket_url(url)
     HfApi().batch_bucket_files(uri.id, add=[(content, uri.path_in_repo)])
 
 
 def delete_bucket_files(url: str, paths: Sequence[str]) -> None:
     """Delete *paths*, relative to the bucket prefix *url*."""
-    uri = bucket_path(url)
-    HfApi().batch_bucket_files(uri.id, delete=[f"{uri.path_in_repo}/{path}" for path in paths])
+    uri = parse_bucket_url(url)
+    HfApi().batch_bucket_files(uri.id, delete=[_bucket_key(uri, path) for path in paths])
 
 
 def upload_verified_bucket_files(url: str, files: Mapping[str, Path]) -> dict[str, str]:
@@ -102,7 +112,7 @@ def upload_verified_bucket_files(url: str, files: Mapping[str, Path]) -> dict[st
     Raises:
         TransferError: If a file is missing from the bucket or differs after the upload.
     """
-    uri = bucket_path(url)
+    uri = parse_bucket_url(url)
     api = HfApi()
     local = dict(zip(files, hf_xet.hash_files([str(path) for path in files.values()]), strict=True))
 
@@ -116,7 +126,7 @@ def upload_verified_bucket_files(url: str, files: Mapping[str, Path]) -> dict[st
 
     pending = differing()
     if pending:
-        api.batch_bucket_files(uri.id, add=[(files[path], f"{uri.path_in_repo}/{path}") for path in pending])
+        api.batch_bucket_files(uri.id, add=[(files[path], _bucket_key(uri, path)) for path in pending])
         failed = differing()
         if failed:
             delete_bucket_files(url, failed)
