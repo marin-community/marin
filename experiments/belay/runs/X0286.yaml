@@ -1,0 +1,13 @@
+experiment: X0286
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
+    flags:
+    - --model-set
+    - latent_out_full_final_layers=2
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
