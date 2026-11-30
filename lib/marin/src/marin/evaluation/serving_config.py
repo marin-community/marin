@@ -22,7 +22,6 @@ from rigging.filesystem.storage_path import StoragePath
 from marin.evaluation.hardware import AcceleratorChoice, Platform, serving_geometry
 from marin.evaluation.model_config import ModelConfig, ServeBackend, ServeConfig, has_vllm_option, serve_config_vllm_args
 from marin.inference.config import (
-    DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
     BrokerConfig,
     InferenceProxyConfig,
     InferenceWorkerConfig,
@@ -334,9 +333,7 @@ def inference_config_for_model(
         )
 
     if serve.backend is ServeBackend.LEVANTER:
-        engine: VllmEngineConfig | LevanterEngineConfig = LevanterEngineConfig(
-            expert_parallel_size=serve.levanter_expert_parallel_size or DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
-        )
+        engine: VllmEngineConfig | LevanterEngineConfig = serve.levanter_config or LevanterEngineConfig()
         extra = "gpu" if accelerator.platform is Platform.GPU else "tpu"
         environment = create_environment(extras=[extra], env_vars=worker_env)
     else:

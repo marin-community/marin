@@ -12,11 +12,7 @@ from fray.types import tpu_family, tpu_hbm_capacity_bytes
 from iris.cluster.tpu_topology import get_tpu_topology
 
 from marin.evaluation.model_config import ModelConfig, ServeBackend, ServeConfig
-from marin.inference.config import (
-    DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
-    ServingGeometry,
-    levanter_data_parallel_size,
-)
+from marin.inference.config import LevanterEngineConfig, ServingGeometry, levanter_data_parallel_size
 
 _BYTES_PER_GIB = 1024**3
 _GPU_OVERRIDE = re.compile(r"^(?P<type>[A-Za-z0-9]+)x(?P<count>\d+)$")
@@ -186,7 +182,7 @@ def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice) -> ServingGe
     if choice.platform is not Platform.GPU:
         return None
     if serve.backend is ServeBackend.LEVANTER:
-        expert = serve.levanter_expert_parallel_size or DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE
+        expert = (serve.levanter_config or LevanterEngineConfig()).expert_parallel_size
         tensor = serve.tensor_parallel_size or 1
         data = levanter_data_parallel_size(choice.gpu_count, tensor, expert)
         requested_data = serve.data_parallel_size if serve.tensor_parallel_size is not None else None

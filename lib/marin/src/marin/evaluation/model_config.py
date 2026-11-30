@@ -15,6 +15,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    LevanterEngineConfig,
     ObjectStoreLoadMode,
     SpeculativeServingConfig,
     VllmSource,
@@ -76,7 +77,8 @@ class ServeConfig:
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
     inference settings. ``instances`` starts independent servers behind Marin's inference broker;
     it is distinct from pipeline parallelism, which splits one server across multiple Iris tasks.
-    The remaining typed vLLM fields map onto command-line flags or process settings.
+    ``levanter_config`` supplies engine settings when Levanter is selected.
+    The typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
     Multi-node topology flags are owned by the launcher; a typed GPU memory limit cannot also appear
@@ -90,7 +92,7 @@ class ServeConfig:
     backend: ServeBackend = ServeBackend.VLLM
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
-    levanter_expert_parallel_size: int | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    levanter_config: LevanterEngineConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     pipeline_parallel_size: int = 1
     instances: int = 1
     gpu_memory_utilization: float | None = None
@@ -127,9 +129,9 @@ class ServeConfig:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
             raise ValueError("instances must be >= 1")
-        if self.levanter_expert_parallel_size is not None and self.backend is not ServeBackend.LEVANTER:
-            raise ValueError("levanter_expert_parallel_size requires the Levanter backend")
-        for name in ("tensor_parallel_size", "data_parallel_size", "levanter_expert_parallel_size"):
+        if self.levanter_config is not None and self.backend is not ServeBackend.LEVANTER:
+            raise ValueError("levanter_config requires the Levanter backend")
+        for name in ("tensor_parallel_size", "data_parallel_size"):
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be positive")

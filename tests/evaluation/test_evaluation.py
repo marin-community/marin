@@ -53,9 +53,11 @@ from marin.evaluation.runner import (
     run_with_inference_recovery,
 )
 from marin.evaluation.serving_config import inference_config_for_model
+from marin.execution.fingerprint import canonical_json
 from marin.execution.step_status import StatusFile
 from marin.inference.config import (
     EffectiveServing,
+    LevanterEngineConfig,
     ResolvedModelLocator,
     SpeculativeMethod,
     SpeculativeServingConfig,
@@ -653,8 +655,9 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     expected_config = json.loads(json.dumps(asdict(batch.model)))
     # Omit unset serving options that would otherwise change earlier record digests.
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
-    del expected_config["serve"]["levanter_expert_parallel_size"]
+    del expected_config["serve"]["levanter_config"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config
+    assert "levanter_config" not in json.loads(canonical_json(batch.model))["serve"]
     assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
     assert {(row.run_id, row.status) for row in catalog_rows} == {
         ("run-failure", "failed"),
@@ -673,7 +676,7 @@ def test_evaluation_records_effective_levanter_mesh(tmp_path, monkeypatch, exper
         serve=ServeConfig(
             backend=ServeBackend.LEVANTER,
             tensor_parallel_size=2,
-            levanter_expert_parallel_size=expert_parallel_size,
+            levanter_config=LevanterEngineConfig(expert_parallel_size=expert_parallel_size),
             auto_overrides=False,
         ),
     )
@@ -688,7 +691,12 @@ def test_evaluation_records_effective_levanter_mesh(tmp_path, monkeypatch, exper
     )
 
     (path,) = _evaluate_with_session(batch, session, orchestrator_job_id="/orchestrator")
-    serving = read_record(path).serving
+    record = read_record(path)
+    assert record.model.config is not None
+    assert record.model.config.serve.levanter_config == asdict(
+        LevanterEngineConfig(expert_parallel_size=expert_parallel_size)
+    )
+    serving = record.serving
     assert serving is not None and serving.effective
     assert serving.tensor_parallel_size == 2
     assert serving.expert_parallel_size == expert_parallel_size
