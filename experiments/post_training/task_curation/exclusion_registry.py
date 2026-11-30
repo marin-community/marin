@@ -917,6 +917,42 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
+    # The 2026-11-29 mix_h10 closure (coordinator, repair-census): the mix_h10
+    # qualification's fingerprint-overlap stage measured the keeper comparison the
+    # 2026-11-28 family ruling left open, and it closes duplicate-of-source.
+    "TaskTrove:laion__mix_h10_reward_proportional-v2": (
+        ExclusionClaim(
+            reason=ExclusionReason.DUPLICATE_OF_SOURCE,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=(
+                    "Coordinator ruling (2026-11-29): close mix_h10 as duplicate-of-source; "
+                    "mix_h8_original_tests-v2 stays the mix family's keeper (ruling 2026-11-28: "
+                    "nested TaskTrove mix families keep one qualified source, provisional keeper "
+                    "mix_h8 — 'mix_h8 vs mix_h10 is measured before the keeper is final'). The "
+                    "sealed content-nn-v4 receipt measures mix_h10 -> mix_h8 at 0.9671 with 2,764 "
+                    "exact matches of the 2,858-task population (reverse 0.9993), and mix_h10 -> "
+                    "mix_h11_single_skill_only-v2 at 0.9997/0.9993 (2,857 exact) — the same task "
+                    "set under a different mix weighting; mix_h11 is already Excluded "
+                    "duplicate-of-source. Acknowledging the mix_h8 overlap would double-count "
+                    "~2,764 tasks against the serving keeper, and the non-overlapping remainder "
+                    "is 94 tasks versus mix_h8 (union remainder over the family <=94, below the "
+                    "ruling's 100-task report threshold), so mix_h10 closes. Clears when a "
+                    "replacement ruling admits mix_h10 with the pairs acknowledged or retires "
+                    "mix_h8 in favor of mix_h10."
+                ),
+                uri=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/"
+                    "90c0000793442edf9336a10fa0851ff977e0ec9baee18bf79297ea36cd50fe32/"
+                    "300ad3df0d677fdb2c9cc54b5aa772a5c651dc92/atlas-ingest/"
+                    "141186ac0a84ad1cc70a7f36f0aac8920e4ca9fe9c4d67c6c57a18e167dcebd0/"
+                    "fingerprint-overlap/2026.11.29.1646/attempts/"
+                    "77c7e3ce4e3041ff8d0c02125a03ce65/unresolved.json"
+                ),
+                sha256="c2fb924ce671050157574bd7c68383530c3055ca00e5cded96df35ce15af1670",
+            ),
+        ),
+    ),
     "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3": (
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 from pydantic import BaseModel, ConfigDict
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
@@ -151,6 +152,10 @@ def main() -> None:
     parser.add_argument("--checkout", type=Path, default=Path.cwd())
     parser.add_argument("--proposal", type=Path, required=True)
     args = parser.parse_args()
+    # The refresh reads the published survey artifact; standalone runs need the
+    # CoreWeave credentials configured before any StoragePath opens (the landing
+    # flow configures elsewhere — the CLI did not, and read_ref 403'd).
+    configure_coreweave_s3()
     result = refresh_fingerprints(tuple(args.source_id), args.checkout, args.proposal)
     print(json.dumps(result, indent=2, sort_keys=True))
 
