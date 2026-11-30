@@ -67,9 +67,10 @@ def sizing_captured_replay_routes(
     """Extend a captured response's expert choices without balancing its load."""
     if template.ndim != 3 or tuple(template.shape[1:]) != (layers, topk) or not template.shape[0]:
         raise ValueError("Sizing replay template must contain nonempty [response, layers, topk] routes")
+    template = template.to(torch.int64)
     if experts > 32768 or template.min().item() < 0 or template.max().item() >= experts:
         raise ValueError("Sizing replay template has invalid expert IDs")
-    ordered = template.to(torch.int64).sort(dim=-1).values
+    ordered = template.sort(dim=-1).values
     if (ordered[..., 1:] == ordered[..., :-1]).any():
         raise ValueError("Sizing replay template must contain complete distinct top-k choices, without sentinels")
     positions = torch.arange(response_tokens, device=template.device) % template.shape[0]

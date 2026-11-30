@@ -717,10 +717,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             torch.cuda.reset_peak_memory_stats(device)
             started = time.monotonic()
             outcome = "passed"
+            error_type = None
             try:
                 run()
-            except torch.OutOfMemoryError:
-                outcome = "oom"
+            except Exception as error:
+                outcome = "oom" if isinstance(error, torch.OutOfMemoryError) else "error"
+                error_type = type(error).__name__
                 raise
             finally:
                 free_after, _ = torch.cuda.mem_get_info(device)
@@ -741,6 +743,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                     "estimated_headroom_bytes": headroom,
                     "minimum_headroom_fraction": config.minimum_headroom_fraction,
                     "outcome": outcome,
+                    "error_type": error_type,
                 }
                 if outcome == "passed" and headroom < total * config.minimum_headroom_fraction:
                     report["outcome"] = "insufficient_headroom"
