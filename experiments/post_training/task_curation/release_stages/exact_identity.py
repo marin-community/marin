@@ -25,9 +25,9 @@ from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.source_fingerprints import SourceFingerprint
 
 from experiments.post_training.task_curation.datasets.tasktrove.qa import (
+    LISTED_OPTIONS,
     MCQA_FORMAT_PREFIX,
-    MCQA_SEPARATOR,
-    mcqa_question,
+    MCQA_FORMAT_WRAPPERS,
 )
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.release_stages import guard
@@ -55,6 +55,23 @@ class ChoiceIdentity:
     answer: str
 
 
+def native_question(prompt: str) -> str:
+    """Remove the native formatting header without adjudicating question quality."""
+    header, separator, question = prompt.partition("\n\n")
+    listed = LISTED_OPTIONS.search(header)
+    if listed is None or not separator or not question.strip():
+        raise ValueError("Unrecognized native MCQA delivery header")
+    options = listed.group(1)
+    headers = {
+        f"{MCQA_FORMAT_PREFIX}'Answer: {wrapper.format(options)}' " f"(e.g. 'Answer: {wrapper.format(example)}')."
+        for wrapper in MCQA_FORMAT_WRAPPERS
+        for example in options.split("/")
+    }
+    if header not in headers:
+        raise ValueError("Unrecognized native MCQA delivery header")
+    return question
+
+
 def choice_identity(task: TaskSpec) -> ChoiceIdentity:
     """Strip declared delivery wrappers, preserving question, options and answer letter."""
     if len(task.context.events) != 1:
@@ -77,7 +94,7 @@ def choice_identity(task: TaskSpec) -> ChoiceIdentity:
         answer = native["expected_answer"]
         if not prompt.startswith(MCQA_FORMAT_PREFIX):
             raise ValueError("Unrecognized native MCQA delivery prefix")
-        prompt, _ = mcqa_question(MCQA_SEPARATOR + prompt)
+        prompt = native_question(prompt)
     else:
         raise ValueError("Unsupported MCQA grader contract")
     question = DELIVERY_SUFFIX.sub("", prompt)

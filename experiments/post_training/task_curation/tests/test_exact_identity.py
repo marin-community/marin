@@ -56,6 +56,10 @@ def test_cross_grader_identity_ignores_only_declared_delivery_wrappers():
     assert key != exact.choice_identity(native(answer="B"))
     assert key != exact.choice_identity(native(QUESTION.replace("Carbon", "Nitrogen")))
     assert key != exact.choice_identity(native(QUESTION.replace("Which", "WHICH")))
+    # Identity counts malformed questions too; eligibility is a separate check.
+    assert (
+        exact.choice_identity(native("Question without labeled options")).question == "Question without labeled options"
+    )
     task = native()
     foreign = task.model_copy(update={"context": converted().context})
     with pytest.raises(ValueError, match="differs from its grader contract"):
