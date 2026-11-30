@@ -75,7 +75,9 @@ BUNDLE_SOURCE_ROOTS = (
     "config/",
 )
 BUNDLE_EXCLUDE_PATTERN = (
-    "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|pyproject\\.toml$|uv\\.lock$|LICENSE$))"
+    "^(?!("
+    + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS)
+    + "|pyproject\\.toml$|uv\\.lock$|LICENSE$|.python-version$))"
 )
 WORKER_SECRETS = (
     "HF_TOKEN",

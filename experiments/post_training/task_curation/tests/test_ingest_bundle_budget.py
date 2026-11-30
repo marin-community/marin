@@ -3,12 +3,16 @@
 
 """The ingest worker and resurvey bundles stay well under iris's bundle cap."""
 
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 from iris.cluster.bundle import MAX_BUNDLE_SIZE_BYTES
 from iris.cluster.client.bundle import collect_workspace_files, create_workspace_zip
 
+from experiments.post_training.task_curation.ingest_stages.environment import WORKER_PACKAGES
 from experiments.post_training.task_curation.ingest_stages.submission import (
     BUNDLE_EXCLUDE_PATTERN,
     BUNDLE_SOURCE_ROOTS,
@@ -68,6 +72,55 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
         assert (
             carried.startswith(BUNDLE_SOURCE_ROOTS)
             or carried
-            in {"pyproject.toml", "uv.lock", "LICENSE", "atlas-ingest-request.json", "atlas-ingest-landings.jsonl"}
+            in {
+                "pyproject.toml",
+                "uv.lock",
+                "LICENSE",
+                ".python-version",
+                "atlas-ingest-request.json",
+                "atlas-ingest-landings.jsonl",
+            }
             or carried.startswith("vendor/")
         ), f"bundle carries out-of-root file {carried}"
+
+
+def test_bundle_uv_sync_closure_succeeds():
+    """The trimmed bundle builds: the container's scoped uv-sync succeeds in it.
+
+    The bundle is the container's only source tree — its setup script runs
+    ``uv sync --frozen --package <worker packages>`` inside the extracted
+    workspace, and every workspace member's build (hatchling reads
+    README.md/LICENSE relative to each pyproject) must find its files. The
+    junit and Magicoder prepares died at exactly this step when the targeted
+    exclude dropped the root LICENSE. This test hardlinks the collected set
+    into a scratch tree and runs the container's sync against it, so any
+    build-required file the exclude drops fails here instead of on Iris.
+    """
+    workspace = _repo_root()
+    exclude = re.compile(BUNDLE_EXCLUDE_PATTERN)
+    files = collect_workspace_files(
+        workspace,
+        exclude=exclude,
+        extra_includes=("atlas-ingest-request.json", "atlas-ingest-landings.jsonl"),
+    )
+    with tempfile.TemporaryDirectory(prefix="atlas-bundle-closure-") as temp:
+        trimmed = Path(temp) / "workspace"
+        for path in files:
+            target = trimmed / path.relative_to(workspace)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(path, target)
+        subprocess.run(
+            [
+                "uv",
+                "sync",
+                "--frozen",
+                "--no-dev",
+                *[flag for package in WORKER_PACKAGES for flag in ("--package", package)],
+                "--extra",
+                "cpu",
+                "--extra",
+                "dedup",
+            ],
+            cwd=trimmed,
+            check=True,
+        )
