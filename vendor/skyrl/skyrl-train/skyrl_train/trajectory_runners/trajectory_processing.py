@@ -6,6 +6,7 @@ import numpy as np
 from skyrl_train.group_admission import group_is_fully_excluded_from_training
 from skyrl_train.task_inputs import TaskInput, PreferenceInput
 from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
     TrajectoryBatch,
     TrajectoryRequestBatch,
     TrajectoryID,
@@ -17,8 +18,10 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.trajectory_runners.trajectory_retention import RETENTION_METRIC_PREFIX
 from skyrl_train.metric_names import (
     ENVIRONMENT_METRIC_PREFIX,
+    GENERATE_OUTCOME_METRIC_PREFIX,
     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
     TASK_ROLLOUT_METRIC_PREFIX,
+    TASK_TIMING_KEYS,
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
     TIS_EXACT_MATCH_FRACTION_METRIC,
@@ -292,7 +295,7 @@ def normalize_trajectory_batches(
             ]
 
     disposition_channels: dict[str, list[Any]] = {}
-    for key in ("exception_types", "error_treatments", "server_errors"):
+    for key in ("exception_types", "error_treatments", "server_errors", ERROR_IDENTITIES_KEY):
         if key in fields.present:
             disposition_channels[key] = [
                 value
@@ -418,7 +421,7 @@ def normalize_trajectory_batches(
         result["exclude_from_baseline"] = baseline_exclusions_concat
 
     _concatenate_environment_metrics(result, trajectory_batches, fields=fields)
-    for key in ("verification_results", "evidence_messages"):
+    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes"):
         if key in fields.present:
             result[key] = [
                 value
@@ -456,11 +459,7 @@ def concatenate_trajectory_batches(
             result.get("env_classes"),
             verification_results=result.get("verification_results"),
         )
-        metrics.update(
-            rollout_counter_metrics(
-                [batch.get("rollout_metrics") or {} for batch in trajectory_batches]
-            )
-        )
+        metrics.update(rollout_counter_metrics([batch.get("rollout_metrics") or {} for batch in trajectory_batches]))
         result["rollout_metrics"] = metrics
         refresh_trajectory_reward_shaping_metrics(result)
     else:
@@ -505,9 +504,7 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
         )
         total_tito_declines = sum(output.get(TIS_TITO_FULL_DECLINE_COUNT_METRIC, 0.0) for output in group_metrics)
         rollout_metrics[TIS_TITO_FULL_DECLINE_COUNT_METRIC] = total_tito_declines
-        rollout_metrics[TIS_ALIGNMENT_ALERT_METRIC] = (
-            1.0 if sum_unaligned > 0 or total_tito_declines > 0 else 0.0
-        )
+        rollout_metrics[TIS_ALIGNMENT_ALERT_METRIC] = 1.0 if sum_unaligned > 0 or total_tito_declines > 0 else 0.0
         for reason in TitoFullDeclineReason:
             name = f"{TIS_TITO_FULL_DECLINE_METRIC_PREFIX}{reason.value}"
             rollout_metrics[name] = sum(output.get(name, 0.0) for output in group_metrics)
@@ -517,7 +514,12 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
     for output in group_metrics:
         for name, value in output.items():
             if name.startswith(
-                (RETENTION_METRIC_PREFIX, IDENTITY_AWARE_REWARD_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX)
+                (
+                    RETENTION_METRIC_PREFIX,
+                    IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+                    TASK_ROLLOUT_METRIC_PREFIX,
+                    GENERATE_OUTCOME_METRIC_PREFIX,
+                )
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
 
@@ -611,6 +613,24 @@ def apply_overlong_filtering(
     ]
 
 
+def task_timing_metrics(env_metrics: Sequence[dict[str, Any]]) -> dict[str, float]:
+    """Summarize each per-answer task timer over the rows that record it."""
+    metrics = {}
+    for key in TASK_TIMING_KEYS:
+        values = [row[key] for row in env_metrics if key in row]
+        if values:
+            p50, p95 = np.percentile(values, [50, 95])
+            metrics.update(
+                {
+                    f"{key}/mean": float(np.mean(values)),
+                    f"{key}/p50": float(p50),
+                    f"{key}/p95": float(p95),
+                    f"{key}/max": float(np.max(values)),
+                }
+            )
+    return metrics
+
+
 def get_rollout_metrics(
     responses: List[List[int]],
     rewards: Union[List[float], List[List[float]]],
@@ -677,9 +697,12 @@ def rollout_length_metrics(
         "generate/avg_tokens_zero_rewards": avg_tokens_zero_rewards.item(),
     }
 
+    if env_metrics is not None:
+        rollout_metrics.update(task_timing_metrics(env_metrics))
     if env_metrics is not None and env_classes is not None:
         env_to_metrics = defaultdict(list)
         for i, metrics in enumerate(env_metrics):
+            metrics = {key: value for key, value in metrics.items() if key not in TASK_TIMING_KEYS}
             # Skipped episodes (e.g. over-length prompts) never step the environment and
             # report an empty dict; per-environment aggregators only see stepped episodes.
             if metrics:
