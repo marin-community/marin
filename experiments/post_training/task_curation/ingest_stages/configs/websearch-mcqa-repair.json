@@ -1,12 +1,14 @@
 {
+  "cluster": "cw-us-east-02a",
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.websearch_mcqa_repair",
+  "intended_use": [
+    "train"
+  ],
+  "mode": "repair",
   "source_id": "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2",
   "upstream": {
-    "repository": "open-athena/task-trove-laion-nemotron-gym-knowledge-web-search-mcqa-79f19614-retained-20261116-v1",
-    "revision": "b8e267217010cc5a5100144e1a0a2ece5261674b",
-    "path": "tasks.parquet"
-  },
-  "intended_use": ["train"],
-  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.websearch_mcqa_repair",
-  "cluster": "cw-us-east-02a",
-  "mode": "repair"
+    "path": "tasks.parquet",
+    "repository": "open-athena/task-trove-laion-nemotron-gym-knowled-79f19614-retained-3c5ce2b166a300fa1bf9f6dbce162759fde2a0d1",
+    "revision": "e61b246e624cd58933c65a15f15bcba5906ffa0c"
+  }
 }
