@@ -19,14 +19,16 @@ to receive an admission receipt. Preparation sends no admission RPC.
 Record the UUID and immutable execution inputs before dispatch. Retry the same
 prepared request after a lost response or caller restart under the same
 authenticated principal and native owning job. A differently named root has a
-different caller scope and cannot recover the original admission. For secrets, store a
-secret-free request template and exact version-pinned secret references. Resolve
-the same pinned versions in memory and rehydrate only the template's secret
-fields; preserve every other field. Never persist secret values in the caller's
-ledger or receipts. Selecting the latest secret version after a restart can
-change the execution input: changed secret bytes under the same UUID return
-`ALREADY_EXISTS`, even if every other input is identical. An ambiguous admission
-must not be retried under a new UUID.
+different caller scope and cannot recover the original admission.
+
+For durable preparation, pass an `EnvironmentSpec` with
+`secret_behavior=SecretBehavior.ISOLATE` to prevent forwarding ambient secrets.
+Supply any required secrets explicitly through `EnvironmentSpec.secrets`, using
+values resolved in memory from exact version-pinned references. Persist a
+secret-free request template with the original UUID and record the pinned
+references alongside it. On retry, resolve the same versions in memory and
+restore only the secret fields. Selecting the latest version can change the
+secret bytes and cause `ALREADY_EXISTS` under the same UUID.
 
 `submit_durable` refreshes hop freshness and sends the prepared request without
 rebuilding workspaces or inheriting environment values again. The server hashes
