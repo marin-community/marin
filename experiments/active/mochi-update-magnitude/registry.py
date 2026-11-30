@@ -252,6 +252,12 @@ LR1R_STEP50 = _rl_ckpt(
     50,
     "LR-study ratio-preserving 1e-4 arm (50 steps); final + best-checkpoint pin",
 )
+LR3E6_STEP50 = _rl_ckpt(
+    "lr-3e-6r-step50",
+    f"{LR_STEPS}/lr-3e-6-ratio/2026.11.29.737/checkpoints/global_step_50/policy",
+    50,
+    "LR-study ratio-preserving 3e-6 arm (50 steps); final + best-checkpoint pin",
+)
 LR1E4_STEP50 = _rl_ckpt(
     "lr-1e-4-final",
     f"{LR_STEPS}/lr-1e-4/2026.11.29.733/checkpoints/global_step_50/policy",
@@ -309,6 +315,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         LR3R_STEP50,
         LR3R_FINAL250,
         LR1R_STEP50,
+        LR3E6_STEP50,
         RL_403_1,
         RL_403_2,
         RL_123_9,
@@ -335,6 +342,11 @@ CONFIG_LRS_3E5_RATIO = (
 CONFIG_LRS_1E4_RATIO = (
     "lr-1e-4-ratio: MuonH 1e-4 / Adam 2.307692307692308e-5 / constant / clip 0.5 / "
     "same init + pool as lr-s-150 (ratio-preserving: all rates x10 vs control)"
+)
+# LR-study ratio-preserving 3e-6 arm (50 steps): every group's rate scaled by the same factor.
+CONFIG_LRS_3E6_RATIO = (
+    "lr-3e-6-ratio: MuonH 3e-6 / Adam 6.923076923076923e-7 / constant / clip 0.5 / "
+    "same init + pool as lr-s-150 (ratio-preserving: all rates x0.3 vs control)"
 )
 
 PAIRS: list[Pair] = [
@@ -449,6 +461,17 @@ PAIRS: list[Pair] = [
         "ratio-preserving 1e-4 arm's whole stage; matched-window comparison against "
         "lrs-0to50 (1e-5) and lr-1e-4-0to25 (trunk-only 1e-4) tests whether the "
         "ordinary-Adam movement excess was phase or ratio",
+    ),
+    Pair(
+        "lr-3e-6r-0to50",
+        SFT_EXP3_EXPORT.id,
+        LR3E6_STEP50.id,
+        50,
+        "rl",
+        CONFIG_LRS_3E6_RATIO,
+        "ratio-preserving 3e-6 arm's whole stage; completes the grid's low-end bracket "
+        "against lrs-0to50 (1e-5) and lr-3e-5r-0to50 (3e-6->1e-5 vs 1e-5->3e-5 symmetry "
+        "test of the 1:1 movement law)",
     ),
     Pair(
         "lr-1e-4-0to50",
