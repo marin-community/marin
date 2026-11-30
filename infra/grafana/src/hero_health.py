@@ -328,22 +328,11 @@ def _project(runs: tuple[WatchedRun, ...], reasons_for: Callable[[WatchedRun], l
 
 
 def telemetry_alert_rows(runs: tuple[WatchedRun, ...], signals: Signals, now: datetime) -> list[dict]:
-    """Project runs that published telemetry and then went silent.
-
-    The reason separates the two causes an operator acts on differently: Iris
-    still counting the tasks points at the telemetry path or a wedged process,
-    while Iris no longer counting them points at a job that exited.
-    """
+    """Classify silent training runs by whether fresh Iris state reports running tasks."""
     now = as_utc(now)
 
     def reasons_for(run: WatchedRun) -> list[str]:
         phase = _metrics(signals, run).get(PHASE_METRIC)
-        # Only a run whose last word was that it is training. A finished tracker
-        # ended on purpose, and one that never left initialization is
-        # TrainingProgressStalled's, which allows the full startup budget. That
-        # last case is most of the traffic: `hero-` names a smoke test as often
-        # as a production run, and a smoke test that dies in restore is not an
-        # incident.
         if phase is None or not isfinite(phase.latest) or int(phase.latest) != TRAINING_PHASE:
             return []
         if now - phase.observed_at <= TELEMETRY_GONE_AGE:

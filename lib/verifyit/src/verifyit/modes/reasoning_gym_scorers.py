@@ -18,7 +18,9 @@ import sympy
 from verifyit.grade import InvalidTask
 
 MAX_EXPRESSION_LENGTH = 256
-COIN_FLIP_RELATIVE_DENOMINATOR = 1_000_000
+# A coin_flip reply within this fraction of the reference probability is correct: the question asks for no precision,
+# and a reply rounded to four significant figures is within it.
+COIN_FLIP_RELATIVE_DENOMINATOR = 1_000
 
 # The scorers of these tasks pass a reply that is not the exact answer to ``eval``, and give partial credit when it
 # is a Python list of the answer's cells. A reply reaches them only in the answer's own form or as a Python literal.
@@ -111,6 +113,8 @@ def _score_coin_flip(answer: str, entry: dict) -> float:
     try:
         candidate = Fraction(answer.replace(",", ""))
     except (ValueError, ZeroDivisionError):
+        return 0.0
+    if not 0 <= candidate <= 1:
         return 0.0
     return float(abs(candidate - expected) <= abs(expected) / COIN_FLIP_RELATIVE_DENOMINATOR)
 
