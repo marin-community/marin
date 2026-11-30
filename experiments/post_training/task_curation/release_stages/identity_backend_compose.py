@@ -128,7 +128,7 @@ def read_bundled_registry_index(pin: ArtifactRef, *, source_revision: str | None
             )
             if archived.returncode == 0 and hashlib.sha256(archived.stdout).hexdigest() == pin.sha256:
                 return registry_index_document(json.loads(archived.stdout))
-    return read_ref(pin)
+    return registry_index_document(read_ref(pin))
 
 
 def read_ref(ref: ArtifactRef) -> dict[str, Any]:

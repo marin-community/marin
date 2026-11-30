@@ -663,12 +663,49 @@ def test_registry_index_reads_the_bundled_file_by_digest(monkeypatch):
     assert isinstance(index.get("revision"), str) and index["revision"]
 
     # a pin that does not match the bundled bytes reads through the storage layer
-    sentinel = {"revision": "fixture-revision"}
+    sentinel = {"revision": "fixture-revision", "sources": {}}
     monkeypatch.setattr(compose_stage, "read_ref", lambda pin: sentinel)
     assert (
         compose_stage.read_bundled_registry_index(ArtifactRef(uri="s3://bucket/fixture-index.json", sha256="0" * 64))
         is sentinel
     )
+
+
+def test_regional_storage_index_resolves_canonical_pointer_and_verifies_both_digests(tmp_path, monkeypatch):
+    source_id = "Test:Regional"
+    identity = _write_json(
+        tmp_path,
+        "identity.json",
+        {"fingerprints": {source_id: _fingerprint(source_id).model_dump(mode="json")}},
+    )
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({source_id: identity.model_dump(mode="json")}))
+    pointer = RegistryReference(
+        repo="fixture/registry",
+        revision="b" * 40,
+        path="fingerprints.json",
+        sha256=hashlib.sha256(registry.read_bytes()).hexdigest(),
+    )
+    pin = _write_json(tmp_path, "regional-pointer.json", pointer.model_dump(mode="json"))
+    # A regional continuation has the exact archived pointer, without the
+    # matching checkout file or Git history that the local path can use.
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    monkeypatch.setattr(compose_stage, "_REPO_ROOT", bundle)
+    monkeypatch.setattr(registry_module, "hf_hub_download", lambda **kwargs: str(registry))
+    result = compose_stage.fetch_target_identities(
+        compose_stage.read_bundled_registry_index(pin),
+        (source_id,),
+        registry_module.read_registry_document,
+        retained_fingerprints={},
+    )
+    assert result.fingerprints[source_id] == _fingerprint(source_id)
+    registry.write_text(registry.read_text() + " ")
+    with pytest.raises(ValueError, match="Registry bytes changed"):
+        compose_stage.read_bundled_registry_index(pin)
+    Path(pin.uri).write_text(Path(pin.uri).read_text() + " ")
+    with pytest.raises(ValueError, match="sealed reference digest mismatch"):
+        compose_stage.read_bundled_registry_index(pin)
 
 
 def test_continuation_reads_the_frozen_index_after_the_branch_advances(tmp_path, monkeypatch):
