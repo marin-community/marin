@@ -1,8 +1,8 @@
 {
   "source_id": "TaskTrove:DCAgent__mix_h4_binary_easy",
   "upstream": {
-    "repository": "open-athena/task-trove-dcagent-mix-h4-binary-easy-a640767d-retained-20261116-v1",
-    "revision": "18f287f40fb8fff0244519d00cc739b4b4d1c005",
+    "repository": "open-athena/task-trove-dcagent-mix-h4-binary-easy-cfefcc4b-taskcompendium-20261112",
+    "revision": "df8e9522875c7adc974cc28f54fc06848f1fd5c7",
     "path": "tasks.parquet"
   },
   "intended_use": ["train"],
