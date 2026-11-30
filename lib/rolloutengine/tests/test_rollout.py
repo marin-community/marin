@@ -21,6 +21,7 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import DockerfileSource
 from shellbox.machine import (
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Backend,
     Command,
     DockerImage,
@@ -3522,6 +3523,28 @@ async def test_a_host_judge_grades_the_captured_answer_file_instead_of_the_reply
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     [request] = judge_server.requests
     assert "Reference: 12\nCandidate: twelve" in request["messages"][-1]["content"]
+
+
+async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    command = f"head -c {DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1} /dev/zero > /workspace/answer.txt"
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert f"/workspace/answer.txt has {DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1} bytes" in record.grade.error
+    assert judge_server.requests == []
 
 
 async def test_a_judge_task_without_a_connection_uses_the_environment(judge_server, monkeypatch):

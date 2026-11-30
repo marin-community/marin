@@ -15,6 +15,10 @@ _LINKED_PATH_EXIT = 45
 _METADATA_BYTES = 1024 * 1024
 
 
+class DownloadRejected(RuntimeError):
+    """A downloaded file is not a regular file or exceeds the per-file byte limit."""
+
+
 async def download_files(
     machine: Machine,
     paths: Sequence[str],
@@ -84,9 +88,11 @@ async def download_files(
                         raise ValueError(f"Invalid download archive member: {member.name}")
                     if member.isdir() or member.issym():
                         continue
-                    if not (member.isfile() or member.islnk()) or member.size > max_file_bytes:
-                        raise RuntimeError(f"Download contains an invalid or oversized file: {member.name}")
                     target = (base / relative).as_posix()
+                    if not (member.isfile() or member.islnk()):
+                        raise DownloadRejected(f"{target} is not a regular file (tar type {member.type.decode()!r})")
+                    if member.size > max_file_bytes:
+                        raise DownloadRejected(f"{target} has {member.size} bytes, over the {max_file_bytes}-byte limit")
                     if not directory and target != path:
                         raise ValueError(f"Download archive escaped selected file: {target}")
                     data = None
