@@ -1,17 +1,17 @@
 """Warm-state trainer sizing that restores training state before admitting rollouts."""
 
-import copy
 import hashlib
 import json
 import random
+import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 import torch
-from torch.utils._pytree import tree_map
 from skyrl_train.io import io
 
 MAX_SIZING_REPLAY_BYTES = 256 * 1024 * 1024
@@ -76,38 +76,43 @@ def sizing_captured_replay_routes(
     return template[positions].unsqueeze(0).expand(batch_size, -1, -1, -1).to(torch.int16).contiguous()
 
 
-def _cpu_snapshot(state: dict) -> dict:
-    return tree_map(lambda value: value.detach().cpu().clone() if isinstance(value, torch.Tensor) else copy.deepcopy(value), state)
-
-
 @contextmanager
 def preserve_training_state(
     objects: Sequence[Stateful], *, optimizer_parameters: Sequence[torch.Tensor], cuda_devices: list[int]
 ) -> Iterator[None]:
     """Restore model/optimizer/scheduler and process RNG state after a sizing attempt.
 
-    Snapshots live on the host so the memory check does not count another GPU copy of the model.
+    Snapshots live on local disk; serialization stages one storage at a time and
+    mmap restoration avoids holding another complete model/optimizer in RAM.
     Distributed RNG trackers must be preserved by the strategy alongside this process-local state.
     """
-    states = [_cpu_snapshot(obj.state_dict()) for obj in objects]
-    # DistributedOptimizer.state_dict() intentionally omits parameter-dependent state.
-    # The caller supplies its underlying torch optimizers and their actual master shards.
-    masters = [parameter.detach().cpu().clone() for parameter in optimizer_parameters]
     python_rng = random.getstate()
     numpy_rng = np.random.get_state()
-    try:
-        with torch.random.fork_rng(devices=cuda_devices):
-            try:
-                yield
-            finally:
-                with torch.no_grad():
-                    for parameter, original in zip(optimizer_parameters, masters, strict=True):
-                        parameter.copy_(original)
-                for obj, state in zip(objects, states, strict=True):
-                    obj.load_state_dict(state)
-    finally:
-        random.setstate(python_rng)
-        np.random.set_state(numpy_rng)
+    with tempfile.TemporaryDirectory(prefix="trainer-sizing-state-") as directory:
+        paths = [Path(directory) / f"state-{index}.pt" for index in range(len(objects))]
+        for obj, path in zip(objects, paths, strict=True):
+            torch.save(obj.state_dict(), path)
+        # DistributedOptimizer.state_dict() omits master parameters. Serialize the
+        # supplied shards directly rather than retaining another CPU clone of each.
+        master_path = Path(directory) / "masters.pt"
+        torch.save([parameter.detach() for parameter in optimizer_parameters], master_path)
+        try:
+            with torch.random.fork_rng(devices=cuda_devices):
+                try:
+                    yield
+                finally:
+                    masters = torch.load(master_path, mmap=True, map_location="cpu", weights_only=False)
+                    with torch.no_grad():
+                        for parameter, original in zip(optimizer_parameters, masters, strict=True):
+                            parameter.copy_(original)
+                    del masters
+                    for obj, path in zip(objects, paths, strict=True):
+                        state = torch.load(path, mmap=True, map_location="cpu", weights_only=False)
+                        obj.load_state_dict(state)
+                        del state
+        finally:
+            random.setstate(python_rng)
+            np.random.set_state(numpy_rng)
 
 
 def warm_state_profile(
