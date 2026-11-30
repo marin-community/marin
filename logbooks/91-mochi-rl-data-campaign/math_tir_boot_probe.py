@@ -41,7 +41,7 @@ from shellbox.machine import Backend, Command
 from taskcompendium.identity import canonical_sha256
 
 POOL = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/mochi-lr-steps/validation-pool/2026.11.28.731/validation.parquet"
-POOL_SHA256 = "cc5645c399e950a73688303999ff5c6cf10b01b8dec271c514b1d80427ade043"
+POOL_SHA256 = "cc5645c399e950a73688303899ff5c6cf10b01b8dec271c514b1d80427ade043"
 DEAD_PREFIX = "nemotron_ultra_rlvr1_ultra_sft_step3200_math_tir-"
 REGISTRY_AUTH_SECRET = "GHCR_READ_PULL_DOCKER_CONFIG"
 LOCAL_DISK_ROOT = "/var/lib/shellbox-disk-pool"
