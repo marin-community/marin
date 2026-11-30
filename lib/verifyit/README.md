@@ -233,7 +233,11 @@ usage). An exhausted retry remains `infra_error`, with the available attempt dia
 For each model reply, the judge allows up to three API attempts (one request plus two retries)
 for transient HTTP or connection failures and shares a 180-second budget across them, including
 retry delays. Set `transport_attempts` and `transport_budget` (seconds) to change those limits.
-`parse_attempts` limits requests for another reply after a malformed score or label.
+`parse_attempts` limits parse attempts on the original prompt, with completion-budget retries
+counted within an attempt. If every label parse attempt fails, VerifyIT makes one corrective
+request with the budget that produced the last complete reply and records `strict_format_retry`
+in the verdict detail.
+A malformed corrective reply is an infrastructure error.
 
 ## Install and use
 
