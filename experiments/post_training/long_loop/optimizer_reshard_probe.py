@@ -21,7 +21,6 @@ from skyrl_train.io import io
 from skyrl_train.utils.utils import initialize_ray
 from skyrl_train.workers.worker import PPORayActorGroup
 
-from experiments.post_training.long_loop.mochi_layout import ROUTER_STRESS_MANIFEST, ROUTER_STRESS_SHA256
 from experiments.post_training.long_loop.trainer_memory_probe import applied_update_metrics
 from experiments.post_training.long_loop.trainer_memory_probe_config import compiled_config
 
@@ -62,8 +61,6 @@ def probe_config(args):
             variant="baseline",
             max_sequence_length=131072,
             max_response_length=98304,
-            replay_manifest_uri=ROUTER_STRESS_MANIFEST,
-            replay_manifest_sha256=ROUTER_STRESS_SHA256,
         )
     )
     converted = args.phase == "convert"
@@ -189,6 +186,8 @@ def main():
         "source-checkpoint",
         "source-common-sha256",
         "converted-checkpoint",
+        "replay-manifest-uri",
+        "replay-manifest-sha256",
     ):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--step", required=True, type=int)
@@ -209,7 +208,16 @@ def main():
     cfg = probe_config(args)
     arguments = tuple(
         item
-        for name in ("batch-uri", "source-checkpoint", "source-common-sha256", "converted-checkpoint", "step", "phase")
+        for name in (
+            "batch-uri",
+            "source-checkpoint",
+            "source-common-sha256",
+            "converted-checkpoint",
+            "replay-manifest-uri",
+            "replay-manifest-sha256",
+            "step",
+            "phase",
+        )
         for item in ("--" + name, str(getattr(args, name.replace("-", "_"))))
     )
     if args.conversion_receipt is not None:

@@ -4,11 +4,47 @@
 """Round-trip verification must catch moments lost behind unchanged weights."""
 
 import copy
+import subprocess
+import sys
+import textwrap
 
 import pytest
 import torch
 
 from experiments.post_training.long_loop.optimizer_reshard_state import compare_checkpoint_state
+
+
+def test_native_probe_cli_does_not_import_host_launch_dependencies():
+    pytest.importorskip("hydra", reason="The native CLI requires the SkyRL CPU environment")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(
+                """
+            import importlib.abc
+            import runpy
+            import sys
+
+            class NativeRuntimeImports(importlib.abc.MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname in {
+                        "draccus",
+                        "experiments.post_training.long_loop.mochi_layout",
+                        "experiments.post_training.long_loop.round_runner",
+                    }:
+                        raise ModuleNotFoundError("Not part of the native runtime: " + fullname)
+
+            sys.meta_path.insert(0, NativeRuntimeImports())
+            sys.argv = ["optimizer-reshard", "--help"]
+            runpy.run_module("experiments.post_training.long_loop.optimizer_reshard_probe", run_name="__main__")
+        """
+            ),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_checkpoint_comparison_rejects_reset_moments_with_identical_weights(tmp_path):
