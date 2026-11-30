@@ -83,6 +83,10 @@ fi
 install -d -m 0755 "$RUNTIME_DIR"
 meta instance/attributes/loom-compose >"$COMPOSE_FILE"
 meta instance/attributes/loom-caddyfile >"${RUNTIME_DIR}/Caddyfile"
+meta instance/attributes/loom-session-slice >"${RUNTIME_DIR}/loom-sessions.slice"
+install -o root -g root -m 0644 "${RUNTIME_DIR}/loom-sessions.slice" /etc/systemd/system/loom-sessions.slice
+systemctl daemon-reload
+systemctl start loom-sessions.slice
 
 ENV_FILE="${RUNTIME_DIR}/.env"
 umask 077

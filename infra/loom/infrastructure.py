@@ -55,6 +55,7 @@ DOCKER_DAEMON_CONFIG = (
 )
 RUNTIME_COMPOSE = (ROOT / "runtime/docker-compose.yml").read_text()
 RUNTIME_CADDYFILE = (ROOT / "runtime/Caddyfile").read_text()
+RUNTIME_SESSION_SLICE = (ROOT / "runtime/loom-sessions.slice").read_text()
 MCP_ACCESS_NONE = "none"
 MCP_ACCESS_ALL = "all"
 MCP_ACCESS_GROUPS = "groups"
@@ -1217,6 +1218,7 @@ def _create_instance(
         "docker-daemon-config": DOCKER_DAEMON_CONFIG,
         "loom-compose": RUNTIME_COMPOSE,
         "loom-caddyfile": RUNTIME_CADDYFILE,
+        "loom-session-slice": RUNTIME_SESSION_SLICE,
         "startup-script": STARTUP_SCRIPT,
     }
     dependencies: list[pulumi.Resource] = [

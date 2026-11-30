@@ -374,7 +374,10 @@ def test_deployment_models_durable_resources_without_secret_payloads():
             "data-root": "/var/lib/docker",
             "default-ulimits": {"core": {"Name": "core", "Hard": 0, "Soft": 0}},
         }
-        assert yaml.safe_load(metadata["loom-compose"])["services"]["loom"]["working_dir"] == "/home/app"
+        loom_service = yaml.safe_load(metadata["loom-compose"])["services"]["loom"]
+        assert loom_service["working_dir"] == "/home/app"
+        assert loom_service["environment"]["LOOM_SESSION_CGROUP_PARENT"] == "loom-sessions.slice"
+        assert "loom-session-slice" in metadata
         assert "data-disk-device" not in metadata
         assert "startup-script" in metadata
         assert "loom-compose" in metadata

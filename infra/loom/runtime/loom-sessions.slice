@@ -1,0 +1,9 @@
+[Unit]
+Description=Loom session containers
+
+[Slice]
+CPUQuota=300%
+MemoryHigh=20G
+MemoryMax=24G
+IOReadIOPSMax=/dev/disk/by-id/google-persistent-disk-0 1500
+IOWriteIOPSMax=/dev/disk/by-id/google-persistent-disk-0 700

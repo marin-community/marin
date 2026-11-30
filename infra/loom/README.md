@@ -71,6 +71,19 @@ startup unit stores Docker state on the persistent root disk, reads one numbered
 `docker compose up -d`, applies the configured Loom deployment policy, and
 checks readiness. It does not clone a repository or build images on the VM.
 
+New Loom session containers share the host's `loom-sessions.slice`. The slice
+allows up to three CPU cores, applies memory reclaim at 20 GiB, and caps total
+session memory at 24 GiB. Its root disk budget is 1,500 read IOPS and 700 write
+IOPS. The Loom server and Caddy run outside the slice. The per-session memory
+limit still applies. Containers created before the rollout keep their original
+cgroup until recreated. Containers launched directly through the Docker socket
+use Docker's parent unless the caller supplies its own.
+
+After rollout, check a newly launched session on the VM with
+`docker inspect --format '{{.HostConfig.CgroupParent}}' <session-container>` and
+confirm the applied limits under `/sys/fs/cgroup/loom.slice/loom-sessions.slice/`
+in `cpu.max`, `memory.high`, `memory.max`, and `io.max`.
+
 The host applies the deployment manifest with a request from inside the Loom
 container to its loopback listener. Loom accepts that local request only for
 `deployment.reconcile`, even when shared-deployment mode disables general
