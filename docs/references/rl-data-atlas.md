@@ -995,13 +995,16 @@ uv run --all-packages python -m experiments.post_training.task_curation.source_d
 ```
 
 The maintained `atlas-release identity-exact` command measures complete MCQA
-populations with `prepare`, `submit`, and `run` actions. Select two sources with
-`--source`; preparation binds the release plan and its exact fingerprint inputs.
-The registered regional CPU worker verifies every file digest and task count,
-then compares normalized question text including all options and the answer
-letter. It removes only declared delivery wrappers, applies NFKC and whitespace
-normalization, preserves case, and reports unique matches and row multiplicity.
-Unsupported contracts fail the census; this measurement never changes lifecycle.
+populations with `prepare`, `submit`, and `run` actions. Repeat `--source <id>`
+twice. Preparation records the release plan and that cut's fingerprint file
+locations, SHA-256 digests and expected task counts. The registered regional CPU
+worker verifies those digests and counts before comparing the complete question,
+all options and the answer letter. It supports converted Verifyit MCQ tasks and
+native MCQA `contract.json` resources. Their declared delivery wrappers are
+removed; Unicode NFKC normalization and whitespace collapse preserve case.
+The receipt reports distinct question-and-answer matches and matching row counts,
+including repeated rows. An unsupported grading contract fails the census.
+This measurement changes neither source status nor published populations.
 
 Omit `--manifest` when fingerprints pin complete durable S3 TaskSpec inputs.
 The pinned `source_population_locators.json` registry resolves historical opaque

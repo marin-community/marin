@@ -15,7 +15,9 @@ from taskcompendium.models import EnvironmentRequirements, ResourceGroups, Scrip
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.tasktrove.qa import MCQA_FORMAT_PREFIX
+from experiments.post_training.task_curation.release_stages import __main__ as entrypoint
 from experiments.post_training.task_curation.release_stages import exact_identity as exact
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, seal_json
 from experiments.post_training.task_curation.tests.test_release_identity_backend_compose import _fingerprint
 from experiments.post_training.task_curation.tests.test_source_fingerprints import task_document
 
@@ -92,3 +94,44 @@ def test_census_measures_multiplicity_and_verifies_bytes(tmp_path, monkeypatch):
         exact.census(fingerprint.model_copy(update={"inputs": {uri: "0" * 64}}), "regional-bucket")
     with pytest.raises(ValueError, match="count differs"):
         exact.census(fingerprint.model_copy(update={"task_count": 4}), "regional-bucket")
+
+
+def test_maintained_cli_executes_the_frozen_exact_census(tmp_path, monkeypatch):
+    plan = seal_json(str(tmp_path / "plan.json"), {"release_id": "fixture"})
+    inputs = exact.ExactIdentityInputs(
+        plan=plan,
+        release_id="fixture",
+        source_revision="a" * 40,
+        fingerprints={s: _fingerprint(s) for s in ("Test:A", "Test:B")},
+        producer_revision="b" * 40,
+        cluster="cw-us-east-02a",
+        artifact_root=str(tmp_path / "exact"),
+    )
+    reference = seal_json(str(tmp_path / "inputs.json"), inputs.model_dump(mode="json"))
+    local = tmp_path / "input-ref.json"
+    local.write_text(reference.model_dump_json())
+    measured = []
+
+    def worker(ref, *, repo_root):
+        measured.append(ref)
+        return ArtifactRef(uri="receipt", sha256="c" * 64)
+
+    monkeypatch.setattr(exact, "run_exact", worker)
+    monkeypatch.setattr(entrypoint, "materialize_job_credentials", lambda: None)
+    assert (
+        entrypoint.main(
+            [
+                "--version",
+                "fixture",
+                "--plan",
+                plan.uri,
+                "identity-exact",
+                "--action",
+                "run",
+                "--inputs",
+                str(local),
+            ]
+        )
+        == 0
+    )
+    assert measured == [reference]

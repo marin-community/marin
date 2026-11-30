@@ -495,49 +495,45 @@ def mode_identity_overlap_refresh(args) -> int:
     return 0
 
 
-def mode_identity_exact(args) -> int:
-    """Prepare or run a registered full-population MCQA identity census."""
+def _prepare_exact_identity(args) -> int:
+    """Freeze the two population fingerprints from the selected release's registry."""
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        require_clean_landed_checkout,
+    )
+
+    if not args.output_ref or not args.cluster or len(set(args.source)) != 2:
+        raise ValueError("Exact identity preparation requires two sources, cluster and output reference")
+    plan = _plan_document(args)
+    index = identity_backend_compose.read_bundled_registry_index(
+        plan.pins.registry_index, source_revision=plan.source_revision
+    )
+    records = identity_backend_compose.read_target_records(index, tuple(args.source), read_registry_document)
+    inputs = exact_identity.ExactIdentityInputs(
+        plan=ArtifactRef(uri=args.plan, sha256=hashlib.sha256(StoragePath(args.plan).read_bytes()).hexdigest()),
+        release_id=plan.release_id,
+        source_revision=plan.source_revision,
+        fingerprints=records.fingerprints,
+        producer_revision=require_clean_landed_checkout(),
+        cluster=args.cluster,
+        artifact_root=str(StoragePath(plan.release_root) / "exact-identity"),
+    )
+    document = inputs.model_dump(mode="json")
+    reference = seal_json(
+        str(StoragePath(inputs.artifact_root) / "inputs" / f"{canonical_sha256(document)}.json"), document
+    )
+    args.output_ref.write_text(reference.model_dump_json() + "\n")
+    print("PREPARED_EXACT_IDENTITY " + reference.model_dump_json())
+    return 0
+
+
+def _submit_exact_identity(args, inputs: exact_identity.ExactIdentityInputs, reference: ArtifactRef) -> int:
+    """Submit only the sealed census and the registered regional worker profile."""
     from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
         WorkerSubmission,
         require_clean_landed_checkout,
         submit_worker,
     )
 
-    configure_coreweave_s3()
-    if args.action == "prepare":
-        if not args.output_ref or not args.cluster or len(set(args.source)) != 2:
-            raise ValueError("Exact identity preparation requires two sources, cluster and output reference")
-        plan = _plan_document(args)
-        index = identity_backend_compose.read_bundled_registry_index(
-            plan.pins.registry_index, source_revision=plan.source_revision
-        )
-        records = identity_backend_compose.read_target_records(index, tuple(args.source), read_registry_document)
-        inputs = exact_identity.ExactIdentityInputs(
-            plan=ArtifactRef(uri=args.plan, sha256=hashlib.sha256(StoragePath(args.plan).read_bytes()).hexdigest()),
-            release_id=plan.release_id,
-            source_revision=plan.source_revision,
-            fingerprints=records.fingerprints,
-            producer_revision=require_clean_landed_checkout(),
-            cluster=args.cluster,
-            artifact_root=str(StoragePath(plan.release_root) / "exact-identity"),
-        )
-        document = inputs.model_dump(mode="json")
-        reference = seal_json(
-            str(StoragePath(inputs.artifact_root) / "inputs" / f"{canonical_sha256(document)}.json"), document
-        )
-        args.output_ref.write_text(reference.model_dump_json() + "\n")
-        print("PREPARED_EXACT_IDENTITY " + reference.model_dump_json())
-        return 0
-    if args.inputs is None:
-        raise ValueError("Exact identity requires its input reference")
-    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
-    inputs = exact_identity.ExactIdentityInputs.model_validate(read_ref(reference))
-    if (args.version, args.plan) != (inputs.release_id, inputs.plan.uri):
-        raise ValueError("Exact identity CLI differs from its frozen cut")
-    if args.action == "run":
-        logging.basicConfig(level=logging.INFO, force=True)
-        print("MEASURED_EXACT_IDENTITY " + exact_identity.run_exact(reference, repo_root=REPO_ROOT).model_dump_json())
-        return 0
     if (
         not args.job_name
         or args.cluster != inputs.cluster
@@ -572,6 +568,24 @@ def mode_identity_exact(args) -> int:
     )
     print("SUBMITTED_EXACT_IDENTITY " + job)
     return 0
+
+
+def mode_identity_exact(args) -> int:
+    """Dispatch the maintained full-population MCQA identity census."""
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        return _prepare_exact_identity(args)
+    if args.inputs is None:
+        raise ValueError("Exact identity requires its input reference")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    inputs = exact_identity.ExactIdentityInputs.model_validate(read_ref(reference))
+    if (args.version, args.plan) != (inputs.release_id, inputs.plan.uri):
+        raise ValueError("Exact identity CLI differs from its frozen cut")
+    if args.action == "run":
+        logging.basicConfig(level=logging.INFO, force=True)
+        print("MEASURED_EXACT_IDENTITY " + exact_identity.run_exact(reference, repo_root=REPO_ROOT).model_dump_json())
+        return 0
+    return _submit_exact_identity(args, inputs, reference)
 
 
 def _prepare_embedding_execution(args, revision: str) -> int:
@@ -1027,6 +1041,7 @@ def _submit_root(args) -> int:
 
 
 MODES = (
+    "identity-exact",
     "embedding-execution",
     "identity-overlap-refresh",
     "plan",
