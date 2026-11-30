@@ -8,18 +8,22 @@ from click.testing import CliRunner
 from iris.cli.task import task_exec
 from iris.rpc import controller_pb2
 from pyqwest import SyncClient
+from rigging.timing import Duration
 
 
-@pytest.mark.parametrize("timeout_seconds", [None, 300])
-def test_task_exec_waits_for_command_result(monkeypatch, timeout_seconds):
-    command_timeout = 60 if timeout_seconds is None else timeout_seconds
+@pytest.mark.parametrize(
+    ("timeout_seconds", "command_timeout", "response_delay"),
+    [(None, 60, 65), (300, 300, 305), (0, 0, 65), (-1, -1, 905)],
+)
+def test_task_exec_waits_for_command_result(monkeypatch, timeout_seconds, command_timeout, response_delay):
     received_timeouts = []
 
     def post(_self, *, url, headers, content, timeout):
         request = controller_pb2.Controller.ExecInContainerRequest.FromString(content)
         received_timeouts.append(request.timeout_seconds)
-        # A command uses its full budget and takes a few more seconds to return through the controller.
-        if min(timeout, int(headers["Connect-Timeout-Ms"]) / 1000) <= command_timeout + 5:
+        transport_timeout = Duration.from_seconds(timeout)
+        wire_timeout = Duration.from_ms(int(headers["Connect-Timeout-Ms"]))
+        if min(transport_timeout, wire_timeout) <= Duration.from_seconds(response_delay):
             raise TimeoutError
         response = controller_pb2.Controller.ExecInContainerResponse(
             stdout="probe output\n", stderr="probe diagnostic\n", exit_code=7

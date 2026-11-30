@@ -22,7 +22,7 @@ from connectrpc.interceptor import InterceptorSync
 from rigging.auth import TokenProvider
 from rigging.cluster_manifest import load_manifest
 from rigging.credentials import ClientCredentials, credentials_for
-from rigging.timing import Timestamp
+from rigging.timing import Duration, Timestamp
 
 from iris.cluster.backends.rpc.backend import EXEC_IN_CONTAINER_MAX_TIMEOUT
 from iris.cluster.config import PeerConfig
@@ -47,8 +47,8 @@ _HEARTBEAT_TIMEOUT_MS = 10_000
 # Give the parent->peer hop the peer's own budget plus margin for the extra
 # controller hop, so the parent waits out the peer rather than timing out first.
 _PROFILE_PROXY_TIMEOUT_MARGIN_MS = 60_000
-_EXEC_PROXY_TIMEOUT_MARGIN_MS = 60_000
-_DEFAULT_EXEC_TIMEOUT = 60
+_EXEC_PROXY_TIMEOUT_MARGIN = Duration.from_seconds(60)
+_DEFAULT_EXEC_TIMEOUT_SECONDS = 60
 # Process status has no duration; the peer's own worker/pod hop is bounded (a worker
 # forward caps at ~10s, a kubectl-exec /proc read is quick), so give the parent->peer
 # hop that budget plus margin to outlast the peer rather than time out first.
@@ -56,6 +56,16 @@ _PROCESS_STATUS_PROXY_TIMEOUT_MS = 30_000
 _KICK_PROXY_TIMEOUT_MS = 30_000
 
 logger = logging.getLogger(__name__)
+
+
+def federated_exec_timeout(timeout_seconds: int) -> Duration:
+    """Allow the peer's exec budget plus time for the federation hop."""
+    command_budget = (
+        EXEC_IN_CONTAINER_MAX_TIMEOUT
+        if timeout_seconds < 0
+        else Duration.from_seconds(timeout_seconds or _DEFAULT_EXEC_TIMEOUT_SECONDS)
+    )
+    return command_budget + _EXEC_PROXY_TIMEOUT_MARGIN
 
 
 class PeerConnection(Protocol):
@@ -171,15 +181,9 @@ class _PeerRpcConnection:
     def exec_in_container(
         self, request: controller_pb2.Controller.ExecInContainerRequest
     ) -> controller_pb2.Controller.ExecInContainerResponse:
-        # Mirror the worker backend's exec timeout contract (backend.py): a
-        # negative timeout is "no caller limit", which the peer caps at
-        # EXEC_IN_CONTAINER_MAX_TIMEOUT, so the parent->peer hop must outlast that
-        # cap rather than collapse to the margin.
-        if request.timeout_seconds < 0:
-            budget_ms = EXEC_IN_CONTAINER_MAX_TIMEOUT.to_ms()
-        else:
-            budget_ms = (request.timeout_seconds or _DEFAULT_EXEC_TIMEOUT) * 1000
-        return self._client.exec_in_container(request, timeout_ms=budget_ms + _EXEC_PROXY_TIMEOUT_MARGIN_MS)
+        return self._client.exec_in_container(
+            request, timeout_ms=federated_exec_timeout(request.timeout_seconds).to_ms()
+        )
 
     def get_process_status(self, request: job_pb2.GetProcessStatusRequest) -> job_pb2.GetProcessStatusResponse:
         return self._client.get_process_status(request, timeout_ms=_PROCESS_STATUS_PROXY_TIMEOUT_MS)

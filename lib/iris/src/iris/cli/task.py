@@ -19,7 +19,7 @@ import click
 import humanfriendly
 from finelog.client import LogClient
 from rigging.connect import proxy_path
-from rigging.timing import Timestamp
+from rigging.timing import Duration, Timestamp
 from tabulate import tabulate
 
 from iris.cli.connect import iris_client_for_ctx, require_controller_url, rpc_client_for_ctx
@@ -37,6 +37,7 @@ from iris.client.workload import (
     TaskStatus,
 )
 from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
+from iris.cluster.federation.peer import federated_exec_timeout
 from iris.cluster.stats.tables import TASK_EVENT_NAMESPACE
 from iris.cluster.types import JobName, TaskAttempt
 from iris.resources.state import TERMINAL_TASK_STATES, TaskState
@@ -45,10 +46,9 @@ from iris.rpc.proto_display import signal_name
 
 logger = logging.getLogger(__name__)
 
-# Allow the federation proxy's 60-second margin and time for the CLI's own hop.
-_EXEC_RPC_TIMEOUT_MARGIN_MS = 90_000
+_EXEC_RPC_TIMEOUT_MARGIN = Duration.from_seconds(30)
 # Connect accepts at most 10 digits in the timeout header.
-_CONNECT_MAX_TIMEOUT_MS = 9_999_999_999
+_CONNECT_MAX_TIMEOUT = Duration.from_ms(9_999_999_999)
 
 
 def _format_exit(exit_code: int) -> str:
@@ -532,7 +532,7 @@ def task_profile(
     "timeout_seconds",
     type=int,
     default=60,
-    help="Command timeout in seconds (default: 60, -1 for no timeout)",
+    help="Command timeout in seconds (default: 60, -1 to use backend limits)",
 )
 @click.pass_context
 def task_exec(ctx, task_id: str, command: tuple[str, ...], timeout_seconds: int):
@@ -546,16 +546,14 @@ def task_exec(ctx, task_id: str, command: tuple[str, ...], timeout_seconds: int)
 
       iris task exec /user/job/0 --timeout 300 -- cat /proc/1/status
     """
-    rpc_timeout_ms = None
-    if timeout_seconds > 0:
-        rpc_timeout_ms = min(timeout_seconds * 1000 + _EXEC_RPC_TIMEOUT_MARGIN_MS, _CONNECT_MAX_TIMEOUT_MS)
+    rpc_timeout = min(federated_exec_timeout(timeout_seconds) + _EXEC_RPC_TIMEOUT_MARGIN, _CONNECT_MAX_TIMEOUT)
     with rpc_client_for_ctx(ctx) as client:
         request = controller_pb2.Controller.ExecInContainerRequest(
             task_id=task_id,
             command=list(command),
             timeout_seconds=timeout_seconds,
         )
-        response = client.exec_in_container(request, timeout_ms=rpc_timeout_ms)
+        response = client.exec_in_container(request, timeout_ms=rpc_timeout.to_ms())
 
     if response.error:
         click.echo(f"Error: {response.error}", err=True)

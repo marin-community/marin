@@ -245,8 +245,8 @@ for the archive checks. The Iris verdict alone does not establish whether the
 application result is complete.
 
 The default command timeout is 60 seconds. Use `--timeout 300` for slow commands.
-For positive timeouts, the CLI adds time for controller and federation hops to
-the command budget when setting the RPC deadline.
+Use `--timeout -1` to rely on backend limits. The CLI adds time for controller
+and federation hops when setting the RPC deadline.
 
 The exec session is non-interactive and buffers output. To run a command that survives disconnect, wrap with `nohup` + `&`:
 
