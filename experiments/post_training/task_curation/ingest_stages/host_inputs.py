@@ -11,10 +11,17 @@ import sys
 from pathlib import Path
 from urllib.parse import urlunsplit
 
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
+from experiments.post_training.task_curation.ingest_stages.improve_diff import (
+    ROW_LOCATOR_COLUMN,
+    SERVED_ROWS_DOCUMENT,
+    TASK_COLUMN,
+)
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.ingest_stages.licensing import capture_license_context
 from experiments.post_training.task_curation.ingest_stages.queue import (
@@ -77,9 +84,39 @@ def catalog_snapshot(repo_root: Path) -> dict:
     return json.loads(result)
 
 
+def served_release_document(declaration: dict) -> dict:
+    """The served pin's rows as the sealed served-release document (DESIGN section 4.1).
+
+    The served declaration's own dataset pin is the served release: its ``tasks.parquet``
+    rows carry the served-pin positional locators (the locators the ruled-exclusion
+    document binds) beside their TaskSpec documents. The improve diff, the backend branch
+    and the per-row carry all consume this artifact.
+    """
+    local = hf_hub_download(
+        declaration["dataset_id"],
+        "tasks.parquet",
+        revision=declaration["dataset_revision"],
+        repo_type="dataset",
+    )
+    rows = [
+        {
+            ROW_LOCATOR_COLUMN: f"tasks.parquet:{index}",
+            TASK_COLUMN: (
+                json.loads(record["task_spec"]) if isinstance(record["task_spec"], str) else record["task_spec"]
+            ),
+        }
+        for index, record in enumerate(pq.read_table(local).to_pylist())
+    ]
+    return {SERVED_ROWS_DOCUMENT: rows}
+
+
 def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: Path) -> dict[str, ArtifactRef]:
     """Check eligibility before queue mutation, issue comments or any payload transfer."""
     state = catalog_snapshot(repo_root)
+    documents: dict[str, dict] = {}
+    if policy.mode is IngestMode.IMPROVE:
+        declaration = state["starting"][policy.source_id]
+        documents["served-release"] = served_release_document(declaration)
     require_starting_state(policy, state["starting"])
     if policy.mode is IngestMode.INGEST:
         selection = select_queue(queue.read_bytes(), policy)
@@ -117,15 +154,17 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
         selection=selection,
         claimed_row_sha256=hashlib.sha256(claimed_row(selection).encode()).hexdigest(),
     )
-    documents = {
-        "catalog-declarations": state["catalog"],
-        "starting-declarations": state["starting"],
-        "queue-claim": queue_claim.model_dump(mode="json"),
-        "license-context": (
-            capture_license_context(policy, repo_root / LICENSE_RECEIPT_INDEX.relative_to(repo_root)).model_dump(
-                mode="json"
-            )
-        ),
-        "registry-pointers": pointers_at_revision(repo_root, "HEAD").model_dump(mode="json"),
-    }
+    documents.update(
+        {
+            "catalog-declarations": state["catalog"],
+            "starting-declarations": state["starting"],
+            "queue-claim": queue_claim.model_dump(mode="json"),
+            "license-context": (
+                capture_license_context(policy, repo_root / LICENSE_RECEIPT_INDEX.relative_to(repo_root)).model_dump(
+                    mode="json"
+                )
+            ),
+            "registry-pointers": pointers_at_revision(repo_root, "HEAD").model_dump(mode="json"),
+        }
+    )
     return {name: seal_manifest(document, str(output / f"{name}.json")) for name, document in documents.items()}

@@ -46,6 +46,7 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     release_rows,
     rows_from_parquet,
     ruled_survivors,
+    served_rows,
 )
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     ImprovementChange,
@@ -223,7 +224,7 @@ def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> di
             "the improve execution requires the served release staged as initial_artifacts['served-release']"
         )
     verify_evidence([served_ref])
-    served = rows_from_parquet(served_ref.uri)
+    served = served_rows(served_ref)
     staged_ref = job.inputs.artifacts.get("stage-upstream/staged")
     if staged_ref is None:
         raise ValueError("the improve diff requires the staged candidate release (stage-upstream/staged)")

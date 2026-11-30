@@ -262,16 +262,14 @@ def test_improve_backend_bakes_a_declared_environment(tmp_path, monkeypatch) -> 
     assert builds["builds"][0]["image"] == "fixture/baked"
 
 
-def served_shard(root: Path, name: str, tasks: list[TaskSpec]) -> ArtifactRef:
-    table = pa.table(
-        {
-            ROW_LOCATOR_COLUMN: [f"tasks.parquet:{index}" for index in range(len(tasks))],
-            TASK_COLUMN: [task.model_dump_json() for task in tasks],
-        }
-    )
-    path = root / name
-    pq.write_table(table, str(path))
-    return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+def served_document(root: Path, name: str, tasks: list[TaskSpec]) -> ArtifactRef:
+    document = {
+        "rows": [
+            {ROW_LOCATOR_COLUMN: f"tasks.parquet:{index}", TASK_COLUMN: task.model_dump(mode="json")}
+            for index, task in enumerate(tasks)
+        ]
+    }
+    return seal_manifest(document, str(root / name))
 
 
 def carry_job(
@@ -282,7 +280,7 @@ def carry_job(
 ) -> StageJob:
     """The improve backend job with the parent's control receipts and the served release."""
     job = improve_job(root, tasks)
-    served_ref = served_shard(root, "served.parquet", served_tasks)
+    served_ref = served_document(root, "served-release.json", served_tasks)
     controls_ref = seal_manifest({"outcomes": outcomes}, str(root / "served-controls.json"))
     execution = job.execution.model_copy(
         update={

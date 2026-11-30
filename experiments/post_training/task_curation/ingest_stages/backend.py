@@ -65,7 +65,10 @@ from experiments.post_training.task_curation.ingest_stages.improve_carry import 
     contract_rows,
     control_carry,
 )
-from experiments.post_training.task_curation.ingest_stages.improve_diff import release_rows, rows_from_parquet
+from experiments.post_training.task_curation.ingest_stages.improve_diff import (
+    release_rows,
+    served_rows,
+)
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     ImprovementChange,
     IngestMode,
@@ -517,7 +520,7 @@ def improve_control_carry(job: StageJob, rows: dict[str, dict]) -> ControlCarry 
             "the improve execution requires the served release staged as initial_artifacts['served-release']"
         )
     verify_evidence([served_ref])
-    parent_rows = rows_from_parquet(served_ref.uri).by_identity
+    parent_rows = served_rows(served_ref).by_identity
     return control_carry(parent_outcomes, parent_rows, contract_rows(rows))
 
 

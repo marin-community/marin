@@ -333,3 +333,36 @@ def improve_declare_record(job: StageJob) -> dict[str, ArtifactRef]:
     )
     reference = seal_manifest(record.model_dump(mode="json"), prefix_join(job.output_root, "improvement-record.json"))
     return {"improvement-record": reference}
+
+
+SERVED_ROWS_DOCUMENT = "rows"
+"""The served-release artifact's row-list key (a sealed JSON document, upload-compatible)."""
+
+
+def served_rows(reference: ArtifactRef) -> ShardRows:
+    """The served-release artifact's rows, keyed by stable TaskSpec identity; fail closed.
+
+    The served pin's bytes stage as a sealed JSON document — one record per row carrying
+    the row's positional parquet locator (the served-pin locator the ruled-exclusion
+    document binds) and the row's TaskSpec document. A row without an id, or two rows with
+    the same id, refuses.
+    """
+    document = read_ref(reference)
+    rows = document.get(SERVED_ROWS_DOCUMENT)
+    if not isinstance(rows, list):
+        raise ValueError(f"the served-release artifact {reference.uri} carries no {SERVED_ROWS_DOCUMENT} row list")
+    by_identity: dict[str, dict] = {}
+    locator_identities: dict[str, str] = {}
+    first_positions: dict[str, str] = {}
+    for record in rows:
+        positional = record.get(ROW_LOCATOR_COLUMN)
+        identity = _stable_identity(record.get(TASK_COLUMN) or {}, str(positional), reference.uri)
+        if identity in by_identity:
+            raise ValueError(
+                f"ROW_IDENTITY_DUPLICATE: {identity} appears at {first_positions[identity]} "
+                f"and {positional} in {reference.uri}"
+            )
+        by_identity[identity] = record[TASK_COLUMN]
+        locator_identities[str(positional)] = identity
+        first_positions[identity] = str(positional)
+    return ShardRows(by_identity, locator_identities)

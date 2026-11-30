@@ -139,6 +139,14 @@ def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
     return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def served_document(root: Path, name: str, shard_rows: dict[str, dict]) -> ArtifactRef:
+    """The served-release artifact: the sealed JSON rows document the host stages."""
+    document = {
+        "rows": [{ROW_LOCATOR_COLUMN: locator, TASK_COLUMN: document} for locator, document in shard_rows.items()]
+    }
+    return seal_manifest(document, str(root / name))
+
+
 def release_parquet(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
     """The staged candidate release: one row per TaskSpec document, content-hash bound."""
     documents = [(identity, json.dumps(document)) for identity, document in rows.items()]
@@ -182,7 +190,9 @@ def diff_job(root: Path, served_rows: dict[str, dict], candidate_rows: dict[str,
         else candidate_rows
     )
     positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served_rows))}
-    served = parquet_shard(root, "served.parquet", {positions[identity]: row for identity, row in served_rows.items()})
+    served = served_document(
+        root, "served-release.json", {positions[identity]: row for identity, row in served_rows.items()}
+    )
     release = release_parquet(root, "tasks.parquet", candidate_rows)
     staged = StagedUpstream(
         inventory=ArtifactRef(uri=str(root / "inventory.json"), sha256=SHA),
@@ -222,8 +232,8 @@ def ruled_diff_job(root: Path, served_rows: dict[str, dict], candidate_rows: dic
         for index, identity in enumerate(sorted(identity for identity in served_rows if identity != RULED_ID))
     }
     positions[RULED_ID] = RULED_LOCATOR
-    served = parquet_shard(
-        root, "served-ruled.parquet", {positions[identity]: row for identity, row in served_rows.items()}
+    served = served_document(
+        root, "served-release-ruled.json", {positions[identity]: row for identity, row in served_rows.items()}
     )
     execution = job.execution.model_copy(
         update={"initial_artifacts": {**job.execution.initial_artifacts, "served-release": served}}

@@ -231,6 +231,14 @@ def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> Conver
     )
 
 
+def served_document(root: Path, name: str, shard_rows: dict[str, dict]) -> ArtifactRef:
+    """The served-release artifact: the sealed JSON rows document the host stages."""
+    document = {
+        "rows": [{ROW_LOCATOR_COLUMN: locator, TASK_COLUMN: document} for locator, document in shard_rows.items()]
+    }
+    return seal_manifest(document, str(root / name))
+
+
 def improve_job(
     root: Path,
     served_rows: dict[str, dict],
@@ -253,7 +261,9 @@ def improve_job(
     }
     policy = IngestConfig.model_validate(policy_payload)
     positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served_rows))}
-    served = parquet_shard(root, "served.parquet", {positions[identity]: row for identity, row in served_rows.items()})
+    served = served_document(
+        root, "served-release.json", {positions[identity]: row for identity, row in served_rows.items()}
+    )
     release = release_parquet(root, "tasks.parquet", candidate_rows)
     staged = staged_upstream(root, policy.upstream.path, release)
     execution = IngestExecution(
@@ -301,7 +311,7 @@ def ruled_job(root: Path, served_rows: dict[str, dict], candidate_rows: dict[str
     positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served))}
     positions[RULED_ID] = RULED_LOCATOR
     shard_rows = {positions[identity]: row for identity, row in served.items()}
-    served_ref = parquet_shard(root, "served-ruled.parquet", shard_rows)
+    served_ref = served_document(root, "served-release-ruled.json", shard_rows)
     execution = job.execution.model_copy(
         update={"initial_artifacts": {**job.execution.initial_artifacts, "served-release": served_ref}}
     )
