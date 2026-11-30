@@ -56,6 +56,10 @@ LOCK_INSTALL = re.compile(r"--require-hashes\s+-r\s+(\S+)")
 """The hashed-lock install a declared setup carries; its lock file rides the task's
 resources and is baked into the build context at the referenced absolute path."""
 
+APT_INVOCATION = re.compile(r"(?<![\w-])apt(?:-get)?(?![\w-])")
+"""A declared setup command that invokes apt or apt-get (as a shell word, so
+``adapt`` or ``snappy`` never match)."""
+
 
 def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ...]:
     """The absolute lock-file paths the environment's setup commands install from."""
@@ -98,6 +102,13 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     lines = [f"FROM {environment.docker_image}"]
+    if any(APT_INVOCATION.search(command) for command in environment.setup_commands):
+        # The bake runs noninteractively: a declared apt step that prompts on a conffile
+        # (tzdata and friends) would otherwise hang the non-tty in-region build until the
+        # timeout. ARG keeps the default build-scoped — the declared command bytes replay
+        # verbatim and the pushed image's runtime env carries no added variable; a setup
+        # that assigns its own DEBIAN_FRONTEND still overrides it inline.
+        lines.append("ARG DEBIAN_FRONTEND=noninteractive")
     has_pip = any("pip install" in command for command in environment.setup_commands)
     if has_pip:
         # Locked installs upgrade distro-owned packages on Debian bases (python:3.10-slim

@@ -95,6 +95,48 @@ def test_referenced_lock_paths() -> None:
     assert referenced_lock_paths(environment) == ("/locks/actor.lock", "/tests/locks/grader.lock")
 
 
+def test_write_context_runs_apt_setups_noninteractive(tmp_path):
+    """A declared apt step bakes build-scoped noninteractive: a conffile prompt cannot
+    hang the non-tty in-region build, the declared command replays verbatim, and the
+    pushed image carries no added runtime env variable."""
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=PINNED_BASE,
+        setup_commands=("apt-get update && apt-get install -y python3 python3-pip",),
+    )
+    dockerfile = write_context(environment, {}, tmp_path)
+    assert dockerfile.startswith(f"FROM {PINNED_BASE}\nARG DEBIAN_FRONTEND=noninteractive\n")
+    assert "RUN apt-get update && apt-get install -y python3 python3-pip" in dockerfile
+    assert "ENV DEBIAN_FRONTEND" not in dockerfile
+
+
+def test_write_context_apt_detection_matches_shell_words_only(tmp_path):
+    """``/usr/bin/apt-get`` matches; ``adapt`` and ``snappy`` never add the ARG."""
+    apt_environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=PINNED_BASE,
+        setup_commands=("/usr/bin/apt-get install -y git",),
+    )
+    assert "ARG DEBIAN_FRONTEND=noninteractive" in write_context(apt_environment, {}, tmp_path)
+    plain_environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=PINNED_BASE,
+        setup_commands=("echo adaptable snappy", "python3 -m pip install -r /locks/actor.lock"),
+    )
+    assert "DEBIAN_FRONTEND" not in write_context(plain_environment, {}, tmp_path)
+
+
+def test_write_context_without_apt_has_no_arg_line(tmp_path):
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=PINNED_BASE,
+        setup_commands=("python3 -m pip install --require-hashes -r /locks/actor.lock",),
+    )
+    dockerfile = write_context(environment, {"/locks/actor.lock": ACTOR_LOCK.encode()}, tmp_path)
+    assert "DEBIAN_FRONTEND" not in dockerfile
+    assert "COPY locks/actor.lock /locks/actor.lock" in dockerfile
+
+
 def _captured_build(monkeypatch, *, image: str = BUILT) -> dict:
     pushed = {}
 
