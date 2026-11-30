@@ -185,9 +185,10 @@ function followHash() {
   else if ($('run-detail').open) closeDetails();
 }
 
+const expectsGate = (run) => run.gate || run.gate_result || run.failed_facts?.includes('required_gate_report');
 function runKind(run) {
   if (run.is_control) return 'control';
-  return run.branch && run.branch !== 'main' && (run.gate || run.gate_result) ? 'gated' : 'other';
+  return run.branch && run.branch !== 'main' && expectsGate(run) ? 'gated' : 'other';
 }
 function render() {
   const model = $('model-filter').value;
@@ -246,7 +247,8 @@ function render() {
     const report = run.gate_result;
     tr.append(name, element('td', run.model ?? 'Not recorded'));
     if (!report) {
-      tr.append(element('td', `No gate report (${run.is_control ? 'control' : 'ungated'})`, { colspan: '3', class: 'note' }));
+      const qualifier = run.is_control ? ' (control)' : expectsGate(run) ? '' : ' (ungated)';
+      tr.append(element('td', `No gate report${qualifier}`, { colspan: '3', class: 'note' }));
       return tr;
     }
     const objectives = element('td'), constraints = element('td'), verdict = element('td');

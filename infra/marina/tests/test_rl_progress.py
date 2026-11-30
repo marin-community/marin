@@ -148,7 +148,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "optimizer_steps": None,
         "evidence": ["Checkpoint lineage timing is unknown: a native time window is missing."],
     }
-    legacy = {key: value for key, value in unknown.items() if key not in {"model", "issue"}}
+    legacy = {key: value for key, value in unknown.items() if key not in {"model", "issue", "evaluations"}}
     request(
         "http://localhost",
         "POST",
@@ -168,6 +168,11 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         ("test/bad-shape", ["unexpected"]),
         ("test/bad-scalar", "unexpected"),
         ("test/bad-evaluations", record | {"run_id": "test/bad-evaluations", "attempt_id": "bad", "evaluations": {}}),
+        (
+            "test/bad-evaluation-items",
+            record
+            | {"run_id": "test/bad-evaluation-items", "attempt_id": "bad", "evaluations": [42, {"role": "slice"}]},
+        ),
         (
             "test/bad-result",
             record | {"run_id": "test/bad-result", "attempt_id": "bad", "gate_result": {"comparisons": "invalid"}},
@@ -254,6 +259,9 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     detail = client.get(attempt_path, params=config_query).json()
     assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2
     assert client.get(attempt_path, params=config_query | {"attempt_id": "unknown"}).status_code == 404
+    assert (
+        client.get(attempt_path, params={"run_id": "test/bad-evaluation-items", "attempt_id": "bad"}).status_code == 422
+    )
     for evaldash_ids in (None, ["existing-evaluation"]):
         previous_format = main_publication | {
             "preset_version": "same-version",
@@ -277,6 +285,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "test/bad-shape",
         "test/bad-scalar",
         "test/bad-evaluations",
+        "test/bad-evaluation-items",
         "test/bad-result",
         "test/huge-extra",
         "test/huge-gate",

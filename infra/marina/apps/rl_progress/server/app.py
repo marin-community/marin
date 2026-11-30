@@ -46,6 +46,7 @@ _TRACKER_FIELDS = (
     "wandb_url",
     "grafana_url",
     "gate",
+    "failed_facts",
     "run_date",
     "started_at",
     "completed_at",
@@ -60,8 +61,9 @@ _RUNS = text(
          WHEN :tracker AND COALESCE(jsonb_typeof(record -> 'evaluations'), 'array') = 'array'
              THEN (record - ARRAY['grader_report', 'launch_config', 'evaluations'])
              || jsonb_build_object('evaluations', jsonb_path_query_array(record,
-                 '$.evaluations[*] ? (@.evaluation_score.final == true &&
-                     @.evaluation_score.statistic like_regex "^(family_mean|mean|family/[^/]+/mean)$")'))
+                 '$.evaluations[*] ? (@.type() != "object" || !exists(@.metric) || @.metric.type() != "string" ||
+                     (@.evaluation_score.final == true &&
+                      @.evaluation_score.statistic like_regex "^(family_mean|mean|family/[^/]+/mean)$"))'))
          ELSE record - 'grader_report' - 'launch_config' END AS record,
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config

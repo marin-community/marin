@@ -5,7 +5,8 @@ The stable UUID is declared in `applet.toml`. Preserve it when releasing updates
 
 The tracker defaults to models with completed main controls. Choose **All models**
 to see other experiments. Filter by kind, status, user, preset or name, issue number,
-and start date. The URL hash keeps the filters when you share the page.
+or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
+table filters when you share the page.
 
 The table starts with the newest 50 matching runs. **Show more** adds the next 50.
 Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
@@ -23,9 +24,9 @@ training and evaluation success rates and verifier coverage by task and subset,
 with failure counts and grading latency by subset.
 
 The Preset menu lists presets with completed main controls. Preset progress plots
-those controls in time order. The comparable
-line joins consecutive points only when their stored task digests and
-evaluation protocols agree. The global line connects every control score.
+those controls in time order. Evaluation score segments compare stored task digests
+and evaluation protocols. Timing segments compare preset version, timing scope and
+update count. The global line connects every control point.
 Enable **Show branch runs** to plot branch scores. Select a point to open its
 exact native attempt.
 
@@ -55,9 +56,10 @@ measurements unknown; a missing window leaves elapsed time unknown with a timing
 `finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored
 record. `GET /api/runs` returns stored summaries. The tracker uses
 `GET /api/runs?tracker=true` for its table and history values. The list includes
-`has_launch_config` and `has_grader_report` and reports malformed historical
-records in `skipped_records`. The detail view passes the run and attempt IDs to
-`GET /api/attempt` and `GET /api/configuration`. See the
+`has_launch_config` and `has_grader_report` and reports records that fail list
+validation in `skipped_records`. The detail view opens a single attempt through
+`GET /api/attempt`, which validates the detailed record. The configuration link
+uses `GET /api/configuration` with the same run and attempt IDs. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
 for record semantics and publication retries.
 

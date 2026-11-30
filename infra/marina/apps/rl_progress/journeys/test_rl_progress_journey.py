@@ -48,10 +48,11 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     second = record | {
         "attempt_id": "native-second",
         "status": "failed",
+        "gate": None,
         "gate_result": None,
         "started_at": "2026-11-03T00:00:00Z",
         "completed_at": "2026-11-03T01:00:00Z",
-        "failed_facts": ["eval_lite_100@25/task_coverage"],
+        "failed_facts": ["eval_lite_100@25/task_coverage", "required_gate_report"],
     }
     second.pop("issue")
     publish(second)
@@ -136,6 +137,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     )
     assert dismissed_hash == ""
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
+    expect(row.locator("td[colspan='3']")).to_have_text("No gate report")
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
     journey.page.mouse.click(5, 5)
     expect(dialog).not_to_be_visible()
@@ -170,6 +172,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     page = journey.page
     page.clock.set_fixed_time(datetime(2026, 11, 30, 12, tzinfo=UTC))
     page.get_by_label("Kind").select_option("gated")
+    expect(page.get_by_label("Attempt for Updated learning fixture").locator("option")).to_have_count(2)
     page.get_by_label("Status").select_option("succeeded")
     page.get_by_label("User").select_option("fixture-user")
     page.get_by_label("Preset or name").fill("updated learning")
