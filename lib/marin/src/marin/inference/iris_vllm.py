@@ -46,6 +46,7 @@ class VllmCoordinatorActor:
 
     def __init__(self, vllm_primary_address: str):
         self._vllm_primary_address = vllm_primary_address
+        self._serving_ready = False
         self._state = _GangState.WAITING
         self._stopped_followers: set[int] = set()
         self._lock = threading.Lock()
@@ -61,6 +62,15 @@ class VllmCoordinatorActor:
     def state(self) -> _GangState:
         with self._lock:
             return self._state
+
+    def mark_serving_ready(self) -> None:
+        with self._lock:
+            self._serving_ready = True
+
+    def serving_status(self) -> tuple[_GangState, bool]:
+        """Return lifecycle state and whether serving reached readiness."""
+        with self._lock:
+            return self._state, self._serving_ready
 
     def request_shutdown(self) -> None:
         with self._lock:
@@ -105,6 +115,7 @@ class IrisVllmLaunch:
     coordinator_name: str
     tensor_parallel_size: int
     data_parallel_size: int
+    leader_coordinator: VllmCoordinatorActor | None = None
 
     @property
     def is_leader(self) -> bool:
@@ -130,22 +141,31 @@ def iris_vllm_launch(geometry: ServingGeometry) -> Iterator[IrisVllmLaunch]:
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
     coordinator_name = f"{endpoint_namespace}-vllm-coordinator"
     identity = IrisGangCoordinator(coordinator_name, job_info.task_index, job_info.num_tasks)
-    with iris_gang_coordinator(identity, job_info.advertise_host, job_info.advertise_host) as master_addr:
+    host = job_info.advertise_host
+    leader_coordinator = VllmCoordinatorActor(host) if job_info.task_index == 0 else None
+    with iris_gang_coordinator(identity, host, host, leader_coordinator=leader_coordinator) as master_addr:
         yield _build_task_launch(
             job_info,
             geometry=geometry,
             master_addr=master_addr,
             coordinator_name=coordinator_name,
+            leader_coordinator=leader_coordinator,
         )
 
 
 @contextlib.contextmanager
-def iris_gang_coordinator(identity: IrisGangIdentity, advertise_host: str, primary_address: str) -> Iterator[str]:
+def iris_gang_coordinator(
+    identity: IrisGangIdentity,
+    advertise_host: str,
+    primary_address: str,
+    *,
+    leader_coordinator: VllmCoordinatorActor | None = None,
+) -> Iterator[str]:
     """Register the leader's address or discover it from a follower."""
     with contextlib.ExitStack() as stack:
         if identity.task_index == 0:
             server = ActorServer(host="0.0.0.0", port=0)
-            server.register(identity.coordinator_name, VllmCoordinatorActor(primary_address))
+            server.register(identity.coordinator_name, leader_coordinator or VllmCoordinatorActor(primary_address))
             actor_port = server.serve_background()
             actor_address = f"http://{advertise_host}:{actor_port}"
             stack.callback(server.stop)
@@ -191,20 +211,29 @@ def _wait_for_coordinator_state(
     *,
     check_alive: Callable[[], None] | None = None,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
+    on_serving_ready: Callable[[], None] | None = None,
 ) -> _GangState:
     client = _coordinator_client(launch.coordinator_name)
     state = _GangState.WAITING
+    serving_ready = False
 
     def refresh_state() -> bool:
-        nonlocal state
+        nonlocal state, serving_ready
         if check_alive is not None:
             check_alive()
-        state = client.state()
+        if on_serving_ready is None:
+            state = client.state()
+        else:
+            state, serving_ready = client.serving_status()
         return True
 
     polling = ExponentialBackoff(initial=_POLL_SECONDS, maximum=maximum_poll_seconds)
     while True:
         _wait_until(refresh_state, error_message="Timed out contacting the vLLM leader")
+        # A short-lived service can reach readiness and request shutdown between polls.
+        if serving_ready and on_serving_ready is not None:
+            on_serving_ready()
+            on_serving_ready = None
         if state in states:
             return state
         time.sleep(polling.next_interval())
@@ -215,12 +244,17 @@ def wait_for_iris_vllm_shutdown(
     check_alive: Callable[[], None],
     *,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
+    on_serving_ready: Callable[[], None] | None = None,
 ) -> None:
     """Keep a follower alive until the leader requests final shutdown."""
     if launch.task_index == 0:
         raise RuntimeError("The vLLM leader does not wait for follower shutdown")
     _wait_for_coordinator_state(
-        launch, (_GangState.STOPPING,), check_alive=check_alive, maximum_poll_seconds=maximum_poll_seconds
+        launch,
+        (_GangState.STOPPING,),
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+        on_serving_ready=on_serving_ready,
     )
     logger.info("vLLM follower %d received shutdown", launch.task_index)
 
@@ -274,6 +308,7 @@ def _build_task_launch(
     geometry: ServingGeometry,
     master_addr: str,
     coordinator_name: str,
+    leader_coordinator: VllmCoordinatorActor | None,
 ) -> IrisVllmLaunch:
     local_dp = geometry.local_data_parallel_size
     args = (
@@ -322,6 +357,7 @@ def _build_task_launch(
         coordinator_name=coordinator_name,
         tensor_parallel_size=geometry.tensor_parallel_size,
         data_parallel_size=geometry.data_parallel_size,
+        leader_coordinator=leader_coordinator,
     )
 
 

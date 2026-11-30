@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -899,8 +900,12 @@ class VllmEnvironment:
         self,
         *,
         poll_interval_seconds: float = 5,
+        cache_upload_executor: ThreadPoolExecutor | None = None,
     ) -> None:
-        """Wait for native vLLM and the optional router to become HTTP-ready."""
+        """Wait for vLLM and its router to accept requests.
+
+        An upload executor must finish before this environment closes.
+        """
         if self.model_id is not None:
             return
         if self.vllm_server is None:
@@ -916,7 +921,8 @@ class VllmEnvironment:
                 timeout_seconds=self.timeout_seconds,
                 poll_interval_seconds=poll_interval_seconds,
             )
-            handle.compilation_cache.publish()
+            if cache_upload_executor is None:
+                handle.compilation_cache.publish()
             self.vllm_server = _configure_vllm_telemetry(
                 handle,
                 host=self.host,
@@ -939,6 +945,9 @@ class VllmEnvironment:
         except Exception:
             self._report_failure_and_close("Failed to make vLLM environment ready")
             raise
+
+        if cache_upload_executor is not None:
+            cache_upload_executor.submit(handle.compilation_cache.publish)
 
         logger.info(
             "vLLM environment ready",

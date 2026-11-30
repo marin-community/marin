@@ -216,6 +216,44 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
     other_args.close()
 
 
+def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
+    def prepare(rank: int, address: str) -> VllmCompilationCache:
+        return VllmCompilationCache.prepare(
+            launcher_identity="cuda-vllm",
+            compile_identity=VllmCompileIdentity.from_vllm_args(
+                model_name_or_path="test/model",
+                extra_cli_args=(
+                    "--master-addr",
+                    address,
+                    f"--data-parallel-address={address}",
+                    "--node-rank",
+                    str(rank),
+                    "--pipeline-parallel-size",
+                    "2",
+                ),
+            ),
+            environment={},
+        )
+
+    for rank in range(2):
+        cache = prepare(rank, "10.0.0.1")
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / "graph.bin"
+            graph.parent.mkdir(parents=True, exist_ok=True)
+            graph.write_text(f"stage {rank}")
+            cache.publish()
+        finally:
+            cache.close()
+
+    for rank in range(2):
+        cache = prepare(rank, "10.0.0.2")
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / "graph.bin"
+            assert graph.read_text() == f"stage {rank}"
+        finally:
+            cache.close()
+
+
 def test_chat_template_cache_identity_uses_content(
     local_marin_prefix: Path,
     tmp_path: Path,
