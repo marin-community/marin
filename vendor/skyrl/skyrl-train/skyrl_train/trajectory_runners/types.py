@@ -21,6 +21,7 @@ REWARD_SHAPING_COMPONENT_NAMES = (
     "successful_length",
     "reasoning_span",
     "loop_judge",
+    "loop",
 )
 ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
@@ -90,6 +91,7 @@ class RewardShapingComponents(TypedDict):
     overlong: float
     successful_length: float
     reasoning_span: float
+    loop: float
 
 
 class RewardShapingLoopSpan(TypedDict):
@@ -144,6 +146,8 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
+    # Per row, the canonical loop-detector identity of each assistant turn (rollout projection).
+    action_identities: NotRequired[List[List[str]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
