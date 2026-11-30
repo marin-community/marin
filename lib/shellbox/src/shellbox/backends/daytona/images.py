@@ -168,18 +168,6 @@ class PrunedImage:
     action: PruneAction
 
 
-def prune_candidates(images: list[Image], *, keep: frozenset[str], created_before: datetime | None) -> list[Image]:
-    """The Shellbox images that no kept spec names, and that predate ``created_before`` when it is set."""
-    return [
-        image
-        for image in images
-        if image.name is not None
-        and image.name.startswith(IMAGE_PREFIX)
-        and image.name not in keep
-        and (created_before is None or image.created_at < created_before)
-    ]
-
-
 async def prune_images(
     client: AsyncDaytonaV2Client,
     *,
@@ -187,14 +175,20 @@ async def prune_images(
     created_before: datetime | None,
     delete: bool,
 ) -> list[PrunedImage]:
-    """Delete, or only list, the Shellbox images that ``prune_candidates`` selects.
+    """Delete, or only list, the Shellbox images that no kept spec names.
 
-    Images that Shellbox did not name are never selected. An image that a sandbox
-    still uses is kept and reported as in use.
+    With ``created_before``, only older images are selected. Images that Shellbox did not
+    name are never selected. An image that a sandbox still uses is kept and reported as in use.
     """
     pruned = []
-    for image in prune_candidates(await list_images(client), keep=keep, created_before=created_before):
-        assert image.name is not None
+    for image in await list_images(client):
+        if (
+            image.name is None
+            or not image.name.startswith(IMAGE_PREFIX)
+            or image.name in keep
+            or (created_before is not None and image.created_at >= created_before)
+        ):
+            continue
         action = PruneAction.WOULD_DELETE
         if delete:
             try:
