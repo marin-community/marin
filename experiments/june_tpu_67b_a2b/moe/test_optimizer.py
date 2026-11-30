@@ -26,10 +26,11 @@ _PRELUDE = textwrap.dedent(
         return {"mlp": {"expert_mlp": {"w_down": w_down}}}
 
 
-    def one_step(expert_normalization, p, g):
-        config = GrugMoeMuonHConfig(learning_rate=0.02, warmup=0.0, expert_normalization=expert_normalization)
+    def one_step(expert_normalization, expert_params, expert_grads):
+        settings = {} if expert_normalization is None else {"expert_normalization": expert_normalization}
+        config = GrugMoeMuonHConfig(learning_rate=0.02, warmup=0.0, **settings)
         transform = config.build(num_train_steps=10)
-        updates, _ = transform.update(bank(g), transform.init(bank(p)), bank(p))
+        updates, _ = transform.update(bank(expert_grads), transform.init(bank(expert_params)), bank(expert_params))
         return updates["mlp"]["expert_mlp"]["w_down"]
     """
 )
@@ -52,13 +53,12 @@ def test_stacked_expert_update_with_per_expert_normalization_matches_each_unstac
     )
 
 
-@pytest.mark.parametrize(("expert_normalization", "sphere_axes"), [("all_experts", (1, 2, 3)), ("per_expert", (2, 3))])
+@pytest.mark.parametrize(("expert_normalization", "sphere_axes"), [(None, (1, 2, 3)), ("per_expert", (2, 3))])
 def test_stacked_expert_step_keeps_the_selected_sphere(expert_normalization, sphere_axes):
     # The default keeps one Frobenius sphere per layer, as the June 67B run trained; per-expert keeps one per expert.
     _run(
         f"""
-        assert GrugMoeMuonHConfig().expert_normalization == ExpertNormalization.ALL_EXPERTS
-        new_params = params + one_step(ExpertNormalization("{expert_normalization}"), params, grads)
+        new_params = params + one_step({expert_normalization!r}, params, grads)
         norms = lambda x: jnp.sqrt(jnp.sum(jnp.square(x), axis={sphere_axes}))
         assert jnp.allclose(norms(new_params), norms(params), rtol=1e-5)
         assert not jnp.allclose(new_params, params)

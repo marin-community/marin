@@ -216,9 +216,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     Three LR groups:
     - ``muonh``: matrices (attn, MoE MLP, shared) **and** all GatedNorms.
       Newton-Schulz orthogonalisation + Frobenius hyperball scale-invariant step.
-      Four-dimensional (layer-stacked) expert banks use hero-EP's backend, which orthogonalises each expert's
-      matrix and rescales as ``expert_normalization`` selects; two- and three-dimensional leaves use the generic
-      backend.
+      Four-dimensional (layer-stacked) expert banks are orthogonalised per expert and rescaled as
+      ``expert_normalization`` selects.
     - ``adamh``: ``lm_head`` / ``output_proj``.
     - ``adam``: ``token_embed`` / ``router`` / ``router_bias`` / ``attn_gate``
       / 1-D norm weights.
