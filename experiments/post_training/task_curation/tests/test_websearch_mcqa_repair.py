@@ -14,6 +14,7 @@ rejections cover the package shapes the conversion refuses.
 
 import base64
 import json
+from pathlib import Path
 
 from taskcompendium.models import (
     AnswerType,
@@ -187,3 +188,43 @@ def test_binding_declares_the_repair_contract() -> None:
     assert INGEST_CONVERTER.grader is None
     assert INGEST_CONVERTER.controls.golden is not None
     assert INGEST_CONVERTER.controls.golden.__name__ == "reference_reply"
+
+
+def _real_self_contained_rows() -> list[dict]:
+    """Two REAL rows from the re-packaged cohort (3c5ce2b1-retained), with the
+    inline payload bytes trimmed — the conversion reads the contract's shape,
+    not the dockerfile bytes."""
+    fixture = Path(__file__).with_name("fixtures") / "websearch-mcqa-self-contained-rows.json"
+    return json.loads(fixture.read_text())
+
+
+def test_the_self_contained_mcq_layout_converts_through() -> None:
+    """The re-packaged cohort's rows are already the final contract: the question
+    rides in the conversation and the mcq grader carries its expected option.
+    The converter passes those rows through unchanged (the declaration's
+    re-bound pin holds) — regression on real rows."""
+    for index, spec in enumerate(_real_self_contained_rows()):
+        row = RawRow(
+            id=spec["id"],
+            source=ROW_SOURCE,
+            data={"path": spec["source"]["row"], "task_spec": json.dumps(spec), "task_sha256": "0" * 64, "runtime": {}},
+        )
+        result = convert(row, CONTEXT)
+        assert not isinstance(result, ImportRejection), f"row {index} rejected: {result.reason}: {result.detail}"
+        task = result.task if isinstance(result, NormalizedTask) else result
+        assert task.id == spec["id"]
+        assert task.grader.parameters["expected"] == spec["grader"]["parameters"]["expected"]
+        assert any(
+            getattr(event, "role", None) == "user" and str(getattr(event, "content", "")).strip()
+            for event in task.context.events
+        )
+
+
+def test_the_old_package_layout_still_routes_through_the_archive_conversion() -> None:
+    """The original retained layout keeps its archived-contract conversion."""
+    result = convert(
+        retained_row(with_verifier_data(PACKAGE_FILES, {"expected_answer": "B", "output_regex": MCQA_REGEX})),
+        CONTEXT,
+    )
+    task = converted(result)
+    assert task.grader.parameters["expected"] == "B"

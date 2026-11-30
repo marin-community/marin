@@ -3,19 +3,23 @@
 
 """Repair-convert the pinned web-search MCQA cohort into in-process MCQA TaskSpecs.
 
-The excluded declaration pins a retained Harbor cohort whose rows are native
-packages with a ``NoGrader`` placeholder. Each package's verifier resources carry
-the original Nemotron Gym MCQA contract: an ``instruction.md`` with the
-``\\boxed{}``-free option list and a ``tests/verifier_data.json`` holding the
-expected option letter and the source's extraction regex. The row converter
-rebuilds that unpacked archive shape from the verifier resources and applies the
-maintained knowledge-MCQA conversion, so the letter grading runs in process and
-the answer-file delivery wrapper becomes the option-letter convention — the same
-rewriting the sibling ``knowledge-mcqa-v2`` catalog conversion applies.
+Two retained layouts express the same MCQA contract. The original retained
+Harbor cohort's rows are native packages with a ``NoGrader`` placeholder whose
+verifier resources carry the original Nemotron Gym MCQA contract: an
+``instruction.md`` with the ``\\boxed{}``-free option list and a
+``tests/verifier_data.json`` holding the expected option letter and the
+source's extraction regex. The re-packaged cohort's rows are self-contained
+TaskSpecs: the question rides in the conversation, the mcq grader carries its
+expected option in its parameters, and the verifier resources are empty. The
+row converter handles both: the package layout rebuilds the unpacked archive
+shape and applies the maintained knowledge-MCQA conversion; the self-contained
+layout validates the contract and passes the TaskSpec through. Either way the
+letter grading runs in process and the answer-file delivery wrapper becomes
+the option-letter convention.
 
-A row whose package bytes the conversion cannot express (missing instruction or
-verifier data, an unknown extraction regex, a key outside the listed options) is
-a typed rejection with its evidence, never a silent rewrite.
+A row the conversion cannot express (missing instruction in either layout, an
+unknown extraction regex, a key outside the listed options) is a typed
+rejection with its evidence, never a silent rewrite.
 """
 
 import base64
@@ -76,8 +80,43 @@ def retained_package(row: RawRow) -> dict | ImportRejection:
     return data
 
 
+def self_contained_mcqa_task(row: RawRow) -> TaskSpec | None:
+    """The re-packaged cohort's self-contained MCQA TaskSpec row, when the row is one.
+
+    The re-packaged cohort's rows are already the final contract: the question
+    rides in the conversation, the mcq grader carries its expected option in its
+    parameters, and the verifier resources are empty. Returns ``None`` when the
+    row is the older package layout instead.
+    """
+    try:
+        task = TaskSpec.model_validate_json(row.data["task_spec"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(resource.path == INSTRUCTION for resource in task.resources.verifier):
+        return None  # the older package layout: the archived contract is present
+    grader = task.grader
+    parameters = getattr(grader, "parameters", None) or {}
+    expected = parameters.get("expected")
+    if not isinstance(expected, str) or not expected.strip():
+        return None
+    if not any(
+        getattr(event, "role", None) == "user" and str(getattr(event, "content", "")).strip()
+        for event in task.context.events or ()
+    ):
+        return None
+    return task
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
-    """Convert one retained MCQA row through the maintained knowledge-MCQA conversion."""
+    """Convert one retained MCQA row through the maintained knowledge-MCQA conversion.
+
+    The self-contained layout passes its complete TaskSpec through unchanged
+    (the contract is already the final mcq form); the package layout rebuilds
+    the unpacked archive shape and applies the knowledge-MCQA conversion.
+    """
+    task = self_contained_mcqa_task(row)
+    if task is not None:
+        return task
     data = retained_package(row)
     if isinstance(data, ImportRejection):
         return data
