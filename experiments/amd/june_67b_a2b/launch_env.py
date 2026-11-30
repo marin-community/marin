@@ -1,11 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Startup check of the Vultr MI355X launch environment that ``vultr/launch_env.sh`` sets.
+"""Validate and log launch settings from ``vultr/launch_env.sh``.
 
-Multi-node training on Vultr needs ``NCCL_PROTO=Simple`` (other RCCL protocols let a cross-node all-reduce read
-stale inputs, which doubles the loss) and XLA command buffers off (they corrupt device memory). A process started
-without them is refused; every other launch setting is logged so a run's log shows what took effect.
+On Vultr, cross-node all-reduce can read stale inputs without ``NCCL_PROTO=Simple``, doubling the loss.
+XLA command buffers can corrupt device memory on this stack.
 """
 
 import logging
@@ -29,7 +28,10 @@ LOGGED_VARIABLES = (
 
 
 def check_launch_env(num_processes: int) -> None:
-    """Raise if a multi-process run lacks the required RCCL or XLA settings, then log the launch settings."""
+    """Require NCCL_PROTO=Simple for multi-process runs and disabled command buffers for all runs.
+
+    Log selected environment variables and the open-file limit after validation.
+    """
     env = os.environ
     if num_processes > 1 and env.get("NCCL_PROTO") != REQUIRED_NCCL_PROTO:
         raise ValueError(

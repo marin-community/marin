@@ -2,8 +2,7 @@
 # at the checkout root, before the first srun:
 #   source experiments/amd/june_67b_a2b/vultr/launch_env.sh
 # It sets PY (the pinned JAX stack), PYTHONPATH, the RCCL, XLA and JAX settings, W&B paths and the open-file limit,
-# and defines srun_with_startup_retry. rehearsal.py refuses to start multi-node without the settings marked
-# "checked" below and logs them all at startup.
+# and defines srun_with_startup_retry. rehearsal.py validates the settings marked "checked" below.
 
 WORK=/work/openathena-ihodes/asartran
 
@@ -55,7 +54,7 @@ STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
 
 # srun_with_startup_retry LOG_PREFIX ARGS...: srun one process per node with all 8 GPUs, writing each task's output
-# to LOG_PREFIX-<task>.log (tasks 0-9). If no task logs step 0 within STUCK_TIMEOUT seconds of the first "Initialize clique ...
+# to LOG_PREFIX-<task>.log. If no task logs step 0 within STUCK_TIMEOUT seconds of the first "Initialize clique ...
 # may be stuck" warning, or within STARTUP_TIMEOUT seconds of launch, it kills the step and launches again, up to
 # STARTUP_RETRIES times; a hung attempt's logs are kept as LOG_PREFIX-<task>.hung<N>.log. Returns srun's status.
 srun_with_startup_retry() {
