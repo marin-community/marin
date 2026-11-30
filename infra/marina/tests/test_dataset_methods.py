@@ -4,6 +4,7 @@
 import hashlib
 
 import pytest
+from finestore.rl.status_taxonomy import SourceMethod
 
 from infra.marina.apps.rl_data_catalog.server.methods import (
     DatasetVariant,
@@ -20,10 +21,12 @@ def test_method_tags_union_variant_receipts_and_leave_parent_unchanged():
     parent = rl_variant(DECLARATION)
     child = sft_variant(DECLARATION["id"])
     projection = variant_projection(DECLARATION, [parent.model_dump(mode="json"), child.model_dump(mode="json")])
-    assert projection["method_tags"] == ["rl", "sft"]
-    assert parent.tags == frozenset({"rl"})
+    # Ruling 70 types the served Method column: legacy stored tags rl/sft validate as
+    # SourceMethod members and never re-enter new records.
+    assert projection["method_tags"] == ["RL", "SFT-viable"]
+    assert parent.tags == frozenset({SourceMethod.RL})
     assert projection["method_variants"][1]["input"]["variant_id"] == "sft-v1"
-    assert variant_projection(DECLARATION, None)["method_tags"] == ["rl"]
+    assert variant_projection(DECLARATION, None)["method_tags"] == ["RL"]
     with pytest.raises(ValueError, match="belong to their source"):
         variant_projection({**DECLARATION, "id": "Fixture:other"}, [child.model_dump(mode="json")])
 
