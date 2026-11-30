@@ -9,22 +9,15 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cluster.bundle import content_id
 from iris.cluster.controller.auth import ControllerAuth
-from iris.rpc import controller_pb2, job_pb2
+from iris.rpc import controller_pb2
 from iris.rpc.auth import FEDERATION_PEER_ROLE
-from iris.testing.controller import make_direct_job_request
+from iris.testing.controller import make_durable_job_request
 from iris.testing.federation import make_service
 from rigging.server_auth import VerifiedIdentity, identity_scope
 
 
-def durable_request(name):
-    request = make_direct_job_request(name, replicas=1)
-    request.submission_id = uuid.uuid4().hex
-    request.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
-    return request
-
-
 def test_content_references_and_hop_freshness_recover_the_same_receipt(controller_service):
-    request = durable_request("content")
+    request = make_durable_job_request("content")
     request.entrypoint.workdir_files["runner.py"] = b"print('hello')"
     receipt = controller_service.submit_job(request, None)
     retry = controller_pb2.Controller.LaunchJobRequest()
@@ -40,7 +33,7 @@ def test_content_references_and_hop_freshness_recover_the_same_receipt(controlle
 
 
 def test_native_callers_can_independently_use_the_same_uuid(controller_service):
-    request = durable_request("first")
+    request = make_durable_job_request("first")
     with identity_scope(VerifiedIdentity(user_id="alice", role="task", job_id="/alice/first-root")):
         first = controller_service.submit_job(request, None)
     request.name = "/test-user/second"
@@ -54,7 +47,7 @@ def test_handoff_replay_reauthorizes_and_preserves_original_caller_scope(tmp_pat
     auth = ControllerAuth(provider="cidr", allowed_submitters=("submitter@example.invalid",))
     with ExitStack() as stack:
         service, _ = make_service(stack, "peer", tmp_path, log_client, auth=auth)
-        request = durable_request("received")
+        request = make_durable_job_request("received")
         request.federation.requester_id = "parent"
         request.federation.submitting_user = "submitter@example.invalid"
         request.federation.handoff_nonce = uuid.uuid4().hex

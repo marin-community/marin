@@ -1,9 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import threading
 import uuid
-from wsgiref.simple_server import make_server
 
 import pytest
 from connectrpc.code import Code
@@ -16,6 +14,7 @@ from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceWSGIApplication
 from iris.testing.controller import make_direct_job_request
+from iris.testing.rpc_server import serving_rpc
 from iris.version import client_revision_date
 from rigging.server_auth import VerifiedIdentity, identity_scope
 
@@ -43,15 +42,11 @@ def test_lost_admission_reply_retries_the_durable_rpc(controller_service, bindin
         start_response(*captured[0])
         return [payload]
 
-    server = make_server("127.0.0.1", 0, lose_first_reply)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    address = f"http://127.0.0.1:{server.server_port}"
     submitted = make_direct_job_request("lost-reply", replicas=1)
     submitted.submission_id = uuid.uuid4().hex
     submitted.client_revision_date = client_revision_date()
     submitted.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
-    try:
+    with serving_rpc(lose_first_reply) as address:
         if binding == "client":
             client = RemoteClusterClient(address)
             try:
@@ -77,10 +72,6 @@ def test_lost_admission_reply_retries_the_durable_rpc(controller_service, bindin
         tasks = controller_service.list_tasks(controller_pb2.Controller.ListTasksRequest(job_id=job_id), None)
         assert len(tasks.tasks) == 1
         assert paths == [SUBMIT_ENDPOINT] * 2
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 @pytest.mark.parametrize("binding", ["client", "federation"])
@@ -92,30 +83,24 @@ def test_old_controller_refusal_never_falls_back_to_launch(binding):
         start_response("501 Not Implemented", [("Content-Type", "application/json")])
         return [b'{"code":"unimplemented","message":"unknown method"}']
 
-    server = make_server("127.0.0.1", 0, old_controller)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    address = f"http://127.0.0.1:{server.server_port}"
-    client = RemoteClusterClient(address) if binding == "client" else rpc_peer(address)
     submitted = make_direct_job_request("old-controller", replicas=1)
     submitted.submission_id = uuid.uuid4().hex
     submitted.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
-    try:
-        with pytest.raises(ConnectError) as refused:
+    with serving_rpc(old_controller) as address:
+        client = RemoteClusterClient(address) if binding == "client" else rpc_peer(address)
+        try:
+            with pytest.raises(ConnectError) as refused:
+                if binding == "client":
+                    client.submit_durable(submitted)
+                else:
+                    client.launch_job(submitted)
+            assert refused.value.code == Code.UNIMPLEMENTED
+            assert paths == [SUBMIT_ENDPOINT]
+        finally:
             if binding == "client":
-                client.submit_durable(submitted)
+                client.shutdown()
             else:
-                client.launch_job(submitted)
-        assert refused.value.code == Code.UNIMPLEMENTED
-        assert paths == [SUBMIT_ENDPOINT]
-    finally:
-        if binding == "client":
-            client.shutdown()
-        else:
-            client.close()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+                client.close()
 
 
 def test_receipt_bound_status_refuses_same_uuid_and_name_from_another_caller(controller_service, state):
@@ -127,17 +112,12 @@ def test_receipt_bound_status_refuses_same_uuid_and_name_from_another_caller(con
         writes.delete_job(tx, JobName.from_wire(original.job_id))
     with identity_scope(VerifiedIdentity(user_id="other-caller", role="admin")):
         replacement = controller_service.submit_job(submitted, None)
-    server = make_server("127.0.0.1", 0, ControllerServiceWSGIApplication(controller_service))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    client = RemoteClusterClient(f"http://127.0.0.1:{server.server_port}")
-    try:
-        with pytest.raises(ConnectError) as absent:
-            client.get_admitted_job(original)
-        assert absent.value.code == Code.NOT_FOUND
-        assert client.get_admitted_job(replacement).job_id == replacement.job_id
-    finally:
-        client.shutdown()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with serving_rpc(ControllerServiceWSGIApplication(controller_service)) as address:
+        client = RemoteClusterClient(address)
+        try:
+            with pytest.raises(ConnectError) as absent:
+                client.get_admitted_job(original)
+            assert absent.value.code == Code.NOT_FOUND
+            assert client.get_admitted_job(replacement).job_id == replacement.job_id
+        finally:
+            client.shutdown()
