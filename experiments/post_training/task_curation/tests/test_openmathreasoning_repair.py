@@ -8,12 +8,15 @@ from huggingface_hub import hf_hub_download
 from pyarrow.parquet import read_table
 from taskcompendium.models import Source
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import RawRow
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import has_oracle_solution
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS, math_golden
-from experiments.post_training.task_curation.datasets.tasktrove.openmathreasoning_repair import INGEST_CONVERTER
+from experiments.post_training.task_curation.datasets.tasktrove.openmathreasoning_repair import (
+    INGEST_CONVERTER,
+    convert,
+)
 from experiments.post_training.task_curation.tests.conversion import FIXTURE_GRADER_ENVIRONMENT
 
 REPO = "open-thoughts/TaskTrove"
@@ -56,3 +59,26 @@ def test_binding_converts_a_pinned_row_through_the_family_conversion(pinned_row)
     if has_oracle_solution(task):
         submission = math_golden(task)
         assert submission is not None, "an oracle-bearing task must yield a reference control"
+
+
+def test_a_family_rejection_propagates_instead_of_crashing(pinned_row, monkeypatch) -> None:
+    """A row the family converter rules out is a recorded rejection, not a crash:
+    the first in-flight prepare died retargeting an ImportRejection's missing id
+    (the binding must propagate the rejection unchanged)."""
+    rejection = ImportRejection(
+        kind=ImportFailureKind.SOURCE_DEFECT, reason="reviewed_defect", detail="fixture rejection"
+    )
+
+    class RejectingConverter:
+        def __init__(self, *args):
+            pass
+
+        def __call__(self, row, context):
+            return rejection
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.datasets.tasktrove.openmathreasoning_repair.TaskTroveConverter",
+        RejectingConverter,
+    )
+
+    assert convert(pinned_row, ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT)) is rejection

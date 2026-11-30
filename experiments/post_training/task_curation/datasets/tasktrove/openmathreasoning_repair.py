@@ -17,7 +17,7 @@ family omits and the oracle-bearing population requires).
 
 from finestore.rl.curation import TaskFormat
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import NormalizedTask, RawRow
+from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter
@@ -35,10 +35,18 @@ def _openreasoning_source():
     return next(source for source in SOURCES if source.config == CONFIG)
 
 
-def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
-    """One raw TaskTrove row through the math family's openmathreasoning conversion."""
+def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+    """One raw TaskTrove row through the math family's openmathreasoning conversion.
+
+    The family converter rejects rows its own checks rule out (``ImportRejection``);
+    the rejection propagates unchanged — a rejected row is a recorded conversion
+    rejection, never a crash (the first in-flight prepare crashed here: the
+    binding retargeted the rejection's identity and died on its missing id).
+    """
     decoded = unpack_task_binary(dict(row.data), context)
     converted = TaskTroveConverter(CONFIG, _openreasoning_source().convert)(RawRow(row.id, row.source, decoded), context)
+    if isinstance(converted, ImportRejection):
+        return converted
     task = converted.task if isinstance(converted, NormalizedTask) else converted
     repaired, changes = retarget_row_identity(task, row)
     return NormalizedTask(repaired, changes)
