@@ -14,7 +14,7 @@ pytestmark = pytest.mark.integration
 def _projection(record: dict, *, main_control: bool = False) -> dict:
     projected = record.copy()
     projected["has_grader_report"] = projected.pop("grader_report", None) is not None
-    projected.pop("launch_config", None)
+    projected["has_launch_config"] = projected.pop("launch_config", None) is not None
     projected["is_main_control"] = main_control
     return projected
 

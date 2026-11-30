@@ -1,7 +1,10 @@
-import { controlHistory, hasProgress, isCleanMain, showProgress } from './progress.js';
+import { controlHistory, showProgress } from './progress.js';
 
 const $ = (id) => document.getElementById(id);
+const CONTROL_MODELS = 'control-models';
+const REPOSITORY = 'https://github.com/marin-community/marin';
 let runs = [];
+let controlModels = new Set();
 const selectedAttempts = new Map();
 
 function element(tag, text, attrs = {}) {
@@ -11,7 +14,6 @@ function element(tag, text, attrs = {}) {
   return node;
 }
 const series = (run) => run.series ?? run.label;
-const grafanaLink = (run) => run.grafana_url && /^https:\/\/grafana\.oa\.dev\//.test(run.grafana_url) ? element('a', 'Grafana ↗', { href: run.grafana_url, target: '_blank', rel: 'noopener noreferrer' }) : null;
 const number = (value, digits = 4) => Number.isFinite(value) ? value.toFixed(digits) : '—';
 const percent = (value) => value == null ? 'unavailable' : `${number(value, 2)}%`;
 const comparison = (row) => `${row.metric}: ${number(row.control)} → ${number(row.run)}, Δ ${percent(row.delta_percent)}, noise ±${percent(row.noise_percent)}${row.passes == null ? '' : row.passes ? ' · PASS' : ' · FAIL'}`;
@@ -68,20 +70,32 @@ function configuration(run) {
   });
   return details;
 }
+function attemptLinks(run, { detail = false, config } = {}) {
+  const links = element('div', null, { class: 'links' });
+  const external = (label, href) => links.append(element('a', label, { href, target: '_blank', rel: 'noopener noreferrer' }));
+  if (/^[0-9a-f]{7,40}$/i.test(run.commit ?? '')) external(detail ? 'Source commit' : 'Commit', `${REPOSITORY}/commit/${run.commit}`);
+  if (detail) {
+    if (Number.isInteger(run.pr_number)) external(`PR #${run.pr_number}`, `${REPOSITORY}/pull/${run.pr_number}`);
+    else if (run.branch) external(run.branch, `${REPOSITORY}/tree/${encodeURIComponent(run.branch)}`);
+  }
+  if (/^https:\/\/wandb\.ai\//.test(run.wandb_url ?? '')) external('W&B', run.wandb_url);
+  if (/^https:\/\/grafana\.oa\.dev\//.test(run.grafana_url ?? '')) external('Grafana', run.grafana_url);
+  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
+  if (run.iris_job_id?.startsWith('/')) external('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(run.iris_job_id)}`);
+  if (config) {
+    const button = element('button', 'Config');
+    button.onclick = () => { config.open = true; config.scrollIntoView({ block: 'nearest' }); };
+    links.append(button);
+  }
+  if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + route(run).slice(1) }));
+  if (detail) links.append(element('a', 'Link to this run', { href: route(run) }));
+  return links;
+}
 function showDetails(run) {
   $('detail-title').textContent = run.label;
   const body = $('detail-body'); body.replaceChildren();
-  body.append(element('p', run.status === 'failed' ? 'The native attempt or a recorded invariant failed. See the named facts.' : 'Recorded native attempt.', { class: 'note' }));
-  const links = element('div', null, { class: 'links' });
-  const explicitWandb = run.wandb_url;
-  if (explicitWandb && /^https:\/\/wandb\.ai\//.test(explicitWandb)) links.append(element('a', 'W&B run ↗', { href: explicitWandb, target: '_blank', rel: 'noopener noreferrer' }));
-  const grafana = grafanaLink(run);
-  if (grafana) links.append(grafana);
-  if (typeof run.issue === 'number') links.append(element('a', `Experiment #${run.issue} ↗`, { href: `https://github.com/marin-community/marin/issues/${run.issue}`, target: '_blank', rel: 'noopener noreferrer' }));
-  if (isCleanMain(run)) links.append(element('a', 'Source commit ↗', { href: `https://github.com/marin-community/marin/commit/${run.commit}`, target: '_blank', rel: 'noopener noreferrer' }));
-  if (run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + route(run).slice(1) }));
-  links.append(element('a', 'Link to this run', { href: route(run) }));
-  body.append(links);
+  const config = run.has_launch_config ? configuration(run) : null;
+  body.append(attemptLinks(run, { detail: true, config }));
   const fields = element('dl', null, { class: 'detail-grid' });
   const facts = [
     ['Model', run.model], ['Preset', series(run)], ['Preset version', run.preset_version],
@@ -101,7 +115,8 @@ function showDetails(run) {
     ['Engine facts', run.engine == null ? null : JSON.stringify(run.engine)],
   ];
   for (const [title, value] of facts) addField(fields, title, value);
-  body.append(fields, configuration(run));
+  body.append(fields);
+  if (config) body.append(config);
   if (run.gate_result) {
     body.append(element('h3', `Gate report · ${run.gate_result.replicates} replicate(s)`));
     for (const row of run.gate_result.comparisons) body.append(element('p', comparison(row)));
@@ -129,10 +144,11 @@ function followHash() {
 
 function render() {
   const model = $('model-filter').value;
-  const matching = model ? runs.filter((run) => run.model === model) : runs;
+  const matching = model === CONTROL_MODELS ? runs.filter((run) => controlModels.has(run.model))
+    : model ? runs.filter((run) => run.model === model) : runs;
   const groups = groupedRuns(matching), selected = visibleRuns(groups);
   const preset = $('progress-preset'), previous = preset.value;
-  const choices = new Map(matching.filter((run) => run.model && run.series && hasProgress(run))
+  const choices = new Map(matching.filter((run) => run.model && run.series && run.is_main_control)
     .map((run) => [JSON.stringify([run.model, run.series]), `${run.model} · ${run.series}`]));
   preset.replaceChildren(...[...choices].sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => element('option', label, { value })));
@@ -152,8 +168,13 @@ function render() {
   empty.textContent = `No completed controls with measurements for ${branch.value} on this preset.`;
   $('count').textContent = `${selected.length} runs · ${matching.length} recorded attempts`;
   $('attempts').replaceChildren(...[...selected].sort((a, b) => attemptTime(b) - attemptTime(a)).map((run) => {
-    const tr = element('tr');
-    const name = element('td'), button = element('button', run.label); button.onclick = () => { location.hash = route(run); }; name.append(button);
+    const tr = element('tr', null, { tabindex: '0' });
+    const open = () => { location.hash = route(run); };
+    tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
+    tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
+    const name = element('td'), button = element('button', 'Details', { 'aria-label': `Details for ${run.label}` });
+    button.onclick = open;
+    name.append(element('strong', run.label, { class: 'run-name' }), button);
     const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
     for (const attempt of groups.get(run.run_id)) {
       const option = element('option', `${attempt.started_at ?? attempt.run_date ?? attempt.completed_at ?? 'Time unavailable'} · ${attempt.attempt_id} · ${attempt.status}`, { value: attempt.attempt_id });
@@ -162,8 +183,8 @@ function render() {
     }
     attempts.onchange = () => { location.hash = route(groups.get(run.run_id).find((attempt) => attempt.attempt_id === attempts.value)); };
     name.append(attempts, element('span', run.status, { class: run.status === 'failed' ? 'warning' : 'note' }));
-    const grafana = grafanaLink(run);
-    if (grafana) name.append(grafana);
+    const links = attemptLinks(run);
+    if (links.childElementCount) name.append(links);
     const report = run.gate_result;
     const objectives = element('td'), constraints = element('td'), verdict = element('td');
     if (report) {
@@ -192,9 +213,10 @@ async function refresh() {
     if (!response.ok) throw new Error(`Could not load runs (${response.status}).`);
     const data = await response.json(); runs = data.runs;
     const filter = $('model-filter'), previous = filter.value;
-    const models = [...new Set(runs.map((run) => run.model).filter(Boolean))].sort();
-    filter.replaceChildren(element('option', 'All models', { value: '' }), ...models.map((model) => element('option', model, { value: model })));
-    if (models.includes(previous)) filter.value = previous;
+    controlModels = new Set(runs.filter((run) => run.model && run.is_main_control).map((run) => run.model));
+    filter.replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
+      element('option', 'All models', { value: '' }), ...[...controlModels].sort().map((model) => element('option', model, { value: model })));
+    if (previous === '' || controlModels.has(previous)) filter.value = previous;
     $('warnings').hidden = !(data.skipped_records?.length);
     $('warnings').textContent = (data.skipped_records ?? []).map((record) => `Skipped malformed record ${record.run_id}/${record.attempt_id}: ${record.error}`).join('\n');
     followHash();

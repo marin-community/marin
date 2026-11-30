@@ -154,7 +154,8 @@ def create_api(services):
                     """SELECT run_id, attempt_id,
                     CASE WHEN jsonb_typeof(record) = 'object' THEN record - 'grader_report' - 'launch_config'
                          ELSE record END AS record,
-                    COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report
+                    COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
+                    COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
                     FROM rl_runs ORDER BY run_id, attempt_id"""
                 )
             ).mappings()
@@ -179,6 +180,7 @@ def create_api(services):
                     skipped.append({"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason})
                     continue
                 record["has_grader_report"] = row["has_grader_report"]
+                record["has_launch_config"] = row["has_launch_config"]
                 records.append(record)
                 summaries.append(summary)
         controls = {(summary.run_id, summary.attempt_id) for summary in completed_controls(summaries)}
