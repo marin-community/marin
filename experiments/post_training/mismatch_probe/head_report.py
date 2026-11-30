@@ -19,7 +19,16 @@ from typing import NamedTuple
 import click
 import numpy as np
 
-from experiments.post_training.mismatch_probe.launch import HEAD_PRECISION
+from experiments.post_training.mismatch_probe.launch import (
+    BF16_BASELINE_ARM,
+    BF16_HEAD_DTYPE,
+    BF16_REPEAT_ARM,
+    BOTH_FP32_ARM,
+    FP32_HEAD_DTYPE,
+    HEAD_PRECISION,
+    MEGATRON_FP32_ARM,
+    VLLM_FP32_ARM,
+)
 from experiments.post_training.mismatch_probe.metrics import comparison_metrics, prompt_cluster_bootstrap
 from experiments.post_training.mismatch_probe.report import (
     ArchiveData,
@@ -129,7 +138,7 @@ def _check_frozen_identity(baseline: ArchiveData, archive: ArchiveData, arm: str
 
 
 def _check_reuse(baseline: ArchiveData, archive: ArchiveData, arm: str) -> None:
-    if arm != "bf16" and archive.manifest.source_probe_archive != baseline.manifest.archive:
+    if arm != BF16_BASELINE_ARM and archive.manifest.source_probe_archive != baseline.manifest.archive:
         raise ValueError(f"{arm} did not reuse the BF16 collector archive")
 
 
@@ -148,10 +157,12 @@ def _check_token_ids(archive: ArchiveData, arm: str) -> None:
 
 def _check_head_flags(archive: ArchiveData, arm: str) -> None:
     config = json.loads(archive.manifest.config_json)
-    serving_head = config["generator"]["engine_init_kwargs"].get("hf_overrides", {}).get("head_dtype", "bfloat16")
+    serving_head = config["generator"]["engine_init_kwargs"].get("hf_overrides", {}).get("head_dtype", BF16_HEAD_DTYPE)
     learner_head = config["trainer"]["policy"]["megatron_config"].get("fp32_lm_head", False)
-    serving_fp32, learner_fp32 = HEAD_PRECISION[arm]
-    if serving_head != ("float32" if serving_fp32 else "bfloat16") or learner_head != learner_fp32:
+    precision = HEAD_PRECISION[arm]
+    if serving_head != (FP32_HEAD_DTYPE if precision.serving_fp32 else BF16_HEAD_DTYPE) or (
+        learner_head != precision.learner_fp32
+    ):
         raise ValueError(f"{arm} recorded the wrong head precision flags")
 
 
@@ -182,7 +193,7 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
     only, and replayed the same captured routes on the same tokens with the
     head precision flags its arm name claims.
     """
-    baseline = archives["bf16"]
+    baseline = archives[BF16_BASELINE_ARM]
     result = {"probe_hash": baseline.manifest.probe_hash, "route_hash": route_hash(baseline), "arms": {}}
     for arm, archive in archives.items():
         _check_frozen_identity(baseline, archive, arm)
@@ -192,15 +203,15 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
         _check_head_flags(archive, arm)
         _check_routes(archive, arm)
         result["arms"][arm] = arm_metrics(archive)
-    repeat = archives["bf16-repeat"]
+    repeat = archives[BF16_REPEAT_ARM]
     result["bf16_repeat"] = {
         "serve": repeat_metrics(baseline, repeat, SERVING),
         "trainer": repeat_metrics(baseline, repeat, REPLAY),
     }
-    if "both-fp32" in archives:
+    if BOTH_FP32_ARM in archives:
         result["fp32_repeat"] = {
-            "serve": repeat_metrics(archives["vllm-fp32"], archives["both-fp32"], SERVING),
-            "trainer": repeat_metrics(archives["megatron-fp32"], archives["both-fp32"], REPLAY),
+            "serve": repeat_metrics(archives[VLLM_FP32_ARM], archives[BOTH_FP32_ARM], SERVING),
+            "trainer": repeat_metrics(archives[MEGATRON_FP32_ARM], archives[BOTH_FP32_ARM], REPLAY),
         }
 
     baseline_sums = absolute_gap_sums(baseline)
@@ -210,11 +221,11 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
     prompt_ids = [row.prompt_id for row in baseline.probes]
     result["paired_mean_gap_reduction"] = {}
     for arm, archive in archives.items():
-        if arm == "bf16":
+        if arm == BF16_BASELINE_ARM:
             continue
         # Positive means a smaller train-serve gap. Use the original BF16
         # run as reference for the repeat contrast and both controls for FP32.
-        reduction = baseline_sums - repeat_sums if arm == "bf16-repeat" else averaged_sums - absolute_gap_sums(archive)
+        reduction = baseline_sums - repeat_sums if arm == BF16_REPEAT_ARM else averaged_sums - absolute_gap_sums(archive)
 
         def paired_reduction(indices: list[int], reduction: np.ndarray = reduction) -> dict[str, float]:
             return {"nats": float(reduction[indices].sum() / token_counts[indices].sum())}

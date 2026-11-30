@@ -23,10 +23,10 @@ from skyrlrecipe import ContextBudget, RLEntrypoint, SkyRLRecipe, sections
 
 from experiments.post_training.mismatch_probe.launch import (
     HEAD_PRECISION,
-    ProbeSettings,
     head_probe_recipe,
     head_probe_step,
     require_head_reuse,
+    scoring_probe_settings,
 )
 
 GPUS_PER_NODE = 8
@@ -36,19 +36,9 @@ SEED = 17
 
 def snowball_recipe(arm: str, context_parallel_size: int, prompt_count: int, reuse_probe: str | None) -> SkyRLRecipe:
     require_head_reuse(arm, reuse_probe)
-    _, learner_fp32 = HEAD_PRECISION[arm]
+    learner_fp32 = HEAD_PRECISION[arm].learner_fp32
     geometry = asdict(MegatronGeometry(1, 2, context_parallel_size, 8, 1))
-    settings = ProbeSettings(
-        seed=SEED,
-        prompt_count=prompt_count,
-        samples_per_prompt=SAMPLES_PER_PROMPT,
-        updates=0,
-        keep_fraction=1.0,
-        cache_mode="off",
-        reuse_probe=reuse_probe,
-        resume_path=None,
-        extra_trainer_modes=("router_replay",),
-    )
+    settings = scoring_probe_settings(prompt_count, SAMPLES_PER_PROMPT, reuse_probe, SEED)
     recipe = SkyRLRecipe(
         entrypoint=RLEntrypoint.STANDARD,
         context_budget=ContextBudget(request_window_tokens=4096, max_new_tokens_per_turn=2048, max_turns=1),

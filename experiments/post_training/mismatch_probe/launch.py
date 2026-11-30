@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import click
 import yaml
@@ -33,26 +33,61 @@ from experiments.post_training.iceball_micro import ICEBALL_RL_RECIPE, iceball_r
 
 REPLAY_MODES = ("router_replay", "router_replay_filtered")
 
-# Head-precision arms shared by the Snowball and Mochi probes: arm name to
-# (serving head FP32, learner head FP32).
+BF16_BASELINE_ARM = "bf16"
+BF16_REPEAT_ARM = "bf16-repeat"
+VLLM_FP32_ARM = "vllm-fp32"
+MEGATRON_FP32_ARM = "megatron-fp32"
+BOTH_FP32_ARM = "both-fp32"
+
+
+class HeadPrecision(NamedTuple):
+    """Per-arm LM-head dtype choices for serving and for the learner."""
+
+    serving_fp32: bool
+    learner_fp32: bool
+
+
+# Head-precision arms shared by the Snowball and Mochi probes.
 HEAD_PRECISION = {
-    "bf16": (False, False),
-    "bf16-repeat": (False, False),
-    "vllm-fp32": (True, False),
-    "megatron-fp32": (False, True),
-    "both-fp32": (True, True),
+    BF16_BASELINE_ARM: HeadPrecision(False, False),
+    BF16_REPEAT_ARM: HeadPrecision(False, False),
+    VLLM_FP32_ARM: HeadPrecision(True, False),
+    MEGATRON_FP32_ARM: HeadPrecision(False, True),
+    BOTH_FP32_ARM: HeadPrecision(True, True),
 }
+
+FP32_HEAD_DTYPE = "float32"
+BF16_HEAD_DTYPE = "bfloat16"
+# vLLM engine-config fragment that serves with an FP32 LM head.
+HEAD_DTYPE_OVERRIDE = {"hf_overrides": {"head_dtype": FP32_HEAD_DTYPE}}
 
 
 def head_patch() -> RecipePatch:
     """Serve with an FP32 LM head by overriding the vLLM dtype on load."""
-    return RecipePatch(generator=sections.Generator(engine_init_kwargs={"hf_overrides": {"head_dtype": "float32"}}))
+    return RecipePatch(generator=sections.Generator(engine_init_kwargs=HEAD_DTYPE_OVERRIDE))
 
 
 def require_head_reuse(arm: str, reuse_probe: str | None) -> None:
     """The BF16 arm collects responses; every other arm reuses its archive."""
-    if (arm == "bf16") != (reuse_probe is None):
+    if (arm == BF16_BASELINE_ARM) != (reuse_probe is None):
         raise ValueError("The first BF16 arm collects responses; every other arm must reuse its probe archive")
+
+
+def scoring_probe_settings(
+    prompt_count: int, samples_per_prompt: int, reuse_probe: str | None, seed: int
+) -> ProbeSettings:
+    """Settings for a scoring-only probe: collect once in BF16, rescore elsewhere."""
+    return ProbeSettings(
+        seed=seed,
+        prompt_count=prompt_count,
+        samples_per_prompt=samples_per_prompt,
+        updates=0,
+        keep_fraction=1.0,
+        cache_mode="off",
+        reuse_probe=reuse_probe,
+        resume_path=None,
+        extra_trainer_modes=("router_replay",),
+    )
 
 
 def head_probe_recipe(recipe: SkyRLRecipe, settings: ProbeSettings, arm: str) -> SkyRLRecipe:
@@ -77,8 +112,8 @@ def head_probe_step(
 ) -> ArtifactStep[SkyRLRun]:
     """Assemble the scoring-only SkyRL step for one head-precision arm.
 
-    Marin derives the entrypoint from the plan; the recipe's declared value
-    moves onto the role plan instead of staying in the recipe document.
+    The step binds the model, dataset and topology derived from ``plan`` and
+    always runs scoring-only (no checkpoints exported).
     """
     document = recipe.to_skyrl()
     declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
