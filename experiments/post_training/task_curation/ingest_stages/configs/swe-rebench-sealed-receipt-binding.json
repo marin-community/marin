@@ -1,0 +1,48 @@
+{
+  "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+  "upstream": {
+    "repository": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
+    "revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.repair_releases",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "carry_forward": {
+    "receipts": {
+      "census": [
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/result.json",
+          "sha256": "b30a1445e408e6e73abc4f7a2c87a9a615ef91d932a715f144bcb1f1af7383cf"
+        },
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json",
+          "sha256": "96960a147d54a766240df94a08f8bff99ccd698397f916bdc1c83d4eb93d0f89"
+        }
+      ],
+      "lexical": [
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical-measurement-v3/measurement.json",
+          "sha256": "06626763162f9424e84ca08595ac67e2f47aa5346a1aa2cce8c3b68008d2c28c"
+        }
+      ],
+      "backend-oracle": [
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
+          "sha256": "ee7cfe996a6b392f3fa71969572217b41693433c0a48e1b9ac33e0d4e31d88e6"
+        },
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json",
+          "sha256": "a6a534f91827fc959c9b5f9920e6b75ee437456a5eb2535808cdf02191a07849"
+        }
+      ],
+      "sample-qc": [
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/sample-seal/7d571d03084540e91ee1/summary.json",
+          "sha256": "4e5b01f314e924dc0d3de73b3d631dfd49980167cfc1a884e08f9133f0a89e3a"
+        }
+      ]
+    }
+  }
+}

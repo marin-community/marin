@@ -12,9 +12,9 @@ selects the published private pin as the runnable consumer.
 
 import hashlib
 from dataclasses import replace as dataclass_replace
+from pathlib import Path
 
 from finestore.rl.curation import (
-    OracleFiltrationEvidence,
     OversightEvidence,
     OversightLevel,
     WithinSourceDedupEvidence,
@@ -24,6 +24,10 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.models import IntendedUse
 
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    IngestConfig,
+    load_ingest_config,
+)
 from experiments.post_training.task_curation.prebuilt import (
     PrebuiltCohort,
     import_prebuilt,
@@ -37,87 +41,41 @@ TASKTROVE_UPSTREAM_URL = (
 )
 CONVERTER_REVISION = "900cb18689180a5b41747594a8de534518855ea7"
 
-# The swe-rebench sealed cohort's receipt-binding admission (coordinator ruling
-# 2026-11-29): typed structured constants citing the six sealed s3 receipts by
-# URI and sha256, mirroring the pymethods selection-manifest field structure.
-# The declaration builder is the maintained admission path; no new stage.
-# The merged OracleFilterReceipt v4 is NOT required: the wave seal, the typed
-# exclusions and the grading census cover the campaign chain, and the binding
-# says so explicitly. Every receipt hash verifies at load; a mismatch fails closed.
-SWE_REBENCH_SEALED_RECEIPTS = {
-    "census": {
-        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/result.json",
-        "sha256": "b30a1445e408e6e73abc4f7a2c87a9a615ef91d932a715f144bcb1f1af7383cf",
-    },
-    "lexical": {
-        "uri": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/lexical-measurement-v3/measurement.json"
-        ),
-        "sha256": "06626763162f9424e84ca08595ac67e2f47aa5346a1aa2cce8c3b68008d2c28c",
-    },
-    "grading": {
-        "uri": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-grading/697b77548c7f1b6a042c.json"
-        ),
-        "sha256": "96960a147d54a766240df94a08f8bff99ccd698397f916bdc1c83d4eb93d0f89",
-    },
-    "sample_seal": {
-        "uri": (
-            "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/sample-seal/7d571d03084540e91ee1/summary.json"
-        ),
-        "sha256": "4e5b01f314e924dc0d3de73b3d631dfd49980167cfc1a884e08f9133f0a89e3a",
-    },
-    "typed_exclusions": {
-        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/decision-b-typed-exclusions.json",
-        "sha256": "a6a534f91827fc959c9b5f9920e6b75ee437456a5eb2535808cdf02191a07849",
-    },
-    "wave_seal": {
-        "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json",
-        "sha256": "ee7cfe996a6b392f3fa71969572217b41693433c0a48e1b9ac33e0d4e31d88e6",
-    },
-}
-
-SWE_REBENCH_SEALED_MANIFEST = {
-    "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
-    "original_release": {
-        "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
-        "revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
-        "url": (
-            "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c"
-        ),
-    },
-    "originals": 7484,
-    "admitted": 7207,
-    "excluded": {
-        "receipt": SWE_REBENCH_SEALED_RECEIPTS["typed_exclusions"]["uri"],
-        "sha256": SWE_REBENCH_SEALED_RECEIPTS["typed_exclusions"]["sha256"],
-        "note": "decision-b typed exclusions: 29 reason rows over the 277 excluded rows",
-    },
-    "conclusive_nonpassing_nop_controls": 7484,
-    "oracle_campaign": (
-        "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json "
-        "(the wave campaign: 20,961 attempted across cycles r1-r11; nop 0.0 + oracle 1.0)"
-    ),
-    "conversion_identity": "swe-rebench-v2-1-repaired-release-20261126-v1 (the released cohort on the pinned converter)",
-    "converter_revision": "9c01efa7e76beb99f0b5755799c1c86250aef55a",
-    "content_QA": (
-        "independent receipts: the machine_spec census, the lexical measurement (0 contaminated), "
-        "the grading census (shared 7,207 matched), and the sealed sample panel"
-    ),
-    "registry_adoption": False,
-    "merged_oracle_filter_receipt_v4": (
-        "not required: the wave seal, the decision-b typed exclusions and the release-v3 grading "
-        "census cover the campaign chain (coordinator ruling 2026-11-29)"
-    ),
-}
+# The swe-rebench sealed cohort's receipt-binding admission: the cohort's sealed
+# receipts bind through the shared carry-forward-receipt input (the reviewed config
+# ingest_stages/configs/swe-rebench-sealed-receipt-binding.json; coordinator ruling
+# 2026-11-29 — typed structured constants migrated onto the maintained input). The
+# config's carry_forward block lists the six sealed receipts by stage with URI +
+# sha256; the binding verifies them byte-identical at landing (the gated manual
+# test) and the declaration's structured fields are pinned from the verified bytes.
+SWE_REBENCH_SEALED_BINDING_CONFIG = (
+    Path(__file__).resolve().parents[1] / "ingest_stages" / "configs" / "swe-rebench-sealed-receipt-binding.json"
+)
 
 
-def verify_cohort_receipts(receipts: dict[str, dict[str, str]]) -> None:
+def sealed_receipt_config() -> IngestConfig:
+    """The reviewed config whose carry_forward block binds the cohort's sealed receipts."""
+    return load_ingest_config(SWE_REBENCH_SEALED_BINDING_CONFIG)
+
+
+def sealed_receipt_pins() -> dict[str, dict[str, str]]:
+    """The cohort's sealed receipts by name, from the config's carry-forward block."""
+    carry = sealed_receipt_config().carry_forward.receipts
+    pins: dict[str, dict[str, str]] = {}
+    for stage, entries in carry.items():
+        for index, entry in enumerate(entries):
+            pins[f"{stage.value}:{index}"] = {"uri": entry.uri, "sha256": entry.sha256}
+    return pins
+
+
+def verify_cohort_receipts(receipts: dict[str, dict[str, str]] | None = None) -> None:
     """Fetch every bound receipt and fail closed on a hash mismatch.
 
     Runs at admission/landing time and in the gated manual test — never at
-    catalog load, so plain catalog loads and CI need no S3 access.
+    catalog load, so plain catalog loads and CI need no S3 access. The receipts
+    come from the reviewed config's carry-forward block.
     """
+    receipts = receipts or sealed_receipt_pins()
     configure_coreweave_s3()
     for name, binding in sorted(receipts.items()):
         payload = StoragePath(binding["uri"]).read_bytes()
@@ -172,113 +130,6 @@ SWE_REBENCH_SEALED_BINDINGS = {
         ),
         "carry_forward": None,
     },
-    "oracle_filtration": OracleFiltrationEvidence.model_validate(
-        {
-            "admitted_count": 7207,
-            "exclusion_counts": {
-                "negative_control_pending": 210,
-                "oracle_failed": 42,
-                "resource_calibration:infrastructure": 9,
-                "resource_calibration:oom": 14,
-                "resource_calibration:verifier_timeout": 2,
-            },
-            "filtered_release": {
-                "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
-                "revision": "adaba5629b54ca31f8e6055ae2ae680d5555fd49",
-                "url": (
-                    "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tree/adaba5629b54ca31f8e6055ae2ae680d5555fd49"
-                ),
-            },
-            "oracle_filter": {
-                "sha256": "b66aef3a3fcbdd1d60e6340006d65a1d9aa6693246a38119e22a192a1c78aae7",
-                "uri": (
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/seal-recollect-v2-delta6/oracle-filter.json"
-                ),
-            },
-            "oracle_filter_version": 4,
-            "original_cohort": {
-                "sha256": "0efa4150c0edd0f5ff5a10d05a6b2308a5c2cd6420fea953884ce31fe10f393c",
-                "uri": (
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/seal-recollect-v2-delta6/cohort-full.parquet"
-                ),
-            },
-            "original_count": 7484,
-            "original_release": {
-                "repo": "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1",
-                "revision": "937f71c7e245d8f80223c23f40b16a47423a656c",
-                "url": (
-                    "https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c"
-                ),
-            },
-            "pending_exclusions": [
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-1087b2300635bb88a00004990a4bc57479988e91814751d02403aad2d5fc7b4f"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-1d42f335c7ab80f08227948ca674f82302a1d8c662a8d3f8d7491006d2e25ba7"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-214f4302fbd246909628e1bd86dd4ac2e3b4279f937d262f1463a1a6254577e4"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-26dc473315346fbd3197090a88a25bf58ff8557edc981e30597333b76a752cdd"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-7f884dc63f87b6d3db71efec5afbc365ea7364af1c7dc5841381a32bcc42744e"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-966c288341521a563bf612aaa66e06192cae9b2ce6eb73690da6067b19e493ac"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-99e30cd580f04f04c77726b8907166f788d2bb03063f8b8deaeb3e354824e92d"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-e8cc353ed96c2c6019b48828773bd35ea67ad25c4bb336cb55b48fb18662ec5b"
-                    ),
-                },
-                {
-                    "reason": "resource_calibration:infrastructure",
-                    "task_id": (
-                        "swe-rebench-v2-1-repaired-fa71fcb710b23178d2ef2a63401e5b5fe9d1c48068ae9d7afcfae10287b6f9ff"
-                    ),
-                },
-            ],
-            "private": True,
-            "tasks_parquet": {
-                "sha256": "5134a5ac7cd86b5ab7f8f570c7b6459d3afc198c6347f2733f07973fee1a9e1d",
-                "uri": "hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tasks.parquet",
-            },
-            "validation": {
-                "sha256": "b30a1445e408e6e73abc4f7a2c87a9a615ef91d932a715f144bcb1f1af7383cf",
-                "uri": (
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.26.1/release-v3-census/result.json"
-                ),
-            },
-        },
-    ),
 }
 
 
@@ -444,8 +295,8 @@ def sources() -> list[RlDataSource]:
                 "Production machine_spec census over all 7,207 published Harbor tasks at the release cut "
                 "8 snapshot identities (the ten consolidated group bases, 8 used), 7,207 machine slots, "
                 "zero execution failures. Receipt: "
-                f"{SWE_REBENCH_SEALED_RECEIPTS['census']['uri']} sha256 "
-                f"{SWE_REBENCH_SEALED_RECEIPTS['census']['sha256']}"
+                f"{sealed_receipt_pins()['census:0']['uri']} sha256 "
+                f"{sealed_receipt_pins()['census:0']['sha256']}"
             ),
             verification=(
                 "The repair lane's canonical filtration over the 7,484-row sealed cohort: 7,207 rows "
@@ -462,9 +313,10 @@ def sources() -> list[RlDataSource]:
                 "filtration's 7,207 admitted (decision c, 2026-11-26). The tracked repaired source itself "
                 "is unchanged; the cohort's own oracle/control evidence lives in the merged receipt. "
                 "Receipt-binding admission (coordinator ruling 2026-11-29): the declaration binds the six "
-                "sealed s3 receipts by uri + sha256 in SWE_REBENCH_SEALED_RECEIPTS, mirroring the "
-                "pymethods selection-manifest field structure; the structured receipt fields derive from "
-                "the verified bytes at load."
+                "sealed s3 receipts by uri + sha256 through the reviewed carry-forward config "
+                "(ingest_stages/configs/swe-rebench-sealed-receipt-binding.json, mirroring the pymethods "
+                "selection-manifest field structure); the structured receipt fields are pinned from the "
+                "verified bytes."
             ),
         ),
     ]
@@ -479,7 +331,7 @@ def bind_sealed_receipts(cohorts: list[RlDataSource]) -> list[RlDataSource]:
     rebuild keeps the declaration's other fields untouched.
     """
     bindings = swe_rebench_sealed_bindings()
-    sealed_id = SWE_REBENCH_SEALED_MANIFEST["source_id"]
+    sealed_id = sealed_receipt_config().source_id
     return [
         (
             dataclass_replace(source, info=dataclass_replace(source.info, **bindings))

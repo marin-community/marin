@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The receipt-binding admission's deterministic pieces (coordinator ruling
-2026-11-29): the cohort entry's typed constants mirror the pymethods
-selection-manifest structure, the receipts verify hash-fail-closed at load,
-and the @sealed cohort's declaration derives its census, lexical and Daytona
-fields from the verified bytes. The s3 fetches run at load by design (the
-pending intake's first call reads its pinned artifacts)."""
+2026-11-29): the reviewed carry-forward config binds the cohort's six sealed
+receipts by uri + sha256 per stage, the receipts verify hash-fail-closed at
+landing (and in the gated manual test), and the @sealed cohort's declaration
+binding carries the original population's dedup and the oversight evidence —
+the admission's served declaration comes from the oracle-admitted release
+receipt's own bind. The s3 fetches run at landing time by design (never at
+catalog load, so plain catalog loads and CI need no S3 access)."""
 
 
 import pytest
@@ -15,49 +17,39 @@ from experiments.post_training.task_curation.datasets import repair_releases
 from experiments.post_training.task_curation.oracle_admitted_release import bind_oracle_admitted_release
 from experiments.post_training.task_curation.sources import oracle_admitted_release_receipts
 
-
-def test_binding_constants_cite_six_receipts_with_hashes():
-    receipts = repair_releases.SWE_REBENCH_SEALED_RECEIPTS
-    assert set(receipts) == {"census", "lexical", "grading", "sample_seal", "typed_exclusions", "wave_seal"}
-    for name, binding in receipts.items():
-        assert binding["uri"].startswith("s3://"), name
-        assert len(binding["sha256"]) == 64, name
+SEALED_ID = "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
 
 
-def test_manifest_mirrors_the_pymethods_selection_manifest_structure():
-    manifest = repair_releases.SWE_REBENCH_SEALED_MANIFEST
-    # the pymethods selection-manifest's field structure
-    for field in (
-        "source_id",
-        "original_release",
-        "originals",
-        "admitted",
-        "excluded",
-        "conclusive_nonpassing_nop_controls",
-        "oracle_campaign",
-        "conversion_identity",
-        "converter_revision",
-        "content_QA",
-        "registry_adoption",
-    ):
-        assert field in manifest, field
-    assert manifest["originals"] == 7484
-    assert manifest["admitted"] == 7207
-    assert manifest["conclusive_nonpassing_nop_controls"] == 7484
-    assert manifest["registry_adoption"] is False
-    # the merged OracleFilterReceipt v4 is explicitly not required: the seal,
-    # the typed exclusions and the grading census cover the chain
-    assert "not required" in manifest["merged_oracle_filter_receipt_v4"]
-    assert "cover the campaign chain" in manifest["merged_oracle_filter_receipt_v4"]
+def test_binding_config_cites_six_receipts_with_hashes():
+    """The reviewed carry-forward config binds the six sealed receipts by stage:
+    the census and grading censuses (census), the lexical measurement (lexical),
+    the wave seal and typed exclusions (backend-oracle), the sample seal
+    (sample-qc)."""
+    pins = repair_releases.sealed_receipt_pins()
+    assert len(pins) == 6
+    for name, pin in pins.items():
+        assert pin["uri"].startswith("s3://"), name
+        assert len(pin["sha256"]) == 64, name
+    carry = repair_releases.sealed_receipt_config().carry_forward.receipts
+    assert sorted(stage.value for stage in carry) == ["backend-oracle", "census", "lexical", "sample-qc"]
+
+
+def test_binding_config_pins_the_sealed_cohort_identity():
+    """The config carries the cohort's identity: the sealed source at its
+    original release pin (the oracle-admitted release receipt's bind requires
+    the original's dedup, so the config's upstream stays the 20261124 release)."""
+    config = repair_releases.sealed_receipt_config()
+    assert config.source_id == SEALED_ID
+    assert config.upstream.repository == "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
+    assert config.upstream.revision == "937f71c7e245d8f80223c23f40b16a47423a656c"
+    assert config.mode.value == "repair"
 
 
 def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
+    pins = repair_releases.sealed_receipt_pins()
     receipts = {
-        "census": dict(repair_releases.SWE_REBENCH_SEALED_RECEIPTS["census"]),
-        "lexical": {
-            "uri": repair_releases.SWE_REBENCH_SEALED_RECEIPTS["lexical"]["uri"],
-            "sha256": "0" * 64,
-        },
+        "census:0": dict(pins["census:0"]),
+        "lexical:0": {"uri": pins["lexical:0"]["uri"], "sha256": "0" * 64},
     }
     with pytest.raises(ValueError, match="hash mismatch"):
         repair_releases.verify_cohort_receipts(receipts)
@@ -65,11 +57,12 @@ def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
 
 @pytest.mark.manual
 def test_verify_cohort_receipts_passes_on_the_bound_hashes():
-    """The gated live verification: the six s3 receipts fetch and hash-match.
+    """The gated live verification: the config's six s3 receipts fetch and
+    hash-match.
 
     Run by hand on demand (never by CI): the landing-time check's own probe.
     """
-    repair_releases.verify_cohort_receipts(repair_releases.SWE_REBENCH_SEALED_RECEIPTS)
+    repair_releases.verify_cohort_receipts()
 
 
 def test_pinned_bindings_carry_the_verified_values():
@@ -94,26 +87,16 @@ def test_pinned_bindings_carry_the_verified_values():
     assert (
         oversight.receipt_uri == "s3://marin-us-east-02a/marin/rl-data/atlas/swe-repair/2026.11.20.1/wave-v11/seal.json"
     )
-    # the six sealed receipts' constants stay bound for the landing-time verification
-    assert set(repair_releases.SWE_REBENCH_SEALED_RECEIPTS) == {
-        "census",
-        "lexical",
-        "grading",
-        "sample_seal",
-        "typed_exclusions",
-        "wave_seal",
-    }
+    # the oversight's receipt is one of the config's bound receipts
+    pins = repair_releases.sealed_receipt_pins()
+    assert any(pin["uri"] == oversight.receipt_uri for pin in pins.values())
 
 
 def test_receipt_bind_serves_available_at_the_admitted_pin():
     """The receipt-binding admission's end state: the oracle-admitted release
     receipt's own bind drives the source's population to the admitted release,
     where it serves Available with zero claims."""
-    source = next(
-        s
-        for s in repair_releases.bind_sealed_receipts(repair_releases.sources())
-        if s.info.id == repair_releases.SWE_REBENCH_SEALED_MANIFEST["source_id"]
-    )
+    source = next(s for s in repair_releases.bind_sealed_receipts(repair_releases.sources()) if s.info.id == SEALED_ID)
     receipt = oracle_admitted_release_receipts()[source.info.id]
     bound = bind_oracle_admitted_release(source, receipt)
     declaration = bound.declaration.model_dump(mode="json")
@@ -134,7 +117,7 @@ def test_bind_sealed_receipts_leaves_other_cohorts_untouched():
     bound = repair_releases.bind_sealed_receipts(cohorts)
     assert len(bound) == len(cohorts)
     for original, updated in zip(cohorts, bound, strict=True):
-        if original.info.id == repair_releases.SWE_REBENCH_SEALED_MANIFEST["source_id"]:
+        if original.info.id == SEALED_ID:
             assert updated.info.within_source_dedup is not None
             assert updated.info.oversight is not None
             assert updated.info.oversight.level.value == "quick"
