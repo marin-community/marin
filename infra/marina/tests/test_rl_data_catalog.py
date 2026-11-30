@@ -70,6 +70,18 @@ from finestore.rl.difficulty import (
     measurement_from_attempts,
     register_difficulty,
 )
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+    PendingClaim,
+    PendingReason,
+    PendingStage,
+    SourceMethod,
+    SourceStatus,
+)
 from finestore.store import DataStore
 from marina.applets import (
     MAX_QUERY_RESPONSE_BYTES,
@@ -456,7 +468,56 @@ def test_retained_rows_require_a_user_decision_before_consumer_status_changes(
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         unchanged = {row["id"]: row for row in client.get("/source-statuses").json()["sources"]}
     assert unchanged["Marin:bespoke"]["status"] == "Available"
-    assert load_catalog(CurationCatalog(root), catalog_query)["changed"]
+    # The expected decisions, declared explicitly: the advisory finding rides the
+    # lifecycle row for the bespoke source whatever the ruling, and only an
+    # approved Excluded ruling changes the status and carries its typed claim.
+    catalog = CurationCatalog(root)
+    declarations = {source.id: source.declaration for source in catalog.sources("combined")}
+    expected_rows = []
+    for source_id, declaration in declarations.items():
+        expected_rows.append(
+            LifecycleRow(
+                id=source_id,
+                display_name=declaration.display_name,
+                status=(
+                    SourceStatus.EXCLUDED
+                    if source_id == "Marin:bespoke" and decision_status == "Excluded"
+                    else SourceStatus.AVAILABLE
+                ),
+                stage=None,
+                owner=None,
+                exclusion_claims=(
+                    (
+                        ExclusionClaim(
+                            reason=ExclusionReason.CONSUMER_REJECTED,
+                            evidence=ExclusionEvidence(
+                                kind=ExclusionEvidenceKind.NOTE,
+                                message="fixture user ruling for this source",
+                            ),
+                        ),
+                    )
+                    if source_id == "Marin:bespoke" and decision_status == "Excluded"
+                    else tuple(declaration.exclusion_claims)
+                ),
+                consumer_findings=(
+                    (ConsumerReason.TOOL_UNREGISTERED,)
+                    if source_id == "Marin:bespoke"
+                    else tuple(declaration.consumer_findings)
+                ),
+                intended_use=declaration.intended_use,
+                data_restriction=declaration.data_restriction,
+                content_withheld=False,
+                method_tags=(SourceMethod.RL,),
+                notes=declaration.notes,
+            )
+        )
+    assert load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        catalog_backend_map(catalog),
+        catalog_identity_map(catalog),
+        lifecycle=tuple(expected_rows),
+    )["changed"]
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         table = {row["id"]: row for row in client.get("/sources", params={"projection": "table"}).json()["sources"]}
         compact = {row["id"]: row for row in client.get("/source-statuses").json()["sources"]}
@@ -608,7 +669,47 @@ def test_filtered_zero_is_excluded_and_positive_output_without_census_is_pending
                 )
                 tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id=snapshot_id).model_dump())
         catalog = CurationCatalog(root)
-        load_catalog(catalog, catalog_query)
+        if retained:
+            # The expected decision, declared explicitly: the loader holds an
+            # admitted-but-unqualified population Pending on Measurements with
+            # both typed admission claims, and the count evidence names none.
+            expected = LifecycleRow(
+                id=declaration.id,
+                display_name=declaration.display_name,
+                status=SourceStatus.PENDING,
+                stage=PendingStage.MEASUREMENTS_PENDING,
+                owner="fixture-pending-owner",
+                pending_claims=(
+                    PendingClaim(
+                        reason=PendingReason.EXAMPLES_UNMEASURED,
+                        evidence=ExclusionEvidence(
+                            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                            message="Admission projection examples=None, filtration='pending'",
+                        ),
+                    ),
+                    PendingClaim(
+                        reason=PendingReason.FILTRATION_INCOMPLETE,
+                        evidence=ExclusionEvidence(
+                            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                            message="Admission projection examples=None, filtration='pending'",
+                        ),
+                    ),
+                ),
+                intended_use=declaration.intended_use,
+                data_restriction=declaration.data_restriction,
+                content_withheld=False,
+                method_tags=(SourceMethod.RL,),
+                notes=declaration.notes,
+            )
+            load_surveyed_catalog(
+                catalog,
+                catalog_query,
+                catalog_backend_map(catalog),
+                catalog_identity_map(catalog),
+                lifecycle=(expected,),
+            )
+        else:
+            load_catalog(catalog, catalog_query)
         with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
             row = client.get("/sources").json()["sources"][0]
             if retained:
@@ -2123,6 +2224,21 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
 
     # A missing Use prevents qualification; the lifecycle writer records Pending.
     root = str(tmp_path / "lexical-historical")
+    historical_declaration = SourceDeclaration.model_validate(
+        {
+            **historical,
+            "id": "Marin:historical",
+            "display_name": source_display_name("Marin:historical"),
+            "consumer_receipt": (
+                consumer_receipt("Marin:historical", benchmark_train.actor_census_input).model_dump(mode="json")
+            ),
+            "upstream_dataset": "historical",
+            "is_benchmark": True,
+            "license_receipt": fixture_license(
+                "Marin:historical", historical["dataset_id"], historical["dataset_revision"]
+            ),
+        }
+    )
     with DataStore.open(root, writer_id="lexical-historical") as store:
         register_catalog(store)
         with store.transaction() as tx:
@@ -2130,23 +2246,7 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
                 SnapshotSource(
                     snapshot_id="lexical-historical",
                     id="Marin:historical",
-                    declaration=SourceDeclaration.model_validate(
-                        {
-                            **historical,
-                            "id": "Marin:historical",
-                            "display_name": source_display_name("Marin:historical"),
-                            "consumer_receipt": (
-                                consumer_receipt("Marin:historical", benchmark_train.actor_census_input).model_dump(
-                                    mode="json"
-                                )
-                            ),
-                            "upstream_dataset": "historical",
-                            "is_benchmark": True,
-                            "license_receipt": fixture_license(
-                                "Marin:historical", historical["dataset_id"], historical["dataset_revision"]
-                            ),
-                        }
-                    ),
+                    declaration=historical_declaration,
                     assessment_key=None,
                     latest_attempt_key=None,
                     latest_attempt_status="skipped",
@@ -2160,7 +2260,44 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
                 ).model_dump()
             )
             tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id="lexical-historical").model_dump())
-    load_catalog(CurationCatalog(root), catalog_query)
+    catalog = CurationCatalog(root)
+    # The expected decision, declared explicitly: a missing Use prevents
+    # qualification, so the lifecycle writer records the historical row Pending
+    # on Measurements with both typed admission claims.
+    historical_expected = LifecycleRow(
+        id="Marin:historical",
+        display_name=source_display_name("Marin:historical"),
+        status=SourceStatus.PENDING,
+        stage=PendingStage.MEASUREMENTS_PENDING,
+        owner="fixture-pending-owner",
+        pending_claims=(
+            PendingClaim(
+                reason=PendingReason.EXAMPLES_UNMEASURED,
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    message="Admission projection examples=None, filtration='pending'",
+                ),
+            ),
+            PendingClaim(
+                reason=PendingReason.FILTRATION_INCOMPLETE,
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    message="Admission projection examples=None, filtration='pending'",
+                ),
+            ),
+        ),
+        data_restriction=historical_declaration.data_restriction,
+        content_withheld=False,
+        method_tags=(SourceMethod.RL,),
+        notes=historical_declaration.notes,
+    )
+    load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        catalog_backend_map(catalog),
+        catalog_identity_map(catalog),
+        lifecycle=(historical_expected,),
+    )
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         lifecycle = client.get("/source-statuses").json()
         row = client.get("/sources").json()["sources"][0]
@@ -4411,7 +4548,29 @@ def test_docker_build_preparation_gate_ships_as_typed_pending(catalog_database, 
             ]
         }
     )
-    result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    # The expected decision, declared explicitly: the unresolved grader Docker
+    # build context holds the source Pending on Backend preparation, with no
+    # pending claims — the gate is preparation work, not a typed admission claim.
+    declaration = next(source.declaration for source in catalog.sources(catalog.current().snapshot_id))
+    buildgate_expected = LifecycleRow(
+        id="Marin:buildgate",
+        display_name=declaration.display_name,
+        status=SourceStatus.PENDING,
+        stage=PendingStage.BACKEND_PREPARATION_PENDING,
+        owner="fixture-pending-owner",
+        intended_use=declaration.intended_use,
+        data_restriction=declaration.data_restriction,
+        content_withheld=False,
+        method_tags=(SourceMethod.RL,),
+        notes="Grader Docker build context is unresolved; prepare the grader image.",
+    )
+    result = load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        flipped,
+        catalog_identity_map(catalog),
+        lifecycle=(buildgate_expected,),
+    )
     served = _source_load_row(catalog_query, result["load_id"], "Marin:buildgate")
     assert served["status"] == "Pending"
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
