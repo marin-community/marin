@@ -28,6 +28,24 @@ RELEASE_PATH = "tasks.parquet"
 """The taskspec release layout's single population file."""
 
 
+def _declared_source_datasets(document, found: Counter[str]) -> None:
+    """Collect every value a task document declares under a ``source_dataset`` key.
+
+    The TaskSpec's own ``source`` names the repackaging it was converted from; the
+    family rule keys on the deeper provenance a task's metadata may declare about
+    the original it packaged. Any nesting level counts.
+    """
+    if isinstance(document, dict):
+        for key, value in document.items():
+            if key == "source_dataset" and isinstance(value, str):
+                found[value] += 1
+            else:
+                _declared_source_datasets(value, found)
+    elif isinstance(document, list):
+        for item in document:
+            _declared_source_datasets(item, found)
+
+
 def survey_release(repo: str, revision: str, *, path: str = RELEASE_PATH) -> dict:
     """Count the declared ``source.dataset`` values across one pinned release's rows.
 
@@ -37,12 +55,15 @@ def survey_release(repo: str, revision: str, *, path: str = RELEASE_PATH) -> dic
     parquet = hf_hub_download(repo_id=repo, repo_type="dataset", revision=revision, filename=path)
     datasets: Counter[str] = Counter()
     dataset_revisions: Counter[tuple[str, str]] = Counter()
+    source_datasets: Counter[str] = Counter()
     rows = 0
     for batch in pq.ParquetFile(parquet).iter_batches(batch_size=64, columns=("task_spec",)):
         for raw in batch.column("task_spec").to_pylist():
-            source = json.loads(raw)["source"]
+            document = json.loads(raw)
+            source = document["source"]
             datasets[source["dataset"]] += 1
             dataset_revisions[(source["dataset"], source["revision"])] += 1
+            _declared_source_datasets(document, source_datasets)
             rows += 1
     if not rows:
         raise ValueError(f"{repo}@{revision[:12]} declares no rows")
@@ -52,6 +73,7 @@ def survey_release(repo: str, revision: str, *, path: str = RELEASE_PATH) -> dic
         "rows": rows,
         "datasets": dict(datasets.most_common()),
         "dataset_revisions": {f"{dataset}@{rev}": count for (dataset, rev), count in dataset_revisions.most_common()},
+        "declared_source_datasets": dict(source_datasets.most_common()),
     }
 
 

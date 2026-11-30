@@ -7,11 +7,16 @@
 """The provenance survey counts declared source datasets over pinned rows only."""
 
 import json
+from collections import Counter
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from experiments.post_training.task_curation.provenance_survey import survey, survey_release
+from experiments.post_training.task_curation.provenance_survey import (
+    _declared_source_datasets,
+    survey,
+    survey_release,
+)
 
 
 def _release(directory, rows: list[dict]) -> str:
@@ -62,6 +67,19 @@ def test_survey_refuses_an_empty_release(tmp_path, monkeypatch):
         assert "declares no rows" in str(error)
     else:
         raise AssertionError("an empty release must refuse")
+
+
+def test_declared_source_datasets_reaches_every_nesting_level():
+    counts: Counter[str] = Counter()
+    _declared_source_datasets(
+        {
+            "source": {"dataset": "open-thoughts/TaskTrove"},
+            "labels": {"source_dataset": "nvidia/Nemotron-RL-SysBench-v1"},
+            "resources": {"all": [{"meta": {"source_dataset": "nvidia/Nemotron-RL-SysBench-v1"}}]},
+        },
+        counts,
+    )
+    assert counts == {"nvidia/Nemotron-RL-SysBench-v1": 2}
 
 
 def test_survey_names_each_release_in_its_report(tmp_path, monkeypatch):
