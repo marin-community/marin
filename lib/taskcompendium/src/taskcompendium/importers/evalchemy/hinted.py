@@ -382,11 +382,7 @@ def minerva_exemplars() -> list[HintedExample]:
 
 
 def math_rows(documents: Sequence[Document], method: HintMethod, *, source_row_prefix: str) -> Iterator[dict[str, Any]]:
-    """Yield four-shot Minerva prompts; H=0 uses the plain prompt.
-
-    The longest H=1 prompt over MATH-500 is about 2,300 tokens, so every prompt leaves room for the
-    1,024-token output budget in a 4,096-token context and no shots are dropped.
-    """
+    """Yield four-shot Minerva prompts. H=0 uses the plain prompt."""
     exemplar_documents = pinned_prompts()[MINERVA_PROFILE]
     exemplars = minerva_exemplars()
     for document in documents:
