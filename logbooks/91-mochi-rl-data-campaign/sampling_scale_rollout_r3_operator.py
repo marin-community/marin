@@ -32,7 +32,7 @@ from experiments.post_training.long_loop.sampling_scale_probe import case_config
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261130-sampling-scale"
 BATCH = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/mochi-lr-steps/lr-1e-4-ratio/2026.11.29.736/exports/dumped_data/global_step_17_training_input.pkl"
-ACK = "PENDING"
+ACK = "ccf86887d3a183d8c308f614955d583b"
 POOL = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/mochi-lr-steps/validation-pool/2026.11.28.731"
 p = argparse.ArgumentParser()
 p.add_argument("kind", choices=["trainer", "rollout"])
