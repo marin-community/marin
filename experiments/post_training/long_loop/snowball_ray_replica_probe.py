@@ -29,6 +29,7 @@ from cloud.iris.ray_ports import RayPort, allocated_ray_port, resolve_ray_ports
 from cloud.iris.ray_storage import RaySpillBackend, resolve_ray_spill_target
 from cloud.iris.task_runtime import (
     RayLogSyncSession,
+    _pin_boto3_s3_addressing_style,
     pin_socket_ifname,
     ray_start_head,
     ray_stop,
@@ -186,6 +187,7 @@ def run_ray_probe_task(
     info = get_job_info()
     if info is None or info.num_tasks != num_tasks or torch.cuda.device_count() != gpus_per_task:
         raise ValueError(f"This control requires {num_tasks} tasks, each owning {gpus_per_task} GPUs")
+    _pin_boto3_s3_addressing_style()
     model = cfg.trainer.policy.model
     stage_artifact_model_metadata(model.source_uri, model.source_identity, model.path)
     # CLI diagnostic tasks use the same zero-port resolution as Kubernetes tasks.
