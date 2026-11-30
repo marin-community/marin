@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted GSM8K prompts match the Hinted Scaling Laws reference construction.
+"""Hinted GSM8K and MATH-500 prompts match the Hinted Scaling Laws reference construction.
 
 Expected hinted prompts were rendered by tatsu-lab/hinted-scaling-laws at
 c0490e53ba8eae58bf5375f6b56956f0d57dad30 (GSM8KDelphiProblem.hinted_prompt_at_level with its
@@ -20,6 +20,8 @@ from taskcompendium.importers.evalchemy.hinted import (
     gsm8k_rows,
     hint_block_prompt,
     mask_words,
+    math_reference,
+    minerva_exemplars,
     redact_answer,
     truncate_words,
 )
@@ -106,6 +108,43 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
         assert row["reference_id"] == "gsm8k:test:0" and row["grading"] == {"expected": "18"}
 
 
+SOLUTIONS = [
+    ("So the answer is $\\boxed{5}$.", "", None),
+    (
+        "First, $x+1=6$. Therefore, the domain is $\\boxed{[2,5)}$.",
+        "First, $x+1=6$. Therefore, the domain is",
+        "[2,5)",
+    ),
+    (
+        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have\n\n$$\\frac{a}{b}=\\boxed{-\\frac{2}{3}}.$$",
+        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have",
+        "-\\frac{2}{3}",
+    ),
+    (
+        "\\begin{align*}\n2x &= 4 \\\\\nx &= \\boxed{2}\n\\end{align*}",
+        "\\begin{align*}\n2x &= 4 \\\\\nx &=",
+        None,
+    ),
+    ("Hence $\\tan A = \\boxed{2}$.\n\nAlternatively, $\\tan A=\\boxed{2}$.", "Hence", "2"),
+]
+
+
+@pytest.mark.parametrize(("solution", "expected", "answer"), SOLUTIONS)
+def test_math_reference_removes_the_boxed_answer(solution, expected, answer):
+    reference = math_reference(solution)
+    assert "boxed" not in reference
+    if expected:
+        assert reference == expected
+    if answer is not None:
+        assert answer not in reference
+
+
+def test_minerva_exemplar_references_hold_no_final_answer():
+    for exemplar in minerva_exemplars():
+        assert "boxed" not in exemplar.reference and "Final Answer" not in exemplar.reference
+        assert exemplar.answer not in exemplar.reference
+
+
 # Cases from the paper's tests/benchmarks/test_gsm8k.py (strict_extract and verify).
 @pytest.mark.parametrize(
     ("response", "expected", "reward", "extracted"),
@@ -124,3 +163,31 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
 def test_first_hash_scorer_matches_the_paper_rule(response, expected, reward, extracted):
     result = score("gsm8k_first_hash", {"expected": expected}, response)
     assert (result.reward, result.detail["extracted"]) == (reward, extracted)
+
+
+def minerva_reply(answer: str) -> str:
+    return f"We compute it.\nFinal Answer: The final answer is ${answer}$. I hope it is correct."
+
+
+# Reference forms that lm-eval's Minerva normalization cannot match to themselves or misreads, from a check of
+# the pinned MATH-500 file: an interval, a vector, a decimal without a leading zero, a short-form fraction, a
+# mixed number and an unordered list.
+@pytest.mark.parametrize(
+    ("reference", "right", "wrong"),
+    [
+        ("(-2,1)", "(-2,1)", "(-2,2)"),
+        (
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 2 \\ 1 \end{pmatrix}",
+        ),
+        (".35625", "0.35625", "0.3562"),
+        (r"\frac9{19}", r"\frac{9}{19}", r"\frac{19}{9}"),
+        (r"1\frac{4}{5}", r"\frac{9}{5}", r"\frac{4}{5}"),
+        ("3, 5, 7", "7, 5, 3", "357"),
+    ],
+)
+def test_hinted_math_scorer_grades_answers_minerva_exact_match_cannot(reference, right, wrong):
+    config = {"document": {"solution": rf"So the answer is $\boxed{{{reference}}}$."}}
+    assert score("minerva_math_verify", config, minerva_reply(right)).reward == 1.0
+    assert score("minerva_math_verify", config, minerva_reply(wrong)).reward == 0.0

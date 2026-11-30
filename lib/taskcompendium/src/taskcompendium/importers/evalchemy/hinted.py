@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted few-shot completion prompts for GSM8K (Hinted Scaling Laws, arXiv 2611.02270).
+"""Hinted few-shot completion prompts for GSM8K and MATH-500 (Hinted Scaling Laws, arXiv 2611.02270).
 
 The hint construction, its placement and the answer redaction follow the paper's released code,
 tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
@@ -16,9 +16,12 @@ tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
 - Truncation keeps the first ``ceil(H * words)`` whitespace-delimited words and then replaces
   standalone occurrences of the final answer with ``<mask>``. Masking keeps a seeded random
   ``ceil(H * words)`` words, replaces the others with ``<mask>`` and does not redact the answer.
+
+The paper evaluates GSM8K only; MATH-500 applies the same construction to the Minerva prompt.
 """
 
 import hashlib
+import json
 import math
 import random
 import re
@@ -33,12 +36,13 @@ from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.importers.evalchemy.math import minerva_demonstration, minerva_prompt
 from taskcompendium.importers.evaluation_harness import (
     HarnessTemplate,
     compile_generation_documents,
     generation_item,
 )
-from taskcompendium.importers.fewshot import Document, parquet_documents
+from taskcompendium.importers.fewshot import Document, parquet_documents, pinned_prompts
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -48,8 +52,11 @@ HINT_LEVELS = tuple(round(0.1 * step, 1) for step in range(1, 11))
 REDACTION = "<mask>"
 GSM8K_HINTED_POPULATION = 256
 GSM8K_SHOTS = 5
+MINERVA_SHOTS = 4
+MINERVA_PROFILE = "minerva_math"
 _WORD = re.compile(r"\S+")
 _NUMERIC_ANSWER = re.compile(r"-?\$?[\d,]*\.?\d+")
+_FINAL_ANSWER_LINE = "\nFinal Answer:"
 
 
 class HintMethod(StrEnum):
@@ -274,3 +281,112 @@ def read_hinted_gsm8k(
     documents = list(parquet_documents(path))
     pool = list(parquet_documents(context.inputs["fewshot"] / pool_file))
     yield from gsm8k_rows(documents, pool, method, source_row_prefix=source_row_prefix)
+
+
+# MATH-500 in the Minerva four-shot format.
+
+_BOXED = re.compile(r"\\(?:boxed|fbox)\s*\{")
+_DOLLARS = re.compile(r"(?<!\\)\$\$|(?<!\\)\$")
+_OPEN_DISPLAY = re.compile(r"\\\[|\\\(|\\begin\{[^}]*\}")
+
+
+def _unclosed_math_start(text: str) -> int | None:
+    """The offset where trailing, still-open math begins, if any."""
+    starts = []
+    open_delimiter: re.Match[str] | None = None
+    for match in _DOLLARS.finditer(text):
+        if open_delimiter is None:
+            open_delimiter = match
+        elif match.group(0) == open_delimiter.group(0):
+            open_delimiter = None
+    if open_delimiter is not None:
+        starts.append(open_delimiter.start())
+    for match in _OPEN_DISPLAY.finditer(text):
+        opener = match.group(0)
+        closer = {"\\[": "\\]", "\\(": "\\)"}.get(opener, opener.replace("\\begin", "\\end"))
+        if closer not in text[match.end() :]:
+            starts.append(match.start())
+    return min(starts) if starts else None
+
+
+def math_reference(solution: str) -> str:
+    """Cut the solution before its first ``\\boxed{}`` answer and drop math the cut leaves open.
+
+    Cutting at the first box also removes alternative solutions and alternative answer forms that
+    follow it. When the whole solution is one math block ending in the box, dropping the open
+    block would leave nothing, so the open block is kept.
+    """
+    box = _BOXED.search(solution)
+    if box is None:
+        raise ValueError("MATH solution lacks a boxed answer")
+    head = solution[: box.start()].rstrip()
+    closed = head
+    while (start := _unclosed_math_start(closed)) is not None:
+        closed = closed[:start]
+    return closed.rstrip() or head
+
+
+def minerva_example(document: Document, problem_id: str, answer: str) -> HintedExample:
+    worked = document["solution"].split(_FINAL_ANSWER_LINE, 1)[0]
+    return HintedExample(
+        problem_id=problem_id,
+        question=document["problem"],
+        reference=math_reference(worked),
+        answer=answer,
+        solution=document["solution"],
+    )
+
+
+def minerva_block(problem: str, hint: str, solution: str | None) -> str:
+    if solution is None:
+        return f"Problem:\n{problem}\n\nHint: {hint}\n\nSolution:"
+    return f"Problem:\n{problem}\n\nHint: {hint}\n\nSolution: {solution}\n\n"
+
+
+def minerva_plain_prompt(document: Document, exemplars: Sequence[Document]) -> str:
+    return "".join(minerva_demonstration(example) for example in exemplars) + minerva_prompt(document)
+
+
+def minerva_exemplars() -> list[HintedExample]:
+    """The four pinned Minerva demonstrations, answered by their 'Final Answer' line."""
+    examples = []
+    for index, example in enumerate(pinned_prompts()[MINERVA_PROFILE]):
+        final = example["solution"].rsplit("The final answer is ", 1)[1].split(". I hope it is correct.")[0]
+        examples.append(minerva_example(example, f"minerva:{index}", final.strip().strip("$")))
+    return examples
+
+
+def math_rows(documents: Sequence[Document], method: HintMethod, *, source_row_prefix: str) -> Iterator[dict[str, Any]]:
+    """Yield four-shot Minerva prompts; H=0 uses the plain prompt.
+
+    The longest H=1 prompt over MATH-500 is about 2,300 tokens, so every prompt leaves room for the
+    1,024-token output budget in a 4,096-token context and no shots are dropped.
+    """
+    exemplar_documents = pinned_prompts()[MINERVA_PROFILE]
+    exemplars = minerva_exemplars()
+    for document in documents:
+        problem_id = document["unique_id"]
+        target = minerva_example(document, problem_id, document["answer"])
+        base = {
+            "document": document,
+            "profile": MINERVA_PROFILE,
+            "subject": document["subject"],
+            "num_fewshot": MINERVA_SHOTS,
+            "problem_id": problem_id,
+            "reference_id": f"{source_row_prefix}:{problem_id}",
+            "reference": target.reference,
+            "grading": {"document": document},
+            "hinted_scaling_laws_revision": HINTED_SCALING_LAWS_REVISION,
+        }
+        if method is HintMethod.NONE:
+            prompt = minerva_plain_prompt(document, exemplar_documents)
+            yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
+            continue
+        yield from hinted_rows(base, target, exemplars, method, render=minerva_block)
+
+
+def read_hinted_math(
+    path: StoragePath, context: ConversionContext, *, method: HintMethod, source_row_prefix: str
+) -> Iterator[dict[str, Any]]:
+    documents = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    yield from math_rows(documents, method, source_row_prefix=source_row_prefix)
