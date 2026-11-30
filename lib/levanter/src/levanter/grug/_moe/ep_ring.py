@@ -303,7 +303,7 @@ def _moe_mlp_ep_small_local(
         assignment = assignments[i]
         token, route = assignment // top_k, assignment % top_k
         expert = local_experts[token, route]
-        # Slice the selected expert before splitting a prepacked gate/up matrix.
+        # Splitting only the selected matrix keeps unselected weights out of the projection.
         gate_weights = gate_up[0][expert]
         if len(gate_up) == 1:
             gate_weights, up_weights = jnp.split(gate_weights, 2, axis=-1)
