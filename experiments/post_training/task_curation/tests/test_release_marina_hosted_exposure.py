@@ -32,6 +32,7 @@ from taskcompendium.backend_requirements import backend_schema_sha256
 
 from experiments.post_training.task_curation.release_stages import (
     exposure_probe,
+    graph,
     hosted_check,
     live_applet,
     marina_release,
@@ -40,6 +41,7 @@ from experiments.post_training.task_curation.release_stages import (
 )
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.tests import release_audit_fixtures as audit_fixtures
+from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from infra.marina.apps.rl_data_catalog.server import publication_scope
 from infra.marina.apps.rl_data_catalog.server.content_access import LICENSE_CONTENT_MARKER, backend_metadata
 
@@ -899,6 +901,15 @@ def test_exposure_lists_bind_payload_and_full_lifecycle(monkeypatch):
             {SOURCE_A: {**declarations[SOURCE_A], "exclusion_claims": [claim.model_dump(mode="json")]}},
             lifecycle=lifecycle,
         )
+
+
+def test_exposure_recipe_identity_binds_serialized_lifecycle_policy():
+    row = LifecycleRow(id=SOURCE_A, display_name="Admitted", status="Available")
+    plan = fixture_plan(lifecycle_inventory=(row,))
+    step = graph.release_graph(plan).stages["exposure_probe"]
+    assert json.loads(step.fingerprint_payload())["lifecycle_inventory"] == [row.model_dump(mode="json")]
+    changed = plan.model_copy(update={"lifecycle_inventory": (row.model_copy(update={"content_withheld": True}),)})
+    assert graph.release_graph(changed).stages["exposure_probe"].fingerprint() != step.fingerprint()
 
 
 @pytest.mark.parametrize("leak", [None, "content", "lifecycle", "unaccounted-decision"])

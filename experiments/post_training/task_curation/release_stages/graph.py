@@ -2624,10 +2624,14 @@ def _exposure_probe_step(
     audit_after: ArtifactStep,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["exposure_probe"]
-    identity = {
-        **_identity_fields(plan, "release_id", "service", "pins", "lifecycle_inventory"),
-        "publication_decisions": [row.model_dump(mode="json") for row in exposure_probe_stage.PUBLICATION_DECISIONS],
-    }
+    base_identity = _identity_fields(plan, "release_id", "service", "pins")
+
+    def identity() -> dict:
+        return {
+            **base_identity(),
+            "lifecycle_inventory": plan.model_dump(mode="json")["lifecycle_inventory"],
+            "publication_decisions": [row.model_dump(mode="json") for row in exposure_probe_stage.PUBLICATION_DECISIONS],
+        }
 
     def build_inputs(ctx: StepContext) -> dict:
         # The withheld sources and grants come from the release's sealed declaration
