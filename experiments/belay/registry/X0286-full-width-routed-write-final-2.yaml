@@ -12,6 +12,7 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - ae072c179cb5e0525091c6719bf46f4142a35524
+- 9f4f6b87c7f19bcce8fd41641b21f053b9d11e77
 trials:
 - id: t001
   variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
