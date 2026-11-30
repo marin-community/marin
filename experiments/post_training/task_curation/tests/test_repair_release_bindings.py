@@ -57,6 +57,40 @@ def test_binding_config_declares_the_sealed_license_lineage():
     )
 
 
+def test_pymethods_binding_config_binds_the_pinned_release():
+    """The pymethods cohort's reviewed config: the pinned release revision and the
+    license lineage to the ORIGINAL parent (the cohort is the oracle-filtered
+    sub-population; v2's byte-identical re-census stays notes-only)."""
+    config = repair_releases.sealed_receipt_config(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
+    assert config.source_id == "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118"
+    assert config.upstream.repository == "open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1"
+    assert config.upstream.revision == "a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df"
+    assert config.license_lineage.parent_source_id == "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2"
+    pins = repair_releases.sealed_receipt_pins(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
+    assert sorted(pins) == ["backend-oracle:0", "census:0"]
+    assert "pymethods-seal-census-v1" in pins["census:0"]["uri"]
+    assert "oracle-filter-v1" in pins["backend-oracle:0"]["uri"]
+
+
+def test_pymethods_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
+    # the fetchable s3 census pin carries the fake sha: the HF-resolve merged
+    # receipt is gated (a 401 without the hub credential), so the mismatch
+    # probe uses the census pin the way the swe-rebench test does
+    pins = repair_releases.sealed_receipt_pins(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
+    receipts = {"census:0": {"uri": pins["census:0"]["uri"], "sha256": "0" * 64}}
+    with pytest.raises(ValueError, match="hash mismatch"):
+        repair_releases.verify_cohort_receipts(receipts)
+
+
+@pytest.mark.manual
+def test_pymethods_verify_cohort_receipts_passes_on_the_bound_hashes():
+    """The gated live verification: the pymethods census and merged receipt fetch
+    and hash-match. Run by hand on demand (never by CI)."""
+    repair_releases.verify_cohort_receipts(
+        repair_releases.sealed_receipt_pins(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
+    )
+
+
 def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
     pins = repair_releases.sealed_receipt_pins()
     receipts = {

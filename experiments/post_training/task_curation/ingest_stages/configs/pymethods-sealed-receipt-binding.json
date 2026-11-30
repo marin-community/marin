@@ -1,0 +1,31 @@
+{
+  "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118",
+  "upstream": {
+    "repository": "open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1",
+    "revision": "a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.repair_releases",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "license_lineage": {
+    "parent_source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2"
+  },
+  "carry_forward": {
+    "receipts": {
+      "census": [
+        {
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-candidates/20261116/pymethods-seal-census-v1/result.json",
+          "sha256": "5bd3a600336f85fe3268586abcad658fbff1962485be4322da8ca96a88225abe"
+        }
+      ],
+      "backend-oracle": [
+        {
+          "uri": "https://huggingface.co/datasets/open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1/resolve/a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df/oracle-filter.json",
+          "sha256": "1d44ac50a2a03f521ccdff835724060cfc11f15909dccd48927d7c4d21c5fb6c"
+        }
+      ]
+    }
+  }
+}

@@ -51,16 +51,23 @@ CONVERTER_REVISION = "900cb18689180a5b41747594a8de534518855ea7"
 SWE_REBENCH_SEALED_BINDING_CONFIG = (
     Path(__file__).resolve().parents[1] / "ingest_stages" / "configs" / "swe-rebench-sealed-receipt-binding.json"
 )
+# The pymethods cohort's receipt-binding admission: the same shared carry-forward
+# input (the reviewed config pymethods-sealed-receipt-binding.json) binds the
+# release census v1 and the merged OracleFilterReceipt v4 — the fingerprint
+# rebind rides the same landing (the declaration drifts when the entry admits).
+PYMETHODS_SEALED_BINDING_CONFIG = (
+    Path(__file__).resolve().parents[1] / "ingest_stages" / "configs" / "pymethods-sealed-receipt-binding.json"
+)
 
 
-def sealed_receipt_config() -> IngestConfig:
+def sealed_receipt_config(binding_config: Path = SWE_REBENCH_SEALED_BINDING_CONFIG) -> IngestConfig:
     """The reviewed config whose carry_forward block binds the cohort's sealed receipts."""
-    return load_ingest_config(SWE_REBENCH_SEALED_BINDING_CONFIG)
+    return load_ingest_config(binding_config)
 
 
-def sealed_receipt_pins() -> dict[str, dict[str, str]]:
+def sealed_receipt_pins(binding_config: Path = SWE_REBENCH_SEALED_BINDING_CONFIG) -> dict[str, dict[str, str]]:
     """The cohort's sealed receipts by name, from the config's carry-forward block."""
-    carry = sealed_receipt_config().carry_forward.receipts
+    carry = sealed_receipt_config(binding_config).carry_forward.receipts
     pins: dict[str, dict[str, str]] = {}
     for stage, entries in carry.items():
         for index, entry in enumerate(entries):
@@ -87,7 +94,7 @@ def verify_cohort_receipts(receipts: dict[str, dict[str, str]] | None = None) ->
     catalog load, so plain catalog loads and CI need no S3 access. The receipts
     come from the reviewed config's carry-forward block.
     """
-    receipts = receipts or sealed_receipt_pins()
+    receipts = receipts if receipts is not None else sealed_receipt_pins()
     configure_coreweave_s3()
     for name, binding in sorted(receipts.items()):
         payload = StoragePath(binding["uri"]).read_bytes()
@@ -259,21 +266,35 @@ def sources() -> list[RlDataSource]:
             family="unit-test-gen",
             tags=("agentic", "language:python", "repair-release", "converted"),
             upstream_url=TASKTROVE_UPSTREAM_URL,
+            # the cohort's ORIGINAL release: the oracle-admitted release receipt binds
+            # the admitted population (the oracle-filter-v1 output) to this pin
+            upstream_repo="open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1",
+            upstream_revision="a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df",
             count_basis=(
                 "Production machine_spec census over all 3,754 published TaskSpec+runtime envelopes: "
-                "3,754 machine slots, zero execution failures"
+                "3,754 machine slots, zero execution failures. Receipt: "
+                f"{sealed_receipt_pins(PYMETHODS_SEALED_BINDING_CONFIG)['census:0']['uri']} sha256 "
+                f"{sealed_receipt_pins(PYMETHODS_SEALED_BINDING_CONFIG)['census:0']['sha256']}"
             ),
             verification=(
                 "The repair lane's comparative review accepted 3,754 repaired pymethods2test pairs with "
                 "zero conflicting matches; every accepted pair's oracle passed the production Harbor "
-                "trial path and carries a conclusive nonpassing physical nop control"
+                "trial path and carries a conclusive nonpassing physical nop control. The merged "
+                "OracleFilterReceipt v4 (version 4, 3,754/3,754 oracle-passed, 0 excluded) and the "
+                "release census v1 are the bound sealed receipts; their sha256s verify at load and "
+                "fail closed on mismatch"
             ),
             notes=(
                 "Repaired sub-population of TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2: the "
                 "3,754 comparative-review winners rebuilt through the tracked tasktrove-pymethods_large "
                 "recipe v5 at converter 900cb18689 (wrapper solve.sh normalization applied), admitted by "
                 "the full-population oracle campaign with physical nop controls. The tracked source "
-                "itself is unchanged."
+                "itself is unchanged. Receipt-binding admission (coordinator ruling 2026-11-30): the "
+                "declaration binds the release census v1 and the merged OracleFilterReceipt v4 by uri + "
+                "sha256 through the reviewed carry-forward config "
+                "(ingest_stages/configs/pymethods-sealed-receipt-binding.json); the structured receipt "
+                "fields are pinned from the verified bytes, and the license lineage re-keys the parent's "
+                "reviewed receipt (bind_license_lineage)."
             ),
         ),
         _repair_cohort(
