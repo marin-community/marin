@@ -48,6 +48,7 @@ from skyrl_train.distributed.megatron.optimizer import (
 )
 from skyrl_train.distributed.megatron.remote_model import install_remote_hf_state, make_prefetch_hook
 from skyrl_train.distributed.utils import init_worker_process_group_with_device
+from skyrl_train.ftpo import ftpo_minibatch_is_empty
 from skyrl_train.mismatch_probe.modes import TRAINER_MODES
 from skyrl_train.models.grug_moe import GRUG_MOE_MODEL_TYPE, validate_grug_training_strategy
 from skyrl_train.timing_observability import PhaseBreakdown
@@ -342,6 +343,19 @@ class MegatronWorker:
             f"positions={position_sum} num_actions={micro_payloads[0].num_actions} "
             f"params={param_count} param_sum={param_sum:.6f}"
         )
+
+    def _ftpo_minibatch_is_empty(self, micro_buffer: list[MegatronPolicyMicroBatch]) -> bool:
+        """Report whether an FTPO mini-batch carries no active token anywhere in its DP group.
+
+        Stages one host-resident micro-batch at a time; see
+        :func:`skyrl_train.ftpo.ftpo_minibatch_is_empty`.
+        """
+
+        def all_reduce_sum(value):
+            torch.distributed.all_reduce(value, group=mpu.get_data_parallel_group(with_context_parallel=False))
+            return value
+
+        return ftpo_minibatch_is_empty(micro_buffer, torch.device(torch.cuda.current_device()), all_reduce_sum)
 
     def _log_train_eval_parity_probe(self, micro_buffer: list[MegatronPolicyMicroBatch]) -> None:
         """Re-run forward-only passes on the training micro-batches and compare them with the old log-probs.
@@ -814,7 +828,9 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
             micro_buffer = []
             for local_step, experience in enumerate(pbar):
-                experience.to_device(torch.cuda.current_device())
+                # Host-resident payload: the pipeline scheduler stages each
+                # micro-batch (routes included) to the device when it pulls it,
+                # so only the in-flight micro-batches hold device inputs.
                 sequences = experience.sequences
                 attention_mask = experience.attention_mask
                 position_ids = attention_mask.long().cumsum(-1) - 1
@@ -842,14 +858,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
                 if len(micro_buffer) == micro_batches_per_mini_batch:
                     if experience.ftpo is not None:
-                        active = torch.stack([micro.loss_mask.sum() for micro in micro_buffer]).sum()
-                        for micro in micro_buffer:
-                            if micro.ftpo.weights is not None:
-                                active = active + micro.ftpo.weights.sum()
-                        torch.distributed.all_reduce(
-                            active, group=mpu.get_data_parallel_group(with_context_parallel=False)
-                        )
-                        if active.item() == 0:
+                        if self._ftpo_minibatch_is_empty(micro_buffer):
                             # Adam momentum/weight decay must not update an empty FTPO mini-batch.
                             micro_buffer = []
                             continue

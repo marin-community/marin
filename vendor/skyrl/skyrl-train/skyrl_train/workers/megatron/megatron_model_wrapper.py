@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Optional, Sequence
 
 import torch
 import torch.nn as nn
@@ -20,7 +20,7 @@ from skyrl_train.distributed.megatron.model_utils import (
     vocab_parallel_entropy,
 )
 from skyrl_train.distributed.megatron.megatron_utils import get_model_config
-from skyrl_train.ftpo import FTPOTargets, FTPOInputs, boundary_values, compact_boundary_logits, ftpo_counts
+from skyrl_train.ftpo import FTPOTargets, FTPOInputs, boundary_values, compact_boundary_logits, streamed_ftpo_counts
 from skyrl_train.distillation import TopKEvidence, compact_student_topk_logprobs
 from skyrl_train.models.megatron_router_replay import MegatronRouterReplay
 from skyrl_train.config.objective_spec import topk_loss_params
@@ -32,7 +32,7 @@ from skyrl_train.objective.objective import (
     compute_policy_objective,
     megatron_loss_scale,
 )
-from skyrl_train.objective.reduction import policy_data_weights, step_counts
+from skyrl_train.objective.reduction import MicroCountTensors, policy_data_weights, streamed_step_counts
 from skyrl_train.utils.profiler import Profiler
 from skyrl_train.timing_observability import PhaseBreakdown
 from skyrl_train.projected_softmax import projected_token_statistics
@@ -73,6 +73,20 @@ class MegatronForwardMicroBatch:
     ftpo_chosen_mask: torch.Tensor | None = None
     probe_row_indices: Optional[torch.Tensor] = None
 
+    def to_device(self, device: torch.device) -> "MegatronForwardMicroBatch":
+        """Return this payload with every tensor moved to ``device``."""
+        return MegatronForwardMicroBatch(
+            sequences=self.sequences.to(device),
+            attention_mask=self.attention_mask.to(device),
+            position_ids=self.position_ids.to(device),
+            num_actions=self.num_actions,
+            rollout_routed_experts=None
+            if self.rollout_routed_experts is None
+            else self.rollout_routed_experts.to(device),
+            ftpo_chosen_mask=None if self.ftpo_chosen_mask is None else self.ftpo_chosen_mask.to(device),
+            probe_row_indices=None if self.probe_row_indices is None else self.probe_row_indices.to(device),
+        )
+
 
 @dataclass(frozen=True)
 class RouterReplayTargets:
@@ -86,7 +100,13 @@ class RouterReplayTargets:
 
 @dataclass(frozen=True)
 class MegatronPolicyMicroBatch:
-    """Typed policy payload consumed by the Megatron pipeline scheduler."""
+    """Typed policy payload consumed by the Megatron pipeline scheduler.
+
+    Fields may live on the host; :meth:`to_device` stages the whole payload
+    (routes included) at the moment the pipeline scheduler pulls the
+    micro-batch, so no device copy outlives its micro-batch's
+    forward/backward window.
+    """
 
     sequences: torch.Tensor
     attention_mask: torch.Tensor
@@ -103,6 +123,30 @@ class MegatronPolicyMicroBatch:
     correction_weights: Optional[torch.Tensor] = None
     rollout_routed_experts: Optional[torch.Tensor] = None
     pair_roles: Optional[torch.Tensor] = None
+
+    def to_device(self, device: torch.device) -> "MegatronPolicyMicroBatch":
+        """Return this payload with every tensor moved to ``device``."""
+        return MegatronPolicyMicroBatch(
+            sequences=self.sequences.to(device),
+            attention_mask=self.attention_mask.to(device),
+            position_ids=self.position_ids.to(device),
+            num_actions=self.num_actions,
+            old_action_log_probs=self.old_action_log_probs.to(device),
+            base_action_log_probs=None if self.base_action_log_probs is None else self.base_action_log_probs.to(device),
+            advantages=self.advantages.to(device),
+            loss_mask=self.loss_mask.to(device),
+            rollout_action_logprobs=None
+            if self.rollout_action_logprobs is None
+            else self.rollout_action_logprobs.to(device),
+            response_span_tags=None if self.response_span_tags is None else self.response_span_tags.to(device),
+            distillation=None if self.distillation is None else self.distillation.to(device),
+            ftpo=None if self.ftpo is None else self.ftpo.to(device),
+            correction_weights=None if self.correction_weights is None else self.correction_weights.to(device),
+            rollout_routed_experts=None
+            if self.rollout_routed_experts is None
+            else self.rollout_routed_experts.to(device),
+            pair_roles=None if self.pair_roles is None else self.pair_roles.to(device),
+        )
 
 
 class MegatronModelWrapper:
@@ -487,7 +531,7 @@ class MegatronModelWrapper:
             return torch.tensor(0.0, device=token_logprobs.device), {"scores": token_logprobs}
 
         def forward_step(batch_iter, model):
-            batch = next(batch_iter)
+            batch = next(batch_iter).to_device(self._training_device(micro_batches))
             outputs, packed_seq_params = self._forward_micro_batch(
                 model,
                 batch.sequences,
@@ -533,6 +577,16 @@ class MegatronModelWrapper:
             scores = torch.zeros(size=(1, 1), dtype=torch.bfloat16, device=device)
         return scores
 
+    def _training_device(self, micro_batches: Sequence[Any]) -> torch.device:
+        """Return the device micro-batch payloads stream onto.
+
+        Production always trains on the current CUDA device; CPU fixtures
+        (no CUDA) exercise the same code with the payloads' own device.
+        """
+        if torch.cuda.is_available():
+            return torch.device(torch.cuda.current_device())
+        return micro_batches[0].sequences.device
+
     def _distillation_student_logprobs(
         self,
         logits: torch.Tensor,
@@ -563,6 +617,12 @@ class MegatronModelWrapper:
         """
         Run forward-backward over a full mini-batch consisting of multiple micro-batches.
 
+        Micro-batch payloads may arrive host-resident; the pipeline scheduler
+        pulls them one at a time, and each pulled payload is staged to the
+        device for exactly its forward/backward window (routes included, so
+        router replay streams with its micro-batch). Normalization counts are
+        computed by staging one micro-batch's count tensors at a time.
+
         Args:
             micro_batches: Typed policy micro-batches containing model inputs,
                 policy targets, response span tags, and teacher evidence.
@@ -578,32 +638,34 @@ class MegatronModelWrapper:
         forward_backward_func = get_forward_backward_func()
         log_ratio_monitor = None
         completed_microbatches = 0
+        device = self._training_device(micro_batches)
 
         def sum_data_parallel(value):
             torch.distributed.all_reduce(value, group=mpu.get_data_parallel_group(with_context_parallel=False))
             return value
 
-        counts = step_counts(
-            [
-                policy_data_weights(
-                    micro.loss_mask, micro.response_span_tags, self.cfg.trainer.algorithm.think_token_weight
+        def count_payloads():
+            for micro in micro_batches:
+                teacher = micro.loss_mask * micro.distillation.valid_mask if micro.distillation is not None else None
+                yield MicroCountTensors(
+                    policy_weights=policy_data_weights(
+                        micro.loss_mask, micro.response_span_tags, self.cfg.trainer.algorithm.think_token_weight
+                    ),
+                    loss_mask=micro.loss_mask,
+                    advantages=micro.advantages,
+                    teacher_weights=teacher,
                 )
-                for micro in micro_batches
-            ],
-            [micro.loss_mask for micro in micro_batches],
-            [
-                micro.loss_mask * micro.distillation.valid_mask
-                for micro in micro_batches
-                if micro.distillation is not None
-            ],
-            [micro.advantages for micro in micro_batches],
+
+        counts = streamed_step_counts(
+            list(count_payloads()),
             self.cfg.trainer.algorithm.max_seq_len,
             sum_data_parallel,
+            device,
         )
         ftpo_normalization = None
         if micro_batches[0].ftpo is not None:
-            ftpo_normalization = ftpo_counts(
-                [micro.ftpo for micro in micro_batches], [micro.loss_mask for micro in micro_batches], sum_data_parallel
+            ftpo_normalization = streamed_ftpo_counts(
+                [(micro.ftpo, micro.loss_mask) for micro in micro_batches], sum_data_parallel, device
             )
         scale = megatron_loss_scale(
             len(micro_batches),
@@ -722,7 +784,11 @@ class MegatronModelWrapper:
             return objective.optimization_loss, metrics
 
         def forward_step(batch_iter, model):
-            batch = next(batch_iter)
+            # Stage the pulled payload just in time: the pipeline scheduler
+            # bounds how many payloads are in flight, so a device copy lives
+            # only inside its micro-batch's forward/backward window. Routes
+            # stream with their micro-batch.
+            batch = next(batch_iter).to_device(device)
 
             with profiler.capture_forward() if profiler is not None else nullcontext():
                 outputs, packed_seq_params = self._forward_micro_batch(

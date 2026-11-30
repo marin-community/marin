@@ -38,6 +38,58 @@ def policy_data_weights(
     return loss_mask * torch.where(tags == SPAN_THINK_TAG, think_token_weight, 1.0)
 
 
+@dataclass(frozen=True)
+class MicroCountTensors:
+    """Per-micro-batch host tensors needed by step-count normalization."""
+
+    policy_weights: torch.Tensor
+    loss_mask: torch.Tensor
+    advantages: torch.Tensor
+    teacher_weights: torch.Tensor | None = None
+
+
+@torch.no_grad()
+def streamed_step_counts(
+    micros: Sequence[MicroCountTensors],
+    max_seq_len: int,
+    all_reduce_sum: Callable[[torch.Tensor], torch.Tensor],
+    device: torch.device,
+) -> StepCounts:
+    """Sum data counts across the accumulation window and the data-parallel group.
+
+    Identical arithmetic to :func:`step_counts` over the same micro-batch
+    order, but each micro-batch's host tensors are staged to ``device`` one at
+    a time so only one micro's count tensors are resident. The accumulator and
+    the single closing all-reduce are unchanged, so the returned counts match
+    the resident-input computation bit-for-bit on the same device backend.
+    """
+    counts = torch.zeros(7, device=device, dtype=torch.float64)
+    for micro in micros:
+        policy_weights = micro.policy_weights.to(device)
+        loss_masks = micro.loss_mask.to(device)
+        advantages = micro.advantages.to(device)
+        for offset, weights in ((0, (policy_weights,)), (2, (loss_masks,))):
+            for weight in weights:
+                counts[offset] += weight.sum(dtype=torch.float64)
+                counts[offset + 1] += (weight.sum(-1) > 0).sum()
+        if micro.teacher_weights is not None:
+            weight = micro.teacher_weights.to(device)
+            counts[4] += weight.sum(dtype=torch.float64)
+            counts[5] += (weight.sum(-1) > 0).sum()
+        valid_advantage = torch.where(policy_weights > 0, advantages, 0)
+        counts[6] += ((valid_advantage.abs() * policy_weights).sum(-1) > 0).sum()
+    policy_tokens, policy_rows, mask_tokens, mask_rows, teacher_tokens, teacher_rows, nonzero_rows = all_reduce_sum(
+        counts
+    ).tolist()
+    return StepCounts(
+        policy=WeightCounts(policy_tokens, policy_rows),
+        mask=WeightCounts(mask_tokens, mask_rows),
+        teacher=WeightCounts(teacher_tokens, teacher_rows),
+        nonzero_advantage_rows=nonzero_rows,
+        max_seq_len=max_seq_len,
+    )
+
+
 @torch.no_grad()
 def step_counts(
     policy_weights: Sequence[torch.Tensor],

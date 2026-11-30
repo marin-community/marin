@@ -9,6 +9,7 @@ through decoded text.
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -259,6 +260,61 @@ def select_ftpo_candidates(
             if active.any():
                 weights[row, active] = min(1.0, (median / rejected_counts[token]) ** config.rejected_balance_strength)
     return chosen, weights
+
+
+def ftpo_minibatch_is_empty(
+    micros: Sequence[Any],
+    device: torch.device,
+    all_reduce_sum: Callable[[torch.Tensor], torch.Tensor],
+) -> bool:
+    """Report whether an FTPO mini-batch carries no active token anywhere in its DP group.
+
+    Streams one micro-batch's loss mask / FTPO weights to ``device`` at a time
+    (the trainer's payloads are host-resident), accumulating into a single
+    scalar before the DP all-reduce. The zero/nonzero verdict is
+    order-independent because every summed term is non-negative.
+    """
+    active = torch.zeros((), device=device)
+    for micro in micros:
+        active = active + micro.loss_mask.to(device).sum()
+        if micro.ftpo.weights is not None:
+            active = active + micro.ftpo.weights.to(device).sum()
+    return all_reduce_sum(active).item() == 0
+
+
+@torch.no_grad()
+def streamed_ftpo_counts(
+    micros: Sequence[tuple[FTPOTargets, torch.Tensor]],
+    all_reduce_sum: Callable[[torch.Tensor], torch.Tensor],
+    device: torch.device,
+) -> FTPOCounts:
+    """Count weighted examples and vocabulary entries across the optimizer step.
+
+    Identical arithmetic to :func:`ftpo_counts` over the same micro-batch
+    order, staging each micro-batch's host tensors to ``device`` one at a time
+    so only one micro's FTPO tensors are resident.
+    """
+    counts = torch.zeros(4, dtype=torch.float64, device=device)
+    vocab_width = None
+    for target, loss_mask in micros:
+        weight = loss_mask.to(device)
+        chosen_mask = target.chosen_mask.to(device)
+        target_weights = None if target.weights is None else target.weights.to(device)
+        repair_mask = None if target.repair_mask is None else target.repair_mask.to(device)
+        if target_weights is not None:
+            weight = target_weights
+        active_weights = weight * chosen_mask.any(-1)
+        target_count = chosen_mask.sum(-1) + 1  # chosen IDs and the rejected ID
+        counts[0] += active_weights.sum()
+        counts[1] += (active_weights * target_count).sum()
+        if vocab_width is None:
+            vocab_width = target.reference_logits.shape[-1]
+        counts[2] += (active_weights * (vocab_width - target_count)).sum()
+        if repair_mask is not None:
+            if repair_mask.shape != weight.shape or torch.any(repair_mask & chosen_mask.any(-1)):
+                raise ValueError("Repair masks must align with responses and exclude FTPO boundary tokens")
+            counts[3] += (weight * repair_mask).sum()
+    return FTPOCounts(*all_reduce_sum(counts).tolist())
 
 
 @torch.no_grad()
