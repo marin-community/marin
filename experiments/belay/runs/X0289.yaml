@@ -1,0 +1,26 @@
+experiment: X0289
+track: competitive-d768
+runs:
+  seed0:
+    seed: 0
+    variant: X0281 d768 + AIR alpha K/8, lambda_t cap 0.3
+    flags:
+    - --opt-set
+    - muonc_anneal_decay=0.2
+    - --opt-set
+    - muonc_anneal_adamc=12.5
+    - --opt-set
+    - adamc_adam_decay=0.3
+    - --opt-set
+    - muonc_anneal_decay_floor_frac=0.05
+    - --opt-set
+    - muonc_anneal_air=true
+    - --opt-set
+    - muonc_anneal_decay_lr_steps=145.16257629560624
+    - --opt-set
+    - muonc_anneal_air_alpha_frac=0.125
+  control:
+    seed: 0
+    variant: competitive-d768 control
+    control: true
+    shared: s7n-d768
