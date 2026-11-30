@@ -363,7 +363,9 @@ def _catalog_factory(source_ids: tuple[str, ...], declarations: dict[str, dict] 
 @pytest.fixture
 def frozen_layer(tmp_path, monkeypatch):
     """The fixture frozen layer: real populations, injected boundaries."""
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    # The fixture layer runs real repo sources; the lifecycle admission check is stubbed
+    # so fixture boundaries stay injected rather than gating on catalog evidence.
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     monkeypatch.setattr(plan_derivation, "_verify_freeze", lambda repo_root, revision: HEAD)
     monkeypatch.setattr(plan_derivation, "_freeze_artifact_version", lambda repo_root, revision: FREEZE_ARTIFACT_VERSION)
     registry_index = tmp_path / "registry-index.json"
@@ -995,7 +997,9 @@ def test_snapshot_publication_witness_runs_the_real_check_path(tmp_path, frozen_
     """
     layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
     monkeypatch.setattr(snapshot_publication_stage, "all_sources", lambda: layer)
-    monkeypatch.setattr(declarations_stage, "require_catalog_declaration", lambda declaration: None)
+    # The fixture layer runs real repo sources; the lifecycle admission check is stubbed
+    # so fixture boundaries stay injected rather than gating on catalog evidence.
+    monkeypatch.setattr(declarations_stage, "require_lifecycle_declaration", lambda declaration: None)
     plan = fixture_plan(release_root=str(tmp_path / "release"), slice_output_root=str(tmp_path / "slice"))
     plan = plan.model_copy(
         update={
