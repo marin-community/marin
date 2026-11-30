@@ -35,8 +35,10 @@ def test_concurrent_ray_heads_use_disjoint_ports(tmp_path, monkeypatch, first_po
         if first_port:
             assert allocated == requested
         else:
-            assert allocated[RayPort.NODE_MANAGER] == allocated[RayPort.OBJECT_MANAGER] == 0
-            assert sum(value in DYNAMIC_TCP_PORTS for value in allocated.values()) == len(RayPort) - 2
+            assert {port for port, value in allocated.items() if value == 0} == {
+                RayPort.DASHBOARD, RayPort.NODE_MANAGER, RayPort.OBJECT_MANAGER,
+            }
+            assert all(value in DYNAMIC_TCP_PORTS for value in allocated.values() if value)
         runtime.ray_start_head("127.0.0.1", LocalRaySpillTarget(str(tmp_path / str(first_port))), ports=allocated)
         flags = dict(argument.split("=", 1) for argument in commands[-1] if "=" in argument)
         ports = {

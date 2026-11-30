@@ -169,16 +169,11 @@ def _resolve_profiler_bin(container_id: str, venv_bin: str, fallback: str) -> st
     return venv_bin if probe.returncode == 0 else fallback
 
 
-# Iris widens the ephemeral range for workloads with thousands of connections.
-# The kernel skips reserved ports when it assigns a source port.
-EPHEMERAL_PORT_RANGE = "14000 65535"
-
-# Reserve TPU runtime, Megascale, Iris RPC, and the shared TCP lease pool.
-RESERVED_HOST_PORTS = (
+# Reserve TPU runtime, Megascale, and the shared TCP lease pool.
+_RESERVED_HOST_PORTS = (
     "8081",
     "8431",
     "8470-8482",
-    "10000-10001",
     f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop - 1}",
 )
 
@@ -196,11 +191,15 @@ EGRESS_RUN_DIR = "/run/iris"
 EGRESS_RESOLV_CONF = f"{EGRESS_RUN_DIR}/egress/resolv.conf"
 EGRESS_DNS_SERVERS: tuple[str, ...] = ("8.8.8.8", "1.1.1.1")
 
-_NETWORK_SYSCTLS: dict[str, str] = {
-    "net.ipv4.ip_local_port_range": EPHEMERAL_PORT_RANGE,
-    "net.ipv4.ip_local_reserved_ports": ",".join(RESERVED_HOST_PORTS),
-    "net.ipv4.tcp_tw_reuse": "1",
-}
+
+def network_sysctls(*extra_reserved_ports: str) -> dict[str, str]:
+    """Widen the ephemeral range and reserve listener ports from automatic assignment."""
+    reserved_ports = dict.fromkeys((*_RESERVED_HOST_PORTS, *extra_reserved_ports))
+    return {
+        "net.ipv4.ip_local_port_range": "14000 65535",
+        "net.ipv4.ip_local_reserved_ports": ",".join(reserved_ports),
+        "net.ipv4.tcp_tw_reuse": "1",
+    }
 
 
 @dataclass(frozen=True)
@@ -714,7 +713,7 @@ exec {quoted_cmd}
         # container without a network has nothing to tune, and gVisor sandboxes
         # on the egress network do not accept every host sysctl.
         if config.network_mode not in (NETWORK_MODE_HOST, NETWORK_MODE_NONE, EGRESS_NETWORK):
-            for key, value in _NETWORK_SYSCTLS.items():
+            for key, value in network_sysctls().items():
                 cmd.extend(["--sysctl", f"{key}={value}"])
 
         # Device flags (TPU passthrough etc) - only for run container

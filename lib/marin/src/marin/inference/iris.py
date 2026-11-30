@@ -496,7 +496,7 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
-    port = job_info.ports.get(service.port_name.lower(), 0) if service.port_name is not None else 0
+    port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
     with bind_serving_socket(job_info.advertise_host, port) as serving_socket, serve_app_background(app, serving_socket):
         address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(

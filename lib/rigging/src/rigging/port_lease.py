@@ -121,6 +121,7 @@ class PortAllocator:
                     release()
 
 
+# Keep process-lifetime leases open until the launcher exits.
 _process_ports = PortAllocator()
 
 

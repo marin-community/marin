@@ -72,7 +72,7 @@ def test_bootstrap_reserves_shared_and_configured_port_ranges(custom_task_range:
     reservation = re.search(r'sysctl -w net\.ipv4\.ip_local_reserved_ports="([^"]+)"', script)
     assert reservation is not None
     reserved = set(reservation[1].split(","))
-    assert {"20000-23999", "10000-10001", "8081", "8431", "8470-8482"} <= reserved
+    assert {"20000-23999", "8081", "8431", "8470-8482"} <= reserved
     if custom_task_range:
         assert "25000-25999" in reserved
 

@@ -21,11 +21,12 @@ class RayPort(StrEnum):
 
 
 RAY_WORKER_PORTS = tuple(port for port in RayPort if port not in (RayPort.HEAD, RayPort.DASHBOARD, RayPort.CLIENT))
-_RAY_BINDS_PORT_ZERO = (RayPort.NODE_MANAGER, RayPort.OBJECT_MANAGER)
+# Ray 2.51 binds these listeners directly at port zero and reports their ports.
+_RAY_BINDS_PORT_ZERO = (RayPort.DASHBOARD, RayPort.NODE_MANAGER, RayPort.OBJECT_MANAGER)
 
 
 def resolve_ray_ports(assigned_ports: Mapping[str, int], names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
-    """Claim a port until exit for each endpoint that needs a number before it binds."""
+    """Resolve Ray endpoints from Iris assignments, native binds, or process-lifetime leases."""
     ports = {port: assigned_ports.get(port, 0) for port in names}
     assigned = {port for port in ports.values() if port}
     for port, value in ports.items():

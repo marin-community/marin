@@ -21,8 +21,7 @@ from iris.cluster.runtime.docker import (
     EGRESS_NETWORK,
     EGRESS_RESOLV_CONF,
     EGRESS_RUN_DIR,
-    EPHEMERAL_PORT_RANGE,
-    RESERVED_HOST_PORTS,
+    network_sysctls,
 )
 from iris.cluster.runtime.sandbox import EGRESS_BLOCKED_CIDRS
 from iris.cluster.secrets import VM_WORKER_SECRETS_ROOT
@@ -125,6 +124,11 @@ def rewrite_image_to_mirror(
     else:
         path = image_tag.split("/", 1)[1]
     return f"{mirror}/{path}"
+
+
+def network_sysctl_commands(*extra_reserved_ports: str) -> str:
+    """Render the shared network settings for a VM bootstrap script."""
+    return "\n".join(f'sudo sysctl -w {key}="{value}"' for key, value in network_sysctls(*extra_reserved_ports).items())
 
 
 def render_template(template: str, **variables: str | int) -> str:
@@ -332,9 +336,7 @@ export PATH="$PATH:/snap/bin"
 # Widen the ephemeral range for high-connection workloads. The
 # reservation keeps outbound connections from taking a task port while the
 # host-network container starts.
-sudo sysctl -w net.ipv4.ip_local_port_range="{{ port_range }}"
-sudo sysctl -w net.ipv4.ip_local_reserved_ports="{{ reserved_ports }}"
-sudo sysctl -w net.ipv4.tcp_tw_reuse=1
+{{ network_sysctls }}
 sudo sysctl -w net.core.somaxconn=4096
 
 # Create cache directory
@@ -489,7 +491,6 @@ def build_worker_bootstrap_script(
 
     task_port_start, task_port_end = map(int, worker_config.port_range.split("-"))
     task_ports = f"{task_port_start}-{task_port_end - 1}"
-    reserved_ports = dict.fromkeys((*RESERVED_HOST_PORTS, task_ports))
 
     return render_template(
         WORKER_BOOTSTRAP_SCRIPT,
@@ -499,8 +500,7 @@ def build_worker_bootstrap_script(
         worker_port=worker_config.port,
         worker_stop_timeout=WORKER_CONTAINER_STOP_TIMEOUT_SECONDS,
         worker_config_json=worker_config_json,
-        port_range=EPHEMERAL_PORT_RANGE,
-        reserved_ports=",".join(reserved_ports),
+        network_sysctls=network_sysctl_commands(task_ports),
         runsc_version=RUNSC_VERSION,
         egress_network=EGRESS_NETWORK,
         egress_bridge=EGRESS_BRIDGE,
