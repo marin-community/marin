@@ -310,12 +310,20 @@ RACE_MARKERS = (
     "Atlas qualification pointers moved; rebase and rebuild this proposal",
     "Registry pointers moved; rebase and repeat the overlap survey",
     "registry selection changed or would lose entries",
+    "registry pointers moved; rebase and rebuild the update from the new selection",
+)
+
+STAGING_RACE_MARKERS = (
+    "Registry pointers moved; rebase and repeat the overlap survey",
+    "registry pointers moved; rebase and rebuild the update from the new selection",
+    "registry selection changed or would lose entries",
 )
 RACE_MARKERS = (
     "rebase onto origin/atlas-env-audit conflicts",
     "Atlas qualification pointers moved; rebase and rebuild this proposal",
     "Registry pointers moved; rebase and repeat the overlap survey",
     "registry selection changed or would lose entries",
+    "registry pointers moved; rebase and rebuild the update from the new selection",
 )
 
 
@@ -392,9 +400,19 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
     expected = None
     overrides = None
     for _attempt in range(RACE_ATTEMPTS):
-        proposal, registry_proposal, changed = stage_qualification(
-            execution, report, checkout, expected=expected, overrides=overrides
-        )
+        try:
+            proposal, registry_proposal, changed = stage_qualification(
+                execution, report, checkout, expected=expected, overrides=overrides
+            )
+        except ValueError as error:
+            if not any(marker in str(error) for marker in STAGING_RACE_MARKERS):
+                raise
+            # The fingerprint refresh raced the moved pointers during staging:
+            # discard the attempt, resurvey against the refreshed head, retry.
+            _discard_landing_commit(checkout, execution)
+            overrides = _resurvey_on_race(execution, report, checkout)
+            expected = pointers_at_revision(checkout, "HEAD")
+            continue
         subprocess.run(["./infra/pre-commit.py", "--fix", *map(str, changed)], cwd=checkout, check=True)
         subprocess.run(["git", "add", "--", *map(str, changed)], cwd=checkout, check=True)
         subprocess.run(
