@@ -112,6 +112,65 @@ def check_landing(checkout: Path, base_ref: str, proposal_path: Path) -> None:
     check_registry_landing(checkout, base_ref, Path(proposal.registry_proposal))
 
 
+def rederive_claim_retirement(execution: IngestExecution, revision: str, checkout: Path) -> None:
+    """Re-derive the claim retirement against the LANDED tree, after the final rebase.
+
+    The retirement is staged before the push, but other lanes move the claims
+    document concurrently and the landing's internal rebase can drop the staged
+    retirement or restore the row (the websearch landing lost its retirement
+    this way). After a successful push, the landed tree's claims document must
+    not carry a manual claim for the admitted source: when it does, the
+    retirement is re-derived against the landed document and landed as its own
+    corrective commit — one landing at a time.
+    """
+    if execution.policy.mode is not IngestMode.REPAIR:
+        return
+    source_id = execution.policy.source_id
+    landed_document = json.loads(
+        subprocess.check_output(
+            ["git", "show", f"{revision}:{CLAIMS_DOCUMENT_RELPATH.as_posix()}"], cwd=checkout, text=True
+        )
+    )
+    if source_id not in landed_document.get("claims", {}):
+        return  # the retirement held through the rebase
+    # Re-derive against the LANDED document: rewrite the claims document in the
+    # landing checkout to the landed tree plus the retirement, commit, and land
+    # the reconciliation as its own corrective commit.
+    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
+    document = json.loads(document_path.read_text())
+    del document["claims"][source_id]
+    document_path.write_text(json.dumps(document, indent=2) + "\n")
+    subprocess.run(["git", "add", "--", CLAIMS_DOCUMENT_RELPATH.as_posix()], cwd=checkout, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", f"Re-derive {source_id}'s superseded claim retirement after the landing rebase"],
+        cwd=checkout,
+        check=True,
+    )
+    result = subprocess.run(
+        [
+            str(Path.home() / ".local/bin/atlas-push"),
+            "--waivers",
+            "experiments/post_training/task_curation/declaration-projection-waivers.json",
+            "--test",
+            "uv run --no-sync pytest -q experiments/post_training/task_curation/tests/test_claim_retirement.py "
+            "-m 'not slow and not integration and not data_integration'",
+            "--who",
+            "atlas-ingest",
+            "--what",
+            f"Re-derive {source_id}'s superseded claim retirement dropped by the landing rebase",
+        ],
+        cwd=checkout,
+        env={**os.environ, "ATLAS_PUSH_LOG": os.devnull},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        raise SystemExit(result.returncode)
+
+
 def stage_qualification(
     execution: IngestExecution,
     report: ArtifactRef,
@@ -355,7 +414,9 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
         print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
         if result.returncode == 0:
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+            rederive_claim_retirement(execution, revision, checkout)
+            return revision
         raced = result.returncode in (REBASE_CONFLICT_EXIT, REGISTRY_RACE_EXIT) or any(
             marker in (result.stdout + result.stderr) for marker in RACE_MARKERS
         )
