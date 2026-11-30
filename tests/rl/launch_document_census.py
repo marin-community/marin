@@ -39,7 +39,7 @@ from experiments.post_training.cat_count_canary import launcher as canary
 from experiments.post_training.curriculum_rl import launch as curriculum
 from experiments.post_training.long_loop.eval_runtime.judge import JudgedEvaluation, run_judged
 from experiments.post_training.mismatch_probe import launch as mismatch
-from experiments.post_training.mismatch_probe import snowball_head
+from experiments.post_training.mismatch_probe import mochi_head, snowball_head
 from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, SUMMARY_FILENAME
 from experiments.post_training.task_sessions import validation
@@ -250,6 +250,17 @@ def launch_builders(
             input_version=VERSION,
             prompt_count=256,
             reuse_probe=None if arm == "bf16" else str(artifact_root / "snowball-probe-archive"),
+        )
+    mochi_builder = inspect.unwrap(mochi_head.main.callback)
+    for arm in mochi_head.HEAD_PRECISION:
+        builders[f"mochi-head/{arm}"] = partial(
+            mochi_builder,
+            arm=arm,
+            model_uri=str(artifact_root / "mochi-hf"),
+            data_uri=str(artifact_root / "mochi-probe-data"),
+            data_file="validation.parquet",
+            input_version=VERSION,
+            reuse_probe=None if arm == "bf16" else str(artifact_root / "mochi-probe-archive"),
         )
     return builders
 

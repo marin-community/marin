@@ -3,7 +3,7 @@
 
 """Score frozen Snowball trajectories under a paired LM-head precision ablation."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import click
 import yaml
@@ -162,17 +162,24 @@ def main(
         user_owned_name("documents/snowball-head-probe"), input_version, data_uri
     )
     dataset = ArtifactDataSource(data, relative_path=data_file)
+    document = snowball_recipe(arm, cp, prompt_count, reuse_probe).to_skyrl()
+    # Marin derives the entrypoint from the plan; the recipe's declared value
+    # moves onto the role plan instead of staying in the recipe document.
+    declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
     name = user_owned_name(f"checkpoints/snowball-head-probe/{arm}")
     return skyrl_step(
         SkyRLSpec(
             name=name,
             version=resolve_version(name, None),
-            config_yaml=yaml.safe_dump(snowball_recipe(arm, cp, prompt_count, reuse_probe).to_skyrl(), sort_keys=False),
+            config_yaml=yaml.safe_dump(document, sort_keys=False),
             model=ArtifactHfModel(model, tokenizer, tokenizer_revision, relative_path=""),
             train_data=(dataset,),
             validation_data=(dataset,),
             topology=SkyRLTopology(
-                num_nodes=plan.num_nodes, gpus_per_node=GPUS_PER_NODE, gpu_variant="H100", role_plan=plan
+                num_nodes=plan.num_nodes,
+                gpus_per_node=GPUS_PER_NODE,
+                gpu_variant="H100",
+                role_plan=replace(plan, entrypoint=declared_entrypoint.value),
             ),
             retention=SkyRLRetentionPolicy(resume_checkpoint_count=1, temporary_storage_ttl_days=30),
             seed=SEED,
