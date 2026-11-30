@@ -2,8 +2,7 @@
 # at the checkout root, before the first srun:
 #   source experiments/amd/june_67b_a2b/vultr/launch_env.sh
 # It sets PY (the pinned JAX stack), PYTHONPATH, the RCCL, XLA and JAX settings, W&B paths and the open-file limit,
-# and defines srun_with_hang_recovery. rehearsal.py refuses to start multi-node without the settings marked
-# "checked" below and logs them all at startup.
+# and defines srun_with_hang_recovery. rehearsal.py validates the settings marked "checked" below.
 
 WORK=/work/openathena-ihodes/asartran
 
@@ -22,8 +21,9 @@ ulimit -n "$(ulimit -Hn)"
 # Checked. With Tree or LL, a cross-node all-reduce can read a peer's input before it is written, which doubles
 # the loss on some steps. Simple costs about 21% step time on the 67B step; NCCL_ALGO=Ring hangs at startup.
 export NCCL_PROTO=Simple
-# Checked. Command buffers (HIP graphs) corrupt device memory during training on this stack.
-export XLA_FLAGS="--xla_gpu_enable_command_buffer= ${XLA_FLAGS:-}"
+# Checked. Command buffers (HIP graphs) corrupt device memory during training on this stack. XLA takes the last
+# assignment of a flag, so this goes after any inherited one.
+export XLA_FLAGS="${XLA_FLAGS:-} --xla_gpu_enable_command_buffer="
 # RCCL warns that it runs slower without this.
 export HSA_NO_SCRATCH_RECLAIM=1
 # A preallocated pool is one fixed range that fragments into OOMs after a few steps; growing by region does not.
@@ -88,7 +88,7 @@ stop_srun() {
 }
 
 # srun_with_hang_recovery LOG_PREFIX ARGS...: srun one process per node with all 8 GPUs, writing each task's output
-# to LOG_PREFIX-<task>.log (tasks 0-9).
+# to LOG_PREFIX-<task>.log.
 # Startup: if no task logs a step within STUCK_TIMEOUT seconds of the first "Initialize clique ... may be stuck"
 # warning, or within STARTUP_TIMEOUT seconds of launch, it kills the step and launches again, up to STARTUP_RETRIES
 # times; a hung attempt's logs are kept as LOG_PREFIX-<task>.hung<N>.log.
