@@ -5,7 +5,9 @@
 
 import asyncio
 import hashlib
+import importlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -58,8 +60,14 @@ from experiments.post_training.task_curation.ingest_stages.environment_build imp
     rewrite_baked,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
+from experiments.post_training.task_curation.ingest_stages.improve_diff import release_rows
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    ImprovementChange,
+    IngestMode,
+    IngestStage,
+)
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
+from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.pipeline import CampaignMachines
 from experiments.post_training.task_curation.published_census import population_rows
@@ -405,14 +413,124 @@ async def shared_source_protection_check(machine: Machine, contract: SharedInteg
     )
 
 
+def improve_claimed_rows(job: StageJob) -> list[tuple[TaskSpec, ImprovementChange]]:
+    """The claimed rows' TaskSpecs at the candidate pin's staged bytes, fail closed.
+
+    The claimed rows come from the converter module's ``IMPROVE_ROW_CLAIMS`` keyed by the
+    stable TaskSpec identity — the same identity the improve diff partitions on — and the
+    candidate pin's bytes are the staged release documents. A claimed id the staged release
+    lacks refuses.
+    """
+    policy = job.execution.policy
+    claims = getattr(importlib.import_module(policy.converter_module), "IMPROVE_ROW_CLAIMS", None)
+    if not isinstance(claims, Mapping):
+        raise ValueError("the improve backend requires the converter's IMPROVE_ROW_CLAIMS")
+    staged_ref = job.inputs.artifacts.get("stage-upstream/staged")
+    if staged_ref is None:
+        raise ValueError("the improve backend requires the staged candidate release (stage-upstream/staged)")
+    staged = StagedUpstream.model_validate(read_ref(staged_ref))
+    release_ref = staged.files.get(policy.upstream.path)
+    if release_ref is None:
+        raise ValueError(f"the improve backend requires the staged candidate release file {policy.upstream.path}")
+    rows = release_rows(release_ref.uri)
+    claimed: list[tuple[TaskSpec, ImprovementChange]] = []
+    for change_value, identities in claims.items():
+        change = ImprovementChange(change_value)
+        for identity in identities:
+            document = rows.get(identity)
+            if document is None:
+                raise ValueError(
+                    f"the improve backend's claimed row {identity} is absent from the staged candidate release"
+                )
+            claimed.append((TaskSpec.model_validate(document), change))
+    return claimed
+
+
+def control_pass(
+    sampled: list[TaskSpec],
+    controls: Controls,
+    machines: CampaignMachines,
+    judge: JudgeConnection | None,
+    root: str,
+    refusal: str,
+) -> list[dict]:
+    """Run every sampled task's controls in one pass and seal the full outcome report.
+
+    One pass reports the whole defect rate whether or not admission proceeds (coordinator
+    ruling 2026-11-29); the caller's refusal message fails the stage closed on any failing
+    check.
+    """
+    outcomes: list[dict] = []
+    refused: list[dict] = []
+    for task in sampled:
+        oracle_bearing, checks = sampled_task_controls(task, controls, machines, judge)
+        dumped = [check.model_dump(mode="json") for check in checks]
+        outcome = {"task_id": task.id, "oracle_solution": oracle_bearing, "checks": dumped}
+        outcomes.append(outcome)
+        if any(check.status is not CheckStatus.PASS for check in checks):
+            refused.append(outcome)
+    seal_manifest({"outcomes": outcomes}, prefix_join(root, "control-outcomes.json"))
+    if refused:
+        seal_manifest({"outcomes": refused}, prefix_join(root, "refused-controls.json"))
+        raise ValueError(refusal)
+    return outcomes
+
+
+def improve_backend_oracle(job: StageJob) -> dict[str, ArtifactRef]:
+    """The improve BACKEND_ORACLE branch: full oracle+NoP pairs on every claimed row.
+
+    The claimed rows run the complete control scope at the candidate pin's bytes — no
+    seeded sample (DESIGN section 2.6); a claimed row whose pinned environment still
+    declares setup commands bakes through the maintained builder route. The unchanged
+    rows' admission-time controls carry by per-row contract identity (the per-row carry);
+    a failing claimed-row control is Lane A: the execution stops without landing.
+    """
+    parent_receipt(
+        job.execution, IngestStage.FINGERPRINT_OVERLAP, job.inputs.dependencies[IngestStage.FINGERPRINT_OVERLAP]
+    )
+    claimed = improve_claimed_rows(job)
+    controls = load_converter(job.execution.policy.converter_module).controls
+    machines = campaign_machines()
+    sampled = [task for task, _ in claimed]
+    sampled, environment_builds = baked_sample(
+        sampled,
+        controller_url=get_job_info().controller_address,
+        credential=RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV)),
+    )
+    judge = served_judge(sampled)
+    root = prefix_join(job.output_root, f"attempts/{uuid4().hex}")
+    outcomes = control_pass(
+        sampled,
+        controls,
+        machines,
+        judge,
+        root,
+        "CONTROL_FAILED_ON_CLAIMED_ROW: a claimed row's oracle or NoP control failed; "
+        "the execution stops without landing (Lane A)",
+    )
+    return {
+        "environment-builds": seal_manifest(
+            {"builds": environment_builds}, prefix_join(root, "environment-builds.json")
+        ),
+        "oracle": seal_manifest(
+            {"scope": "claimed-rows", "claimed_count": len(sampled), "outcomes": outcomes},
+            prefix_join(root, "oracle.json"),
+        ),
+    }
+
+
 def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Measure the whole population, then run the stage-g control split fail-closed.
 
     An oracle-bearing task requires the reference control beside the noop control; a
     no-oracle task proves its grader fails closed through the noop (empty-submission)
-    control alone (ruling 2026-11-28) and is retained through static retention.
+    control alone (ruling 2026-11-28) and is retained through static retention. An improve
+    execution runs the claimed-row branch instead: full control pairs on every claimed row
+    at the candidate pin's bytes.
     """
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
+    if job.execution.policy.mode is IngestMode.IMPROVE:
+        return improve_backend_oracle(job)
     parent = parent_receipt(
         job.execution, IngestStage.FINGERPRINT_OVERLAP, job.inputs.dependencies[IngestStage.FINGERPRINT_OVERLAP]
     )
@@ -461,22 +579,14 @@ def backend_oracle_stage(job: StageJob) -> dict[str, ArtifactRef]:
         credential=RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV)),
     )
     judge = served_judge(sampled)
-    outcomes = []
-    refused = []
-    for task in sampled:
-        oracle_bearing, checks = sampled_task_controls(task, controls, machines, judge)
-        dumped = [check.model_dump(mode="json") for check in checks]
-        outcome = {"task_id": task.id, "oracle_solution": oracle_bearing, "checks": dumped}
-        outcomes.append(outcome)
-        if any(check.status is not CheckStatus.PASS for check in checks):
-            refused.append(outcome)
-    # Every sampled task runs in one pass: the full outcome report seals whether or not
-    # admission proceeds, so one pass reports the whole defect rate (coordinator ruling
-    # 2026-11-29). Admission still fails closed on any failing check.
-    seal_manifest({"outcomes": outcomes}, prefix_join(root, "control-outcomes.json"))
-    if refused:
-        seal_manifest({"outcomes": refused}, prefix_join(root, "refused-controls.json"))
-        raise ValueError("reference or noop grading control failed; source cannot be admitted")
+    outcomes = control_pass(
+        sampled,
+        controls,
+        machines,
+        judge,
+        root,
+        "reference or noop grading control failed; source cannot be admitted",
+    )
     return {
         "manifest": seal_manifest(manifest, prefix_join(root, "manifest.json")),
         "survey": seal_manifest(survey.model_dump(mode="json"), prefix_join(root, "survey.json")),
