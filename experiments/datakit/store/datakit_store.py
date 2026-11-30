@@ -599,6 +599,9 @@ def build_clustered_store(
             Exact duplicate and decontamination filters still apply.
         exclude_sources: Source names omitted from the materialized store while
             still accepting upstream global dedup artifacts built over all sources.
+            Included-source documents whose kept duplicate copy is in an
+            excluded source are also absent; rerun global dedup without the
+            source to keep them.
         task_count: Split input shards round-robin across this many tasks. When
             omitted, each input shard becomes one task.
         max_parallel_bucket_writes: Bucket caches finalized concurrently per

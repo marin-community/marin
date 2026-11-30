@@ -553,5 +553,8 @@ def test_store_exclude_sources_omits_excluded_docs_while_accepting_full_dedup(tm
     by_key = {(b.cluster_id, b.quality_bucket): b for b in artifact.buckets}
     assert set(by_key) == set(EXPECTED)
     for key, expected_docs in EXPECTED.items():
-        recovered = {int(arr[0]): len(arr) for arr in _read_bucket_tokens(by_key[key].path)}
+        bucket = by_key[key]
+        assert bucket.total_elements == len(expected_docs)
+        assert bucket.total_tokens == sum(expected_docs.values())
+        recovered = {int(arr[0]): len(arr) for arr in _read_bucket_tokens(bucket.path)}
         assert recovered == expected_docs
