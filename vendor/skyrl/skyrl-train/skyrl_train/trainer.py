@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 import io as stdlib_io
 import json
@@ -131,6 +131,7 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
 )
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
+from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
 from skyrl_train.callbacks.builtin import DefaultCallbackHandler, RefModelUpdateCallback
@@ -235,6 +236,9 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
     )
 
 
+EVALUATION_TIMER_KEY = "eval"
+
+
 class RayPPOTrainer:
     """The rollout-buffer training loop.
 
@@ -310,6 +314,7 @@ class RayPPOTrainer:
         self.all_metrics = {}
         self.all_timings = {}
         self.all_startup_timings = {}
+        self.evaluation_wall_time = 0.0
         self._checkpoint_save_failures = 0.0
         self._ftpo_stopped = False
         self._shutdown_complete = False
@@ -320,7 +325,7 @@ class RayPPOTrainer:
         self._last_saved_step: int | None = None
         self._last_evaluated_step: int | None = None
         self._inference_policy_step: int | None = None
-        self._pending_checkpoint_upload: tuple[asyncio.Task[tuple[float, float]], TrainerState] | None = None
+        self._pending_checkpoint_upload: asyncio.Task[tuple[float, float] | None] | None = None
         raw_speculative_decoding = cfg.generator.get("speculative_decoding")
         if raw_speculative_decoding is not None:
             raw_speculative_decoding = OmegaConf.to_container(raw_speculative_decoding, resolve=True)
@@ -579,11 +584,13 @@ class RayPPOTrainer:
         if getattr(self, "_shutdown_complete", False):
             return
         try:
-            await self.context.close()
             await self._drain_checkpoint_upload()
         finally:
-            await self._teardown()
-            self._shutdown_complete = True
+            try:
+                await self._guarded_async(self.context.close(), timeout=30, label="Rollout context shutdown")
+            finally:
+                await self._teardown()
+                self._shutdown_complete = True
 
     @staticmethod
     def _start_exit_watchdog(timeout: int = 120) -> None:
@@ -669,8 +676,7 @@ class RayPPOTrainer:
                 and self.eval_dataset is not None
                 and self._last_evaluated_step != self.global_step
             ):
-                with Timer("eval", self.all_timings):
-                    await self._evaluate_and_log(final_state, commit=True)
+                await self._evaluate_and_log(final_state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=True)
                 self._control.should_evaluate = False
         finally:
             if self.colocate_all:
@@ -682,23 +688,22 @@ class RayPPOTrainer:
                 with Timer("save_checkpoints", self.all_timings):
                     rollout_state = await self._rollout_state()
                     snapshot = await asyncio.to_thread(self._snapshot_checkpoint, rollout_state)
-                await self.callback_handler.call_event_async("on_save", final_state, self._control, trainer=self)
                 self._start_checkpoint_upload(snapshot, final_state)
                 if await self._drain_checkpoint_upload():
                     logger.info("Saved final checkpoint.")
             if self._control.should_save_hf_model:
                 await asyncio.to_thread(self.handle_hf_export)
 
-    async def _save_checkpoints_with_residency(self) -> CheckpointSnapshot:
-        """Save a checkpoint, swapping colocated training and inference residency when needed."""
-        rollout_state = await self._rollout_state()
+    @asynccontextmanager
+    async def _checkpoint_policy_residency(self):
         if not self.colocate_all:
-            return await asyncio.to_thread(self._snapshot_checkpoint, rollout_state)
+            yield
+            return
 
         await self.inference_engine_client.sleep()
         try:
             self.policy_model.backload_to_gpu(backload_optimizer=True, backload_model=True)
-            return await asyncio.to_thread(self._snapshot_checkpoint, rollout_state)
+            yield
         finally:
             await self._sync_policy_for_rollouts(reason="checkpoint_restore")
 
@@ -712,27 +717,48 @@ class RayPPOTrainer:
     async def _save_intermediate_checkpoint(self, state: TrainerState) -> None:
         """Save one requested step checkpoint without terminating training on storage failure."""
         await self._drain_checkpoint_upload()
-        try:
-            with Timer("save_checkpoints", self.all_timings):
-                snapshot = await self._save_checkpoints_with_residency()
-        except OSError:
-            self._record_checkpoint_save_failure(state)
-            return
-        except ray.exceptions.RayTaskError as error:
-            if not isinstance(error.as_instanceof_cause(), OSError):
-                raise
-            self._record_checkpoint_save_failure(state)
-            return
-
-        await self.callback_handler.call_event_async("on_save", state, self._control, trainer=self)
-        self._start_checkpoint_upload(snapshot, state)
+        with Timer("save_checkpoints", self.all_timings):
+            # Keep residency restoration outside the checkpoint I/O error handler.
+            async with AsyncExitStack() as residency:
+                try:
+                    rollout_state = await self._rollout_state()
+                    await residency.enter_async_context(self._checkpoint_policy_residency())
+                    snapshot = await asyncio.to_thread(self._snapshot_checkpoint, rollout_state)
+                except (OSError, ray.exceptions.RayTaskError) as error:
+                    if isinstance(error, ray.exceptions.RayTaskError) and not isinstance(error.as_instanceof_cause(), OSError):
+                        raise
+                    self._record_checkpoint_save_failure(state)
+                else:
+                    self._start_checkpoint_upload(snapshot, state)
 
     def _start_checkpoint_upload(self, snapshot: CheckpointSnapshot, state: TrainerState) -> None:
         assert getattr(self, "_pending_checkpoint_upload", None) is None
-        task = asyncio.create_task(self._finish_checkpoint_upload(snapshot))
-        self._pending_checkpoint_upload = (task, state)
+        control = replace(self._control)
+
+        async def publish() -> tuple[float, float] | None:
+            try:
+                result = await self._finish_checkpoint_upload(snapshot)
+            except (OSError, ray.exceptions.RayTaskError) as error:
+                if isinstance(error, ray.exceptions.RayTaskError) and not isinstance(error.as_instanceof_cause(), OSError):
+                    raise
+                self._record_checkpoint_save_failure(state)
+                return None
+            await self.callback_handler.call_event_async("on_save", state, control, trainer=self)
+            return result
+
+        self._pending_checkpoint_upload = asyncio.create_task(publish())
+
+    def _finish_policy_checkpoint(self) -> None:
+        # An actor can be running an optimizer update. Poll without waiting
+        # inside an actor method so shard writes never block its training RPCs.
+        while not all(ray.get(self.policy_model.async_run_ray_method("pass_through", "checkpoint_write_done"))):
+            time.sleep(1)
+        refs = self.policy_model.async_run_ray_method("pass_through", "finish_checkpoint")
+        ray.wait(refs, num_returns=len(refs), fetch_local=False)
+        ray.get(refs)
 
     def _finish_checkpoint_upload_blocking(self, snapshot: CheckpointSnapshot) -> tuple[float, float]:
+        self._finish_policy_checkpoint()
         io.write_bytes_atomic(snapshot.trainer_state_path, snapshot.trainer_state_payload)
         io.write_bytes_atomic(snapshot.rollout_state_path, snapshot.rollout_state_payload)
         io.write_bytes_atomic(snapshot.marker_path, str(snapshot.step).encode())
@@ -749,19 +775,12 @@ class RayPPOTrainer:
         pending = getattr(self, "_pending_checkpoint_upload", None)
         if pending is None:
             return True
-        task, state = pending
         self._pending_checkpoint_upload = None
-        try:
-            with Timer("checkpoint_upload_blocking", self.all_timings, log_events=False):
-                duration, cleanup_duration = await task
-        except OSError:
-            self._record_checkpoint_save_failure(state)
+        with Timer("checkpoint_upload_blocking", self.all_timings, log_events=False):
+            timings = await pending
+        if timings is None:
             return False
-        except ray.exceptions.RayTaskError as error:
-            if not isinstance(error.as_instanceof_cause(), OSError):
-                raise
-            self._record_checkpoint_save_failure(state)
-            return False
+        duration, cleanup_duration = timings
         self.all_timings["checkpoint_upload"] = self.all_timings.get("checkpoint_upload", 0.0) + duration
         self.all_timings["cleanup_old_checkpoints"] = (
             self.all_timings.get("cleanup_old_checkpoints", 0.0) + cleanup_duration
@@ -782,8 +801,7 @@ class RayPPOTrainer:
         if self._control.should_evaluate and self.eval_dataset is not None:
             if step_wall is not None:
                 step_wall.start("evaluation")
-            with Timer("eval", self.all_timings):
-                await self._evaluate_and_log(state, commit=False)
+            await self._evaluate_and_log(state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=False)
             self._control.should_evaluate = False
 
         if self._control.should_save_hf_model:
@@ -1217,6 +1235,18 @@ class RayPPOTrainer:
         )
 
     async def _train_loop(self):
+        profile = self.cfg.trainer.policy.megatron_config.get("memory_profile", {})
+        profiling = self.cfg.trainer.strategy == "megatron" and profile.get("enabled", False)
+        if profiling and self.colocate_all:
+            # Sizing snapshots and steps the resident policy, so backload the colocated offload first.
+            self.policy_model.backload_to_gpu()
+        if profiling:
+            with Timer("trainer_memory_profile", self.all_startup_timings):
+                reports = await asyncio.to_thread(
+                    ray.get,
+                    self.policy_model.async_run_ray_method("pass_through", "profile_train_memory"),
+                )
+                logger.info("Trainer warm-state sizing passed on {} ranks", len(reports))
         await self._init_weight_sync()
 
         # Colocated training loads the policy model onto the GPU before its checkpoint.
@@ -1624,6 +1654,7 @@ class RayPPOTrainer:
 
     @asynccontextmanager
     async def _evaluation_session(self):
+        started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
@@ -1635,31 +1666,39 @@ class RayPPOTrainer:
                 yield pool
         finally:
             self.context.resume()
+        if self.cfg.trainer.get("dump_grader_report", False):
+            write_grader_report(
+                str(self.cfg.trainer.grader_report_dir),
+                str(self.global_step),
+                {"evaluation_duration_seconds": time.perf_counter() - started},
+            )
 
-    async def _evaluate_and_log(self, state: TrainerState, *, commit: bool) -> None:
-        async with self._evaluation_session() as pool:
-            async with asyncio.TaskGroup() as tasks:
-                native = tasks.create_task(self.eval(evaluation_pool=pool))
-                additional = [
-                    tasks.create_task(
-                        self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
-                    )
-                    for callback in self.callback_handler.callbacks
-                ]
-            eval_metrics = native.result()
-            for task in additional:
-                eval_metrics.update(task.result())
-        self._control = await self.callback_handler.call_event_async(
-            "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-        )
-        self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
-        self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
-        self._last_evaluated_step = self.global_step
+    async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
+        with timer:
+            async with self._evaluation_session() as pool:
+                async with asyncio.TaskGroup() as tasks:
+                    native = tasks.create_task(self.eval(evaluation_pool=pool))
+                    additional = [
+                        tasks.create_task(
+                            self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
+                        )
+                        for callback in self.callback_handler.callbacks
+                    ]
+                eval_metrics = native.result()
+                for task in additional:
+                    eval_metrics.update(task.result())
+            self._control = await self.callback_handler.call_event_async(
+                "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+            )
+            self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
+            self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
+            self._last_evaluated_step = self.global_step
+        self.evaluation_wall_time += timer.duration
 
     async def _run_pretraining_evaluation(self, state: TrainerState) -> None:
         # Pre-step evaluation must not be mixed into the first optimizer step's inclusive timers.
-        with Timer("eval_before_train") as pretrain_eval_timer:
-            await self._evaluate_and_log(state, commit=self.cfg.trainer.tracker_commit_each_step)
+        pretrain_eval_timer = Timer("eval_before_train")
+        await self._evaluate_and_log(state, pretrain_eval_timer, commit=self.cfg.trainer.tracker_commit_each_step)
         startup_eval = {"startup/eval_before_train": pretrain_eval_timer.duration}
         self._log_metrics_stdout(startup_eval, step=self.global_step, kind="startup")
         self.tracker.log(startup_eval, step=self.global_step, commit=False)
@@ -2789,16 +2828,6 @@ class RayPPOTrainer:
 
         io.makedirs(global_step_folder, exist_ok=True)
 
-        # Save policy checkpoint
-        ray.get(
-            self.policy_model.async_run_ray_method(
-                "pass_through",
-                "save_checkpoint",
-                ckpt_dir=policy_save_dir,
-                tokenizer=self.tokenizer,
-            )
-        )
-
         # Serialize rollout data state for publication with the trainer state.
         rollout_state_path = os.path.join(global_step_folder, ROLLOUT_STATE_FILENAME)
         rollout_state_buffer = stdlib_io.BytesIO()
@@ -2815,6 +2844,8 @@ class RayPPOTrainer:
         trainer_state_path = os.path.join(global_step_folder, TRAINER_STATE_FILENAME)
         trainer_state_buffer = stdlib_io.BytesIO()
         torch.save(trainer_state, trainer_state_buffer)
+
+        self._stage_policy_checkpoint(policy_save_dir)
         latest_checkpoint_file = os.path.join(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
         return CheckpointSnapshot(
             step=step,
@@ -2825,6 +2856,20 @@ class RayPPOTrainer:
             trainer_state_payload=trainer_state_buffer.getvalue(),
             marker_path=latest_checkpoint_file,
         )
+
+    def _stage_policy_checkpoint(self, policy_save_dir: str) -> None:
+        refs = self.policy_model.async_run_ray_method(
+            "pass_through", "save_checkpoint", ckpt_dir=policy_save_dir, tokenizer=self.tokenizer
+        )
+        try:
+            ray.get(refs)
+        except ray.exceptions.RayTaskError as error:
+            # A rank can fail writing its control files after other ranks hand off staging.
+            try:
+                ray.get(self.policy_model.async_run_ray_method("pass_through", "discard_checkpoint_control_files"))
+            except ray.exceptions.RayError as cleanup_error:
+                error.add_note(f"Could not discard pending policy writes: {cleanup_error}")
+            raise
 
     def _cleanup_old_checkpoints(self, step: int):
         max_ckpts = self.cfg.trainer.max_ckpts_to_keep
