@@ -1,0 +1,53 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The stack-overflow-v3 repair binding over its pinned TaskTrove upstream.
+
+The source declares the licensed TaskTrove upstream as its dataset pin, and its
+population is the math family's own conversion of that pin's raw
+``task_binary`` rows (typed sympy comparison with an oracle per task). The
+repair re-derives the population at the pin through the maintained family
+conversion — unpack the archived task, run the family's
+``convert_tasktrove_math`` converter, retarget the derived row identity — and
+declares the math family's golden controls, so an oracle-bearing task runs its
+``solution/solve.sh`` reference control and a task without one submits its
+typed expected answer in a box (the binding the bare ``taskspec_repair``
+family omits and the oracle-bearing population requires).
+"""
+
+from finestore.rl.curation import TaskFormat
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import NormalizedTask, RawRow
+
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import unpack_task_binary
+from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS, SOURCES
+from experiments.post_training.task_curation.ingest_stages.converter_binding import (
+    RowConverterBinding,
+    retarget_row_identity,
+)
+
+CONFIG = "laion__nemotron-gym-math-stack-overflow-v3"
+
+
+def _stack_source():
+    return next(source for source in SOURCES if source.config == CONFIG)
+
+
+def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
+    """One raw TaskTrove row through the math family's stack-overflow conversion."""
+    decoded = unpack_task_binary(dict(row.data), context)
+    converted = TaskTroveConverter(CONFIG, _stack_source().convert)(RawRow(row.id, row.source, decoded), context)
+    task = converted.task if isinstance(converted, NormalizedTask) else converted
+    repaired, changes = retarget_row_identity(task, row)
+    return NormalizedTask(repaired, changes)
+
+
+INGEST_CONVERTER = RowConverterBinding(
+    convert=convert,
+    source_format=SourceFormat.PARQUET,
+    task_format=TaskFormat.TASKSPEC,
+    grader=GRADER_PACKAGES,
+    controls=MATH_CONTROLS,
+)
