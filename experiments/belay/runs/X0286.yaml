@@ -11,6 +11,15 @@ runs:
     flags:
     - --model-set
     - latent_out_full_final_layers=2
+  seed0-t:
+    seed: 0
+    variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
+    flags:
+    - --model-set
+    - latent_out_full_final_layers=2
+    - --num-steps
+    - '2861'
+    stage: time
 launched:
   control: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --seed 0 --run-id
     belay-X0286-control --output-path tmp/ttl=30d/belay/runs/belay-X0286-control --submit --target-cluster cw-us-east-02a
