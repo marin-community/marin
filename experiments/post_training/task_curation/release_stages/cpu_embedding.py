@@ -364,11 +364,11 @@ def verify_partition(partition: CpuPartition, *, inputs: execution.EmbeddingExec
     return len(rows)
 
 
-def complete(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
-    """Require every exact-key partition proof before selecting the shared CPU cache."""
-    context = worker_inputs(reference, repo_root)
+def verified_shards(
+    context: CpuWorkerInputs, reference: ArtifactRef, prepared: PreparedCpuEmbeddings
+) -> tuple[ArtifactRef, ...]:
+    """Require complete, non-overlapping partition lineage from all registered shards."""
     plan, inputs = context.plan, context.inputs
-    prepared = verified_prepared(plan, reference)
     root = plan_root(plan, reference)
     receipts = {}
     shards = []
@@ -406,10 +406,25 @@ def complete(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
         if found != expected:
             raise ValueError("CPU shard completion omits partitions")
         shards.append(ref)
+    if len(receipts) != EMBEDDING_CACHE_SHARDS:
+        raise ValueError("CPU shard lineage omits exact partitions")
+    return tuple(shards)
+
+
+def verified_cache(inputs: execution.EmbeddingExecutionInputs, prepared: PreparedCpuEmbeddings) -> None:
+    """Scan every sealed key and stored vector before recording CPU completion."""
     with ProcessPoolExecutor(max_workers=8, mp_context=get_context("spawn"), initializer=initialize_cpu_worker) as pool:
         rows = sum(pool.map(partial(verify_partition, inputs=inputs), prepared.partitions))
-    if rows != prepared.unique_texts or len(receipts) != EMBEDDING_CACHE_SHARDS:
+    if rows != prepared.unique_texts:
         raise ValueError("CPU completion does not conserve every unique text")
+
+
+def select_completed_cache(
+    context: CpuWorkerInputs, reference: ArtifactRef, prepared: PreparedCpuEmbeddings, shards: tuple[ArtifactRef, ...]
+) -> ArtifactRef:
+    """Seal verified completion and its CPU runtime selection together."""
+    plan, inputs = context.plan, context.inputs
+    root = plan_root(plan, reference)
     result = seal_json(
         str(root / "completion.json"),
         {
@@ -417,8 +432,8 @@ def complete(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
             "plan": reference.model_dump(mode="json"),
             "inputs": plan.inputs.model_dump(mode="json"),
             "inventory": plan.inventory.model_dump(mode="json"),
-            "unique_texts": rows,
-            "partitions": len(receipts),
+            "unique_texts": prepared.unique_texts,
+            "partitions": len(prepared.partitions),
             "embedding_spec_sha256": canonical_sha256(inputs.spec.model_dump(mode="json")),
             "shards": [r.model_dump(mode="json") for r in shards],
         },
@@ -427,3 +442,12 @@ def complete(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     selection = seal_json(str(root / "selection.json"), selected.model_dump(mode="json"))
     seal_json(str(StoragePath(inputs.artifact_root) / execution.SELECTION_REFERENCE), selection.model_dump(mode="json"))
     return result
+
+
+def complete(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
+    """Require all partition proofs and vectors before selecting the shared CPU cache."""
+    context = worker_inputs(reference, repo_root)
+    prepared = verified_prepared(context.plan, reference)
+    shards = verified_shards(context, reference, prepared)
+    verified_cache(context.inputs, prepared)
+    return select_completed_cache(context, reference, prepared, shards)
