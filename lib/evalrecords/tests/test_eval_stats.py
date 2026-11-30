@@ -139,13 +139,14 @@ def test_imbens_manski_critical_value_spans_the_two_limits():
     assert 1.645 < imbens_manski_critical(0.05, 0.03) < 1.96
 
 
-def test_imbens_manski_critical_value_solves_its_defining_equation():
+@pytest.mark.parametrize("alpha", [0.05, 0.10, 0.01])
+def test_imbens_manski_critical_value_solves_its_defining_equation(alpha):
     delta, sigma = 0.077, 0.032
-    critical = imbens_manski_critical(delta, sigma)
+    critical = imbens_manski_critical(delta, sigma, alpha)
 
     coverage = normal_cdf(critical + delta / sigma) - normal_cdf(-critical)
 
-    assert coverage == pytest.approx(0.95, abs=1e-6)
+    assert coverage == pytest.approx(1 - alpha, abs=1e-6)
 
 
 def test_partial_coverage_widens_the_interval_by_at_least_the_missing_fraction():
@@ -278,6 +279,17 @@ def test_paired_difference_interval_matches_the_hand_computation():
 
     assert interval.low == pytest.approx(0.076041, abs=1e-6)
     assert interval.high == pytest.approx(0.323959, abs=1e-6)
+
+
+def test_paired_difference_interval_takes_its_quantile_from_alpha():
+    """The hand computation's differences at 90%: half-width 1.644854 * 0.063246 = 0.104030."""
+    a = {"mmlu-pro": _single_attempts([0.9, 0.7, 0.5, 0.6, 0.4])}
+    b = {"mmlu-pro": _single_attempts([0.5, 0.5, 0.5, 0.4, 0.2])}
+
+    interval = paired_difference_interval(a, b, alpha=0.10)
+
+    assert interval.low == pytest.approx(0.095970, abs=1e-6)
+    assert interval.high == pytest.approx(0.304030, abs=1e-6)
 
 
 def test_paired_difference_resolves_an_offset_that_the_unpaired_interval_cannot():

@@ -258,3 +258,18 @@ def test_item_attempts_refuses_a_weighted_mean_only_when_item_weights_differ(tmp
     with pytest.raises(ValueError, match="weighted mean"):
         item_attempts(unequal)
     assert item_attempts(equal) == {"colors": {"rows:0": ItemAttempts((1.0,), 1), "rows:1": ItemAttempts((0.0,), 1)}}
+
+
+def test_item_attempts_refuses_a_weighted_mean_with_an_ungraded_attempt(tmp_path):
+    """Only a grade records an attempt's weight. If rows:1 weighs 3 and failed on infrastructure, the graded
+    weights look equal, yet equally weighted bounds would give rows:1 half of the benchmark, not three quarters."""
+    archive = _write_archive(
+        tmp_path / "archive",
+        1,
+        {"colors@copy-a": [("rows:0", 0, 0, Outcome.GRADED, 1.0), ("rows:1", 0, 0, Outcome.INFRA_ERROR, None)]},
+        summary=SummaryKind.WEIGHTED_MEAN,
+        weights={"rows:1": 3.0},
+    )
+
+    with pytest.raises(ValueError, match="ungraded attempt"):
+        item_attempts(archive)

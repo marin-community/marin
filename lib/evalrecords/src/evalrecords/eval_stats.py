@@ -55,10 +55,8 @@ SCORED_COUNT_METRIC = "scored_count"
 TOTAL_METRICS = (SCORED_COUNT_METRIC, "num_total", "total", "total_examples")
 UNGRADED_ERROR = "ungraded"
 
-# Bisection bounds for the Imbens-Manski critical value: the two-sided normal quantile when nothing is
-# missing, the one-sided quantile in the limit where the unidentified width dominates.
+# The two-sided normal quantile at ALPHA, the default Wilson critical value.
 _Z_TWO_SIDED = 1.959963984540054
-_Z_ONE_SIDED = 1.6448536269514722
 _BISECTION_STEPS = 60
 
 
@@ -260,16 +258,18 @@ def imbens_manski_critical(unidentified_width: float, sigma: float, alpha: float
     Solves ``Phi(C + delta/sigma) - Phi(-C) = 1 - alpha`` by bisection. Applying the ordinary
     two-sided quantile to an interval that already spans an unidentified region covers the identified
     *set* at ``1 - alpha`` and so over-covers the parameter (empirically ~97.5% at realistic coverage
-    rates). ``C`` runs from the two-sided quantile when nothing is missing to the one-sided quantile
-    when the unidentified width dominates. ``delta`` is known exactly here rather than estimated, so
-    the usual small-``delta`` objection to this correction does not apply.
+    rates). ``C`` runs from the two-sided quantile at ``alpha`` when nothing is missing to the one-sided
+    quantile when the unidentified width dominates. ``delta`` is known exactly here rather than
+    estimated, so the usual small-``delta`` objection to this correction does not apply.
     """
+    normal = statistics.NormalDist()
+    two_sided, one_sided = normal.inv_cdf(1.0 - alpha / 2), normal.inv_cdf(1.0 - alpha)
     if unidentified_width <= 0.0:
-        return _Z_TWO_SIDED
+        return two_sided
     if sigma <= 0.0:
-        return _Z_ONE_SIDED
+        return one_sided
     ratio = unidentified_width / sigma
-    low, high = _Z_ONE_SIDED, _Z_TWO_SIDED
+    low, high = one_sided, two_sided
     target = 1.0 - alpha
     for _ in range(_BISECTION_STEPS):
         middle = (low + high) / 2

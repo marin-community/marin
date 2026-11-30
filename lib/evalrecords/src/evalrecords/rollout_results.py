@@ -315,9 +315,9 @@ def item_attempts(reader: ReadView) -> dict[str, dict[str, ItemAttempts]]:
     cannot show that. The archive must hold a run descriptor.
 
     Raises:
-        ValueError: if a benchmark's weighted-mean summary gives its attempts unequal weights, so that
-            equally weighted items do not reproduce its score, or if two datasets of one benchmark select
-            the same source row.
+        ValueError: if a benchmark with a weighted-mean summary gives its attempts unequal weights or has
+            an ungraded attempt, whose weight no grade records, so that equally weighted items need not
+            reproduce its score, or if two datasets of one benchmark select the same source row.
     """
     protocols = _dataset_protocols(reader)
     samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
@@ -346,6 +346,10 @@ def item_attempts(reader: ReadView) -> dict[str, dict[str, ItemAttempts]]:
         if row["source_row"] in items[protocol.benchmark]:
             raise ValueError(f"{protocol.benchmark} selects source row {row['source_row']} in two datasets")
         scores = tuple(value for _, value in sorted(graded[(row["dataset"], row["source_row"])]))
+        if protocol.summary is SummaryKind.WEIGHTED_MEAN and len(scores) < protocol.trials.count:
+            raise ValueError(
+                f"{protocol.benchmark} weights its attempts by grade, and {row['source_row']} has an ungraded attempt"
+            )
         items[protocol.benchmark][row["source_row"]] = ItemAttempts(scores, protocol.trials.count)
     return dict(items)
 
