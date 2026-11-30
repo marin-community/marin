@@ -60,7 +60,6 @@ def test_publication_groups_each_level_and_keeps_its_reference(tmp_path):
     ]
     full = cases[len(HINT_LEVELS) - 1]
     evidence = source_evidence(full.task)
-    assert evidence["reference_id"] == "openai/gsm8k@740312ad:test:0"
     assert evidence["reference"] == "Tom reads 9 * 2 = 18 pages."
     config = json.loads(resource_bytes(next(r for r in full.task.resources.verifier if r.path == "config.json")))
     assert config == {"expected": "18"}

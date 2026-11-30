@@ -120,7 +120,7 @@ def hinted_source(
     grader: Environment,
     protocol: EvaluationProtocol,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
-    built = evaluation_source(
+    return evaluation_source(
         name=name,
         source=source,
         inputs=inputs,
@@ -130,8 +130,6 @@ def hinted_source(
         item_builder=hinted_item,
         grader=grader,
     )
-    assert built.config is not None
-    return replace(built, config=replace(built.config, protocol_name=PROTOCOL))
 
 
 def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
@@ -196,4 +194,4 @@ def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([*gsm8k_sources(), *math500_sources()])
+    return fixed_benchmarks([*gsm8k_sources(), *math500_sources()], PROTOCOL)
