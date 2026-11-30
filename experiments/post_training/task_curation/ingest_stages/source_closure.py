@@ -236,6 +236,13 @@ def land_closure(config: SourceClosureConfig, checkout: Path, who: str, staged: 
     if staged["fingerprint_plan"] is not None:
         paths.append(staged["fingerprint_plan"])
         paths.append(staged["registry_proposal"])
+        # The CAS staging also rewrites the working-tree pointer documents.
+        paths.extend(
+            [
+                Path("experiments/post_training/task_curation/source_fingerprint_index.json"),
+                Path("experiments/post_training/task_curation/source_population_locators.json"),
+            ]
+        )
     subprocess.run(["git", "add", *paths], cwd=checkout, check=True)
     short = config.source_id.rsplit("/", 1)[-1].rsplit("__", 1)[-1]
     subprocess.run(
