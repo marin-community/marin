@@ -17,6 +17,7 @@ launcher. No current catalog reload chooses new training rows for these arms.
 | Arm | MuonH LR | Adam LR | Updates |
 | --- | --- | --- | --- |
 | `.715` control | 1e-5 | 2.307692307692308e-6 | 50 |
+| `lr-3e-6-ratio` (low edge) | 3e-6 | 6.923076923076923e-7 | 50 |
 | `lr-s-150` | 1e-5 | 2.307692307692308e-6 | 150 |
 | `lr-3e-5` | 3e-5 | 2.307692307692308e-6 | 50 |
 | `lr-1e-4` | 1e-4 | 2.307692307692308e-6 | 50 |
@@ -30,6 +31,13 @@ Matrix groups, including matrix-valued norm projections, use MuonH. The control
 has no separate group LR multipliers. Preserve this routing and record the
 resolved rates from each run's consumed config; planning documents alone are
 not evidence of the runtime values.
+
+The low-edge arm fills the missing MuonH grid point from #12103, preserving
+the 13:3 ratio and the shared `.731` pool, seed and fifty-update protocol.
+It uses the original matched task runtime, without L10r's activation offload.
+It precedes the held `.734` recovery. A Mochi MuonH comparison does not settle
+AdamW or Snowball: those need their own optimizer/model grids. The current
+validation intervals also differ from #12103's first-twenty-update EMA target.
 
 Prepare `validation_pool(version)` through a regional Iris CPU coordinator.
 It copies every `.715` training parquet byte-for-byte and samples 200 rows

@@ -77,14 +77,25 @@ def test_validation_sample_preserves_every_control_training_byte(tmp_path):
     assert (outputs[0] / "manifest.json").read_bytes() == (outputs[1] / "manifest.json").read_bytes()
 
 
-@pytest.mark.parametrize("arm,rate,steps", [(Arm.STEPS, 1e-5, 150), (Arm.LR3, 3e-5, 50), (Arm.LR10, 1e-4, 50)])
-def test_arms_preserve_control_optimizer_and_initializer_except_muon_rate(arm, rate, steps):
+@pytest.mark.parametrize(
+    "arm,rate,adam_rate,steps",
+    [
+        (Arm.STEPS, 1e-5, 2.307692307692308e-6, 150),
+        (Arm.LR3, 3e-5, 2.307692307692308e-6, 50),
+        (Arm.LR10, 1e-4, 2.307692307692308e-6, 50),
+        (Arm.LR_LOW_RATIO, 3e-6, 6.923076923076923e-7, 50),
+    ],
+)
+def test_arms_preserve_control_except_selected_rates_and_step_count(arm, rate, adam_rate, steps):
     control = load_round(CONTROL)
     spec = arm_round(arm, "2026.11.28.731", "/fixture/shared-validation")
     original = control.rl.recipe["trainer"]["policy"]["optimizer_config"]
     actual = spec.rl.recipe["trainer"]["policy"]["optimizer_config"]
-    assert actual == {**original, "lr": rate}
-    assert actual["optimizer_kwargs"]["adam_lr"] == 2.307692307692308e-6
+    assert actual == {
+        **original,
+        "lr": rate,
+        "optimizer_kwargs": {**original["optimizer_kwargs"], "adam_lr": adam_rate},
+    }
     assert spec.adopted_model == control.adopted_model
     assert spec.rl.role_plan == control.rl.role_plan
     assert spec.rl.megatron == control.rl.megatron
@@ -96,12 +107,13 @@ def test_arms_preserve_control_optimizer_and_initializer_except_muon_rate(arm, r
     assert spec.rl.pools == {"uri": "/fixture/shared-validation"}
 
 
-def test_public_cli_accepts_documented_arm_value(tmp_path):
+@pytest.mark.parametrize("arm", [Arm.STEPS, Arm.LR_LOW_RATIO])
+def test_public_cli_accepts_documented_arm_value(tmp_path, arm):
     with main.make_context(
         "mochi-lr-steps",
         [
             "--arm",
-            "lr-s-150",
+            arm.value,
             "--version",
             "2026.11.28.731",
             "--validation-pool",
@@ -110,7 +122,7 @@ def test_public_cli_accepts_documented_arm_value(tmp_path):
             str(tmp_path),
         ],
     ) as context:
-        assert context.params["arm"] == "lr-s-150"
+        assert context.params["arm"] == arm.value
 
 
 @pytest.mark.parametrize("arm", [Arm.STEPS, Arm.LR3_RATIO])
