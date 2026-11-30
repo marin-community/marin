@@ -1,0 +1,16 @@
+{
+  "legacy": {
+    "path": "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "c5b50f568cbc70e759e2f99a16636baef1018350",
+    "sha256": "0a3c08b8154e11fd95c44d91d3d930327a178da74cba507134653ccd81fef301"
+  },
+  "moved": {
+    "path": "experiments/post_training/task_curation/registry-objects/0a3c08b8154e11fd95c44d91d3d930327a178da74cba507134653ccd81fef301.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "b09446d1e2263dfef3274d15a9aeebb7e6c96299",
+    "sha256": "0a3c08b8154e11fd95c44d91d3d930327a178da74cba507134653ccd81fef301"
+  },
+  "note": "One-time migration (coordinator directive): the dedup family's document moves from its legacy fixed path to the content-addressed convention. The bytes are unchanged \u2014 the same sha256 publishes at registry-objects/<sha>.json \u2014 and the pointer file stays at the legacy path. Changed pointers register their merged documents at the content address of the merged bytes.",
+  "rows": 374
+}
