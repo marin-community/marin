@@ -645,7 +645,6 @@ class SnowballRouteReplay(eqx.Module):
     token_valid: NamedArray
 
 
-
 class MoeForwardOutput(NamedTuple):
     """One MoE-bearing forward's output with its optional observers.
 
@@ -1083,7 +1082,6 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         # The router-logit gather needs in-range IDs even for padding.
         ids = np.where(active[..., None], ids, np.arange(expected[-1], dtype=np.int32))
         return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), token_valid)
-
 
     def _activations(
         self,
