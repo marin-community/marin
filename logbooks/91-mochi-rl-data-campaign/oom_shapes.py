@@ -72,8 +72,11 @@ def route_loads(rows, experts):
     micro_max_row = np.zeros(layers, dtype=np.int64)
     micro_imbalance = np.zeros(layers, dtype=np.float64)
     for index, row in enumerate(rows):
+        # Native replay requires every layer to have a non-all-zero top-k row.
+        # Expert zero remains valid when selected alongside another expert.
+        captured = (row != 0).any(axis=-1).all(axis=-1)
         for layer in range(layers):
-            ids = row[:, layer, :].reshape(-1).astype(np.int64)
+            ids = row[captured, layer, :].reshape(-1).astype(np.int64)
             valid = ids[(ids >= 0) & (ids < experts)]
             load = np.bincount(valid, minlength=experts)
             counts[layer] += load
@@ -130,15 +133,18 @@ def inspect(uri):
         "num_experts": routes.num_experts,
         "route_response_lengths": distribution([len(r) for r in routes.rows]),
         "route_nbytes": sum(row.nbytes for row in routes.rows),
+        "captured_response_rows": sum(int((row != 0).any(axis=-1).all(axis=-1).sum()) for row in routes.rows),
         "replay_layer_loads": route_loads(routes.rows, routes.num_experts),
-        "scope": "Response-aligned replay assignments only; prompt/native-topk and allocator scratch are not observed.",
+        "scope": (
+            "Complete response replay only, excluding native all-top-k-zero sentinels; prompt/native-topk, fallback rows and allocator scratch are not observed."
+        ),
     }
     result["seconds"] = time.monotonic() - started
     return result
 
 
 def self_test():
-    rows = [np.array([[[0, 1]], [[0, 1]], [[0, 2]]]), np.array([[[2, 3]], [[2, 3]]])]
+    rows = [np.array([[[0, 1]], [[0, 1]], [[0, 2]]]), np.array([[[2, 3]], [[2, 3]]]), np.array([[[0, 0]]])]
     result = route_loads(rows, 4)[0]
     assert result["counts"] == [3, 2, 3, 2]
     assert result["max_microbatch_expert_tokens"] == 3
