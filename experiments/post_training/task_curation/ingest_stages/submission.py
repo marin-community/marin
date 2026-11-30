@@ -57,16 +57,18 @@ SOURCE_DISK = "128GB"
 JOB_TIMEOUT = 259200
 # The bundle carries what the workers import and sync: the ingest machinery's
 # package tree, the workspace sources the container's scoped uv-sync builds (the
-# WORKER_PACKAGES path-dep closure lives under lib/), and the root lock/config the
-# sync reads. Everything else in the repository is excluded so the bundle stops
-# tracking total repository growth — the repo-wide suffix sweep this replaces also
-# re-admitted tests and docs (iris --include overrides the default exclusions), and
-# its weight grew with every lane's landing until it crossed iris's 25MB bundle
-# cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
+# WORKER_PACKAGES path-dep closure spans lib/ and infra/ — marin-root's closure
+# reaches marin-deploy at infra/deploy, and the machinery imports
+# infra.marina.apps.rl_data_catalog), and the root lock/config the sync reads.
+# Everything else in the repository is excluded so the bundle stops tracking
+# total repository growth — the repo-wide suffix sweep this replaces also
+# re-admitted tests and docs (iris --include overrides the default exclusions),
+# and its weight grew with every lane's landing until it crossed iris's 25MB
+# bundle cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
 BUNDLE_SOURCE_ROOTS = (
     "experiments/post_training/task_curation/",
     "lib/",
-    "infra/marina/",
+    "infra/",
 )
 BUNDLE_EXCLUDE_PATTERN = (
     "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|pyproject\\.toml$|uv\\.lock$))"
