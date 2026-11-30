@@ -33,11 +33,11 @@ for step in (50, 75, 100):
     assert len(selected) == metrics["eval/exposure/unseen_so_far/num_scored"]
     assert abs(np.mean([r["score"] for r in selected]) - metrics["eval/exposure/unseen_so_far/avg_score"]) < 1e-12
 
-pairs = (
-    list(itertools.combinations(labels[:4], 2))
-    + [("S50", "S100")]
-    + list(itertools.combinations(["L3r50", "L3r75", "L3r100"], 2))
-)
+pairs = [
+    *itertools.combinations(labels[:4], 2),
+    ("S50", "S100"),
+    *itertools.combinations(["L3r50", "L3r75", "L3r100"], 2),
+]
 rng = np.random.default_rng(20261130)
 summary = []
 details = []
@@ -89,7 +89,8 @@ result = {
     "resamples": 10000,
     "delta_direction": "B minus A",
     "method": (
-        "percentile paired row bootstrap, replacement, equal row weighting; verification.status=verified; dumped reward equals normalized verifier reward for each included row; no multiplicity correction"
+        "percentile paired row bootstrap, replacement, equal row weighting; verification.status=verified; "
+        "dumped reward equals normalized verifier reward for each included row; no multiplicity correction"
     ),
     "comparisons": summary,
     "sources": {k: d["uri"] for k, d in data.items()},
