@@ -1002,8 +1002,10 @@ def lcb_execution_result(
 
     A child process runs the program on the test inputs and reports what it returned or
     printed for each; this process compares that with the expected outputs, which the
-    child never receives, so the program cannot read an expected output or decide a
-    comparison. A process-level timeout catches extreme cases not handled by the per-test
+    child never receives, so the program cannot find them in its own memory or decide a
+    comparison. It still runs as this process's user, though, and can read them from the
+    grader's files or this process's memory unless the grading machine keeps them out of
+    its reach. A process-level timeout catches extreme cases not handled by the per-test
     alarms. Stop-on-failure mode preserves the binary scorer's original short circuit. Each
     child runs under ``limits`` (default :class:`VerifierLimits`): a per-child memory
     cap and a wall-clock deadline independent of test count, with deterministic
