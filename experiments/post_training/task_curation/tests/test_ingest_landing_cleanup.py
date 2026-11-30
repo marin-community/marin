@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import experiments.post_training.task_curation.ingest_stages.landing as landing
 from experiments.post_training.task_curation.ingest_stages import qualification_run
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
@@ -172,10 +173,6 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
     landing lost its retirement this way). The landing re-derives the
     retirement against the LANDED tree: the checkout's document loses the
     admitted source's row and the corrective commit lands through atlas-push."""
-    import json as json_module
-
-    import experiments.post_training.task_curation.ingest_stages.landing as landing_module
-
     execution_record = execution(checkout, tmp_path)
     source_id = execution_record.policy.source_id
     claims_path = checkout / "experiments/post_training/task_curation/datasets/exclusion_claims.json"
@@ -184,7 +181,7 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
         "reason": "no-supported-backend",
         "evidence": {"kind": "note", "message": "ruled", "uri": None, "sha256": None},
     }
-    claims_path.write_text(json_module.dumps({"version": 1, "claims": {source_id: [claim_row]}}))
+    claims_path.write_text(json.dumps({"version": 1, "claims": {source_id: [claim_row]}}))
     git(checkout, "add", "experiments/post_training/task_curation/datasets/exclusion_claims.json")
     git(checkout, "commit", "-m", "claims state")
 
@@ -194,18 +191,18 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
     landed_tree.mkdir()
     git(landed_tree, "init", "-b", "main")
     (landed_tree / "claims.json").write_text(claims_path.read_text())
-    (landed_tree / "claims.json").write_text(json_module.dumps({"version": 1, "claims": {source_id: [claim_row]}}))
+    (landed_tree / "claims.json").write_text(json.dumps({"version": 1, "claims": {source_id: [claim_row]}}))
     git(landed_tree, "add", "claims.json")
     git(landed_tree, "commit", "-m", "the concurrent lane restores the row")
     landed_revision = git(landed_tree, "rev-parse", "HEAD")
 
     # The checkout's document: the staged retirement applied (the row is gone).
-    checkout_claims = json_module.loads(claims_path.read_text())
+    checkout_claims = json.loads(claims_path.read_text())
     del checkout_claims["claims"][source_id]
-    claims_path.write_text(json_module.dumps(checkout_claims, indent=2))
+    claims_path.write_text(json.dumps(checkout_claims, indent=2))
 
     pushes = []
-    real_run = landing_module.subprocess.run
+    real_run = landing.subprocess.run
 
     def dispatch_run(command, **kwargs):
         if any("atlas-push" in str(part) for part in command):
@@ -213,20 +210,20 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
         return real_run(command, **kwargs)
 
-    monkeypatch.setattr(landing_module.subprocess, "run", dispatch_run)
+    monkeypatch.setattr(landing.subprocess, "run", dispatch_run)
 
     # The git show reads the LANDED tree's document via a subprocess with cwd=checkout:
     # the landed tree is a separate repo, so the helper's check_output must resolve it —
     # the production helper runs against the landing checkout's own repo; this test
     # writes the landed document into the checkout as the landed tree's content.
     checkout_claims["claims"][source_id] = [claim_row]
-    claims_path.write_text(json_module.dumps(checkout_claims, indent=2))
+    claims_path.write_text(json.dumps(checkout_claims, indent=2))
     git(checkout, "add", "experiments/post_training/task_curation/datasets/exclusion_claims.json")
     git(checkout, "commit", "-m", "the landed tree carries the restored row")
     landed_revision = git(checkout, "rev-parse", "HEAD")
 
-    landing_module.rederive_claim_retirement(execution_record, landed_revision, checkout)
+    landing.rederive_claim_retirement(execution_record, landed_revision, checkout)
 
-    document = json_module.loads(claims_path.read_text())
+    document = json.loads(claims_path.read_text())
     assert source_id not in document["claims"], "the retirement must be re-derived after the rebase"
     assert len(pushes) == 1, "the corrective re-derivation landing ran through atlas-push"
