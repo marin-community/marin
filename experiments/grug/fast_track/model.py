@@ -555,6 +555,12 @@ class GrugModelConfig:
     scaled logits. 0: off. ``GrugMoeMuonHConfig.muonh_wn_star`` and ``muonh_air`` set it for each run. Excludes the
     heads that read the vocabulary logits elsewhere (``cplm_plus``, ``pointer_mixture``, ``ngram_cache_mixture``,
     ``entropy_skip_layers``)."""
+    latent_out_full_final_layers: int = 0
+    """In this many final layers, the routed experts' down-projection writes ``hidden_dim`` directly and the layer has
+    no ``w_latent_up``; the experts still read the ``latent_dim`` latent, and the router, shared experts and every
+    other layer are unchanged. These layers live in their own stacks (``full_out_blocks``, ``full_out_kda_blocks``).
+    0: off; at most 2 (a full-width routed write is allowed only in the final two layers). Needs ``attn_res`` and
+    ``latent_dim``, and routed experts (no ``dense_mlp``)."""
 
     def __post_init__(self) -> None:
         if self.inkling_static_table and not self.inkling_relpos:
@@ -634,6 +640,16 @@ class GrugModelConfig:
                 f"middle_loop needs attn_res and num_layers >= {MIDDLE_LOOP_LAYERS + 2}, and excludes "
                 "attn_res_plain_sum, attn_res_kv_layers, entropy_skip_layers, skip_router_layers, skip_adapter_dim "
                 "and full_bandwidth_passes"
+            )
+        if self.latent_out_full_final_layers and (
+            not 0 < self.latent_out_full_final_layers <= min(2, self.num_layers)
+            or not self.attn_res
+            or self.latent_dim is None
+            or self.dense_mlp
+        ):
+            raise ValueError(
+                "latent_out_full_final_layers must be 0, 1 or 2 (and at most num_layers), and needs attn_res, "
+                "latent_dim and routed experts"
             )
         if self.attn_res_kv_layers:
             if not self.attn_res:
@@ -1352,7 +1368,8 @@ class MoEMLP(eqx.Module):
     cfg: GrugModelConfig = eqx.field(static=True)
 
     @staticmethod
-    def init(cfg: GrugModelConfig, *, key: PRNGKeyArray) -> "MoEMLP":
+    def init(cfg: GrugModelConfig, *, key: PRNGKeyArray, full_out: bool = False) -> "MoEMLP":
+        """``full_out`` (``latent_out_full_final_layers``): the experts write ``hidden_dim``, with no ``w_latent_up``."""
         k_router, k_expert, k_down, k_up = random.split(key, 4)
         expert_axis_size = _mesh_axis_size(get_abstract_mesh(), "expert")
         if cfg.num_experts % expert_axis_size != 0:
@@ -1373,10 +1390,10 @@ class MoEMLP(eqx.Module):
             latent_norm=None if latent is None else RMSNorm.init(latent, cfg.layer_norm_eps),
             w_latent_up=(
                 None
-                if latent is None
+                if latent is None or full_out
                 else reshard(_init_weight(k_up, (width, d), cfg.initializer_std), P("model", _FSDP_AXES))
             ),
-            expert_mlp=_expert_mlp_init(cfg, width, k_expert),
+            expert_mlp=_expert_mlp_init(cfg, width, k_expert, output_dim=d if full_out else width),
             cfg=cfg,
         )
 
@@ -1548,7 +1565,7 @@ class Block(eqx.Module):
     attn_res_query_kv: Float[Array, " D"] | None  # cfg.attn_res_kv_layers (every layer carries one; those read it)
 
     @staticmethod
-    def init(cfg: GrugModelConfig, *, key: PRNGKeyArray, use_kda: bool = False) -> "Block":
+    def init(cfg: GrugModelConfig, *, key: PRNGKeyArray, use_kda: bool = False, full_out: bool = False) -> "Block":
         attn_key, mlp_key, shared_key, gn_attn_key, gn_mlp_key = random.split(key, 5)
         attn_cfg = cfg if cfg.mla_num_heads is None else dataclasses.replace(cfg, num_heads=cfg.mla_num_heads)
         attn = (
@@ -1563,7 +1580,7 @@ class Block(eqx.Module):
             # Dense block: one SwiGLU DenseMLP(hidden, intermediate_dim), no MoE and no shared experts.
             mlp = DenseMLP.init(cfg.hidden_dim, cfg.intermediate_dim, cfg.initializer_std, key=mlp_key)
         else:
-            mlp = MoEMLP.init(cfg, key=mlp_key)
+            mlp = MoEMLP.init(cfg, key=mlp_key, full_out=full_out)
             if cfg.shared_expert_intermediate_dim > 0:
                 num_shared = cfg.num_shared_experts
                 shared_keys = (shared_key,) if num_shared == 1 else tuple(random.split(shared_key, num_shared))
@@ -1664,13 +1681,13 @@ class Block(eqx.Module):
         return x + mlp_out, router_stats
 
 
-def _expert_mlp_init(cfg: GrugModelConfig, width: int, key: PRNGKeyArray) -> MoEExpertMlp:
-    """The routed expert bank on ``width``-wide inputs and outputs; ``moe_ungated_relu2`` drops the gate
-    (``w_gate=None``) and uses ReLU."""
+def _expert_mlp_init(cfg: GrugModelConfig, width: int, key: PRNGKeyArray, output_dim: int) -> MoEExpertMlp:
+    """The routed expert bank on ``width``-wide inputs and ``output_dim``-wide outputs; ``moe_ungated_relu2`` drops
+    the gate (``w_gate=None``) and uses ReLU."""
     mlp = MoEExpertMlp.init(
         num_experts=cfg.num_experts,
         hidden_dim=width,
-        output_dim=width,
+        output_dim=output_dim,
         intermediate_dim=cfg.intermediate_dim,
         initializer_std=cfg.initializer_std,
         key=key,
@@ -2073,10 +2090,21 @@ def _kda_layer_indices(cfg: GrugModelConfig) -> tuple[int, ...]:
     return tuple(i for i in range(cfg.num_layers) if not _is_long_layer(i, cfg.num_layers, cfg.global_every))
 
 
-def _stack_layer_indices(cfg: GrugModelConfig) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """``(softmax_layers, kda_layers)``: the layer indices of ``Transformer.stacked_blocks`` and ``kda_blocks``."""
+def _stack_layer_indices(
+    cfg: GrugModelConfig,
+) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """``(softmax_layers, kda_layers, full_out_softmax_layers, full_out_kda_layers)``: the layer indices of
+    ``Transformer.stacked_blocks``, ``kda_blocks``, ``full_out_blocks`` and ``full_out_kda_blocks``. The last two
+    hold the ``latent_out_full_final_layers`` final layers (empty when it is off)."""
     kda_layers = _kda_layer_indices(cfg)
-    return tuple(i for i in range(cfg.num_layers) if i not in kda_layers), kda_layers
+    full_out = set(range(cfg.num_layers - cfg.latent_out_full_final_layers, cfg.num_layers))
+    softmax_layers = tuple(i for i in range(cfg.num_layers) if i not in kda_layers)
+    return (
+        tuple(i for i in softmax_layers if i not in full_out),
+        tuple(i for i in kda_layers if i not in full_out),
+        tuple(i for i in softmax_layers if i in full_out),
+        tuple(i for i in kda_layers if i in full_out),
+    )
 
 
 def _unstack_layers(stacked: ArrayStacked[Block]) -> list[Block]:
@@ -2136,6 +2164,10 @@ class Transformer(eqx.Module):
     kda_blocks: ArrayStacked[Block] | None
     """The KDA (local) layers. The AttnRes loop splits each stack whole into its layers (never slices
     it), so the hybrid keeps one stack per mixer kind: fewer, larger optimizer leaves."""
+    full_out_blocks: ArrayStacked[Block] | None
+    """The softmax-attention layers of ``latent_out_full_final_layers``, whose routed experts write ``hidden_dim``."""
+    full_out_kda_blocks: ArrayStacked[Block] | None
+    """The KDA layers of ``latent_out_full_final_layers``."""
     final_norm: RMSNorm
     final_gated_norm: GatedNorm | None
     attn_res_query_final: Float[Array, " D"] | None
@@ -2200,9 +2232,11 @@ class Transformer(eqx.Module):
             )
             spelling_ngram_norm = RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps)
 
-        def stack(layers: tuple[int, ...], use_kda: bool) -> ArrayStacked[Block]:
+        def stack(layers: tuple[int, ...], use_kda: bool, full_out: bool = False) -> ArrayStacked[Block] | None:
+            if not layers:
+                return None
             keys = jnp.stack([block_keys[i] for i in layers])
-            return ArrayStacked.init(len(layers), Block)(cfg, key=keys, use_kda=use_kda)
+            return ArrayStacked.init(len(layers), Block)(cfg, key=keys, use_kda=use_kda, full_out=full_out)
 
         cross_query = cross_down = cross_w_f = cross_w_g = None
         if (design := cfg.middle_loop_design) is not None and design.cross:
@@ -2215,7 +2249,9 @@ class Transformer(eqx.Module):
             cross_w_f = reshard(jnp.zeros((num_gates, rank, hidden), jnp.float32), P(None, None, None))
             cross_w_g = reshard(jnp.zeros((num_gates, rank, hidden), jnp.float32), P(None, None, None))
 
-        softmax_layers, kda_layers = _stack_layer_indices(cfg)
+        softmax_layers, kda_layers, full_out_softmax_layers, full_out_kda_layers = _stack_layer_indices(cfg)
+        stacked_blocks = stack(softmax_layers, False)
+        assert stacked_blocks is not None
         return Transformer(
             token_embed=token_embed,
             embed_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
@@ -2223,8 +2259,10 @@ class Transformer(eqx.Module):
                 GatedNorm.init(cfg.hidden_dim, cfg.initializer_std, key=embed_gn_key) if cfg.embed_gated_norm else None
             ),
             output_proj=output_proj,
-            stacked_blocks=stack(softmax_layers, False),
-            kda_blocks=stack(kda_layers, True) if kda_layers else None,
+            stacked_blocks=stacked_blocks,
+            kda_blocks=stack(kda_layers, True),
+            full_out_blocks=stack(full_out_softmax_layers, False, full_out=True),
+            full_out_kda_blocks=stack(full_out_kda_layers, True, full_out=True),
             final_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
             final_gated_norm=(
                 GatedNorm.init(cfg.hidden_dim, cfg.initializer_std, key=final_gn_key) if cfg.final_gated_norm else None
@@ -2285,7 +2323,8 @@ class Transformer(eqx.Module):
 
     def layer_stacks(self) -> list[ArrayStacked[Block]]:
         """The block stacks; stack ``k`` holds layers ``stack_layer_indices()[k]``."""
-        return [s for s in (self.stacked_blocks, self.kda_blocks) if s is not None]
+        stacks = (self.stacked_blocks, self.kda_blocks, self.full_out_blocks, self.full_out_kda_blocks)
+        return [s for s in stacks if s is not None]
 
     def stack_layer_indices(self) -> list[tuple[int, ...]]:
         """The layer indices held by each of ``layer_stacks()``, in stack order."""
@@ -3214,7 +3253,7 @@ def forward_flops_per_token(model: Transformer) -> float:
 
     seq, window = cfg.max_seq_len, cfg.sliding_window
     kda_layers = set(_kda_layer_indices(cfg))
-    softmax_widths = {w for name, w in q_widths.items() if not name.startswith("kda")}
+    softmax_widths = {w for name, w in q_widths.items() if "kda" not in name}
     if len(softmax_widths) > 1:
         raise ValueError(f"softmax attention stacks disagree on the query width: {q_widths}")
     if not softmax_widths and len(kda_layers) < cfg.num_layers:
@@ -3230,9 +3269,11 @@ def forward_flops_per_token(model: Transformer) -> float:
             # Mean keys per query under a causal mask capped at ``span``: sum_p min(p + 1, span) / seq.
             keys = (span * (span + 1) / 2 + (seq - span) * span) / seq
             core += 2 * keys * q_width * 2  # QK^T over d_qk and PV over d_v, both q_width = heads * head_dim
-    if model.kda_blocks is not None:
-        attn = model.kda_blocks.stacked.attn
+    for kda_stack in (model.kda_blocks, model.full_out_kda_blocks):
+        if kda_stack is None:
+            continue
+        attn = kda_stack.stacked.attn
         heads = attn.a_log.shape[-1]
         d_k, d_v = attn.w_q.shape[-1] // heads, attn.w_v.shape[-1] // heads
-        core += model.kda_blocks.num_layers * heads * (6 * d_k * d_v + 4 * cfg.kda_chunk_size * (d_k + d_v))
+        core += kda_stack.num_layers * heads * (6 * d_k * d_v + 4 * cfg.kda_chunk_size * (d_k + d_v))
     return (matmul + core) * max(1, cfg.full_bandwidth_passes)
