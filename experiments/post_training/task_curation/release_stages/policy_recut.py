@@ -204,20 +204,10 @@ def catalog_projection(reference: ArtifactRef) -> dict:
     return catalog
 
 
-def overlay_catalog(cut: PolicyRecut, catalog: dict) -> dict:
-    """Apply only the recorded lifecycle decision, retaining all measured lineage."""
+def require_frozen_catalog(cut: PolicyRecut, catalog: dict) -> None:
+    """A decision never changes the raw declarations that admission must verify."""
     if catalog != read_ref(cut.frozen_catalog):
         raise ValueError("Policy re-cut catalog differs from its frozen execution")
-    source = cut.decision.source_id
-    row = catalog[source]
-    return {
-        **catalog,
-        source: {
-            **row,
-            "status": SourceStatus.EXCLUDED.value,
-            "exclusion_claims": [cut.decision.claim.model_dump(mode="json")],
-        },
-    }
 
 
 def payload(reference: ArtifactRef) -> dict:

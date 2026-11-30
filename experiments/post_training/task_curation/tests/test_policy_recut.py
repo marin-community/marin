@@ -9,20 +9,25 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from finestore.rl.curation import QualifiedSourceDeclaration
 from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 
 from experiments.post_training.task_curation.release_stages import graph, preflight_slices, snapshot_publication
 from experiments.post_training.task_curation.release_stages import policy_recut as recut
 from experiments.post_training.task_curation.release_stages.manifest import read_ref, seal_json
+from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_identity_backend_compose import _fingerprint
 from experiments.post_training.task_curation.tests.test_release_plan_derivation import _declaration
+from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
 
 
 @pytest.fixture
 def policy(tmp_path):
     canonical, copy = "Marin:fixture", "Marin:copy"
     declarations = {sid: _declaration(sid, str(tmp_path / sid)).model_dump(mode="json") for sid in (canonical, copy)}
+    for sid, row in declarations.items():
+        row["license_receipt"] = fixture_license(sid, row["dataset_id"], row["dataset_revision"]).model_dump(mode="json")
     life = [{"id": sid, "display_name": row["display_name"], "status": "Available"} for sid, row in declarations.items()]
     parent = fixture_plan(
         release_root=str(tmp_path / "parent"),
@@ -186,7 +191,7 @@ def test_policy_projection_and_preflight_never_read_post_cut_declarations(policy
     changed = deepcopy(declarations)
     changed["Marin:late"] = declarations["Marin:fixture"]
     with pytest.raises(ValueError, match="differs from its frozen execution"):
-        recut.overlay_catalog(cut, changed)
+        recut.require_frozen_catalog(cut, changed)
 
 
 def test_snapshot_publication_preserves_frozen_pins_and_rejects_late_declarations(policy):
@@ -247,3 +252,34 @@ def test_registry_archive_preserves_exact_frozen_bytes_without_a_host_read_path(
     parent["pins"]["registry_index"]["sha256"] = "0" * 64
     with pytest.raises(ValueError, match="exact index digest"):
         recut.stage_registry(parent, str(tmp_path / "foreign"), repo)
+
+
+def test_duplicate_decision_keeps_original_checks_and_cannot_hide_unavailable_evidence(policy):
+    from experiments.post_training.task_curation.release_stages.atlas_drift import (  # noqa: PLC0415
+        DriftEvidence,
+        measure_drift,
+    )
+    from experiments.post_training.task_curation.release_stages.frozen_build import scoped_report  # noqa: PLC0415
+
+    ref, cut, parent, declarations = policy
+    evidence = DriftEvidence(
+        census={},
+        recipes={},
+        current_revision=parent.source_revision,
+        census_uri="https://example.test/missing",
+        census_sha256="f" * 64,
+        counts={
+            sid: count_evidence(QualifiedSourceDeclaration.model_validate(row), 0, 0)
+            for sid, row in declarations.items()
+        },
+    )
+    before = measure_drift(declarations, evidence)
+    report = scoped_report(recut.derive_document(ref), declarations, evidence)
+    assert report.checks[:-1] == before.checks
+    assert report.admitted_source_ids == before.admitted_source_ids
+    assert report.checks[-1].source_id == cut.decision.source_id
+    assert report.checks[-1].reason is ExclusionReason.DUPLICATE_OF_SOURCE
+    assert report.checks[-1].evidence == cut.decision.claim.evidence
+    assert report.blocked and before.blocked
+    with pytest.raises(ValueError, match="UNAVAILABLE blocks build"):
+        report.demotions()

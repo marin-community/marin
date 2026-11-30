@@ -16,7 +16,13 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.release_stages import guard
-from experiments.post_training.task_curation.release_stages.atlas_drift import DriftEvidence, DriftReport, measure_drift
+from experiments.post_training.task_curation.release_stages.atlas_drift import (
+    CheckState,
+    DriftCheck,
+    DriftEvidence,
+    DriftReport,
+    measure_drift,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 
@@ -33,6 +39,29 @@ class FrozenGateScope(BaseModel):
     data_tree_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     producer_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     declarations_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def scoped_report(plan: dict, declared: dict, evidence: DriftEvidence) -> DriftReport:
+    """Keep every admission check and append the separately verified data decision."""
+    report = measure_drift(declared, evidence)
+    if plan.get("policy_recut") is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+            require_frozen_catalog,
+            verified,
+        )
+
+        result = verified(ArtifactRef.model_validate(plan["policy_recut"]))
+        require_frozen_catalog(result.cut, declared)
+        decision = result.cut.decision
+        check = DriftCheck(
+            source_id=decision.source_id,
+            check="duplicate-identity",
+            state=CheckState.DRIFT,
+            reason=decision.claim.reason,
+            evidence=decision.claim.evidence,
+        )
+        report = report.model_copy(update={"checks": (*report.checks, check)})
+    return report.model_copy(update={"current_evidence": evidence.model_dump(mode="json")})
 
 
 def validate_scope(document: dict, scope: BuildExecutionScope, producer: str) -> DriftReport:
@@ -53,7 +82,7 @@ def validate_scope(document: dict, scope: BuildExecutionScope, producer: str) ->
         raise ValueError("Continuation admission proof differs from its frozen data cut or metadata producer")
     # Post-cut declarations never enter this check. Each frozen declaration is
     # checked against its own exact population, recipe and qualification facts.
-    return measure_drift(declared, evidence).model_copy(update={"current_evidence": evidence.model_dump(mode="json")})
+    return scoped_report(plan, declared, evidence)
 
 
 def measure_frozen(scope: BuildExecutionScope, release_id: str, evidence: ArtifactRef | None, repo_root: Path) -> dict:
@@ -124,19 +153,8 @@ def measure_frozen(scope: BuildExecutionScope, release_id: str, evidence: Artifa
         declarations_sha256=canonical_sha256(document["frozen_declarations"]),
     ).model_dump(mode="json")
     if plan.get("policy_recut") is not None:
-        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
-            overlay_catalog,
-            verified,
-        )
-
-        cut = verified(ArtifactRef.model_validate(plan["policy_recut"])).cut
-        declared = overlay_catalog(cut, document["frozen_declarations"])
         evidence_document = document["drift"]["current_evidence"]
-        report = measure_drift(declared, DriftEvidence.model_validate(evidence_document)).model_copy(
-            update={"current_evidence": evidence_document}
-        )
-        document["frozen_declarations"] = declared
-        document["frozen_scope"]["declarations_sha256"] = canonical_sha256(declared)
+        report = scoped_report(plan, document["frozen_declarations"], DriftEvidence.model_validate(evidence_document))
         document["drift"] = report.model_dump(mode="json")
         document["blocked"] = report.blocked
     validate_scope(document, scope, producer)
