@@ -6,8 +6,12 @@
 import json
 from pathlib import Path
 
+from experiments.post_training.task_curation.ingest_stages.environment import WORKER_PACKAGES
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.submission import resurvey_command
+from experiments.post_training.task_curation.ingest_stages.submission import (
+    BUNDLE_EXCLUDE_PATTERN,
+    resurvey_command,
+)
 
 CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/multiturnchat-repair.json"
 
@@ -49,7 +53,20 @@ def test_resurvey_command_excludes_the_built_environment():
     assert "uv.lock" not in " ".join(excludes)
 
 
-def test_resurvey_command_keeps_every_source_suffix_include():
+def test_resurvey_command_targets_the_bundle_roots():
+    """The resurvey bundle carries the targeted include contract, not the repo sweep.
+
+    The repo-wide suffix sweep re-admitted tests and docs (iris --include
+    overrides the default exclusions) and its weight grew with every lane's
+    landing until it crossed iris's 25MB bundle cap (22.9MB at 15:43 EST to
+    25.0MB at 21:15 EST on 2026-11-29). The command now scopes the bundle to the
+    machinery's source roots, scopes the container's uv-sync to the worker's
+    packages, and carries no suffix sweep.
+    """
     command = resurvey_command(execution(), Path("/checkout"))
+    excludes = [value for index, value in enumerate(command) if command[index - 1] == "--exclude"]
+    assert BUNDLE_EXCLUDE_PATTERN in excludes
+    synced = {value for index, value in enumerate(command) if command[index - 1] == "--sync-package"}
+    assert set(WORKER_PACKAGES) <= synced
     for suffix in (".py", ".json", ".toml", ".yaml", ".yml", ".sh", ".lock", ".proto"):
-        assert f"**/*{suffix}" in command
+        assert f"**/*{suffix}" not in command, f"the repo-wide suffix sweep returned: {suffix}"
