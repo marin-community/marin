@@ -40,6 +40,18 @@ EVAL_DIAGNOSTIC_FIELDS = frozenset(
         "provider_status_code",
         "provider_sdk_call",
         "provider_rate_limits",
+        # Bounded grader evidence: a crashed grader's own output, captured at
+        # DIAGNOSTIC_OUTPUT_BYTES and truncated-flags; without it the dump
+        # cannot answer *why* a VerifierRuntimeError row failed (#12518).
+        "stdout",
+        "stderr",
+        "exit_code",
+        "stdout_truncated",
+        "stderr_truncated",
+        # Typed failure class from GradeResult.failure and the verifyit
+        # per-row verdict reason.
+        "grading_failure",
+        "verifier_detail",
     }
 )
 

@@ -66,22 +66,43 @@ class _TrainingDecision:
     error_treatment: str | None
 
 
+def _verifier_diagnostics(grade: GradeResult) -> dict[str, Any]:
+    """Merge grader evidence the audit trail needs into the verdict's diagnostics.
+
+    ``GradeResult.diagnostics`` carries the grader's captured stdout/stderr and
+    exit code; ``failure`` is its typed failure class; ``detail`` is the verifyit
+    verdict's own per-row reason. Without this projection none of them reach
+    the verification record, so a ``VerifierRuntimeError`` row is unauditable
+    from the training or evaluation dump (#12518).
+    """
+    diagnostics = dict(grade.diagnostics)
+    if grade.failure is not None:
+        diagnostics["grading_failure"] = grade.failure.value
+    if grade.detail:
+        diagnostics["verifier_detail"] = dict(grade.detail)
+    return diagnostics
+
+
 def verification_result(grade: GradeResult) -> VerificationResult:
     """Preserve the task verdict and its availability in the training contract."""
+    diagnostics = _verifier_diagnostics(grade)
     if grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
         assert grade.reward is not None
         return VerificationResult.verified(
             grade.reward,
-            passed=grade.passed,
-            diagnostics=grade.diagnostics,
+            # Binary 0/1 graders never set ``passed``; a full-score verdict is
+            # the grader's own pass signal, matching ``fold_grades`` and the
+            # taskforge agent tools convention.
+            passed=grade.passed if grade.passed is not None else grade.reward >= grade.score_max,
+            diagnostics=diagnostics,
             score_min=grade.score_min,
             score_max=grade.score_max,
         )
     if grade_skipped(grade):
-        return VerificationResult.skipped(grade.error or "Verification skipped", diagnostics=grade.diagnostics)
+        return VerificationResult.skipped(grade.error or "Verification skipped", diagnostics=diagnostics)
     if grade.status == Outcome.UNAVAILABLE:
-        return VerificationResult.unavailable(grade.error or "Verification unavailable", diagnostics=grade.diagnostics)
-    return VerificationResult.error(grade.error or grade.status.value, diagnostics=grade.diagnostics)
+        return VerificationResult.unavailable(grade.error or "Verification unavailable", diagnostics=diagnostics)
+    return VerificationResult.error(grade.error or grade.status.value, diagnostics=diagnostics)
 
 
 def rollout_loss_eligible(
