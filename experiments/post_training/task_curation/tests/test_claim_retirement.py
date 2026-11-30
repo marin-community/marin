@@ -23,6 +23,9 @@ from experiments.post_training.task_curation.claim_retirement import (
     ClaimRetirement,
     retire_claim,
 )
+from experiments.post_training.task_curation.datasets.grading_measurements import (
+    grading_census_receipts,
+)
 from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.registry import RegistryReference
@@ -152,3 +155,25 @@ def test_no_source_carries_two_identical_claims():
     for source_id, rows in document.items():
         keys = [json.dumps(row, sort_keys=True) for row in rows]
         assert len(keys) == len(set(keys)), f"{source_id} carries duplicate claims"
+
+
+def test_the_graded_receipts_record_the_durable_evidence_urls():
+    """The projection refresh gave the actor census inputs durable s3 evidence
+    URLs; the grading census receipts measure the same artifact and must carry
+    the identical inputs — bind_grading_census compares every field, so the
+    migration rewrote each affected grading receipt's evidence_url to its
+    source's durable actor URL. The registry receipt lists the corrected
+    sources; every corrected receipt carries the durable URL and none keeps a
+    workspace path."""
+    migration = json.loads(
+        exclusion_registry.CLAIMS_DOCUMENT.parent.joinpath("grading-evidence-migration-receipt.json").read_text()
+    )
+    corrected = migration["corrected"]
+    assert len(corrected) == 6, sorted(corrected)
+    receipts = grading_census_receipts()
+    for source_id, detail in sorted(corrected.items()):
+        receipt = receipts[source_id]
+        assert receipt is not None, source_id
+        assert receipt.input.evidence_url == detail["to"], source_id
+        assert receipt.input.evidence_url.startswith("s3://"), source_id
+        assert not receipt.input.evidence_url.startswith("/workspace/"), source_id

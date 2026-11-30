@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+  "revision": "bae9983bcbc8a058793f3b9567b6587b6c42fea2",
   "path": "experiments/post_training/task_curation/datasets/grading_census_receipts_structeval_20261127_b_v1/part-002.json",
-  "sha256": "be3feb408f0613a9f1d7829a11a3a29769e864a7dce81abedc0157b83a8d8b90"
+  "sha256": "014948e40416c9255c8bf90ad68e12a92c54e229db88eaac0b6968996bfe757c"
 }
