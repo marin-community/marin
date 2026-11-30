@@ -520,6 +520,7 @@ class CoreweaveControllerConfig(_Config):
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
+    storage_credentials_ref: str | None = None  # deploy-only reference to the S3 key pair
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
@@ -848,6 +849,12 @@ class ClusterFinelogConfig(_Config):
     """
 
     config: str = ""  # finelog deploy-config name; iris derives /system/log-server from it
+    # Copy the controller DB's jobs, job_config, tasks and task_attempts rows to
+    # iris.controller_db__*. Set false to stop the copy if it slows the controller;
+    # it takes effect when the controller restarts, and the controller still emits
+    # iris_controller_write_lock_held_seconds to compare against. See
+    # docs/observability-rows.md.
+    controller_rows: bool = True
 
 
 # ---------------------------------------------------------------------------
