@@ -88,7 +88,7 @@ EXPECTED_NODES = (
 DOC_NODE_DASH_NAMES = {
     "census_inputs": "census-inputs",
     "compose_manifest": "compose-manifest-served-prior-v2",
-    "package_preview": "package_preview-aggregate-evidence-v4",
+    "package_preview": "package_preview-aggregate-evidence-v6",
     "exposure_probe": "exposure_probe-public-display-v2",
 }
 
@@ -572,7 +572,13 @@ def test_qc_inputs_replace_changed_panels_and_preserve_policy_exclusions(tmp_pat
     prior = {**current, "Marin:changed": {**current["Marin:changed"], "dataset_revision": "old"}}
     prior_ref = _receipt_ref(tmp_path, "prior-declarations.json", prior)
     declarations = _receipt_ref(tmp_path, "declarations.json", current)
-    plan = fixture_plan(qc_exclusions=("Marin:excluded",))
+    plan = fixture_plan(
+        qc_exclusions=("Marin:excluded",),
+        # The derivation measures the copy exclusions against the served state and
+        # carries them on the plan; the graph stage no longer recomputes them from
+        # the prior/current declaration pair, so the panel count check uses one set.
+        panel_copy_exclusions=("Marin:changed", "Marin:excluded"),
+    )
     plan = plan.model_copy(
         update={"pins": plan.pins.model_copy(update={"prior_declarations": ArtifactRef(**prior_ref)})}
     )

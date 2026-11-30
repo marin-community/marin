@@ -386,6 +386,12 @@ def _plan_document_data(plan: ReleasePlan) -> dict:
         data.pop("main_source_sync", None)
     if plan.grader_drift_reference is None:
         data.pop("grader_drift_reference", None)
+    if not plan.deliberate_exclusions:
+        data.pop("deliberate_exclusions", None)
+    if not plan.panel_copy_exclusions:
+        data.pop("panel_copy_exclusions", None)
+    if not plan.recut:
+        data.pop("recut", None)
     if plan.pins.oracle_inventory is None:
         data["pins"].pop("oracle_inventory", None)
     return data
