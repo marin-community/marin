@@ -491,15 +491,15 @@
         "reason": "license-ban"
       },
       {
-        "reason": "delivery-contract-missing",
+        "binding": "preserve-measured-population",
         "evidence": {
+          "expected": null,
           "kind": "receipt",
           "message": "Coordinator ruling: 2026-11-30 (message 7116d5d2dedae51f6ad83fabbcd6c20b): close Excluded through atlas-repair close-source with the typed no-verifier-contract reason \u2014 every one of the 1,917 keep-only rows lacks patch and test_patch, carries empty F2P/P2P lists and an empty test_cmd, and its eval script passes a no-op by construction; the oracle-1/noop-0 gate is unsatisfiable, so spending fleet compute to re-prove that is waste. No gate retry, no qualification shards. Keep the license record and the keep-only release as evidence. The sealed census measures the population's rows as carrying no verifier contract of their own \u2014 no gold or test patch and empty test lists on every row, so the oracle and no-op arms run on identical repo states and the oracle-1/noop-0 requirement is unsatisfiable by construction. Clears when a replacement ruling admits a republished population whose rows carry a verifier contract a receipt binds.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/openswe-other-grading-contract-census.json",
           "sha256": "334501918db046eb79e255531ddc54f95bbe2916467bca2c47139908dcdb2430",
-          "expected": null
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/openswe-other-grading-contract-census.json"
         },
-        "binding": "preserve-measured-population"
+        "reason": "delivery-contract-missing"
       }
     ],
     "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered": [
@@ -774,6 +774,30 @@
         "reason": "execution-requirement-missing"
       }
     ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Citation-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 serves Available. Verified against the pinned conversion 9033 rows at open-athena/laion__nemotron-gym-instruction-following-citation-v2-0d39748a-taskspec-20261124g @ 3199677fd3e03a4412b4575f2552c429d248dea2. The provenance receipt (6bd1f74e0b07a4cd\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-citation-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-citation-v2.",
+          "sha256": "6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 serves Available. Verified against the pinned conversion 8868 rows at open-athena/laion__nemotron-gym-instruction-following-freeform-v2-81a8db03-taskspec-20261124g @ b818792e584a1cf040cc0185e0ec70ba31eea591. The provenance receipt (b1f2158d65d27c47\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2.",
+          "sha256": "b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
     "TaskTrove:laion__nemotron-gym-inverse-ifeval-v4": [
       {
         "evidence": {
@@ -786,14 +810,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-InverseIFEval-v1\"; the canonical original Nvidia:Nemotron-RL-InverseIFEval-v1 serves Available. Verified against the pinned conversion 1000 rows at open-athena/task-trove-laion-nemotron-gym-inverse-ifeval-v4-ed4f230d-taskcompendium-20261112 @ bdd5f7ede9001a8e4ce2edf07f8d98402b73c96b. The provenance receipt (95b14730a59fa5bc\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-InverseIFEval-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-inverse-ifeval-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-InverseIFEval-v1 in favor of TaskTrove:laion__nemotron-gym-inverse-ifeval-v4.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195.json",
           "sha256": "95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2": [
@@ -866,14 +890,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-QA-Abstention-v1\"; the canonical original Nvidia:Nemotron-RL-QA-Abstention-v1 serves Available. Verified against the pinned conversion 3150 rows at open-athena/task-trove-laion-nemotron-gym-qa-abstention-v4-da254a94-taskcompendium-20261112 @ ffd2a82011192c8ae2896ea37065ae3e1eb04987. The provenance receipt (bf37f1bf2505f467\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-QA-Abstention-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-qa-abstention-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-QA-Abstention-v1 in favor of TaskTrove:laion__nemotron-gym-qa-abstention-v4.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96.json",
           "sha256": "bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-sysbench-v4": [
@@ -982,6 +1006,19 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
+    "TaskTrove:swesmith-verifier-repaired-v5": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Coordinator ruling (2026-11-30): the source closes Excluded license-ban under the standing license policy (gray area fails closed, doubt means ban): the repair prepare's license gate refused with rule F2 verdict FAIL for the train use, disposition ban, inherited from the upstream TaskTrove README license section at 758b28bf4cc0d0e770329f2944c9451fd578566a. The sealed assessment is the evidence; the F2 ban stands meanwhile; the debatable receipt reading is filed as #12467 comment 7269493818. The sealed license assessment is the closure's evidence; the sealed population remains lineage and re-admission requires a shared policy ruling (https://github.com/marin-community/marin/issues/12467).",
+          "sha256": "516c75da63a9bb21bed90d232f4d8a923fa311c7c497b629218a53eeb1b9406a",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/b210f9af0e4ab396fd69789957fcbc4e82898add96a2a2da5f6920e42dbb8335/cd1e6b9ee473c53e45618c01cfa9d6f216866946/atlas-ingest/40829bb06e026852d59d4262fbc404dba775a7c7a626db4c675f347ac21b3df2/license/2026.11.29.2349/assessment.json"
+        },
+        "reason": "license-ban"
+      }
+    ],
     "TaskTrove:tasktrove-code-contests-built-image": [
       {
         "evidence": {
@@ -1028,18 +1065,6 @@
           "uri": null
         },
         "reason": "measurement-receipts-incomplete"
-      }
-    ],
-    "TaskTrove:tasktrove-math_oracle-qa": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator user ruling 319 (2026-11-28): Admitted sources fail closed when CURRENT cannot re-verify them. CURRENT revision 18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree 0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9 has no declared original oracle delivery callback for this campaign. All 32 frozen sampled reply-graded tasks lack a declared oracle execution/delivery contract. Frozen plan s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/plan.json sha256=7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. Clears through repair-env-grader-lexical with this source's own declared oracle delivery contract and qualified same-task oracle/noop re-verification at the current definition.",
-          "sha256": "e1e85b4daa3c5d0c4ff31f30dfc699d6c6bc69382dc274a4969b98feb89ab09c",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/7f7f7b292c811b9e2d3d33fff36cc0a23ffeb758cdbc43140799f20c1a1647c3/current.json"
-        },
-        "reason": "execution-requirement-missing"
       }
     ],
     "TaskTrove:tasktrove-math_prism-qa": [
@@ -1148,43 +1173,6 @@
           "uri": null
         },
         "reason": "measurement-receipts-incomplete"
-      }
-    ],
-    "TaskTrove:swesmith-verifier-repaired-v5": [
-      {
-        "reason": "license-ban",
-        "evidence": {
-          "kind": "receipt",
-          "message": "Coordinator ruling: Coordinator ruling (2026-11-30): the source closes Excluded license-ban under the standing license policy (gray area fails closed, doubt means ban): the repair prepare's license gate refused with rule F2 verdict FAIL for the train use, disposition ban, inherited from the upstream TaskTrove README license section at 758b28bf4cc0d0e770329f2944c9451fd578566a. The sealed assessment is the evidence; the F2 ban stands meanwhile; the debatable receipt reading is filed as #12467 comment 7269493818. The sealed license assessment is the closure's evidence; the sealed population remains lineage and re-admission requires a shared policy ruling (https://github.com/marin-community/marin/issues/12467).",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/b210f9af0e4ab396fd69789957fcbc4e82898add96a2a2da5f6920e42dbb8335/cd1e6b9ee473c53e45618c01cfa9d6f216866946/atlas-ingest/40829bb06e026852d59d4262fbc404dba775a7c7a626db4c675f347ac21b3df2/license/2026.11.29.2349/assessment.json",
-          "sha256": "516c75da63a9bb21bed90d232f4d8a923fa311c7c497b629218a53eeb1b9406a",
-          "expected": null
-        },
-        "binding": "preserve-measured-population"
-      }
-    ],
-    "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2": [
-      {
-        "reason": "duplicate-of-source",
-        "evidence": {
-          "kind": "check-output",
-          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 serves Available. Verified against the pinned conversion 8868 rows at open-athena/laion__nemotron-gym-instruction-following-freeform-v2-81a8db03-taskspec-20261124g @ b818792e584a1cf040cc0185e0ec70ba31eea591. The provenance receipt (b1f2158d65d27c47\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c.json",
-          "sha256": "b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c",
-          "expected": null
-        }
-      }
-    ],
-    "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": [
-      {
-        "reason": "duplicate-of-source",
-        "evidence": {
-          "kind": "check-output",
-          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Citation-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 serves Available. Verified against the pinned conversion 9033 rows at open-athena/laion__nemotron-gym-instruction-following-citation-v2-0d39748a-taskspec-20261124g @ 3199677fd3e03a4412b4575f2552c429d248dea2. The provenance receipt (6bd1f74e0b07a4cd\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-citation-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-citation-v2.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917.json",
-          "sha256": "6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917",
-          "expected": null
-        }
       }
     ]
   },
