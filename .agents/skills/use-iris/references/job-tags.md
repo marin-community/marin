@@ -20,13 +20,14 @@ that sets no category takes its parent's.
   tokenization and synthetic data pipelines.
 - `inference`: inference servers and their workers; on a root job, a standing
   service.
-- `training`: a training job under a pre-training or SFT root.
-- `testing`: canaries, ferries, CI and smoke runs.
+- `training`: a training job, usually a child job of a pre-training, SFT, or RL
+  job.
+- `ci-testing`: canaries, ferries, CI and smoke runs.
 - `development`: dev sessions, interactive and one-off engineering runs, ad hoc
   benchmarks.
 - `infrastructure`: platform services, dashboards and maintenance jobs.
 
-A canary or ferry that runs an evaluation is `testing` at the root; the
+A canary or ferry that runs an evaluation is `ci-testing` at the root; the
 evaluation job under it is `evaluation`.
 
 ## Description

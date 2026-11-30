@@ -157,7 +157,7 @@ def gh_issue_url(text: str) -> str:
         raise ValueError(
             f"{text!r} is not a GitHub issue: use https://github.com/<owner>/<repo>/issues/<n> or <owner>/<repo>#<n>"
         )
-    return f"https://github.com/{short.group(1)}/issues/{short.group(2)}"
+    return f"{_GH_URL_PREFIX}{short.group(1)}/issues/{short.group(2)}"
 
 
 JOB_CATEGORY_NAMES: dict[int, str] = {
