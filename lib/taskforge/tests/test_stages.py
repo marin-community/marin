@@ -122,7 +122,7 @@ def _evidence(solved: int = 1, *, controls_met: bool = True) -> ValidationResult
 
 def _decide(wp: Workpiece) -> Workpiece:
     wp = replace(wp, session=wp.session or Conversation((Message(Role.SYSTEM, "author"),), ()))
-    setup = build_config(DEFAULT_POLICY, {})
+    setup = build_config(DEFAULT_POLICY.overlaid({"solver.confirmation_k": 0}), {})
     return apply_decision(wp, evaluate_round(wp, setup.band, setup.budget), band=setup.band, policy=setup.policy)
 
 

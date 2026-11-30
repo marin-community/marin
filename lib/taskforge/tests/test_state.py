@@ -249,7 +249,10 @@ def _draft_envs() -> FakeEnvFactory:
 
 
 def _make_config(overlay: dict[str, object] | None = None) -> TaskforgeConfig:
-    return build_config(DEFAULT_POLICY.overlaid({"solver.k": 2, "adversary.roster": [], **(overlay or {})}), {})
+    return build_config(
+        DEFAULT_POLICY.overlaid({"solver.k": 2, "solver.confirmation_k": 0, "adversary.roster": [], **(overlay or {})}),
+        {},
+    )
 
 
 def _make_resources(envs: FakeEnvFactory, responses: tuple[Completion, ...], engine: Engine | None = None) -> Resources:

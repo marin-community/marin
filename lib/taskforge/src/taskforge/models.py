@@ -4,7 +4,7 @@
 """Core Taskforge domain types: stages, LLM messages, controls, validation evidence, and workpieces."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -30,6 +30,7 @@ CONTROLS_FILENAME = "controls.json"
 class Stage(StrEnum):
     AUTHOR = "author"
     VALIDATE = "validate"
+    CONFIRM = "confirm"
     REVIEW = "review"
 
 
@@ -256,6 +257,130 @@ class BandOutcome(StrEnum):
     TOO_HARD = "too_hard"
 
 
+class FindingKind(StrEnum):
+    """What a solve-review finding says is wrong with the task. Difficulty is never one."""
+
+    AMBIGUOUS_PROMPT = "ambiguous_prompt"
+    GRADER_DEFECT = "grader_defect"
+    ANSWER_LEAK = "answer_leak"
+    ENVIRONMENT_PROBLEM = "environment_problem"
+
+
+type Text = Annotated[str, Field(pattern=r"\S")]
+"""Prose with at least one non-whitespace character, kept as entered."""
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    """Verbatim quote from inclusive parts ``start..end`` of an evidence source."""
+
+    source: str
+    start: int
+    end: int
+    quote: Text
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewFinding:
+    """A task defect shown by solver trials, the concrete edit to fix it, and its quoted evidence."""
+
+    kind: FindingKind
+    description: Text
+    edit: Text
+    citations: Annotated[tuple[Citation, ...], Field(min_length=1)]
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """Identity across reports: kind, description, and edit, independent of citations."""
+        return (self.kind.value, self.description, self.edit)
+
+
+def unique_findings(findings: Sequence[ReviewFinding]) -> tuple[ReviewFinding, ...]:
+    """Deduplicate ``findings`` by ``ReviewFinding.key``, preserving first occurrence."""
+    seen: dict[tuple[str, str, str], ReviewFinding] = {}
+    for finding in findings:
+        seen.setdefault(finding.key, finding)
+    return tuple(seen.values())
+
+
+class Attribution(StrEnum):
+    """What a trial that did not pass reflects."""
+
+    SOLVER = "solver"
+    DEFECT = "defect"
+    UNINFORMATIVE = "uninformative"
+
+
+@dataclass(frozen=True, slots=True)
+class TrialAccount:
+    """Accounting for one solver trial that did not pass."""
+
+    trial: int
+    attribution: Attribution
+    reason: Text
+
+
+class EvidenceKind(StrEnum):
+    """Validation evidence an acceptance went without."""
+
+    SOLVE_REVIEW = "solve_review"
+    TRANSCRIPTS = "transcripts"
+    CONFIRMATION_TRIALS = "confirmation_trials"
+
+
+@dataclass(frozen=True, slots=True)
+class MissingEvidence:
+    kind: EvidenceKind
+    detail: str
+
+
+class ReviewEnd(StrEnum):
+    REPORTED = "reported"
+    NO_REPORT = "no_report"
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True, slots=True)
+class SolveReview:
+    """One solve-review of the evidence index identified by ``evidence`` (SHA-256 version)."""
+
+    evidence: str
+    end: ReviewEnd
+    findings: tuple[ReviewFinding, ...] = ()
+    dropped: tuple[tuple[ReviewFinding, str], ...] = ()
+    accounts: tuple[TrialAccount, ...] = ()
+    missing: tuple[MissingEvidence, ...] = ()
+    notes: tuple[ReviewFinding, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Decline:
+    """A review finding the author declined to act on, with its reason."""
+
+    finding: ReviewFinding
+    reason: Text
+
+
+class Response(StrEnum):
+    """What became of a finding a review sent to the author."""
+
+    REQUESTED = "requested"
+    REVISED = "revised"
+    DECLINED = "declined"
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True, slots=True)
+class FindingResponse:
+    """The author's response to one finding from ``evidence[review]``."""
+
+    review: int
+    finding: ReviewFinding
+    response: Response
+    reason: str = ""
+    discarded: bool = False
+
+
 class RejectKind(StrEnum):
     TASK = "task"
     BUDGET = "budget"
@@ -280,6 +405,24 @@ class Accept:
     reasons: tuple[str, ...] = ()
     restore: str | None = None
     kind: Literal["accept"] = "accept"
+    missing: tuple[MissingEvidence, ...] = ()
+    notes: tuple[ReviewFinding, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.restore == "":
+            raise ValueError("restore digest must be non-empty when set")
+
+
+@dataclass(frozen=True, slots=True)
+class Confirm:
+    """Provisional acceptance queued for a confirmation solver wave before terminal ``Accept``."""
+
+    band: BandOutcome
+    reasons: tuple[str, ...] = ()
+    restore: str | None = None
+    kind: Literal["confirm"] = "confirm"
+    missing: tuple[MissingEvidence, ...] = ()
+    notes: tuple[ReviewFinding, ...] = ()
 
     def __post_init__(self) -> None:
         if self.restore == "":
@@ -300,6 +443,8 @@ class Modify:
     fallback: str | None = None
     final: bool = False
     kind: Literal["modify"] = "modify"
+    review: tuple[ReviewFinding, ...] = ()
+    notes: tuple[ReviewFinding, ...] = ()
 
     def __post_init__(self) -> None:
         if self.fallback == "":
@@ -331,7 +476,7 @@ class Abandon:
             raise ValueError("Abandon requires non-empty reasons")
 
 
-type Decision = Annotated[Accept | Reject | Modify | Retry | Incomplete | Abandon, Field(discriminator="kind")]
+type Decision = Annotated[Accept | Confirm | Reject | Modify | Retry | Incomplete | Abandon, Field(discriminator="kind")]
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,6 +652,9 @@ class ValidationResult:
     adversary: tuple[AdversaryResult, ...]
     lowering_error: str | None = None
     lowering_cause: Cause | None = None
+    review: SolveReview | None = None
+    confirms: int | None = None
+    notes: tuple[ReviewFinding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,6 +678,7 @@ class Submission:
     task: TaskSpec
     controls: tuple[Control, ...]
     notes: str
+    declined: tuple[Decline, ...] = ()
 
     @property
     def digest(self) -> str:
@@ -582,6 +731,7 @@ class Workpiece:
     terminal: Terminal | None = None
     fallback: Fallback | None = None
     accepted_with: BandOutcome | None = None
+    responses: tuple[FindingResponse, ...] = ()
 
 
 WORKPIECE = TypeAdapter(Workpiece)

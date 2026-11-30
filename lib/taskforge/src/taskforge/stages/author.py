@@ -13,13 +13,16 @@ from taskcompendium.runtime.resources import resource_bytes
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Billing, Event
+from taskforge.harness.protocol import Tool
 from taskforge.harness.role import Files, Fresh, Visit, sitting
+from taskforge.harness.tools.submit import SubmitTool
 from taskforge.lowering import authored_task_schema, lowering_settings, requirements
 from taskforge.models import CONTROLS, CONTROLS_FILENAME, TASK_FILENAME, VALIDATION_RESULT, Exit, Workpiece
 from taskforge.policy import GRADER_BASE_IMAGE, Policy
 from taskforge.proposal import render
 from taskforge.resources.runtime import Resources
 from taskforge.stages.rules import validation_path
+from taskforge.stages.solve_review import revision_submit_tool
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +119,13 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
         writes.append((workdir / "proposal.json", proposal.encode()))
         return tuple(writes)
 
-    visit = Visit("author", machine, workspace, bills=Billing.AUTHOR)
+    tools: dict[str, Tool[object]] = {}
+    last = workpiece.decisions[-1] if workpiece.decisions else None
+    if isinstance(base_submit := config.author.tools.get("submit"), SubmitTool):
+        wrapped = revision_submit_tool(base_submit, last)
+        if wrapped is not base_submit:
+            tools["submit"] = wrapped
+    visit = Visit("author", machine, workspace, tools, bills=Billing.AUTHOR)
     async with sitting(ctx, config.author, visit, resources) as session:
         if workpiece.session is not None:
             return await session(workpiece.session)

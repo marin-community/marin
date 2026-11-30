@@ -1,212 +1,55 @@
 # taskforge
 
-`taskforge` builds verified tasks from proposals. One agentic **author** session writes a `TaskSpec`
-and its controls, **validation** runs solver trials, control replays and adversarial review
-against the lowered task, and a pure **review** rule turns that evidence into accept, modify or
-abandon. Every effect (model call, shell command, file read, grade) is recorded in an event log,
-so a crashed workpiece resumes by replay: model calls come back from the log, commands are
-re-executed on a fresh machine.
+`taskforge` builds verified tasks from proposals through a single-arm pipeline:
 
-This file covers how to run it.
+1. **Author** writes `TaskSpec` and control candidates in a sandboxed session (`harness/role.py`).
+2. **Validate** runs controls, a concurrent solver wave (`GenerateRollout` + `GradeRollout`), dual-brief adversaries (`false_accept`, `false_reject`), and a machine-less read-only **solve-review** over the recorded solver transcripts and task resources.
+3. **Review** applies pure single-owner band, budget, and fallback rules (`stages/rules.py`).
+4. **Confirm** runs additional confirmation solver trials (`solver.confirmation_k`, default 5 on top of `solver.k=3`) reusing cached base generations, followed by a final read-only review (`solve_review.final`) and optional final revision (`budget.final_revisions`).
+
+Every paid effect (model call, solver generation, grade, judge call, decision-model read, stage visit) writes through to content-addressed `EffectCache` blobs (`<root>/cache/<kind>/<sha256>.json`), while write-only `TraceSink` chunks (`<root>/trace/<sha256>.jsonl`) record telemetry for `report`. Published progress lives in one CAS-fenced `state.json` (`format = 2`).
 
 ## Layout
 
 | path | what |
 |---|---|
-| `src/taskforge/effects/` | effect types, the event log, replay, observers, `Hold`/`Restart`/`Transient` |
-| `src/taskforge/resources/` | executors: inference (per-role waiting backend), environments, grading, rollouts, the round-owned verifier machine |
-| `src/taskforge/harness/` | the agentic loop and its tools (`shell`, `read_file`, `write_file`, `grade`, `submit`, `validate`, `report`, `finish`, web) |
-| `src/taskforge/stages/` | `author`, `validate`, `review`; the review rules; prompt summaries |
-| `src/taskforge/models.py` | frozen data: workpiece, submission, controls, verdicts, decisions |
-| `src/taskforge/proposal.py` | task proposal schema and prompt rendering |
-| `src/taskforge/llm/` | the GLM transport kept from the previous Taskforge: client, policy, structured output, wire helpers |
-| `src/taskforge/policy/` | the policy record: `defaults/policy.json` and `defaults/prompts/<role>/*.md` |
-| `src/taskforge/lowering.py` | `TaskSpec` → `TaskRolloutSpec` for the host; the only place that chooses machines |
-| `src/taskforge/coordinator.py` | stage → exit → edge loop, budgets, bounded stage replay |
-| `src/taskforge/driver.py` | CLI: runs a shard of proposals, publishes to S3, resumes |
-| `src/taskforge/wiring.py` | builds resources and config from the policy for a host |
-| `experiments/taskforge/run_taskforge.py` | submits one Iris driver job per shard |
-
-## Workflow
-
-Workpieces run a single loop: **author** → submit → **validate** → **review**. On *modify*, a new author
-conversation starts seeded with the findings and the previous submission's files.
-
-On every author entry, including revision rounds, the workspace holds the proposal, the previous
-submission's `task.json`, `controls.json` and resources, and any validation results. A caller can add
-its own files, such as reference data, with `TaskforgeConfig.workspace` (a `WorkspaceHydration`; the
-default adds none). Only the author sees them; a file reaches solvers or graders only through the task.
-
-## Running on the cluster
-
-Everything runs as Iris jobs on `cw-rno2a`. The entry point is the launcher, which submits one
-driver job per shard; each driver works through its share of the proposals with `--concurrency`
-workpieces in flight, one shellbox Iris sandbox per machine.
-
-### Credentials
-
-Export these in the same shell as the launch (never commit or print them):
-
-| variable | used for |
-|---|---|
-| `CW_KEY_ID`, `CW_KEY_SECRET` | your personal CoreWeave object-storage key: reading proposals, publishing outputs |
-| `GLM_API_KEY` | the interactive-tier model token: author, solver and adversary model calls through the relay |
-| `GLM_RELAY_JOB` | the Iris relay job that tunnels to the model routers: endpoint resolution; one relay serves both `glm-5.3` and `deepseek-v4.1-flash` |
-| `PARALLEL_API_KEY` | the author's web tools (optional) |
-
-`GLM_BASE_URL` may replace `GLM_RELAY_JOB` for a direct endpoint; set exactly one. The launcher
-passes the four keys as `--secret NAME env:NAME`, so their values stay off the `iris job run`
-command line; the driver reads them from Iris secret files.
-
-### Inputs
-
-- **Proposals**: a sample file such as
-  `s3://marin-us-east-02a/marin/taskforge/acceptance-measure/20261103/sample.json` (192
-  proposals, ranked; wave 1 is ranks 0–31). Each entry points at a proposal JSON whose header
-  carries `environment` (`reasoning`, `shellsim`, `container`). The driver skips environments not
-  in `proposals.environments` (default: reasoning and shellsim) and prints `SKIP <id>: environment=container`.
-- **Policy overlay**: a JSON object of `key: value` pairs layered over
-  `src/taskforge/policy/defaults/policy.json`, stored on S3. The pilots use
-  `{"adversary.roster": ["adversary"]}` because the default roster is empty.
-- **Ranks**: `--ranks 0,1,2` selects proposals by rank; no trailing comma (BSD `seq -s,` adds
-  one, strip it with `sed 's/,$//'`).
-
-### Launch
-
-From the repository root (`uv` needs the workspace `pyproject.toml`):
-
-```bash
-export CW_KEY_ID=... CW_KEY_SECRET=... GLM_API_KEY=... PARALLEL_API_KEY=...
-export GLM_RELAY_JOB=/<user>/<relay-job>
-ROOT=s3://marin-us-east-02a/marin/forge/pilot-<date>
-uv run --frozen fsutil cp policy.json $ROOT/policy.json
-uv run --frozen experiments/taskforge/run_taskforge.py \
-  --proposals s3://marin-us-east-02a/marin/taskforge/acceptance-measure/20261103/sample.json \
-  --ranks "$(seq -s, 0 31 | sed 's/,$//')" \
-  --output $ROOT --policy $ROOT/policy.json \
-  --job-prefix forge-pilot-<date> \
-  --drivers 7 --concurrency 4 --cpu 8 --memory 32GB --disk 100GB
-```
-
-Each proposal maps to `int(sha256(str(proposal_key)), 16) % 4096`; drivers process their
-half-open `--bucket-range a:b` in manifest order. The launcher splits buckets evenly
-across `--drivers N`; `--driver-range a:b` launches only those driver indices. To replace
-drivers 24–31 of a 32-driver fleet with 16 drivers, cancel them, then launch with
-`--drivers 64 --driver-range 48:64` and a new job prefix. This covers the same 3072:4096
-bucket span without changing the other drivers, output paths, or resume behavior.
-Keep `--buckets 4096` fixed across relaunches. The launcher passes `--max-retries 3`,
-`--sync-package marin-taskforge`, pins the build-parallelism variables to `--cpu`, and leaves jobs
-preemptible; a preempted driver resumes from its published checkpoints. Job names are
-`/<user>/<prefix>-<driver-index>`.
-
-The driver prints every policy value it resolves next to the declared one (`POLICY key
-declared=… resolved=…`) and the model each role uses (`MODEL role=author model=… endpoint=…`).
-Read those lines first when a run looks wrong.
-
-### Watching
-
-`iris job logs` works only while a federated job is running, and `job list` is dominated by
-the sandbox child jobs, so watch drivers by name:
-
-```bash
-uv run --frozen iris --cluster=marin job describe /<user>/forge-pilot-<date>-s-0 | grep '^State:'
-uv run --frozen iris --cluster=marin job logs /<user>/forge-pilot-<date>-s-0 --max-lines 400
-```
-
-Sandboxes are child jobs named `/<user>/<driver>/shellbox-<id>`; `job describe` on one shows
-why it died (`OOMKilled`, preempted, did not start).
-
-### Outputs
-
-Each workpiece publishes to `<output>/<capability>/<slot>/`:
-
-| file | contents |
-|---|---|
-| `events.jsonl` | the full effect log: every request, result, tool call, retry, scope; uploaded after 25 events or 60 s, whichever comes first |
-| `workpiece.json` | the frozen workpiece: proposal, submission, evidence per round, decisions, terminal |
-| `status.json` | `terminal` (`accepted`, `abandoned`, `held`, or `null` while running) and when the upload started |
-
-A driver restarted against the same output resumes each workpiece from these files and prints
-`SKIP <id>: published terminal=<state>` for every published terminal, `held` included. Held
-workpieces are resumed only when the launch passes `--resume-held`; use it under a new job prefix
-after an infrastructure outage (sandbox admission, a provider gap longer than
-`provider.unavailable_wait`). Model calls replay from the event log; shell commands are
-re-executed on fresh machines, so a resumed author session takes minutes before new events appear.
-Replay reuses recorded model results only while the re-executed commands return the output that
-was recorded; after the first difference, the remaining model calls run again.
-Cancelling a driver sends SIGTERM to each workpiece process, which exits without a final snapshot:
-its `status.json` keeps `terminal: null`, and the next launch resumes it without `--resume-held`.
-
-While a driver is working on a workpiece, its `status.json` reads `terminal: null` with
-`upload_started_at`; the hub's `job describe` for a finished federated driver can keep saying
-`running` indefinitely, so judge progress by these files and by the driver's pods, not by job state.
-
-Run `uv run --frozen python -m taskforge.driver report <output-root> [--since-hours N]`
-with the storage credentials above. It reads published snapshots and event parts concurrently,
-then prints terminal/reason counts, accepted/hour over 1/6/24 hours, tokens by role,
-stage durations, and consecutive-event latency proxies. Replayed results do not add token
-spend or latency samples. Solver usage comes from recorded rollout steps; other roles follow
-their scopes. Missing stage scopes (currently review) print `n/a`. Percentiles use nearest rank.
-`--since-hours` includes workpieces active in that window and filters metric events by time;
-acceptance windows are clipped to it, with rates divided by the clipped duration. Acceptance
-uses the terminal decision timestamp, not file upload time. Empty roots and unreadable artifacts
-fail instead of silently producing an incomplete tally.
-
-## What the policy controls
-
-The keys in `defaults/policy.json`, by group. Override any of them in the overlay.
-
-- **Models**: `author.model` (DeepSeek V4.1 Flash), `solver.model` and `adversary.model` (GLM-5.3),
-  each with `<role>.context_tokens`. There is no output cap; the prompt limit is the model's window.
-- **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A task
-  that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
-  reverting to the earlier submission if the hardening broke something.
-- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`.
-- **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
-  `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh machine. An adversary
-  whose context window or output budget runs out before it reports is `exhausted`: the task can
-  still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
-- **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `grader.timeout`,
-  `solver.*` timeouts (the turn and attempt timeouts are raised to cover `provider.unavailable_wait`).
-- **Provider**: `provider.unavailable_wait` (a busy provider is waited out, with
-  `provider.backoff_*`), `provider.stall_timeout`, `provider.max_connections`.
-- **Tools**: `tools.output_chars`; longer output is saved to `.tool-output/<digest>.txt` in the
-  workspace and the model gets the head plus the path.
-
-Prompts live in `defaults/prompts/<role>/`; the author's system prompt renders the live
-`TaskSpec` and control schemas, and the adversary's user prompt renders the task without file
-payloads (they are in the workdir).
-
-## Environments
-
-Lowering accepts three task environments: none (the solver answers in the conversation),
-ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other image is refused
-at the author's `validate`/`submit` with a message naming the fix. The author and adversary
-always work in the pinned container with the task's resources hydrated.
+| `src/taskforge/models.py` | frozen domain types: stages, LLM messages, controls, validation/review evidence, workpieces |
+| `src/taskforge/policy/` | typed Pydantic `PolicySettings`, `defaults/policy.json`, and `defaults/prompts/<role>/*.md` |
+| `src/taskforge/effects/` | `Context`, `EffectCache` + `TraceSink`, events, billing scopes, `Hold`/`Restart`/`Transient` |
+| `src/taskforge/llm/` | direct `httpx` SSE `ModelClient`, `GlmProvider`, shared `EndpointResolver` & `AvailabilityRetrier` |
+| `src/taskforge/resources/` | executors: environments (`ShellboxEnv`), inference, `JudgeEngine`, split rollouts, Clef `DecisionModel`, verifier, web |
+| `src/taskforge/harness/` | unified `Role`/`sitting()`, agentic loop, and tools (`standard`, `grade`, `submit`/`RevisedSubmitTool`, `adversary`, `evidence`) |
+| `src/taskforge/stages/` | `author`, `validate` + `confirm`, `adversary`, `solve_review`, `classify` (`CAUSE_META`), `rules` |
+| `src/taskforge/lowering.py` | single-pass `TaskSpec` -> `TaskRolloutSpec` lowering & `authored_task_schema()` |
+| `src/taskforge/coordinator.py` | single-arm transitions and fingerprinted `RunStage` loop |
+| `src/taskforge/state.py` | CAS-fenced `state.json` (`format = 2`) writer/reader |
+| `src/taskforge/driver.py` | CLI (`run`, `one`, `report`), SIGTERM/lifeline crash exits, Clef `OutagePark` |
+| `src/taskforge/report.py` | format-2 + legacy journal summary report (`legacy_report.py`) |
+| `src/taskforge/wiring.py` | live host composition (`build_config`, `build_resources`, `install`, `runtime`) |
+| `src/taskforge/test_support.py` | unified fakes (`FakeEngine`, `FakeEnv`, `FakeInference`, `VirtualClock`, `DriverHarness`, Iris fakes) |
 
 ## Running locally
 
-Only the tests run locally; the pipeline does not.
-
 ```bash
-uv run --frozen --package marin-taskforge --group test pytest lib/taskforge/tests -q -p no:cacheprovider
-cd lib/taskforge && uv run --frozen pyrefly check
+uv run --frozen --package marin-taskforge --group test pytest -c lib/taskforge/pyproject.toml lib/taskforge/tests -q -p no:cacheprovider
+uv run --frozen --package marin-taskforge --group test pyrefly check --config lib/taskforge/pyproject.toml
 ```
 
-`tests/test_end_to_end.py` drives the workflow through fakes (inference, environments, grading);
-`tests/resources/` covers each executor. Any change that touches the sandbox backend must also
-run on `cw-rno2a` before it is relaunched into a pilot: the fakes have passed while the real
-backend failed three times.
+## Cluster launch & reporting
 
-## Known limits
+Launch shards via `experiments/taskforge/run_taskforge.py` using explicit `--glm-relay-job` or `--glm-base-url` (plus `CW_KEY_ID`, `CW_KEY_SECRET`, `GLM_API_KEY`, and optional `PARALLEL_API_KEY` secrets).
 
-- `container` proposals are skipped until image support exists beyond the pinned image.
-- Bubblewrap cannot run unprivileged in an Iris Kubernetes task (#10692); the verifier machine
-  is a long-lived shellbox Iris sandbox.
-- A cancelled driver publishes no final snapshot for its in-flight workpieces; the next launch
-  resumes them from their last checkpoint (see Outputs).
-- S3 output roots (`marin/forge/...`), Iris job prefixes (`forge-pilot-*`), sandbox paths
-  (`.forge-candidates/`, `/tmp/forge-hydration-*`) and the event-log encoding markers
-  (`__forge_*__`) keep the `forge` name of the pilot runs. Event logs name events by module
-  path, so logs written by the `forge` pilots do not replay under `taskforge`.
+Inspect a root with:
+
+```bash
+uv run --frozen python -m taskforge.driver report <output-root> [--since-hours N]
+```
+
+## Key policy sections (`defaults/policy.json`)
+
+- **`band.*`**: `low` (0.25), `high` (0.75), `accept_too_easy` (true).
+- **`budget.*`**: `max_modify_rounds` (2), `max_validation_retries` (2), `max_missing_trials` (0), `final_revisions` (1).
+- **`solver.*`**: `k` (3), `confirmation_k` (5), `concurrency` (8), `time_limit`, `attempt_timeout`, `heartbeat_interval`.
+- **`adversary.*`**: `roster` (`["false_accept", "false_reject"]`), `max_revisions` (1), `model`, `image`.
+- **`solve_review.*`**: `model`, `context_tokens` (machine-less read-only reviewer over `Evidence` index).
+- **`judge.*` & `decision_model.*`**: optional host `VerifyitGrader(mode="judge")` callback and Clef decision-model grading with `OutagePark`.

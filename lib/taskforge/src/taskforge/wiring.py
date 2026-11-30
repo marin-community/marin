@@ -242,12 +242,21 @@ def build_config(policy: Policy, factories: Mapping[str, MachineFactory]) -> Tas
         ),
         adversary_tools(policy=policy),
     )
+    solve_review = Role(
+        "solve_review",
+        AgenticHarness(
+            cfg.solve_review.context_tokens, sampling, policy.prompt("solve_review.nudge").template, output_chars
+        ),
+        {},
+        spill=False,
+    )
     budget = cfg.budget.to_budget()
     band = cfg.band.to_rules()
     return TaskforgeConfig(
         policy,
         author,
         adversary,
+        solve_review,
         gate,
         evaluate_round,
         band,
@@ -288,7 +297,11 @@ async def runtime(
     connections = cfg.provider.max_connections
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
-        roles = ("author", "solver", "adversary", "judge") if cfg.judge.model else ("author", "solver", "adversary")
+        roles = (
+            ("author", "solver", "adversary", "solve_review", "judge")
+            if cfg.judge.model
+            else ("author", "solver", "adversary", "solve_review")
+        )
         for role in roles:
             model = cfg.role_model(role)
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
