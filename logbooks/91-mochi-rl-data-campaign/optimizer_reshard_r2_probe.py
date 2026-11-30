@@ -32,7 +32,10 @@ from experiments.post_training.long_loop.optimizer_reshard_probe import probe_co
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
 SOURCE = "a4dcc8a65b8130a0318ad7ebd702153decfc66b9"
-REGISTRATION = "coordinator-user-ACK-20261130-r2"
+REGISTRATIONS = {
+    "convert": "coordinator-user-ACK-20261130-r2",
+    "roundtrip": "f791f2fed07e114d0f810bd9a2abac78",
+}
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261130-reshard-72645"
 NATIVE = "s3://marin-us-east-08a/tmp/ttl=14d/skyrl/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/checkpoints/global_step_45"
 BATCH = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/exports/dumped_data/global_step_46_training_input.pkl"
@@ -41,6 +44,7 @@ p = argparse.ArgumentParser()
 p.add_argument("stage", choices=["convert", "roundtrip"])
 p.add_argument("--phase", choices=["plan", "submit"], required=True)
 a = p.parse_args()
+REGISTRATION = REGISTRATIONS[a.stage]
 assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == SOURCE
 assert not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
 root = {
