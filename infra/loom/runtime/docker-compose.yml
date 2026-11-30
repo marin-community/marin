@@ -37,6 +37,9 @@ services:
       LOOM_SESSION_NETWORK: *session-network
       LOOM_SESSION_API_URL: http://loom:${LOOM_PORT:?LOOM_PORT is required}
       LOOM_SESSION_CGROUP_PARENT: loom-sessions.slice
+      LOOM_SESSION_CPU_MILLICORES: "1500"
+      LOOM_SESSION_READ_IOPS: /dev/disk/by-id/google-persistent-disk-0:400
+      LOOM_SESSION_WRITE_IOPS: /dev/disk/by-id/google-persistent-disk-0:250
     command:
       - loom
       - server
