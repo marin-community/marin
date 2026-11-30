@@ -39,6 +39,23 @@ def pointer_document(revision: str) -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def no_environment_build(monkeypatch):
+    """The resurvey bundle's environment build is real subprocess work.
+
+    ``prepare_landing_environment`` runs a real ``uv sync`` inside the bundled
+    worktree (``777d83b161``): the fixture repositories below carry only the
+    registry pointer files, so a real sync has no project to resolve. The build
+    is covered by ``test_ingest_landing_env.py``; these tests patch it out and
+    keep asserting the bundle itself (the detached, seal-time worktree).
+    """
+
+    def build(target: Path) -> None:
+        target.joinpath(".venv").mkdir(exist_ok=True)
+
+    monkeypatch.setattr(landing, "prepare_landing_environment", build)
+
+
 @pytest.fixture
 def landing_state(tmp_path):
     """The landing worktree at the frozen base and origin moved to the refreshed tip."""
@@ -60,6 +77,13 @@ def landing_state(tmp_path):
             path = checkout / "experiments/post_training/task_curation" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(pointer_document(revision), indent=2) + "\n")
+        # The landing's post-push retirement re-derivation reads the landed tree's
+        # claims document (the websearch landing's corrective commit): the fixture
+        # repository must carry one or every successful landing fails its git show.
+        claims = checkout / "experiments/post_training/task_curation/datasets/exclusion_claims.json"
+        claims.parent.mkdir(parents=True, exist_ok=True)
+        if not claims.exists():
+            claims.write_text(json.dumps({"claims": {}}, indent=2) + "\n")
         subprocess.run([*args, "add", "-A"], check=True)
         subprocess.run([*args, "commit", "-qm", message], check=True)
         return git(checkout, "rev-parse", "HEAD")

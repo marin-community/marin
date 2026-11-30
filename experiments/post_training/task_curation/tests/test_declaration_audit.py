@@ -314,7 +314,7 @@ def waived_audit_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(
         declaration_audit,
         "canonical_layer",
-        lambda: (
+        lambda **_: (
             layer(),
             {
                 "census receipts": {"Test:declared-source": pin("Test:declared-source", revision="9" * 40)},
@@ -357,7 +357,7 @@ def test_post_cut_declarations_are_pending_without_projection_waivers(waived_aud
     families = {
         name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
     }
-    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
     monkeypatch.setattr(
         declaration_audit,
         "audit_serving_projections",
@@ -378,7 +378,7 @@ def test_published_mismatch_cannot_be_waived(waived_audit_cli, monkeypatch, caps
     families = {
         name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
     }
-    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
     monkeypatch.setattr(
         declaration_audit,
         "audit_serving_projections",
@@ -538,7 +538,7 @@ def test_only_a_passing_strict_finalizer_records_the_refresh_seal(waived_audit_c
         "grading census receipts": {},
         "within-source dedup": {},
     }
-    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
     waived_audit_cli()
     receipt = json.loads(path.read_text())
     assert len(calls) == 1
