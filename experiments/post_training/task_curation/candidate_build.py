@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         stderr=subprocess.STDOUT,
     )
     for _ in range(60):
-        if subprocess.run(["buildctl", "--addr", socket, "debug", "workers"], capture_output=True).return_code == 0:
+        if subprocess.run(["buildctl", "--addr", socket, "debug", "workers"], capture_output=True).returncode == 0:
             break
         time.sleep(2)
     else:
