@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.release_stages.live_applet import L
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.published_release import (
     CanonicalEvidence,
+    FrozenPriorPublication,
     PublicationChecks,
     PublicLocation,
     PublishedReleaseInputs,
@@ -316,3 +317,102 @@ def test_publication_retry_is_idempotent_and_cannot_replace_a_newer_selection(pu
         "SELECT manifest_sha256 FROM atlas_publication_current WHERE applet_id=:applet",
         {"applet": inputs.public.applet_id},
     )["rows"] == [{"manifest_sha256": "newer-publication"}]
+
+
+def next_publication(publication, publication_query, tmp_path, monkeypatch):
+    inputs, _, _ = publication
+    first = run_published_release(inputs, dry_run=False, query=publication_query)
+    prior = read_current_publication(publication_query, inputs.public.applet_id).release
+    frozen = FrozenPriorPublication(
+        release_id=prior.release_id,
+        catalog_load_id=prior.catalog_load_id,
+        curriculum_load_id=prior.curriculum_load_id,
+        catalog_root=prior.catalog_root,
+        **{
+            name: getattr(prior.canonical, name)
+            for name in ("declarations", "identity", "backend", "composed_release", "composed_coverage", "source_counts")
+        },
+    )
+    checks = inputs.checks.model_dump()
+    for phase in ("hosted", "postpublish"):
+        wrapper = read_ref(getattr(inputs.checks, phase))
+        checker = read_ref(ArtifactRef.model_validate(wrapper["checker_receipt"]))
+        checker["revision"] = 2
+        wrapper["checker_receipt"] = seal(str(tmp_path / f"next-{phase}-checker.json"), checker).model_dump(mode="json")
+        checks[phase] = seal(str(tmp_path / f"next-{phase}.json"), wrapper)
+    public = inputs.public.model_copy(update={"revision": 2, "root": "https://public.example/v/2/"})
+    exposure = read_ref(inputs.checks.exposure)
+    exposure.update(revision=2, root=public.root)
+    checks["exposure"] = seal(str(tmp_path / "next-exposure.json"), exposure)
+    monkeypatch.setattr(published_release, "live_applet", lambda service, applet: LiveApplet(version=2, mode="public"))
+    return (
+        replace(
+            inputs,
+            public=public,
+            checks=PublicationChecks.model_validate(checks),
+            output_root=str(tmp_path / "next-publication"),
+            frozen_prior=frozen,
+        ),
+        first,
+    )
+
+
+def test_legacy_plan_derives_exact_prior_and_retry_preserves_manifest(
+    publication, publication_query, tmp_path, monkeypatch
+):
+    inputs, first = next_publication(publication, publication_query, tmp_path, monkeypatch)
+    proof = run_published_release(inputs, dry_run=False, query=publication_query)
+    raw = Path(proof["receipt"]["uri"]).read_bytes()
+    assert run_published_release(inputs, dry_run=False, query=publication_query) == proof
+    assert Path(proof["receipt"]["uri"]).read_bytes() == raw
+    binding = read_ref(ArtifactRef.model_validate(proof["prior_publication_binding"]))
+    assert binding["publication"] == first["receipt"]
+    assert (
+        read_current_publication(publication_query, inputs.public.applet_id).reference.model_dump() == proof["receipt"]
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "catalog_load_id",
+        "curriculum_load_id",
+        "release_id",
+        "catalog_root",
+        "declarations",
+        "identity",
+        "backend",
+        "composed_release",
+        "composed_coverage",
+        "source_counts",
+    ],
+)
+def test_legacy_prior_rejects_foreign_frozen_evidence(publication, publication_query, tmp_path, monkeypatch, field):
+    inputs, first = next_publication(publication, publication_query, tmp_path, monkeypatch)
+    value = (
+        "foreign"
+        if field.endswith("id") or field == "catalog_root"
+        else seal(str(tmp_path / f"foreign-{field}.json"), {})
+    )
+    assert inputs.frozen_prior is not None
+    inputs = replace(inputs, frozen_prior=inputs.frozen_prior.model_copy(update={field: value}))
+    with pytest.raises((ValueError, KeyError)):
+        run_published_release(inputs, dry_run=False, query=publication_query)
+    assert not Path(inputs.output_root).exists()
+    assert (
+        read_current_publication(publication_query, inputs.public.applet_id).reference.model_dump() == first["receipt"]
+    )
+
+
+def test_legacy_prior_does_not_adopt_a_foreign_current_selection(publication, publication_query, tmp_path, monkeypatch):
+    inputs, _ = next_publication(publication, publication_query, tmp_path, monkeypatch)
+    publication_query(
+        "UPDATE atlas_publication_current SET manifest_sha256='foreign-selection' WHERE applet_id=:applet",
+        {"applet": inputs.public.applet_id},
+    )
+    with pytest.raises(ValueError, match="selection moved"):
+        run_published_release(inputs, dry_run=False, query=publication_query)
+    assert publication_query(
+        "SELECT manifest_sha256 FROM atlas_publication_current WHERE applet_id=:applet",
+        {"applet": inputs.public.applet_id},
+    )["rows"] == [{"manifest_sha256": "foreign-selection"}]

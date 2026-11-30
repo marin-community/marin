@@ -2750,6 +2750,22 @@ def _published_release_step(plan: ReleasePlan, stages: dict[str, ArtifactStep]) 
             "output_root": stage_output_root(plan, "published-release"),
             "service_url": plan.service.service_url,
             "prior_published": _ref_dict(plan.pins.prior_publication),
+            "frozen_prior": (
+                {
+                    "release_id": plan.prior.release_id,
+                    "catalog_load_id": plan.prior.load_id,
+                    "curriculum_load_id": plan.prior_curriculum_load_id,
+                    "catalog_root": plan.prior.catalog_uri,
+                    "declarations": _ref_dict(plan.pins.prior_declarations),
+                    "identity": _ref_dict(plan.pins.prior_identity),
+                    "backend": _ref_dict(plan.pins.prior_backend),
+                    "composed_release": _ref_dict(plan.pins.prior_release),
+                    "composed_coverage": _ref_dict(plan.pins.prior_coverage),
+                    "source_counts": _ref_dict(plan.pins.source_counts),
+                }
+                if plan.pins.prior_publication is None
+                else None
+            ),
         }
 
     return _stage_step(
@@ -2759,7 +2775,15 @@ def _published_release_step(plan: ReleasePlan, stages: dict[str, ArtifactStep]) 
         tuple(inputs.values()),
         build_inputs=build_inputs,
         identity=_identity_fields(
-            plan, "release_id", "source_revision", "snapshot_id", "catalog_root", "pins", "service"
+            plan,
+            "release_id",
+            "source_revision",
+            "snapshot_id",
+            "catalog_root",
+            "pins",
+            "service",
+            "prior",
+            "prior_curriculum_load_id",
         ),
         inputs_type=published_release_stage.PublishedReleaseInputs,
     )

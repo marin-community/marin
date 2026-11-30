@@ -70,6 +70,23 @@ class PublicEvidence(BaseModel):
     projection: Literal["private-and-license-content-withheld"] = "private-and-license-content-withheld"
 
 
+class FrozenPriorPublication(BaseModel):
+    """Exact predecessor evidence carried by plans predating publication pins."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    release_id: str
+    catalog_load_id: str
+    curriculum_load_id: str
+    catalog_root: str
+    declarations: ArtifactRef
+    identity: ArtifactRef
+    backend: ArtifactRef
+    composed_release: ArtifactRef
+    composed_coverage: ArtifactRef
+    source_counts: ArtifactRef
+
+
 class PublishedRelease(BaseModel):
     """Catalog loads are import provenance, not admitted payload membership."""
 
@@ -110,12 +127,57 @@ class PublishedReleaseInputs:
     output_root: str
     service_url: str
     prior_published: ArtifactRef | None = None
+    frozen_prior: FrozenPriorPublication | None = None
 
 
 @dataclass(frozen=True)
 class PublishedCut:
     reference: ArtifactRef
     release: PublishedRelease
+
+
+def prior_publication(inputs: PublishedReleaseInputs, query: Query) -> PublishedCut | None:
+    """Resolve an immutable predecessor; never adopt a mutable current pointer."""
+    if inputs.prior_published is not None:
+        if inputs.frozen_prior is not None:
+            raise ValueError("Publication requires one predecessor authority")
+        return PublishedCut(inputs.prior_published, PublishedRelease.model_validate(read_ref(inputs.prior_published)))
+    frozen = inputs.frozen_prior
+    if frozen is None:
+        return None
+    rows = query(
+        "SELECT manifest_sha256,manifest_ref,catalog_load_id,curriculum_load_id FROM atlas_published_releases "
+        "WHERE applet_id=:applet AND revision=:revision",
+        {"applet": inputs.public.applet_id, "revision": inputs.public.revision - 1},
+    )["rows"]
+    if len(rows) != 1:
+        raise ValueError("Frozen prior requires one immutable predecessor publication")
+    row = rows[0]
+    reference = ArtifactRef.model_validate(row["manifest_ref"])
+    prior = PublishedRelease.model_validate(read_ref(reference))
+    identity = canonical_identity_survey(read_ref(frozen.identity))
+    backend = canonical_backend_survey(read_ref(frozen.backend))
+    if (
+        reference.sha256 != row["manifest_sha256"]
+        or prior.public.location.applet_id != inputs.public.applet_id
+        or prior.public.location.revision != inputs.public.revision - 1
+        or prior.release_id != frozen.release_id
+        or prior.catalog_load_id != frozen.catalog_load_id
+        or row["catalog_load_id"] != frozen.catalog_load_id
+        or prior.curriculum_load_id != frozen.curriculum_load_id
+        or row["curriculum_load_id"] != frozen.curriculum_load_id
+        or prior.catalog_root != frozen.catalog_root
+        or identity.catalog_root != frozen.catalog_root
+        or backend.catalog_root != frozen.catalog_root
+        or identity.snapshot_id != prior.snapshot_id
+        or backend.snapshot_id != prior.snapshot_id
+        or any(
+            getattr(prior.canonical, name) != getattr(frozen, name)
+            for name in ("declarations", "identity", "backend", "composed_release", "composed_coverage", "source_counts")
+        )
+    ):
+        raise ValueError("Immutable predecessor differs from the frozen prior evidence")
+    return PublishedCut(reference, prior)
 
 
 def read_current_publication(query: Query, applet_id: str) -> PublishedCut:
@@ -331,8 +393,9 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
     live = live_applet(inputs.service_url, inputs.public.applet_id)
     if live.version != inputs.public.revision or live.mode != "public":
         raise ValueError("Verified publication is no longer the applet's live public revision")
-    if inputs.prior_published is not None:
-        prior = PublishedRelease.model_validate(read_ref(inputs.prior_published))
+    predecessor = prior_publication(inputs, query)
+    if predecessor is not None:
+        prior = predecessor.release
         if (
             prior.public.location.applet_id != published.public.location.applet_id
             or prior.public.location.revision + 1 != published.public.location.revision
@@ -377,6 +440,20 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
             "sql_writes": 0,
             "manifest": published.model_dump(mode="json"),
         }
+    prior_binding: ArtifactRef | None = None
+    if inputs.frozen_prior is not None:
+        assert predecessor is not None
+        prior_binding = seal(
+            f"{inputs.output_root}/prior-publication-binding.json",
+            {
+                "kind": "atlas-frozen-prior-publication-v1",
+                "derivation": "legacy-plan-frozen-prior-pins",
+                "applet_id": inputs.public.applet_id,
+                "revision": predecessor.release.public.location.revision,
+                "publication": predecessor.reference.model_dump(mode="json"),
+                "frozen_prior": inputs.frozen_prior.model_dump(mode="json"),
+            },
+        )
     ensure_tables(query, ("atlas_published_releases", "atlas_publication_current"))
     if seal_bytes(published.package.uri, StoragePath(inputs.package.uri).read_bytes()) != published.package:
         raise ValueError("Archived package receipt differs from its verified original digest")
@@ -417,7 +494,7 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
         {
             "applet": published.public.location.applet_id,
             "sha": reference.sha256,
-            "prior": inputs.prior_published.sha256 if inputs.prior_published else None,
+            "prior": predecessor.reference.sha256 if predecessor else None,
         },
     )
     selected = query(
@@ -434,4 +511,5 @@ def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, quer
         "receipt": reference.model_dump(mode="json"),
         "catalog_load_id": published.catalog_load_id,
         "curriculum_load_id": published.curriculum_load_id,
+        **({"prior_publication_binding": prior_binding.model_dump(mode="json")} if prior_binding else {}),
     }
