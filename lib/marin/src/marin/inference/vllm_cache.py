@@ -26,8 +26,8 @@ from marin.execution.fingerprint import canonical_json
 from marin.inference.config import (
     VLLM_DATA_PARALLEL_ADDRESS_FLAG,
     VLLM_MASTER_ADDRESS_FLAG,
-    VLLM_TOPOLOGY_ALIASES,
     VllmCompilationCacheMode,
+    normalize_vllm_option,
 )
 from marin.profiling.trace_summary import sha256_for_path
 
@@ -167,7 +167,7 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
         name, separator, _ = argument.partition("=")
-        topology_flag = VLLM_TOPOLOGY_ALIASES.get(name, name.replace("_", "-"))
+        topology_flag = normalize_vllm_option(name)
         if topology_flag in (VLLM_MASTER_ADDRESS_FLAG, VLLM_DATA_PARALLEL_ADDRESS_FLAG):
             index += 1 if separator else 2
             continue

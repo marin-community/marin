@@ -1045,7 +1045,10 @@ class VllmEnvironment:
         )
 
     def publish_compilation_cache(self) -> None:
-        """Publish compiled files using this environment's upload policy."""
+        """Save the managed cache when enabled.
+
+        Serving continues if the background upload cannot start or fails.
+        """
         if self.vllm_server is None:
             raise RuntimeError("vLLM server is not running in this environment.")
         if self.compilation_cache_mode is VllmCompilationCacheMode.CALLER_MANAGED:

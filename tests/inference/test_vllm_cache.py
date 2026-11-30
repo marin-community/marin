@@ -217,15 +217,13 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
 
 
 def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
-    def prepare(rank: int, address: str) -> VllmCompilationCache:
+    def prepare(rank: int, address_args: tuple[str, ...]) -> VllmCompilationCache:
         return VllmCompilationCache.prepare(
             launcher_identity="cuda-vllm",
             compile_identity=VllmCompileIdentity.from_vllm_args(
                 model_name_or_path="test/model",
                 extra_cli_args=(
-                    "--master-addr",
-                    address,
-                    f"--data-parallel-address={address}",
+                    *address_args,
                     "--node-rank",
                     str(rank),
                     "--pipeline-parallel-size",
@@ -236,7 +234,7 @@ def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(l
         )
 
     for rank in range(2):
-        cache = prepare(rank, "10.0.0.1")
+        cache = prepare(rank, ("--master-addr", "10.0.0.1", "--data-parallel-address=10.0.0.1"))
         try:
             graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / "graph.bin"
             graph.parent.mkdir(parents=True, exist_ok=True)
@@ -246,7 +244,7 @@ def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(l
             cache.close()
 
     for rank in range(2):
-        cache = prepare(rank, "10.0.0.2")
+        cache = prepare(rank, ("--master_addr", "10.0.0.2", "-dpa=10.0.0.2"))
         try:
             graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / "graph.bin"
             assert graph.read_text() == f"stage {rank}"
