@@ -968,7 +968,7 @@ def test_mint_and_print_capability_url_prints_off_cluster_url(capsys):
     assert "https://iris.oa.dev/proxy/t/ep-token-xyz/serve.foo/v1" in out
 
 
-def _invoke_iris_serve(monkeypatch, *args: str):
+def _invoke_iris_serve(monkeypatch, *args: str, prepare=None):
     client = MagicMock()
     client.submit.return_value = "/power/serve-test"
     client.resolve_endpoint.return_value = "https://controller/proxy/serve.test"
@@ -986,7 +986,10 @@ def _invoke_iris_serve(monkeypatch, *args: str):
         yield client
 
     services = []
-    monkeypatch.setattr("marin.inference.iris_cli.prepare_hf_models", lambda model, engine, *_a, **_k: (model, engine))
+    monkeypatch.setattr(
+        "marin.inference.iris_cli.prepare_hf_models",
+        prepare or (lambda model, engine, *_args, **_kwargs: (model, engine)),
+    )
     monkeypatch.setattr("marin.inference.iris_cli.find_project_root", lambda: Path.cwd())
     monkeypatch.setattr("marin.inference.iris_cli.connect_controller", connect)
     monkeypatch.setattr("marin.inference.iris_cli.IrisClient.remote", remote)
@@ -1142,12 +1145,7 @@ def test_iris_serve_model_preparation_disables_xet(monkeypatch):
         environments.append(environment)
         return model, engine
 
-    def invoke():
-        monkeypatch.setattr("marin.inference.iris_cli.prepare_hf_models", prepare)
-        return CliRunner().invoke(main, ["Qwen/Qwen3-0.6B", "--name", "serve-test", "--region", "us-central2"])
-
-    _invoke_iris_serve(monkeypatch, "--dry-run")
-    result = invoke()
+    result, _client, _services, _mint = _invoke_iris_serve(monkeypatch, "--region", "us-central2", prepare=prepare)
 
     assert result.exit_code == 0, result.output
     assert environments[0].env_vars["HF_HUB_DISABLE_XET"] == "1"
