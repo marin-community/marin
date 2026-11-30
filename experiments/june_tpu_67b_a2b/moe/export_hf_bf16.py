@@ -12,7 +12,7 @@ import dataclasses
 import json
 import logging
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import draccus
 import equinox as eqx
@@ -21,6 +21,7 @@ import jax.numpy as jnp
 import safetensors
 from haliax.partitioning import set_mesh
 from levanter.checkpoint import load_checkpoint
+from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import validate_single_name_config
 from levanter.tokenizers import MarinTokenizer, load_tokenizer
@@ -30,9 +31,12 @@ from rigging.log_setup import configure_logging
 from experiments.grug.moe.model import GrugModelConfig, Transformer
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig as VendoredGrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransformer
+from experiments.june_tpu_67b_a2b.moe.train import _apply_qb_betas
 from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
+
+EXPORT_DTYPE = "bfloat16"
 
 
 def decode_main_model_config(model_config: dict[str, Any]) -> GrugModelConfig:
@@ -44,13 +48,20 @@ def decode_main_model_config(model_config: dict[str, Any]) -> GrugModelConfig:
     )
 
 
-def apply_pending_qb_betas(model: VendoredTransformer, pending_qb_betas: jax.Array) -> VendoredTransformer:
-    """Fold pending quantile-balanced router betas into centered ``router_bias``."""
-    if model.stacked_blocks is None:
-        raise ValueError("June checkpoint export requires use_array_stacked_blocks=True")
-    router_bias = -pending_qb_betas
-    router_bias -= jnp.mean(router_bias, axis=-1, keepdims=True)
-    return eqx.tree_at(lambda tree: tree.stacked_blocks.stacked.mlp.router_bias, model, router_bias)
+def check_hf_preserves_attention(config: VendoredGrugModelConfig) -> None:
+    """Reject long-layer attention settings that the HF ``grug_moe`` config cannot express.
+
+    ``GrugModelConfig.to_hf_config`` writes neither ``disable_long_rope`` nor ``qk_mult_long_scale``, and HF
+    consumers assume ``disable_long_rope=True`` and a unit long-layer scale, so any other value would export a
+    model that runs differently from the checkpoint.
+    """
+    if not config.disable_long_rope:
+        raise ValueError("HF export requires disable_long_rope=True; the HF config cannot express long-layer RoPE")
+    if config.qk_mult_long_scale != 1.0:
+        raise ValueError(
+            f"HF export requires qk_mult_long_scale=1.0, got {config.qk_mult_long_scale}; "
+            "the HF config cannot express a long-layer QK scale"
+        )
 
 
 def load_june_checkpoint(
@@ -76,27 +87,26 @@ def to_main_model(params: VendoredTransformer, config: GrugModelConfig) -> Trans
     """Unstack a vendored June ``Transformer`` into ``experiments.grug.moe.model.Transformer`` for HF export."""
     if params.stacked_blocks is None:
         raise ValueError("June checkpoint export requires use_array_stacked_blocks=True")
-    source = cast(Any, params)
     return Transformer(
-        token_embed=source.token_embed,
-        embed_norm=source.embed_norm,
-        embed_gated_norm=source.embed_gated_norm,
-        output_proj=source.output_proj,
-        blocks=tuple(source.stacked_blocks.unstacked()),
-        final_norm=source.final_norm,
-        final_gated_norm=source.final_gated_norm,
+        token_embed=params.token_embed,
+        embed_norm=params.embed_norm,
+        embed_gated_norm=params.embed_gated_norm,
+        output_proj=params.output_proj,
+        blocks=tuple(params.stacked_blocks.unstacked()),
+        final_norm=params.final_norm,
+        final_gated_norm=params.final_gated_norm,
         config=config,
     )
 
 
 def validate_exported_bf16(export_dir: Path, config: GrugModelConfig) -> None:
-    """Verify exported ``config.json`` schema and confirm every safetensors leaf is BF16."""
+    """Check ``config.json`` architecture, model type, dtype and field names, and that every tensor is BF16."""
     exported_config = json.loads((export_dir / "config.json").read_text())
     if exported_config.get("architectures") != ["GrugMoeForCausalLM"]:
         raise ValueError(f"Unexpected architectures in config.json: {exported_config.get('architectures')!r}")
     if exported_config.get("model_type") != "grug_moe":
         raise ValueError(f"Unexpected model_type in config.json: {exported_config.get('model_type')!r}")
-    if exported_config.get("dtype") != "bfloat16":
+    if exported_config.get("dtype") != EXPORT_DTYPE:
         raise ValueError(f"Unexpected dtype in config.json: {exported_config.get('dtype')!r}")
     validate_single_name_config(exported_config, config)
 
@@ -118,16 +128,17 @@ def export_checkpoint_to_hf_bf16(
     vendored_config: VendoredGrugModelConfig,
     tokenizer: MarinTokenizer | None = None,
     save_tokenizer: bool = True,
-    max_shard_size: int | None = None,
+    max_shard_size: int = DEFAULT_MAX_SHARD_SIZE,
     mesh: jax.sharding.Mesh | None = None,
 ) -> Path:
     """Load a June Levanter checkpoint, apply pending router betas, and save validated HF BF16 weights."""
+    check_hf_preserves_attention(vendored_config)
     main_config = decode_main_model_config(draccus.encode(vendored_config))
     export_mesh = mesh if mesh is not None else compact_grug_mesh()
 
     with set_mesh(export_mesh):
         params, pending_qb_betas = load_june_checkpoint(vendored_config, checkpoint_path, export_mesh)
-        params = apply_pending_qb_betas(params, pending_qb_betas)
+        params = _apply_qb_betas(params, pending_qb_betas)
         del pending_qb_betas
 
         # Avoid keeping the full FP32 checkpoint alongside temporary BF16 export buffers in device memory.
@@ -137,30 +148,37 @@ def export_checkpoint_to_hf_bf16(
         )
         jax.block_until_ready(params)
 
-        converter = main_config.hf_checkpoint_converter().with_config_overrides({"dtype": "bfloat16"})
+        converter = main_config.hf_checkpoint_converter().with_config_overrides({"dtype": EXPORT_DTYPE})
         if tokenizer is not None:
             converter = converter.replaced(tokenizer=tokenizer)
         export_model = to_main_model(params, main_config)
 
-        save_kwargs: dict[str, Any] = {
-            "dtype": jnp.bfloat16,
-            "save_tokenizer": save_tokenizer,
-        }
-        if max_shard_size is not None:
-            save_kwargs["max_shard_size"] = max_shard_size
-        converter.save_pretrained(export_model, output_dir, **save_kwargs)
+        converter.save_pretrained(
+            export_model,
+            output_dir,
+            dtype=jnp.bfloat16,
+            save_tokenizer=save_tokenizer,
+            max_shard_size=max_shard_size,
+        )
 
     export_path = Path(output_dir)
-    validate_exported_bf16(export_path, main_config)
+    # save_pretrained writes only on process 0, so other hosts have nothing local to validate.
+    if jax.process_index() == 0:
+        validate_exported_bf16(export_path, main_config)
     logger.info("Exported validated BF16 HF checkpoint from %s to %s", checkpoint_path, export_path)
     return export_path
 
 
-def resolve_vendored_config(args: argparse.Namespace) -> tuple[VendoredGrugModelConfig, str]:
+def decode_vendored_config(executor_info: dict[str, Any]) -> VendoredGrugModelConfig:
+    """Decode the June model config from a parsed Iris ``.executor_info``."""
+    return draccus.decode(VendoredGrugModelConfig, executor_info["config"]["model"])
+
+
+def resolve_config_and_tokenizer(args: argparse.Namespace) -> tuple[VendoredGrugModelConfig, str]:
     """Resolve ``VendoredGrugModelConfig`` and tokenizer name from CLI flags."""
     if args.executor_info is not None:
         info = json.loads(StoragePath(args.executor_info).read_text())
-        cfg = draccus.decode(VendoredGrugModelConfig, info["config"]["model"])
+        cfg = decode_vendored_config(info)
         tokenizer_name = args.tokenizer or info["config"]["data"]["tokenizer"]
         return cfg, tokenizer_name
     if args.model_config_json is not None:
@@ -185,7 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     configure_logging(logging.INFO)
     args = build_parser().parse_args()
-    vendored_config, tokenizer_name = resolve_vendored_config(args)
+    vendored_config, tokenizer_name = resolve_config_and_tokenizer(args)
     tokenizer = None if args.skip_tokenizer else load_tokenizer(tokenizer_name)
     export_checkpoint_to_hf_bf16(
         checkpoint_path=args.checkpoint_path,

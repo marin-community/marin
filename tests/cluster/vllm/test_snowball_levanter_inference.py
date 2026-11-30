@@ -38,12 +38,12 @@ from marin.testing.inference.snowball import (
 )
 from marin.testing.inference.snowball_checkpoint import (
     VendoredTransformer,
-    apply_pending_qb_betas,
-    decode_vendored_config,
     load_checkpoint,
     read_executor_info,
 )
 
+from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import decode_vendored_config
+from experiments.june_tpu_67b_a2b.moe.train import _apply_qb_betas
 from tests.cluster.conftest import MARIN_GPU_CLUSTER
 
 PENDING_TIMEOUT = 5 * 60.0
@@ -64,7 +64,7 @@ def top_k_next_token_logprobs(
     policy: jmp.Policy,
 ) -> tuple[jax.Array, jax.Array]:
     """Project only each row's last real token, never the full sequence vocabulary."""
-    model = apply_pending_qb_betas(model, pending_qb_betas)
+    model = _apply_qb_betas(model, pending_qb_betas)
     model = policy.cast_to_compute(model)
     hidden, _ = model(token_ids)
     last_hidden = hidden.at[jnp.arange(token_ids.shape[0]), last_token_indices].get(

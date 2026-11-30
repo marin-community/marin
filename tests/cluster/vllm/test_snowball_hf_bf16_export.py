@@ -21,9 +21,9 @@ from iris.client.client import IrisClient
 from iris.rpc import job_pb2
 from levanter.tokenizers import load_tokenizer
 from marin.testing.inference.snowball import SNOWBALL
-from marin.testing.inference.snowball_checkpoint import decode_vendored_config, read_executor_info
+from marin.testing.inference.snowball_checkpoint import read_executor_info
 
-from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import export_checkpoint_to_hf_bf16
+from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import decode_vendored_config, export_checkpoint_to_hf_bf16
 from tests.cluster.conftest import MARIN_GPU_CLUSTER
 
 PENDING_TIMEOUT = 5 * 60.0

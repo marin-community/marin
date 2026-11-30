@@ -16,7 +16,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from experiments.june_tpu_67b_a2b.moe.export_hf_bf16 import (
     build_parser,
     export_checkpoint_to_hf_bf16,
-    resolve_vendored_config,
+    resolve_config_and_tokenizer,
 )
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig as VendoredGrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.model import Transformer as VendoredTransformer
@@ -80,13 +80,12 @@ def test_export_june_checkpoint_without_executor_info_applies_qb_betas_and_bf16(
                 assert reader.get_slice(name).get_dtype() == "BF16"
                 tensors[name] = reader.get_tensor(name)
 
-    expected_bias = -pending_qb_betas
-    expected_bias = expected_bias - jnp.mean(expected_bias, axis=-1, keepdims=True)
+    expected_bias = np.array([[1.5, 0.5, -0.5, -1.5], [3.0, 1.0, -1.0, -3.0]], dtype=np.float32)
     for layer_idx in range(cfg.num_layers):
         bias_key = f"model.layers.{layer_idx}.mlp.router.bias"
         np.testing.assert_allclose(
             tensors[bias_key].astype(np.float32),
-            np.asarray(expected_bias[layer_idx].astype(jnp.bfloat16), dtype=np.float32),
+            expected_bias[layer_idx],
             rtol=0,
             atol=0,
         )
@@ -107,7 +106,7 @@ def test_resolve_vendored_config_from_standalone_json(tmp_path):
             str(cfg_path),
         ]
     )
-    resolved, _ = resolve_vendored_config(args)
+    resolved, _ = resolve_config_and_tokenizer(args)
     assert resolved.vocab_size == 64
     assert resolved.hidden_dim == 32
     assert resolved.num_layers == 2
