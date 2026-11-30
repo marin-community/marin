@@ -29,6 +29,7 @@ from taskforge.driver import (
     proposal_key,
 )
 from taskforge.effects.issues import CorruptState, Superseded, UnsupportedFormat
+from taskforge.llm import transport
 from taskforge.lowering import SANDBOX_SCHEDULING_TIMEOUT
 from taskforge.policy import DEFAULT_POLICY
 from taskforge.proposal import Environment, TaskProposal, Verification
@@ -95,7 +96,7 @@ async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_ho
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
     policy = DEFAULT_POLICY
-    source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.settings.provider.pool)
+    source = transport.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.settings.provider.pool)
     async with wiring.runtime(policy, source, "fake") as (_, resources):
         assert set(resources.factories) == {"gvisor", "shellsim"}
         factory = resources.factories["gvisor"]
@@ -123,8 +124,8 @@ def test_relay_reresolves_by_job_and_model_without_exposing_token(monkeypatch: p
         jobs.append(str(job))
         return resolver
 
-    monkeypatch.setattr(wiring, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolver_for_job=for_job)))
-    source = wiring.endpoint_source(None, "/user/relay", "secret-token", "glm-5.3", pool)
+    monkeypatch.setattr(transport, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolver_for_job=for_job)))
+    source = transport.endpoint_source(None, "/user/relay", "secret-token", "glm-5.3", pool)
     endpoint = source.current()
     assert endpoint.base_url == "http://first:8000/v1"
     assert endpoint.pool.value == pool
@@ -132,16 +133,18 @@ def test_relay_reresolves_by_job_and_model_without_exposing_token(monkeypatch: p
     assert source.current().base_url == "http://replacement:8000/v1"
     assert jobs == ["/user/relay", "/user/relay"]
     assert resolver.models == ["glm-5.3", "glm-5.3"]
-    assert wiring.endpoint_source("http://fixed/v1", None, "secret-token", "glm-5.3", pool).current().pool.value == pool
+    assert (
+        transport.endpoint_source("http://fixed/v1", None, "secret-token", "glm-5.3", pool).current().pool.value == pool
+    )
     assert "secret-token" not in repr(source)
     assert (
-        wiring.endpoint_source("http://fixed/v1", None, "secret-token", "glm-5.3", pool).current().base_url
+        transport.endpoint_source("http://fixed/v1", None, "secret-token", "glm-5.3", pool).current().base_url
         == "http://fixed/v1"
     )
     with pytest.raises(ValueError, match="exactly one"):
-        wiring.endpoint_source("http://fixed/v1", "/user/relay", "secret-token", "glm-5.3", pool)
+        transport.endpoint_source("http://fixed/v1", "/user/relay", "secret-token", "glm-5.3", pool)
     with pytest.raises(ValueError, match="exactly one"):
-        wiring.endpoint_source(None, None, "secret-token", "glm-5.3", pool)
+        transport.endpoint_source(None, None, "secret-token", "glm-5.3", pool)
 
 
 def test_driver_cli_gateway_flags_and_exit_codes() -> None:

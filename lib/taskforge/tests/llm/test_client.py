@@ -1,485 +1,298 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Unit tests for GlmProvider SSE parsing, HTTP status handling, stall/pool reset, and endpoint resolution."""
+
 import asyncio
 import json
-import pickle
-import socket
 import threading
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections import deque
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
+import httpx
 import pytest
-from lib.taskforge.tests.llm.fake_glm import FakeGlm
 
-from taskforge.llm.client import (
-    AttemptOutcome,
-    Completion,
-    ContextExhausted,
-    FinishReason,
-    ModelRequestRejected,
-    ModelUnavailable,
-)
-from taskforge.llm.glm_client import (
-    EndpointSource,
-    FixedEndpoint,
-    GlmClient,
-    GlmEndpoint,
-    Pool,
-)
-from taskforge.llm.policy import (
-    CONTINUE_PROMPT,
-    GLM_MAX_OUTPUT_TOKENS,
-    LLMPolicy,
-    LLMProviderConfig,
-    Message,
-)
+from taskforge.llm.client import ModelClient, ModelContextExceeded, ModelRequestRejected
+from taskforge.llm.glm_provider import GlmProvider
+from taskforge.llm.policy import LLMPolicy, RetryPolicy, WireMessage
+from taskforge.llm.transport import EndpointResolver, EndpointUnavailable, FixedEndpoint, GlmEndpoint, Pool
+from taskforge.models import Completion, FinishReason, ToolCall
+from taskforge.test_support import VirtualClock
 
-MESSAGES: list[Message] = [{"role": "user", "content": "hi"}]
-Run = Callable[..., Completion]
-CONTEXT_ERROR = json.dumps(
-    {
-        "error": {
-            "message": (
-                "This model's maximum context length is 262144 tokens. However, you requested 131072 "
-                "output tokens and your prompt contains at least 131073 input tokens."
-            ),
-            "code": 400,
-        }
-    }
-)
+MESSAGES: list[WireMessage] = [{"role": "user", "content": "hi"}]
+FAST_RETRY = RetryPolicy(60.0, 1.0, 4.0, 2.0)
 
 
-def endpoint(base_url: str) -> GlmEndpoint:
-    return GlmEndpoint(base_url=base_url, token="test-token", pool=Pool.HIGH)
+def _sse(chunks: Sequence[Mapping[str, Any] | str], *, done: bool = True) -> bytes:
+    body = "".join(f"data: {c if isinstance(c, str) else json.dumps(c)}\n\n" for c in chunks)
+    return (body + ("data: [DONE]\n\n" if done else "")).encode()
+
+
+def _chunks(
+    *,
+    content: str = "",
+    reasoning: str = "",
+    reasoning_key: str = "reasoning",
+    tool_calls: Sequence[Mapping[str, Any]] = (),
+    finish: str | None = "stop",
+    completion_tokens: int = 7,
+) -> list[dict[str, Any]]:
+    deltas: list[dict[str, Any]] = [{"role": "assistant", "content": ""}]
+    for key, text in ((reasoning_key, reasoning), ("content", content)):
+        if text:
+            mid = max(1, len(text) // 2)
+            deltas.extend([{key: text[:mid]}, {key: text[mid:]}])
+    deltas.extend({"tool_calls": [tc]} for tc in tool_calls)
+    events: list[dict[str, Any]] = [{"choices": [{"index": 0, "delta": d, "finish_reason": None}]} for d in deltas]
+    events[-1]["choices"][0]["finish_reason"] = finish
+    if finish is not None:
+        events.append(
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": completion_tokens,
+                    "completion_tokens_details": {"reasoning_tokens": 1},
+                    "prompt_tokens_details": {"cached_tokens": 2},
+                },
+            }
+        )
+    return events
+
+
+class _TimedStream(httpx.AsyncByteStream):
+    def __init__(self, frames: Sequence[tuple[float, bytes]], clock: VirtualClock) -> None:
+        self._frames = frames
+        self._clock = clock
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for delay, data in self._frames:
+            self._clock.now += delay
+            await asyncio.sleep(0)
+            yield data
+
+
+class _Router:
+    def __init__(self, clock: VirtualClock) -> None:
+        self.clock = clock
+        self.responses: deque[httpx.Response] = deque()
+        self.health: deque[httpx.Response] = deque()
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.health_polls = 0
+
+    def transport(self) -> httpx.MockTransport:
+        def handle(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/health":
+                self.health_polls += 1
+                return (
+                    self.health.popleft()
+                    if len(self.health) > 1
+                    else (self.health[0] if self.health else httpx.Response(200, json={"workers": {"high": 1}}))
+                )
+            self.requests.append((str(request.url), json.loads(request.content)))
+            return self.responses.popleft()
+
+        return httpx.MockTransport(handle)
 
 
 @dataclass
-class MovingEndpoint:
-    """Answers each ``current`` call with the next endpoint, then keeps answering the last."""
-
-    endpoints: list[GlmEndpoint]
+class _MovingSource:
+    endpoints: list[GlmEndpoint | None]
     calls: int = 0
 
     def current(self) -> GlmEndpoint:
         self.calls += 1
-        return self.endpoints[min(self.calls, len(self.endpoints)) - 1]
+        ep = self.endpoints[min(self.calls, len(self.endpoints)) - 1]
+        if ep is None:
+            raise EndpointUnavailable("relay not registered")
+        return ep
 
 
-def complete(
-    source: EndpointSource,
-    provider: LLMProviderConfig,
+async def _run(
+    router: _Router,
+    *,
     policy: LLMPolicy = LLMPolicy(),
-    request_fields: Mapping[str, object] | None = None,
+    request_fields: dict[str, object] | None = None,
+    source: _MovingSource | FixedEndpoint | None = None,
 ) -> Completion:
-    async def call() -> Completion:
-        async with GlmClient(source, provider) as client:
-            return await client.complete(MESSAGES, policy, request_fields)
-
-    return asyncio.run(call())
-
-
-@pytest.fixture
-def run(fake_glm: FakeGlm, fast_provider: LLMProviderConfig) -> Run:
-    """Run one ``complete`` of ``MESSAGES`` against ``fake_glm``; the keywords override provider fields."""
-
-    def go(
-        policy: LLMPolicy = LLMPolicy(),
-        max_attempts: int = fast_provider.max_attempts,
-        hold_timeout: float = fast_provider.hold_timeout,
-        stall_timeout: float = fast_provider.stall_timeout,
-    ) -> Completion:
-        provider = replace(
-            fast_provider, max_attempts=max_attempts, hold_timeout=hold_timeout, stall_timeout=stall_timeout
-        )
-        return complete(FixedEndpoint(endpoint(fake_glm.base_url)), provider, policy)
-
-    return go
+    ep = source or FixedEndpoint(GlmEndpoint("http://glm.local/v1", "secret", Pool.HIGH))
+    async with GlmProvider(ep, "glm-5.3", 10.0, 8, clock=router.clock, transport=router.transport()) as provider:
+        client = ModelClient(provider, FAST_RETRY, role="test", clock=router.clock, sleep=router.clock.sleep)
+        return await client.complete(MESSAGES, policy, request_fields)
 
 
-def outcomes(completion_or_error: Completion | ModelUnavailable) -> list[AttemptOutcome]:
-    return [a.outcome for a in completion_or_error.attempts]
+@pytest.mark.parametrize("reasoning_key", ["reasoning", "reasoning_content"])
+async def test_sse_assembly_and_request_body_fields(reasoning_key: str) -> None:
+    router = _Router(VirtualClock())
+    chunks = _chunks(content="Hello world", reasoning="step by step", reasoning_key=reasoning_key)
+    router.responses.append(httpx.Response(200, content=b": keep-alive\n\n" + _sse(chunks)))
+    result = await _run(router, request_fields={"tools": [{"type": "function"}], "max_tokens": 999})
+    assert (result.content, result.reasoning, result.finish_reason) == ("Hello world", "step by step", FinishReason.STOP)
+    assert result.usage.prompt_tokens == 12 and result.usage.completion_tokens == 7
+    assert result.usage.reasoning_tokens == 1 and result.usage.cached_tokens == 2
+    _, req = router.requests[0]
+    assert (req["stream"], req["stream_options"]) == (True, {"include_usage": True})
+    assert "max_tokens" not in req and "max_completion_tokens" not in req
 
 
-def test_stream_assembles_content_reasoning_usage_and_chunks(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(content="Hello there", reasoning="thinking", prompt_tokens=12, completion_tokens=7)
-    completion = run()
-    assert (completion.content, completion.reasoning) == ("Hello there", "thinking")
-    assert completion.finish_reason is FinishReason.STOP
-    assert (completion.usage.prompt_tokens, completion.usage.completion_tokens) == (12, 7)
-    assert (completion.usage.reasoning_tokens, completion.usage.cached_tokens) == (1, 0)
-    [attempt] = completion.attempts
-    assert len(attempt.events) == 6
-    assert json.loads(attempt.events[1])["choices"][0]["delta"]["reasoning"] == "thin"
-    assert json.loads(attempt.events[-1])["usage"]["completion_tokens"] == 7
-    request = fake_glm.requests[0]
-    assert request["max_tokens"] == GLM_MAX_OUTPUT_TOKENS
-    assert (request["stream"], request["stream_options"]) == (True, {"include_usage": True})
-    assert request["chat_template_kwargs"] == {"reasoning_effort": "high"}
-
-
-def test_request_fields_reach_the_wire(fake_glm: FakeGlm, fast_provider: LLMProviderConfig) -> None:
-    tools = [{"type": "function", "function": {"name": "answer", "parameters": {"type": "object"}}}]
-    tool_choice = {"type": "function", "function": {"name": "answer"}}
-    constraint = {"regex": "[0-9]+"}
-    fake_glm.stream(content="42")
-    fields = {"tools": tools, "tool_choice": tool_choice, "structured_outputs": constraint}
-    complete(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider, request_fields=fields)
-    request = fake_glm.requests[0]
-    assert (request["tools"], request["tool_choice"], request["structured_outputs"]) == (tools, tool_choice, constraint)
-    assert request["chat_template_kwargs"] == {"reasoning_effort": "high"}
-
-
-def test_tool_call_deltas_are_joined(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(tool_calls=(("answer", '{"city": "Paris"}'),))
-    completion = run()
-    assert [(c.name, c.arguments) for c in completion.tool_calls] == [("answer", '{"city": "Paris"}')]
-
-
-@pytest.mark.parametrize(
-    ("completion_tokens", "finish"), [(64, FinishReason.LENGTH), (63, FinishReason.TOOL_CALLS)], ids=["at", "under"]
-)
-def test_tool_call_reply_that_used_its_whole_budget_is_reported_as_length(
-    fake_glm: FakeGlm, run: Run, completion_tokens: int, finish: FinishReason
-) -> None:
-    fake_glm.stream(
-        tool_calls=(("shell", '{"command": "cat <<EOF'),), finish="tool_calls", completion_tokens=completion_tokens
+async def test_tool_call_deltas_join_including_out_of_order_indices() -> None:
+    router = _Router(VirtualClock())
+    deltas: list[dict[str, Any]] = [
+        {"index": 1, "id": "call-1", "function": {"name": "read", "arguments": '{"path":'}},
+        {"index": 0, "id": "call-0", "function": {"name": "shell", "arguments": '{"cmd": "ls"}'}},
+        {"index": 1, "function": {"arguments": ' "a.py"}'}},
+    ]
+    body = _sse(_chunks(tool_calls=deltas, finish="tool_calls", completion_tokens=64))
+    router.responses.append(httpx.Response(200, content=body))
+    result = await _run(router, policy=LLMPolicy(max_tokens=64))
+    assert result.tool_calls == (
+        ToolCall("call-0", "shell", '{"cmd": "ls"}'),
+        ToolCall("call-1", "read", '{"path": "a.py"}'),
     )
-
-    completion = run(LLMPolicy(max_tokens=64))
-
-    assert (completion.finish_reason, completion.continuations, len(fake_glm.requests)) == (finish, 0, 1)
-    assert json.loads(completion.attempts[0].events[-2])["choices"][0]["finish_reason"] == "tool_calls"
-
-
-def test_retryable_statuses_are_retried_then_succeed(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(429, "slow down", {"Retry-After": "0"})
-    fake_glm.status(503, "unavailable")
-    fake_glm.stream(content="ok")
-    completion = run()
-    assert completion.content == "ok"
-    assert outcomes(completion) == [AttemptOutcome.RETRYABLE_STATUS] * 2 + [AttemptOutcome.COMPLETED]
-    assert [a.http_status for a in completion.attempts] == [429, 503, 200]
-
-
-def test_retry_after_sets_the_minimum_delay(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(429, "slow down", {"Retry-After": "0.3"})
-    fake_glm.stream(content="ok")
-    first, second = run().attempts
-    assert second.started - (first.started + first.duration) >= 0.3
-
-
-# A tool-call delta for index 1 with no earlier delta, which the SDK accumulator cannot place.
-ORPHAN_TOOL_DELTA = json.dumps(
-    {
-        "choices": [
-            {"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "x"}}]}, "finish_reason": None}
-        ]
-    }
-)
+    assert result.finish_reason is FinishReason.LENGTH and router.requests[0][1]["max_tokens"] == 64
 
 
 @pytest.mark.parametrize(
-    "stream",
+    "bad_body",
     [
-        {"content": "partial", "finish": "abort"},
-        {"content": "partial", "raw_payload": "{not json"},
-        {"content": "partial", "raw_payload": '{"error": {"message": "engine died", "code": 500}}'},
-        {"content": "partial", "raw_payload": ORPHAN_TOOL_DELTA},
+        _sse(_chunks(content="partial", finish="abort")),
+        _sse(["{not json"]),
+        _sse([{"choices": [None]}]),
+        _sse([{"choices": [{"index": 0, "delta": {"tool_calls": [None]}}]}]),
+        _sse([{"error": {"message": "engine died", "code": 500}}]),
+        _sse(_chunks(tool_calls=[{"index": 1, "function": {"arguments": "x"}}], finish="tool_calls")),
+        _sse(_chunks(content="cut", finish=None), done=False),
     ],
-    ids=["abort", "malformed", "error-event", "orphan-tool-delta"],
+    ids=[
+        "abort",
+        "malformed-json",
+        "null-choice",
+        "null-tool-call",
+        "error-event",
+        "orphan-tool-delta",
+        "incomplete-stream",
+    ],
 )
-def test_aborted_malformed_or_errored_stream_is_retried(fake_glm: FakeGlm, run: Run, stream: dict[str, str]) -> None:
-    fake_glm.stream(
-        content=stream["content"], finish=stream.get("finish", "stop"), raw_payload=stream.get("raw_payload")
+async def test_bad_or_aborted_streams_retry_and_recover(bad_body: bytes) -> None:
+    router = _Router(VirtualClock())
+    ok = httpx.Response(200, content=_sse(_chunks(content="ok")))
+    router.responses.extend([httpx.Response(200, content=bad_body), ok])
+    result = await _run(router)
+    assert result.content == "ok" and len(result.retries) == 1
+
+
+@pytest.mark.parametrize("reason", ["context_exceeded", "unknown_wire_reason"])
+async def test_invalid_or_internal_finish_reason_raises_value_error(reason: str) -> None:
+    router = _Router(VirtualClock())
+    router.responses.append(httpx.Response(200, content=_sse(_chunks(content="x", finish=reason))))
+    with pytest.raises(ValueError, match=f"'{reason}' is not a valid FinishReason"):
+        await _run(router)
+    assert len(router.requests) == 1
+
+
+async def test_retryable_statuses_respect_retry_after_and_rejections_do_not_retry() -> None:
+    clock = VirtualClock()
+    router = _Router(clock)
+    router.responses.extend(
+        [
+            httpx.Response(429, text="slow", headers={"Retry-After": "7.5"}),
+            httpx.Response(503, text="busy"),
+            httpx.Response(529, text="overloaded"),
+            httpx.Response(200, content=_sse(_chunks(content="ok"))),
+        ]
     )
-    fake_glm.stream(content="whole")
-    completion = run()
-    assert completion.content == "whole"
-    assert completion.attempts[0].outcome in (AttemptOutcome.ABORTED, AttemptOutcome.STREAM_ERROR)
-    assert completion.attempts[1].outcome is AttemptOutcome.COMPLETED
+    result = await _run(router)
+    assert result.retries == ("retryable_status:429", "retryable_status:503", "retryable_status:529")
+    assert clock.waits == [7.5, 2.0, 4.0]
 
-
-def test_exhausted_attempts_raise_unavailable_with_record(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(500, "boom")
-    fake_glm.status(502, "boom")
-    with pytest.raises(ModelUnavailable) as error:
-        run(max_attempts=2)
-    assert outcomes(error.value) == [AttemptOutcome.RETRYABLE_STATUS] * 2
-
-
-def test_client_error_is_not_retried(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(401, "bad token")
-    with pytest.raises(ModelRequestRejected) as error:
-        run()
-    assert error.value.status == 401
-    assert len(fake_glm.requests) == 1
-    [attempt] = error.value.attempts
-    assert (attempt.outcome, attempt.http_status) == (AttemptOutcome.REJECTED, 401)
-
-
-def test_route_404_holds_without_counting_an_attempt(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(404, '{"error": "no route for model glm-5.3"}')
-    fake_glm.status(404, '{"error": "no route for model glm-5.3"}')
-    fake_glm.stream(content="back")
-    completion = run(max_attempts=1)
-    assert completion.content == "back"
-    assert outcomes(completion) == [AttemptOutcome.ROUTE_MISSING] * 2 + [AttemptOutcome.COMPLETED]
-
-
-def test_route_hold_follows_an_endpoint_that_moved(
-    fake_glm: FakeGlm, other_fake_glm: FakeGlm, fast_provider: LLMProviderConfig
-) -> None:
-    fake_glm.status(404, '{"error": "no route for model glm-5.3"}')
-    other_fake_glm.stream(content="moved")
-    source = MovingEndpoint([endpoint(fake_glm.base_url), endpoint(other_fake_glm.base_url)])
-    completion = complete(source, replace(fast_provider, max_attempts=1))
-    assert completion.content == "moved"
-    assert outcomes(completion) == [AttemptOutcome.ROUTE_MISSING, AttemptOutcome.COMPLETED]
-    assert (len(fake_glm.requests), len(other_fake_glm.requests)) == (1, 1)
-
-
-def test_refused_connection_is_retried_on_the_current_endpoint(
-    fake_glm: FakeGlm, fast_provider: LLMProviderConfig
-) -> None:
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        closed_port = closed.getsockname()[1]
-    fake_glm.stream(content="reached")
-    source = MovingEndpoint([endpoint(f"http://127.0.0.1:{closed_port}/v1"), endpoint(fake_glm.base_url)])
-    completion = complete(source, fast_provider)
-    assert completion.content == "reached"
-    assert outcomes(completion) == [AttemptOutcome.TRANSPORT_ERROR, AttemptOutcome.COMPLETED]
-
-
-def test_pool_without_workers_holds_until_health_recovers(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.health_workers.clear()
-    fake_glm.health_workers.extend([{"high": 0}, {"high": 0}, {"high": 0}, {"high": 2}])
-    fake_glm.status(502, "upstream gone")
-    fake_glm.stream(content="recovered")
-    completion = run(max_attempts=1)
-    assert completion.content == "recovered"
-    assert fake_glm.health_polls == 4
-
-
-def test_hold_gives_up_after_hold_timeout(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.health_workers.clear()
-    fake_glm.health_workers.append({"high": 0, "bulk": 5})
-    fake_glm.status(503, "no workers")
-    with pytest.raises(ModelUnavailable, match="hold"):
-        run(hold_timeout=0.05)
+    for status in (400, 401, 403, 404, 422):
+        rej_clock = VirtualClock()
+        rej_router = _Router(rej_clock)
+        rej_router.responses.append(httpx.Response(status, text="bad"))
+        with pytest.raises(ModelRequestRejected) as caught:
+            await _run(rej_router)
+        assert caught.value.status == status and not rej_clock.waits
 
 
 @pytest.mark.parametrize(
-    ("health_status", "workers"),
-    [(500, {"high": 0}), (200, {"bulk": 0})],
-    ids=["health-500", "pool-not-reported"],
+    "body",
+    [
+        json.dumps({"error": {"message": "maximum context length is 262144 tokens", "code": 400}}),
+        json.dumps({"error": {"message": "prompt is longer than the maximum model length of 262144"}}),
+        json.dumps({"error": {"message": "too many tokens", "code": "context_length_exceeded"}}),
+    ],
+    ids=["vllm-context-length", "vllm-max-model-length", "openai-code"],
 )
-def test_failure_counts_an_attempt_unless_health_reports_the_pool_empty(
-    fake_glm: FakeGlm, run: Run, health_status: int, workers: dict[str, int]
-) -> None:
-    fake_glm.health_status = health_status
-    fake_glm.health_workers.clear()
-    fake_glm.health_workers.append(workers)
-    fake_glm.status(503, "busy")
-    with pytest.raises(ModelUnavailable, match="attempts exhausted"):
-        run(max_attempts=1, hold_timeout=60.0)
+async def test_context_overflow_raises_model_context_exceeded_preserving_prior_retries(body: str) -> None:
+    router = _Router(VirtualClock())
+    router.responses.extend([httpx.Response(503, text="busy"), httpx.Response(400, text=body)])
+    with pytest.raises(ModelContextExceeded) as caught:
+        await _run(router)
+    assert caught.value.body == body and len(caught.value.attempts) == 1 and len(router.requests) == 2
 
 
-def test_stall_abandons_attempt_and_retries(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(content="never finishes", stall_after_first=True)
-    fake_glm.stream(content="second try")
-    completion = run(stall_timeout=0.3)
-    assert completion.content == "second try"
-    stalled = completion.attempts[0]
-    assert stalled.outcome is AttemptOutcome.STALLED
-    assert len(stalled.events) == 2
-
-
-def test_stream_cut_before_finish_reason_is_retried(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(content="cut", finish=None, send_done=False)
-    fake_glm.stream(content="whole")
-    completion = run()
-    assert completion.content == "whole"
-    assert outcomes(completion) == [AttemptOutcome.INCOMPLETE_STREAM, AttemptOutcome.COMPLETED]
-
-
-def test_context_overflow_raises_without_lowering_max_tokens(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.status(400, CONTEXT_ERROR)
-    with pytest.raises(ContextExhausted) as error:
-        run()
-    assert error.value.status == 400
-    assert error.value.attempts[0].outcome is AttemptOutcome.CONTEXT_OVERFLOW
-    assert [r["max_tokens"] for r in fake_glm.requests] == [GLM_MAX_OUTPUT_TOKENS]
-
-
-def test_length_finish_continues_from_partial_output(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(content="first half, ", finish="length", completion_tokens=100)
-    fake_glm.stream(content="second half.", finish="stop", completion_tokens=40)
-    completion = run()
-    assert completion.content == "first half, second half."
-    assert completion.continuations == 1
-    assert completion.usage.completion_tokens == 140
-    assert fake_glm.requests[1]["messages"] == [
-        *MESSAGES,
-        {"role": "assistant", "content": "first half, "},
-        {"role": "user", "content": CONTINUE_PROMPT},
-    ]
-
-
-def test_reply_cut_off_while_reasoning_extends_the_open_reasoning_turn(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(reasoning="step one, ", finish="length")
-    fake_glm.stream(reasoning="step two, ", finish="length")
-    fake_glm.stream(reasoning="step three", content="answer, cut", finish="length")
-    fake_glm.stream(content=" off")
-    completion = run()
-    assert (completion.reasoning, completion.content) == ("step one, step two, step three", "answer, cut off")
-    second, third, fourth = fake_glm.requests[1:]
-    assert second["messages"] == [*MESSAGES, {"role": "assistant", "content": "<think>step one, "}]
-    assert (second["continue_final_message"], second["add_generation_prompt"]) == (True, False)
-    assert third["messages"][-1] == {"role": "assistant", "content": "<think>step one, step two, "}
-    assert fourth["messages"] == [
-        *MESSAGES,
-        {"role": "assistant", "content": "answer, cut"},
-        {"role": "user", "content": CONTINUE_PROMPT},
-    ]
-    assert "continue_final_message" not in fourth
-
-
-def test_length_with_a_tool_call_is_not_continued(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(tool_calls=(("answer", '{"city": "Par'),), finish="length")
-    completion = run()
-    assert completion.finish_reason is FinishReason.LENGTH
-    assert completion.continuations == 0
-    assert len(fake_glm.requests) == 1
-
-
-def test_continuation_that_no_longer_fits_returns_the_partial_output(fake_glm: FakeGlm, run: Run) -> None:
-    fake_glm.stream(content="long answer", finish="length", prompt_tokens=140_020, completion_tokens=122_124)
-    fake_glm.status(400, CONTEXT_ERROR)
-    completion = run()
-    assert completion.content == "long answer"
-    assert completion.finish_reason is FinishReason.LENGTH
-    assert completion.continuations == 0
-    assert [(a.segment, a.outcome) for a in completion.attempts] == [
-        (0, AttemptOutcome.COMPLETED),
-        (1, AttemptOutcome.CONTEXT_OVERFLOW),
-    ]
-
-
-def test_continuations_stop_at_policy_limit(fake_glm: FakeGlm, run: Run) -> None:
-    for part in ("a", "b", "c"):
-        fake_glm.stream(content=part, finish="length")
-    completion = run(policy=LLMPolicy(max_continuations=2))
-    assert completion.content == "abc"
-    assert completion.finish_reason is FinishReason.LENGTH
-    assert len(fake_glm.requests) == 3
-
-
-def test_a_stalled_read_retries_through_a_fresh_connection_pool(
-    fake_glm: FakeGlm, fast_provider: LLMProviderConfig
-) -> None:
-    """A silently dead keep-alive socket reads nothing until the stall timeout, and so would
-    every other idle connection the pool holds on that path, so the retry goes through a new pool. (The fake server
-    speaks HTTP/1.0 and never keeps a connection alive, so the test checks the pool, not the socket.)"""
-    fake_glm.stream(content="never finishes", stall_after_first=True)
-    fake_glm.stream(content="second try")
-
-    async def call() -> tuple[Completion, bool]:
-        provider = replace(fast_provider, stall_timeout=0.3)
-        async with GlmClient(FixedEndpoint(endpoint(fake_glm.base_url)), provider) as client:
-            before = client.http
-            completion = await client.complete(MESSAGES, LLMPolicy())
-            return completion, client.http is not before and before.is_closed
-
-    completion, replaced_and_closed = asyncio.run(call())
-    assert completion.content == "second try"
-    assert outcomes(completion) == [AttemptOutcome.STALLED, AttemptOutcome.COMPLETED]
-    assert replaced_and_closed
-
-
-def test_a_replaced_pool_closes_once_the_calls_still_streaming_on_it_finish(
-    fake_glm: FakeGlm, fast_provider: LLMProviderConfig
-) -> None:
-    """A pool replaced after a stall must not hold its sockets until the client exits, nor cut a call streaming on it."""
-    fake_glm.stream(reasoning="slow but steady", content="first", interval=0.2)
-    fake_glm.stream(content="never finishes", stall_after_first=True)
-    fake_glm.stream(content="second try")
-
-    async def call() -> tuple[str, bool, bool, Completion]:
-        provider = replace(fast_provider, stall_timeout=0.4)
-        async with GlmClient(FixedEndpoint(endpoint(fake_glm.base_url)), provider) as client:
-            before = client.http
-            streaming = asyncio.create_task(client.complete(MESSAGES, LLMPolicy()))
-            while not fake_glm.requests:
-                await asyncio.sleep(0.01)
-            retried = await client.complete(MESSAGES, LLMPolicy())
-            open_while_streaming = not streaming.done() and not before.is_closed
-            slow = await streaming
-            return retried.content, open_while_streaming, before.is_closed, slow
-
-    retried, open_while_streaming, closed_after, slow = asyncio.run(call())
-    assert retried == "second try"
-    assert open_while_streaming
-    assert (slow.content, outcomes(slow)) == ("first", [AttemptOutcome.COMPLETED])
-    assert closed_after
-
-
-def test_a_pickled_client_completes_in_each_new_event_loop(fake_glm: FakeGlm, fast_provider: LLMProviderConfig) -> None:
-    fake_glm.stream(content="first")
-    fake_glm.stream(content="second")
-    client = pickle.loads(pickle.dumps(GlmClient(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider)))
-
-    # Each asyncio.run is a new event loop.
-    replies = [asyncio.run(client.complete(MESSAGES, LLMPolicy())).content for _ in range(2)]
-
-    assert replies == ["first", "second"]
-
-
-class KeepAliveHealth(BaseHTTPRequestHandler):
-    """Answers ``/health`` and keeps the connection open, as the router does."""
-
-    protocol_version = "HTTP/1.1"
-
-    def do_GET(self) -> None:
-        self.send_response(200)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 (the base class names it format)
-        pass
-
-
-def test_the_connection_pool_of_one_client_works_in_each_new_event_loop(fast_provider: LLMProviderConfig) -> None:
-    with ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHealth) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        base_url = f"http://127.0.0.1:{server.server_address[1]}"
-        client = GlmClient(FixedEndpoint(endpoint(f"{base_url}/v1")), fast_provider)
-
-        async def health() -> int:
-            return (await client.http.get(f"{base_url}/health")).status_code
-
-        # A pool that a closed loop opened fails on its kept-alive connection with "Event loop is closed".
-        assert [asyncio.run(health()) for _ in range(2)] == [200, 200]
-        server.shutdown()
-
-
-def test_endpoint_output_limit_survives_pickling_and_preserves_tool_calls(
-    fake_glm: FakeGlm, fast_provider: LLMProviderConfig
-) -> None:
-    fake_glm.stream(tool_calls=(("answer", '{"value": 1}'),), finish="tool_calls", completion_tokens=200000)
-    client = pickle.loads(
-        pickle.dumps(GlmClient(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider, limit_output=False))
+async def test_route_404_and_unregistered_relay_follow_moved_endpoint() -> None:
+    router = _Router(VirtualClock())
+    router.responses.extend(
+        [
+            httpx.Response(404, text='{"error": "no route for model glm-5.3"}'),
+            httpx.Response(200, content=_sse(_chunks(content="moved"))),
+        ]
     )
+    ep1 = GlmEndpoint("http://old.local/v1", "t", Pool.HIGH)
+    ep2 = GlmEndpoint("http://new.local/v1", "t", Pool.HIGH)
+    result = await _run(router, source=_MovingSource([None, ep1, ep2]))
+    assert result.content == "moved" and result.retries == ("transport_error:None", "route_missing:404")
+    assert [u for u, _ in router.requests] == [
+        "http://old.local/v1/chat/completions",
+        "http://new.local/v1/chat/completions",
+    ]
 
-    async def call() -> Completion:
-        async with client:
-            return await client.complete(
-                MESSAGES, LLMPolicy(max_tokens=1), {"max_tokens": 2, "max_completion_tokens": 3}
-            )
 
-    result = asyncio.run(call())
-    assert result.finish_reason is FinishReason.TOOL_CALLS
-    assert len(fake_glm.requests) == 1
-    assert "max_tokens" not in fake_glm.requests[0] and "max_completion_tokens" not in fake_glm.requests[0]
-    assert result.attempts[0].max_tokens == 0
+async def test_stall_replaces_pool_health_polls_empty_pool_and_blocked_lookup_times_out() -> None:
+    clock = VirtualClock()
+    router = _Router(clock)
+    env = f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0}]}}]})}\n\n".encode()
+    router.responses.extend(
+        [
+            httpx.Response(200, stream=_TimedStream([(4.0, env)] * 3, clock)),
+            httpx.Response(200, content=_sse(_chunks(content="ok"))),
+        ]
+    )
+    router.health.extend(
+        [httpx.Response(200, json={"workers": {"high": 0}}), httpx.Response(200, json={"workers": {"high": 2}})]
+    )
+    ep = FixedEndpoint(GlmEndpoint("http://glm.local/v1", "tok", Pool.HIGH))
+    async with GlmProvider(ep, "glm-5.3", 10.0, 4, clock=clock, transport=router.transport()) as provider:
+        before = provider.http
+        client = ModelClient(provider, FAST_RETRY, role="test", clock=clock, sleep=clock.sleep)
+        result = await client.complete(MESSAGES, LLMPolicy())
+        assert result.content == "ok" and result.retries == ("stalled:None",) and router.health_polls == 2
+        assert provider.http is not before and before.is_closed
+    assert before.is_closed
+
+    for resp, expected in (
+        (httpx.Response(200, json={"workers": {"high": 0}}), True),
+        (httpx.Response(200, json={"workers": {"high": False}}), False),
+        (httpx.Response(500, json={"workers": {"high": 0}}), False),
+        (httpx.Response(200, text="<html>gateway</html>"), False),
+    ):
+        probe = _Router(clock)
+        probe.health.append(resp)
+        async with GlmProvider(ep, "glm-5.3", 10.0, 4, transport=probe.transport()) as provider:
+            assert await provider.no_workers() is expected
+
+    released = threading.Event()
+
+    class _BlockingSource:
+        def current(self) -> GlmEndpoint:
+            released.wait(timeout=5.0)
+            raise EndpointUnavailable("released")
+
+    try:
+        with pytest.raises(EndpointUnavailable, match=r"no endpoint within 0\.05s"):
+            await EndpointResolver(_BlockingSource(), resolve_timeout=0.05).resolve()
+    finally:
+        released.set()

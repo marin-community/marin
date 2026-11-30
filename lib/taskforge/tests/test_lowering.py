@@ -1,12 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
-from typing import override
+from typing import Any, override
 
 import pytest
 from rolloutengine.machines import _machine_spec
+from rolloutengine.models import LENGTH_STOP_REASON, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
@@ -27,6 +29,7 @@ from verifyit.spec import JudgeSpec
 from taskforge.effects.context import Context
 from taskforge.harness.protocol import ToolResult
 from taskforge.harness.tools.submit import SubmitTool
+from taskforge.llm.client import CONFIRMATION_INTERVAL, ModelClient, Progress, RetryPolicy
 from taskforge.lowering import (
     GRADING_MACHINE,
     SANDBOX_SCHEDULING_TIMEOUT,
@@ -35,12 +38,14 @@ from taskforge.lowering import (
     lower_with_settings,
     lowering_settings,
     requirements,
+    rollout_engine,
     shellsim_factory,
 )
-from taskforge.models import CONTROLS, Candidate, Control, ControlKind, RewardBand
+from taskforge.models import CONTROLS, Candidate, Completion, Control, ControlKind, FinishReason, RewardBand
 from taskforge.policy import DEFAULT_POLICY, GRADER_BASE_IMAGE
 from taskforge.resources.env import ReadFile
-from taskforge.wiring import submit_gate
+from taskforge.test_support import VirtualClock
+from taskforge.wiring import policy_sampling, solver_turn, submit_gate
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +164,34 @@ async def test_authored_interface_errors_return_tool_feedback(defect: str) -> No
     result = await tool(ctx, "{}")
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()
+
+
+async def test_generation_timed_out_settles_as_length_through_rollout_engine() -> None:
+    spec = lower_with_settings(arithmetic_task(), lowering_settings(DEFAULT_POLICY), {}).model_copy(
+        update={"trace": TraceMode.MESSAGES}
+    )
+    assert spec.limits.model_turn_timeout is None
+    clock = VirtualClock()
+
+    class _SlowProvider:
+        model = "glm-5.3"
+
+        async def stream(self, body: Mapping[str, Any], progress: Progress) -> Completion:
+            del body
+            for step in (0.0, 10.0, CONFIRMATION_INTERVAL):
+                clock.now += step
+                progress.on_chunk({"choices": [{"delta": {"content": "x"}}]})
+            return Completion("xxx", (), FinishReason.STOP)
+
+        async def no_workers(self) -> bool:
+            return False
+
+    client = ModelClient(
+        _SlowProvider(), RetryPolicy(60.0, 1.0, 5.0, 2.0, time_limit=5.0), role="solver", clock=clock, sleep=clock.sleep
+    )
+    model = partial(solver_turn, client, policy_sampling(DEFAULT_POLICY))
+    graded = await rollout_engine({}, command_timeout=None).run_task(spec, model, run_id="t0")
+    assert graded.rollout.stop_reason == LENGTH_STOP_REASON
 
 
 def test_shellsim_output_budget_is_declared_and_resolved_without_changing_shared_default() -> None:

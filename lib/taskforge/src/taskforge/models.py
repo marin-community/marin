@@ -93,9 +93,10 @@ class Completion:
     tool_calls: tuple[ToolCall, ...] = ()
     finish_reason: FinishReason = FinishReason.STOP
     usage: Usage = Usage()
-    continuations: int = 0
     reasoning: str = ""
     retries: tuple[str, ...] = ()
+    wall_time: float = 0.0
+    ttft: float = 0.0
 
 
 TOOL_SCHEMA = TypeAdapter(ToolSchema)

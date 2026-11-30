@@ -57,7 +57,6 @@ class JudgeEngine:
                     "reasoning_effort": (
                         payload.get("reasoning_effort") or payload.get("reasoning", {}).get("effort", "high")
                     ),
-                    "max_continuations": 0,
                 }
             )
             event = InferenceRequest(messages, (), sampling, sample=sample)
