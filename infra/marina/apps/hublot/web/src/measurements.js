@@ -1,4 +1,4 @@
-import { GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, ROLLOUT_CARD, rolloutSignals,
+import { DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, ROLLOUT_CARD, rolloutSignals,
   SAMPLE_SLICE_MS, signals } from './contracts.js';
 import { startupPhases } from './phases.js';
 
@@ -216,11 +216,23 @@ function mergedIntervals(spans) {
 }
 
 export function waitShare(waitSpans, phaseSpans, window) {
-  const waits = mergedIntervals(waitSpans);
-  const observed = mergedIntervals(phaseSpans);
+  function coverage(spans) {
+    const merged = mergedIntervals(spans);
+    let index = 0;
+    return (bin) => {
+      while (index < merged.length && merged[index].end <= bin.start) index++;
+      let total = 0;
+      for (let i = index; i < merged.length && merged[i].start < bin.end; i++) {
+        total += overlap(bin, merged[i]);
+      }
+      return total;
+    };
+  }
+  const waits = coverage(waitSpans);
+  const observed = coverage(phaseSpans);
   return bins(window).map((bin) => {
-    const waited = waits.reduce((ms, span) => ms + overlap(bin, span), 0);
-    const covered = observed.reduce((ms, span) => ms + overlap(bin, span), 0);
+    const waited = waits(bin);
+    const covered = observed(bin);
     const duration = bin.end - bin.start;
     return { ...bin, value: waited || covered === duration ? waited * 100 / duration : null };
   });
@@ -440,7 +452,7 @@ export function createDetailSeries(rawRows, window, card, run) {
   const rows = rawRows.map(decode).sort(byTime);
   const series = Object.fromEntries(metricSignals(card)
     .map(([id, signal]) => [id, entriesForSignal(id, signal, rows, window, [])]));
-  if (card === ROLLOUT_CARD) {
+  if (card === ROLLOUT_CARD || card === DISPATCH_DETAIL_CARD) {
     attachPromptOccupancy(rows, series.promptWait[0].data, window, {
       startMs: run.start_ms, endMs: run.end_ms, trainingRows: run.trainingRows,
     });

@@ -14,6 +14,7 @@ from .query_contract import (
     CUMULATIVE_PAIRS,
     DETAIL_NAMES,
     DETAIL_SIGNALS,
+    DISPATCH_DETAIL_CARD,
     DISPATCH_WAITS,
     DRIVER_MARKERS,
     MAX_SCRAPE_SKEW_MS,
@@ -25,6 +26,7 @@ from .query_contract import (
     PHASE_WINDOW_EVENT,
     ROLLOUT_BUCKETS,
     ROLLOUT_CARD,
+    ROLLOUT_GROUP_EVENT,
     SNAPSHOT_NAMES,
     SPAN_LOOKAHEAD_MS,
     RolloutBucketSignal,
@@ -170,12 +172,16 @@ def telemetry_sql(
         samples = f"""name IN ({names})
   AND (name IN ({phases}) OR (timestamp_ms < {end} AND ({signals})))"""
         end = visible.end + SPAN_LOOKAHEAD_MS
-    elif card == ROLLOUT_CARD:
-        names = _names((*DETAIL_NAMES[card], PHASE_WINDOW_EVENT))
-        samples = f"""name IN ({names}) AND (
-            name = '{_ROLLOUT_CALL}' OR ({DISPATCH_WAITS})
-            OR ({_BATCH_WAIT})
-            OR (timestamp_ms < {end} AND ({DETAIL_SIGNALS[card]})))"""
+    elif card in (ROLLOUT_CARD, DISPATCH_DETAIL_CARD):
+        names = (*DETAIL_NAMES[card], _ROLLOUT_CALL, ROLLOUT_GROUP_EVENT)
+        before_end = f"name = '{ROLLOUT_GROUP_EVENT}'"
+        spans = f"name = '{_ROLLOUT_CALL}' OR ({DISPATCH_WAITS})"
+        if card == ROLLOUT_CARD:
+            names = (*names, PHASE_WINDOW_EVENT)
+            before_end += f" OR ({DETAIL_SIGNALS[card]})"
+            spans += f" OR ({_BATCH_WAIT})"
+        names_sql = _names(tuple(dict.fromkeys(names)))
+        samples = f"name IN ({names_sql}) AND ({spans} OR (timestamp_ms < {end} AND ({before_end})))"
         end = visible.end + SPAN_LOOKAHEAD_MS
     else:
         samples = f"({DETAIL_SIGNALS[card]})"

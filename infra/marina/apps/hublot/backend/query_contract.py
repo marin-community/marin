@@ -26,6 +26,8 @@ RAW_METRIC_WINDOW_MS = 600000
 METRIC_POINTS = 360
 FLEET_CARD = "fleet"
 ROLLOUT_CARD = "rolloutMetrics"
+DISPATCH_DETAIL_CARD = "dispatchDetail"
+ROLLOUT_GROUP_EVENT = "rollout_groups"
 INFERENCE_TAB_GROUPS = (
     "inferenceDefaults",
     "inferenceOtherTabs",
@@ -398,16 +400,10 @@ DETAIL_SIGNALS = {
         "(name = 'rollout_call')"
         " OR (name = 'rollout_groups'"
         " AND json_get(attributes_json, 'disposition') = 'consumed')"
-        " OR (name = 'rollout_call')"
-        " OR (name = 'rollout_call')"
-        " OR (name = 'rollout_call')"
-        " OR (name = 'rollout_call')"
         " OR (name = 'rollout_waits'"
         " AND json_get(attributes_json, 'wait') = 'model_client_await')"
         " OR (name = 'work_completed'"
         " AND json_get(attributes_json, 'work_kind') = 'rollout')"
-        " OR (name = 'rollout_call'"
-        " AND json_get(attributes_json, 'outcome') = 'success')"
         " OR (name = 'rollout_call'"
         " AND json_get(attributes_json, 'outcome') = 'success')"
         " OR (name = 'rollout_waits'"
@@ -427,10 +423,6 @@ DETAIL_SIGNALS = {
         " OR (name = 'rollout_queue_depth'"
         " AND json_get(attributes_json, 'queue') = 'rollout_buffer')"
         " OR (name = 'rollout_buffer_dwell_seconds')"
-        " OR (name = 'rollout_groups'"
-        " AND json_get(attributes_json, 'disposition') = 'consumed')"
-        " OR (name = 'rollout_groups'"
-        " AND json_get(attributes_json, 'disposition') = 'consumed')"
         " OR (name = 'rollout_group_tokens'"
         " AND json_get(attributes_json, 'disposition') = 'consumed')"
         " OR (name = 'rollout_wait_seconds'"
@@ -444,6 +436,14 @@ DETAIL_SIGNALS = {
         " AND json_get(attributes_json, 'stat') = 'sum')"
         " OR (name = 'rollout_wait_seconds'"
         " AND json_get(attributes_json, 'wait') = 'model_client_await'"
+        " AND json_get(attributes_json, 'stat') = 'sum')"
+    ),
+    "dispatchDetail": (
+        "(name = 'rollout_wait_seconds'"
+        " AND json_get(attributes_json, 'wait') = 'slot'"
+        " AND json_get(attributes_json, 'stat') = 'sum')"
+        " OR (name = 'rollout_wait_seconds'"
+        " AND json_get(attributes_json, 'wait') = 'prompt'"
         " AND json_get(attributes_json, 'stat') = 'sum')"
     ),
 }
@@ -492,6 +492,7 @@ DETAIL_NAMES = {
         "rollout_waits",
         "work_completed",
     ),
+    "dispatchDetail": ("rollout_wait_seconds",),
 }
 DETAIL_SERIES_COUNTS = {
     "fleet": 4,
@@ -503,6 +504,7 @@ DETAIL_SERIES_COUNTS = {
     "inferenceTiming": 2,
     "inferenceCache": 1,
     "rolloutMetrics": 24,
+    "dispatchDetail": 2,
 }
 CUMULATIVE_PAIRS = {
     "request_prefill_time_seconds_sum": "request_prefill_time_seconds_count",

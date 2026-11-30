@@ -252,6 +252,44 @@ def test_dense_run_opens_with_phases_and_rollout_buckets(api: TestClient, teleme
     assert values["handoffTokens"] == 12 * attempt_count
 
 
+def test_dense_timeline_keeps_all_phases_across_cursors(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queries, "PAGE_ROWS", 24_000)
+    phase_count = 108_001
+    end = START + 125_000
+    phase = Telemetry(
+        end,
+        "async_phase_window",
+        '{"phase":"training","step":"2"}',
+        json.dumps({"started_unix_ms": end - 500, "finished_unix_ms": end}),
+    )
+    telemetry.write([phase] * phase_count)
+    assert telemetry.flush(timeout=15) is not None
+
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
+    assert api.get("/window", params=params).status_code == 422
+    page_params = {**params, "view": "phases"}
+    seen_cursors: set[str] = set()
+    seen_phases: set[int] = set()
+    while True:
+        reply = api.get("/window", params=page_params)
+        assert reply.status_code == 200, reply.json()
+        page = reply.json()
+        seen_phases.update(
+            row["seq"]
+            for row in page["rows"]
+            if row["name"] == "async_phase_window" and row["body_json"]["finished_unix_ms"] == end
+        )
+        cursor = page["nextPhase"]
+        if cursor is None:
+            break
+        assert cursor not in seen_cursors
+        seen_cursors.add(cursor)
+        page_params["phase_cursor"] = cursor
+    assert len(seen_phases) == phase_count
+
+
 def test_long_range_inference_summaries_match_their_tab_metrics(api: TestClient) -> None:
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     summary = api.get("/window", params={**params, "card": "generation"})
@@ -336,6 +374,24 @@ def test_rollout_pages_keep_admitted_groups_and_tokens_at_the_batch_end(
         ]
 
 
+@pytest.mark.parametrize("card,end", [("rolloutMetrics", END), ("dispatchDetail", RUN_END + 1)])
+def test_raw_rollout_metrics_keep_rejected_groups_for_occupancy(
+    api: TestClient, telemetry: Table, card: str, end: int
+) -> None:
+    rejected = Telemetry(START + 20_000, "rollout_groups", '{"step":"6","disposition":"stale"}')
+    telemetry.write([rejected, replace(rejected, execution_uid="iris:other")])
+    assert telemetry.flush(timeout=5) is not None
+    result = api.get(
+        "/window",
+        params={"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": end, "card": card},
+    )
+    assert result.status_code == 200, result.json()
+    releases = [
+        row["attributes_json"]["disposition"] for row in result.json()["rows"] if row["name"] == "rollout_groups"
+    ]
+    assert releases == ["stale"]
+
+
 def test_sampled_reads_share_the_background_cooldown(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     monkeypatch.setattr(app, "BACKGROUND_READ_PAUSE_MS", 60_000)
@@ -388,6 +444,7 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(app, "MAX_WINDOW_ROWS", 6)
+    monkeypatch.setattr(queries, "PAGE_ROWS", 6)
     telemetry.write(
         [
             Telemetry(START + 10_000, "training_metric_value", '{"metric":"async/quarantined_prompts"}'),

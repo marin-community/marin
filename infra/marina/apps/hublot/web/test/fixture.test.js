@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { flowGraph, cards, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
+import { flowGraph, cards, DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
 import {
-  createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
+  createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
 } from '../src/measurements.js';
 import {
   canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
@@ -149,14 +149,14 @@ test('Dispatch summarizes occupancy at the longest prompt wait with run coverage
     attributes_json: { wait: 'prompt', stat: 'sum' },
   });
   const rows = [attempt(1000, 23_000), attempt(2000, 35_000), wait(5500, 5), wait(40_000, 20),
-    { name: 'rollout_groups', timestamp_ms: 25_000, seq: 25_000, value: 1, attributes_json: { disposition: 'consumed' } }];
-  const context = { startMs: 0, endMs: 45_000, trainingRows: 2 };
-  const { series } = createMeasurements(rows, window, [], null, context);
+    { name: 'rollout_groups', timestamp_ms: 14_000, seq: 14_000, value: 1, attributes_json: { disposition: 'stale' } }];
+  const run = { start_ms: 0, end_ms: 45_000, trainingRows: 2 };
+  const series = createDetailSeries(rows, window, DISPATCH_DETAIL_CARD, run);
   const waits = series.promptWait[0].data;
-  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 2);
+  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 1);
   assert.equal(promptOccupancyAtLongestWait(waits, { from: 0, to: 15_000 }).outstanding, 0);
   const partial = { from: 10_000, to: 50_000 };
-  const partialWaits = createMeasurements(rows, partial, [], null, context).series.promptWait[0].data;
+  const partialWaits = createDetailSeries(rows, partial, DISPATCH_DETAIL_CARD, run).promptWait[0].data;
   assert.equal(promptOccupancyAtLongestWait(partialWaits, partial), null);
 });
 
@@ -213,6 +213,7 @@ test('Workers counts canceled attempts by their recorded finish times', () => {
   assert.equal(canceledAttemptCount(attempts, { from: 18_001, to: 18_200 }), 1);
   assert.equal(canceledAttemptCount(attempts, { from: 10_000, to: 15_000 }), 0);
   assert.equal(canceledAttemptCount(attempts, { from: 30_000, to: 40_000 }), null);
+  assert.equal(canceledAttemptCount([{ t: 20_000, outcome: 'cancelled', count: 7 }], window), 7);
 });
 
 test('timing distributions count observations in the selected window, including zero and bucket boundaries', () => {

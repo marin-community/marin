@@ -5,7 +5,7 @@ import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
 import { ChartLegend, FlowLegend, TimeLegend } from './Legends.jsx';
 import {
-  BACKGROUND_READ_PAUSE_MS, cards, deferredCards, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
+  BACKGROUND_READ_PAUSE_MS, cards, deferredCards, DISPATCH_DETAIL_CARD, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
   flowGraph, GRAPH_SAMPLE_LIMIT, inferenceMetricCards, inferenceTabGroups, metricCards, MIN_WINDOW_MS,
   RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutCards, SAMPLE_BATCH_SIZE,
 } from './contracts.js';
@@ -21,10 +21,11 @@ const appBase = import.meta.env.BASE_URL;
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
 const metricCacheSize = 3;
+const rulerWidth = 1000;
 const sampledPrefix = 'sampled:';
 const runReadSteps = 2;
-const dashboardReadSteps = runReadSteps + metricCards.size;
 const metricOrder = [...Object.values(inferenceTabGroups).flat(), ROLLOUT_CARD];
+const dashboardReadSteps = runReadSteps + metricOrder.length;
 const metricGroupByCard = Object.fromEntries(Object.entries(inferenceTabGroups)
   .flatMap(([group, ids]) => ids.map((id) => [id, group])));
 const metricNames = {
@@ -33,6 +34,7 @@ const metricNames = {
   inferenceDefaults: 'Requests and token rates',
   inferenceOtherTabs: 'Timing and KV cache',
   [ROLLOUT_CARD]: 'Rollout activity',
+  [DISPATCH_DETAIL_CARD]: 'Dispatch waits',
 };
 
 function runParams(run, window) {
@@ -95,7 +97,17 @@ async function readTimeline(search, signal) {
     if (!(error instanceof RunRequestError) || ![422, 504].includes(error.status)) throw error;
     search.set('view', 'phases');
     const phases = await readForeground('window', search, { signal });
-    return { ...phases, phasesOnly: true };
+    if (!phases) return null;
+    const rows = phases.rows.slice();
+    let cursor = phases.nextPhase;
+    while (cursor) {
+      search.set('phase_cursor', cursor);
+      const page = await readForeground('window', search, { signal });
+      if (!page) return null;
+      rows.push(...page.rows);
+      cursor = page.nextPhase;
+    }
+    return { ...phases, rows, phasesOnly: true };
   }
 }
 
@@ -130,7 +142,7 @@ function appendSamplePage(page, previous, window, card, gpus) {
 function appendDetailPage(page, previous, window, card, run) {
   const { bucketMs, next } = page;
   if (page.rows) {
-    return { window, bucketMs, rangeSpecific: card === ROLLOUT_CARD,
+    return { window, bucketMs, rangeSpecific: card === ROLLOUT_CARD || card === DISPATCH_DETAIL_CARD,
       series: createDetailSeries(page.rows, window, card, run) };
   }
   const buckets = previous ? [...previous.buckets, ...page.buckets] : page.buckets;
@@ -162,7 +174,7 @@ function sampledKey(card) {
 }
 
 function sampledGroup(card) {
-  if (card === ROLLOUT_CARD) return null;
+  if (card === ROLLOUT_CARD || card === DISPATCH_DETAIL_CARD) return null;
   return deferredCards.has(card) ? FLEET_CARD : card;
 }
 
@@ -180,8 +192,9 @@ function metricError(errors, key, range) {
   return sameRange(error?.range, range) ? error?.message : null;
 }
 
-function metricCard(id, inferenceUnit) {
+function metricCard(id, inferenceUnit, range) {
   if (id === 'inference') return inferenceMetricCards[inferenceUnit];
+  if (id === 'dispatch' && range && range.to - range.from > RAW_METRIC_WINDOW_MS) return DISPATCH_DETAIL_CARD;
   return rolloutCards.has(id) ? ROLLOUT_CARD : id;
 }
 
@@ -201,8 +214,23 @@ function runLocation() {
   };
 }
 
+function rulerWaits(waits, duration) {
+  if (waits.length <= rulerWidth) return waits;
+  const marks = [];
+  for (const wait of waits) {
+    const previous = marks.at(-1);
+    if (previous && wait.start <= previous.end + duration / rulerWidth) {
+      previous.end = Math.max(previous.end, wait.end);
+    } else {
+      marks.push({ ...wait });
+    }
+  }
+  return marks;
+}
+
 function TimeBar({ loaded, range, setRange, cursor, waits, origin, hasRunStart, reset }) {
   const duration = loaded.to - loaded.from;
+  const waitMarks = useMemo(() => rulerWaits(waits, duration), [waits, duration]);
   const left = (range.from - loaded.from) / duration * 100;
   const right = (range.to - loaded.from) / duration * 100;
   const zoomed = range.from !== loaded.from || range.to !== loaded.to;
@@ -221,7 +249,7 @@ function TimeBar({ loaded, range, setRange, cursor, waits, origin, hasRunStart, 
       <div className="time-ruler">
         <div className="ruler-track" aria-hidden="true">
           <i className="ruler-range" style={{ left: left + '%', right: (100 - right) + '%' }} />
-          {waits.map((span) => {
+          {waitMarks.map((span) => {
             const start = (Math.max(span.start, loaded.from) - loaded.from) / duration * 100;
             const end = (Math.min(span.end, loaded.to) - loaded.from) / duration * 100;
             return <i key={span.id} className="ruler-wait" style={{ left: start + '%', width: (end - start) + '%' }} />;
@@ -377,10 +405,10 @@ function App() {
   const fleetReady = [...deferredCards].every((id) => fineViews[id]);
   const fleetError = !fleetReady && metricError(metricErrors, fleetKey, range);
   const detailBusy = detailLoad != null;
-  const openMetrics = inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit))
+  const openMetrics = inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range))
     .filter((id) => metricCards.has(id)) : [];
   const missingMetrics = metricOrder.filter((id) => !fineViews[id]);
-  const focusedMetric = inspectorOpen ? metricCard(selected, inferenceUnit) : null;
+  const focusedMetric = inspectorOpen ? metricCard(selected, inferenceUnit, range) : null;
   const nextAutomaticMetric = [focusedMetric, ...openMetrics, ...missingMetrics].find((id) =>
     metricCards.has(id) && !fineViews[id] && !metricError(metricErrors, id, range));
   const automaticGroup = metricGroupByCard[nextAutomaticMetric];
@@ -489,7 +517,7 @@ function App() {
   }, [navigation]);
 
   useEffect(() => {
-    detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit)) : [] };
+    detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range)) : [] };
   }, [chartOrder, inferenceUnit, inspectorOpen, range]);
 
   useEffect(() => {
@@ -540,7 +568,7 @@ function App() {
           if (request.cancelled || !page) return;
           const entry = appendDetailPage(page, partial, range, card, overview.run);
           if (entry.series && active()) {
-            setPoint((current) => metricCard(current?.id, inferenceUnit) === card ? null : current);
+            setPoint((current) => metricCard(current?.id, inferenceUnit, range) === card ? null : current);
           }
           remember(entry);
         } catch (error) {
@@ -623,17 +651,19 @@ function App() {
     setSideWidth(Math.max(322, Math.min(width, size - 445)));
   }
 
-  const waits = model?.phases.filter(({ kind, start, end }) =>
-    kind === 'rollout_wait' && start < model.window.to && end >= model.window.from) ?? [];
+  const waits = useMemo(() => overview?.phases.filter(({ kind, start, end }) =>
+    kind === 'rollout_wait' && start < overview.window.to && end >= overview.window.from) ?? [], [overview]);
   const origin = model?.run.start_ms ?? model?.window.from;
   function detailForCard(id) {
     const rollout = rolloutCards.has(id);
     if (!rollout && !deferredCards.has(id)) return null;
-    const card = metricCard(id, inferenceUnit);
-    const view = partialViews[card] ?? metricViews[card];
+    const card = metricCard(id, inferenceUnit, range);
+    const view = partialViews[card] ?? metricViews[card] ??
+      (card === DISPATCH_DETAIL_CARD ? partialViews[ROLLOUT_CARD] ?? metricViews[ROLLOUT_CARD] : null);
     const fine = !!fineViews[card];
     const sampleCount = samplesRead(sampledViews[sampledGroup(card)], range);
-    const covered = fine || (!rollout && sampleCount >= samplePlan.length);
+    const covered = fine || (rollout ? card === DISPATCH_DETAIL_CARD && !!fineViews[ROLLOUT_CARD] :
+      sampleCount >= samplePlan.length);
     const wantsDetail = !fine && detailRequests.some((request) => request.card === card && sameRange(request.window, range));
     const key = rollout ? card : sampledKey(sampledGroup(card));
     const detailError = fine ? null : metricError(metricErrors, card, range);

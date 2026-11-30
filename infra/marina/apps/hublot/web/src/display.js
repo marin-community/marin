@@ -59,7 +59,7 @@ export function canceledAttemptCount(data, range) {
   for (const attempt of data) {
     if (!inRange(attempt, range) || attempt.outcome == null) continue;
     count ??= 0;
-    if (attempt.outcome === 'cancelled') count++;
+    if (attempt.outcome === 'cancelled') count += attempt.count ?? 1;
   }
   return count;
 }

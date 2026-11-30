@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
-  BACKGROUND_READ_PAUSE_MS, FLEET_CARD, inferenceTabGroups, MAX_OVERVIEW_DAYS, metricCards,
+  BACKGROUND_READ_PAUSE_MS, DISPATCH_DETAIL_CARD, FLEET_CARD, inferenceTabGroups, MAX_OVERVIEW_DAYS, metricCards,
   METRIC_POINTS, metricSignals, MIN_WINDOW_MS, RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutSignals,
   SAMPLE_BATCH_SIZE, SAMPLE_SLICE_MS, signals, SPAN_LOOKAHEAD_MS,
 } from './src/contracts.js';
@@ -101,6 +101,8 @@ RAW_METRIC_WINDOW_MS = ${RAW_METRIC_WINDOW_MS}
 METRIC_POINTS = ${METRIC_POINTS}
 FLEET_CARD = ${JSON.stringify(FLEET_CARD)}
 ROLLOUT_CARD = ${JSON.stringify(ROLLOUT_CARD)}
+DISPATCH_DETAIL_CARD = ${JSON.stringify(DISPATCH_DETAIL_CARD)}
+ROLLOUT_GROUP_EVENT = ${JSON.stringify(signals.promptReleases.name)}
 INFERENCE_TAB_GROUPS = ${tuple(Object.keys(inferenceTabGroups))}
 SAMPLE_BATCH_SIZE = ${SAMPLE_BATCH_SIZE}
 BACKGROUND_READ_PAUSE_MS = ${BACKGROUND_READ_PAUSE_MS}
@@ -122,7 +124,7 @@ ${batchPoints.map(([id, signal]) => '    (\n' + [id, predicate(signal)]
 )
 DETAIL_SIGNALS = {
 ${details.map(([id, fields]) => '    ' + JSON.stringify(id) + ': ' +
-  sql(fields.map(predicate)).replaceAll('\n', '\n    ') + ',').join('\n')}
+  sql([...new Set(fields.map(predicate))]).replaceAll('\n', '\n    ') + ',').join('\n')}
 }
 DETAIL_NAMES = {
 ${details.map(([id, fields]) => {
