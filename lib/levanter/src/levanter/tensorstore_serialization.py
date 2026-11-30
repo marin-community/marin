@@ -12,7 +12,6 @@ import logging
 import math
 import os
 import pathlib
-import queue
 import socket
 import sys
 import threading
@@ -1299,35 +1298,12 @@ def _write_each_chunk(
     tspecs: Sequence[dict],
     config: TensorStoreWriteConfig,
     context: ts.Context,
-    commit_order: _CommitOrder | None,
 ) -> tuple[HostByteBudget, list[ts.Future]]:
     """Commit every chunk on its own as soon as it is staged."""
     gate = HostByteBudget(config.max_staged_host_bytes)
     commit_futures: list[ts.Future] = []
     tspec_by_path = {tspec["kvstore"].get("path", ""): tspec for tspec in tspecs}
     stores: dict[str, ts.Future] = {}
-    commit_queue: queue.SimpleQueue[Callable[[], None] | None] | None = None
-    remaining_lock = threading.Lock()
-    remaining_commits = len(jobs)
-
-    if commit_order is not None and jobs:
-        work_queue: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
-        commit_queue = work_queue
-
-        def drain_commits() -> None:
-            while (task := work_queue.get()) is not None:
-                task()
-
-        threading.Thread(target=drain_commits, daemon=True).start()
-
-    def finish_ordered_commit() -> None:
-        nonlocal remaining_commits
-        if commit_queue is None:
-            return
-        with remaining_lock:
-            remaining_commits -= 1
-            if remaining_commits == 0:
-                commit_queue.put(None)
 
     def store_for(path: str) -> ts.Future:
         store = stores.get(path)
@@ -1345,15 +1321,12 @@ def _write_each_chunk(
             data = await job.stage()
         except BaseException:
             gate.release(job.num_bytes)
-            finish_ordered_commit()
             raise
 
         promise, commit_future = ts.Promise.new()
         commit_futures.append(commit_future)
         # Fires on failure as well as success, so a failed commit cannot strand the budget.
         commit_future.add_done_callback(lambda _: gate.release(job.num_bytes))
-        if commit_queue is not None:
-            commit_future.add_done_callback(lambda _: finish_ordered_commit())
 
         def store_opened(future: ts.Future) -> None:
             try:
@@ -1363,28 +1336,9 @@ def _write_each_chunk(
                 # for large bfloat16 chunks. Let it copy the staged snapshot instead.
                 write = target.write(data)
                 write.commit.add_done_callback(write_finished)
-                if commit_order is None or commit_queue is None:
-                    write.commit.force()
-                    return
-                order = commit_order
+                write.commit.force()
             except BaseException as error:
                 promise.set_exception(error)
-                return
-
-            def publish_latest() -> None:
-                try:
-                    # Refresh and rewrite the manifest another client last published. Releasing
-                    # the lock before result() returns lets the next client reopen that file.
-                    with order.hold():
-                        write.commit.force()
-                        write.commit.result()
-                except BaseException as error:
-                    # A commit that started reports through write_finished. One that did not
-                    # must still settle the promise, or the save waits on it forever.
-                    if not commit_future.done():
-                        promise.set_exception(error)
-
-            commit_queue.put(publish_latest)
 
         def write_finished(future: ts.Future) -> None:
             error = _future_error(future)
@@ -1496,17 +1450,17 @@ def _serialize_arrays(
         # new OCDBT database (#6785). Give each save bounded caches and copy concurrency of its own.
         context = _tensorstore_write_context(config, file_io_locking)
         jobs = _checkpoint_writes(arrays, tspecs, plans)
-        # Multi-process lock-file saves batch writes into manifest waves even when they fit the
-        # host budget, avoiding per-chunk lock contention and thread proliferation across NFS clients.
-        use_waves = file_io_locking == "lockfile" and (
-            jax.process_count() > 1 or sum(job.num_bytes for job in jobs) > config.max_staged_host_bytes
+        # Multi-process filesystem saves always batch writes into manifest waves, so each process takes
+        # the commit-order lock once per wave instead of once per chunk.
+        use_waves = commit_order is not None or (
+            file_io_locking == "lockfile" and sum(job.num_bytes for job in jobs) > config.max_staged_host_bytes
         )
         if use_waves:
             gate, commit_futures = _write_in_manifest_waves(
                 jobs, tspecs, config, checkpoint_dir, context, commit_order
             )
         else:
-            gate, commit_futures = _write_each_chunk(jobs, tspecs, config, context, commit_order)
+            gate, commit_futures = _write_each_chunk(jobs, tspecs, config, context)
         if writer_lease is not None:
             _release_lease_when_commits_finish(writer_lease, commit_futures)
             handed_off = True
