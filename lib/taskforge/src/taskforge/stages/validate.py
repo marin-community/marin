@@ -20,7 +20,7 @@ from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, R
 from taskforge.lowering import (
     InvalidTaskSpec,
     host_requirements,
-    lower_with_settings,
+    lower,
     lowering_settings,
     requirements,
 )
@@ -203,9 +203,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation requires a submission")
     settings = lowering_settings(config.policy)
     try:
-        spec = lower_with_settings(submission.task, settings, resources.factories).model_copy(
-            update={"trace": TraceMode.MESSAGES}
-        )
+        spec = lower(submission.task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(

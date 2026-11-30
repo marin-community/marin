@@ -17,7 +17,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.issues import Hold, OutputBudgetExhausted
 from taskforge.harness.protocol import ToolResult
 from taskforge.harness.tools.standard import FILE_ERRORS, ValidatedTool
-from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower_with_settings
+from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower
 from taskforge.models import Candidate, grader_checks
 from taskforge.resources.env import ReadFile
 from taskforge.resources.grading import GradeCandidate, candidate_root
@@ -68,7 +68,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except (ValueError, *FILE_ERRORS) as error:
             return ToolResult(f"Cannot grade draft: {error}")
         try:
-            spec = lower_with_settings(task, self.settings, self.factories)
+            spec = lower(task, self.settings, self.factories)
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:

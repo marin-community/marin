@@ -83,10 +83,10 @@ def system_prompt(policy: Policy, reference: str | None = None) -> str:
 
 def sandbox_limits(policy: Policy) -> str:
     """Format human-readable sandbox and timeout limits for agent system prompts."""
-    limits = lowering_settings(policy).task_machine.limits
+    machine = lowering_settings(policy).task_machine
     solver = policy.settings.solver
     return (
-        f"Sandbox memory limit: {limits.memory_mb} MiB; CPU request: {limits.cpus}. "
+        f"Sandbox memory limit: {machine.memory_mb} MiB; CPU request: {machine.cpus}. "
         f"ShellSim cumulative output budget: {policy.settings.sandbox.output_budget_mb} MiB. "
         f"The shell tool defaults to {solver.command_timeout:g} seconds per command; "
         f"Its maximum timeout is {solver.tool_timeout:g} seconds. "

@@ -10,6 +10,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 from shellbox.machine import NetworkPolicy
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec
@@ -536,7 +537,7 @@ class TaskRolloutSpec(BaseModel):
     harness: str = Field(min_length=1)
     task_machine: MachineRuntimeSpec | None
     verifier_machine: MachineRuntimeSpec | None
-    judge_connection: JudgeConnection | None = Field(default=None, exclude=True)
+    judge_connection: SkipJsonSchema[JudgeConnection | None] = Field(default=None, exclude=True)
     """The service of a judge grader, which grades on the host. ``model_dump``, JSON, and pickle leave it out,
     so a spec loaded from them has none. Without it, the engine reads ``VERIFYIT_JUDGE_BASE_URL`` and
     ``VERIFYIT_JUDGE_API_KEY``."""

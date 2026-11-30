@@ -1,14 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Lower authored tasks to Taskforge machine factories and RolloutEngine limits."""
+"""Bind authored tasks to Taskforge's machine factories, judge contract, and RolloutEngine limits."""
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import override
 
 import shellsim
+from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import core_schema
 from rolloutengine.engine import RolloutEngine
@@ -32,24 +33,31 @@ from taskcompendium.runtime.shell import resolve_shell_tool
 from taskcompendium.submission import require_submission_compatibility
 from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
-from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.modes.grade_judge import CALLBACK_FIXED_SETTINGS, CALLBACK_JUDGE_RUBRICS, JudgeConnection
+from verifyit.spec import JudgeSpec
 
+from taskforge.llm.policy import ReasoningEffort
 from taskforge.models import CONTROL, DEFAULT_WORKDIR, Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, Policy
 
 SHELL_CAPABILITY = "shell"
 TOOL_HARNESS = "tools"
-"""Harness selected by every Taskforge rollout spec."""
-
 SANDBOX_SCHEDULING_TIMEOUT = 1800
-"""Scheduling budget for Iris sandboxes at fleet scale."""
+_HIDDEN_JUDGE_FIELDS = frozenset((*CALLBACK_FIXED_SETTINGS, "request_timeout", "transport_attempts", "transport_budget"))
+JUDGE_RUBRICS = tuple(sorted(CALLBACK_JUDGE_RUBRICS))
 IN_PROCESS_GRADER_TIMEOUT = 300.0
-"""Deadline for graders without a declared command timeout."""
 MACHINE_PREPARATION_TIMEOUT = 300.0
-
-
-class InvalidTaskSpec(ValueError):
-    """Authored task requirements are inconsistent or unsupported."""
+GRADING_MACHINE = MachineRuntimeSpec(
+    backend=Backend.GVISOR.value,
+    network=NetworkPolicy.DENY,
+    cpus=None,
+    memory_mb=None,
+    storage_mb=None,
+    gpus=0,
+    user=None,
+    startup_timeout=SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT,
+    cleanup_timeout=None,
+)
 
 
 def shellsim_factory(*, output_budget_mb: int = 128) -> MachineFactory:
@@ -68,6 +76,10 @@ def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
     return None
 
 
+class InvalidTaskSpec(ValueError):
+    """Authored task requirements are inconsistent or unsupported; return them to the author."""
+
+
 class _AuthorTaskSchema(GenerateJsonSchema):
     allow_decision_model: bool = False
 
@@ -78,24 +90,63 @@ class _AuthorTaskSchema(GenerateJsonSchema):
             schema = {**schema, "choices": choices}
         return super().tagged_union_schema(schema)
 
+    @override
+    def model_schema(self, schema: core_schema.ModelSchema) -> JsonSchemaValue:
+        result = super().model_schema(schema)
+        if schema.get("cls") is ScriptGrader and isinstance(properties := result.get("properties"), dict):
+            result = {**result, "properties": {k: v for k, v in properties.items() if k != "judge"}}
+        return result
+
+    @override
+    def dataclass_schema(self, schema: core_schema.DataclassSchema) -> JsonSchemaValue:
+        result = super().dataclass_schema(schema)
+        if schema.get("cls") is JudgeSpec and isinstance(properties := result.get("properties"), dict):
+            filtered = {k: v for k, v in properties.items() if k not in _HIDDEN_JUDGE_FIELDS}
+            if isinstance(rubric := filtered.get("rubric"), dict):
+                filtered["rubric"] = {**rubric, "enum": list(JUDGE_RUBRICS)}
+            if isinstance(effort := filtered.get("reasoning_effort"), dict):
+                filtered["reasoning_effort"] = {**effort, "enum": ["", *(item.value for item in ReasoningEffort)]}
+            result = {**result, "properties": filtered}
+        return result
+
 
 class _DecisionModelAuthorSchema(_AuthorTaskSchema):
     allow_decision_model: bool = True
 
 
+_JUDGE_SPEC = TypeAdapter(JudgeSpec)
+
+
 def authored_task_schema(*, allow_decision_model: bool = False) -> str:
-    """Compact JSON schema of ``TaskSpec`` and ``Control`` matching ``check_authored``."""
+    """Compact JSON schema of ``TaskSpec``, ``JudgeSpec``, and ``Control`` matching ``check_authored``."""
     generator = _DecisionModelAuthorSchema if allow_decision_model else _AuthorTaskSchema
     schema = TaskSpec.model_json_schema(schema_generator=generator)
-    return json.dumps({"TaskSpec": schema, "Control": CONTROL.json_schema()}, sort_keys=True, separators=(",", ":"))
+    judge_schema = _JUDGE_SPEC.json_schema(schema_generator=generator)
+    return json.dumps(
+        {"TaskSpec": schema, "JudgeSpec": judge_schema, "Control": CONTROL.json_schema()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def check_authored(task: TaskSpec) -> None:
-    """Validate authored task invariants before machine admission."""
+    """Raise ``InvalidTaskSpec`` for authored defects before machine admission."""
     try:
         judge = judge_spec(task.grader)
         if judge is not None:
             validate_judge_spec(judge)
+            if fixed := [name for name, value in CALLBACK_FIXED_SETTINGS.items() if getattr(judge, name) != value]:
+                raise ValueError(
+                    f"Leave judge {', '.join(fixed)} unset: the Taskforge judge samples greedily and takes no chat "
+                    "template arguments"
+                )
+            if judge.reasoning_effort and judge.reasoning_effort not in ReasoningEffort:
+                raise ValueError(f"Leave judge reasoning_effort unset or use one of {', '.join(ReasoningEffort)}")
+            if judge.rubric not in JUDGE_RUBRICS:
+                raise ValueError(
+                    f"The Taskforge judge cannot grade the {judge.rubric} rubric: it samples at the judge's default "
+                    f"rather than greedily; use one of {list(JUDGE_RUBRICS)}"
+                )
         resolve_shell_tool(task, DEFAULT_SHELL_TOOL)
         if task.answer_type in CONVERSATION_ANSWERS:
             require_submission_compatibility(task)
@@ -105,34 +156,10 @@ def check_authored(task: TaskSpec) -> None:
         raise InvalidTaskSpec(reason)
 
 
-@dataclass(frozen=True, slots=True)
-class MachineLimits:
-    """Machine resource limits; ``None`` defers to the factory default."""
-
-    memory_mb: int | None = None
-    cpus: int | None = None
-    storage_mb: int | None = None
-    gpus: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class MachineSettings:
-    """Backend-independent machine settings lowered into ``MachineRuntimeSpec``."""
-
-    network: NetworkPolicy
-    limits: MachineLimits
-    user: str | None
-    startup_timeout: float | None
-    cleanup_timeout: float | None
-
-
-GRADING_MACHINE = MachineSettings(
-    NetworkPolicy.DENY,
-    MachineLimits(),
-    None,
-    SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT,
-    None,
-)
+def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
+    """Reject authored candidate files when lowering would provide no solver task machine."""
+    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and any(c.files for c in candidates):
+        raise ValueError("Candidate files require a task machine")
 
 
 def requirements(
@@ -143,18 +170,15 @@ def requirements(
     workdir: str = DEFAULT_WORKDIR,
     env: Mapping[str, str] | None = None,
 ) -> EnvironmentRequirements:
-    """Build environment requirements for an author, adversary, or task machine."""
+    """Declare an author, adversary, or task environment."""
     if image is not None and packages:
         raise ValueError("A task machine names an image or packages, not both")
     if packages:
-        semantics = CommandSemantics.LINUX_PROCESS
-        package_spec: PackageSpec | None = PackageSpec(pypi_packages=tuple(packages))
+        semantics, package_spec = CommandSemantics.LINUX_PROCESS, PackageSpec(pypi_packages=tuple(packages))
     elif image is None:
-        semantics = CommandSemantics.SHELL_SIMULATOR
-        package_spec = PackageSpec(pypi_packages=())
+        semantics, package_spec = CommandSemantics.SHELL_SIMULATOR, PackageSpec(pypi_packages=())
     else:
-        semantics = CommandSemantics.LINUX_PROCESS
-        package_spec = None
+        semantics, package_spec = CommandSemantics.LINUX_PROCESS, None
     return EnvironmentRequirements(
         capabilities=(SHELL_CAPABILITY, "filesystem"),
         command_semantics=semantics,
@@ -167,119 +191,70 @@ def requirements(
 
 
 def verifier_timeout(grader: Grader) -> float:
-    """Compute verifier timeout covering scheduling plus script execution."""
+    """Allow scheduling plus grader command timeout for script graders, or the in-process budget."""
     return SANDBOX_SCHEDULING_TIMEOUT + grader.timeout if isinstance(grader, ScriptGrader) else IN_PROCESS_GRADER_TIMEOUT
 
 
 def rollout_engine(factories: Mapping[str, MachineFactory], *, command_timeout: float | None) -> RolloutEngine:
-    """Build a ``RolloutEngine`` with the shell harness registered under ``TOOL_HARNESS``."""
+    """Build a ``RolloutEngine`` on ``factories`` with the shell harness registered as ``TOOL_HARNESS``."""
     return RolloutEngine(factories, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
 
 
-def lower(
-    task: TaskSpec,
-    *,
-    task_machine: MachineSettings | None,
-    verifier_machine: MachineSettings | None,
-    limits: RolloutLimits,
-    factories: Mapping[str, MachineFactory],
-    judge_connection: JudgeConnection | None = None,
-) -> TaskRolloutSpec:
-    """Lower ``task`` into a validated ``TaskRolloutSpec`` against ``factories``."""
-    if (task_machine is None) != (SHELL_CAPABILITY not in task.environment_requirements.capabilities):
-        raise ValueError("A task machine is given exactly when the task has the shell capability")
-    if (verifier_machine is None) != (grading_environment(task) is None):
-        raise ValueError("A verifier machine is given exactly when the task's grader has an environment")
-    task = _hosted_task(task)
-    grading = grading_environment(task)
-    spec = TaskRolloutSpec(
-        task=task,
-        harness=TOOL_HARNESS,
-        judge_connection=judge_connection,
-        task_machine=None if task_machine is None else machine_runtime(task_machine, task.environment_requirements),
-        verifier_machine=(
-            None if verifier_machine is None or grading is None else machine_runtime(verifier_machine, grading)
-        ),
-        limits=limits,
-    )
-    rollout_engine(factories, command_timeout=None).check(spec)
-    return spec
-
-
-def machine_runtime(settings: MachineSettings, env_requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
-    """Convert ``MachineSettings`` and ``env_requirements`` into a ``MachineRuntimeSpec``."""
-    backend = machine_backend(env_requirements)
-    return MachineRuntimeSpec(
-        backend=backend.value,
-        network=settings.network,
-        cpus=None if backend is Backend.SHELLSIM else settings.limits.cpus,
-        memory_mb=settings.limits.memory_mb,
-        storage_mb=settings.limits.storage_mb,
-        gpus=settings.limits.gpus,
-        user=settings.user,
-        startup_timeout=settings.startup_timeout,
-        cleanup_timeout=settings.cleanup_timeout,
-    )
-
-
-def machine_backend(env_requirements: EnvironmentRequirements) -> Backend:
-    """Select gVisor on Iris for container images and ShellSim for simulated commands."""
-    if env_requirements.docker_image is not None:
+def machine_backend(env: EnvironmentRequirements) -> Backend:
+    """Choose gVisor on Iris for container images and ShellSim for simulated commands."""
+    if env.docker_image is not None:
         return Backend.GVISOR
-    if env_requirements.command_semantics == CommandSemantics.LINUX_PROCESS:
+    if env.command_semantics == CommandSemantics.LINUX_PROCESS:
         raise InvalidTaskSpec("Linux process requirements need a container image on Iris")
     return Backend.SHELLSIM
 
 
-def host_requirements(env_requirements: EnvironmentRequirements) -> EnvironmentRequirements:
-    """Normalize an empty working directory to ``DEFAULT_WORKDIR``."""
-    if env_requirements.command_semantics is not None and not env_requirements.working_directory:
-        return env_requirements.model_copy(update={"working_directory": DEFAULT_WORKDIR})
-    return env_requirements
+def machine_runtime(template: MachineRuntimeSpec, env: EnvironmentRequirements) -> MachineRuntimeSpec:
+    """Bind ``template`` to the backend for ``env``, omitting host CPU allocation on ShellSim."""
+    backend = machine_backend(env)
+    return template.model_copy(
+        update={"backend": backend.value, "cpus": None if backend is Backend.SHELLSIM else template.cpus}
+    )
 
 
-def _hosted_task(task: TaskSpec) -> TaskSpec:
-    update: dict[str, object] = {"environment_requirements": host_requirements(task.environment_requirements)}
-    grading = grading_environment(task)
-    if grading is not None:
-        update["grader"] = task.grader.model_copy(update={"environment": host_requirements(grading)})
-    return task.model_copy(update=update)
+def host_requirements(env: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Normalize the working directory without changing the requested software."""
+    if env.command_semantics is not None and not env.working_directory:
+        return env.model_copy(update={"working_directory": DEFAULT_WORKDIR})
+    return env
 
 
 @dataclass(frozen=True, slots=True)
 class LoweringSettings:
-    task_machine: MachineSettings
-    verifier_machine: MachineSettings
+    """Shared machine templates, rollout budgets, and host judge configuration."""
+
+    task_machine: MachineRuntimeSpec
+    verifier_machine: MachineRuntimeSpec
     limits: RolloutLimits
     judge_model: str = ""
     judge_wait: float = 0.0
 
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
-    """Derive shared machine limits and rollout timeouts from ``policy.settings``."""
+    """Build shared machine templates and rollout budgets from policy."""
     cfg = policy.settings
-    solver = cfg.solver
-    # ModelClient enforces solver.time_limit as a sustained-generation clock starting at first token;
-    # leaving model_turn_timeout=None prevents RolloutEngine from cutting off provider.unavailable_wait.
     limits = RolloutLimits(
         max_turns=None,
         max_total_tokens=None,
         model_turn_timeout=None,
-        tool_turn_timeout=solver.tool_timeout,
+        tool_turn_timeout=cfg.solver.tool_timeout,
         total_turn_timeout=None,
-        attempt_timeout=solver.attempt_timeout,
+        attempt_timeout=cfg.solver.attempt_timeout,
         verifier_timeout=None,
-        cleanup_timeout=solver.cleanup_timeout,
+        cleanup_timeout=cfg.solver.cleanup_timeout,
     )
-    machine = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=cfg.sandbox.memory_mb, cpus=1))
-    judge_wait = max(cfg.provider.unavailable_wait + cfg.provider.stall_timeout, solver.time_limit)
+    machine = GRADING_MACHINE.model_copy(update={"memory_mb": cfg.sandbox.memory_mb, "cpus": 1})
+    judge_wait = max(cfg.provider.unavailable_wait + cfg.provider.stall_timeout, cfg.solver.time_limit)
     return LoweringSettings(machine, machine, limits, cfg.judge.model, judge_wait)
 
 
-def lower_with_settings(
-    task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
-) -> TaskRolloutSpec:
-    """Lower ``task`` with shared budgets and only the machines required by the task."""
+def lower(task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, MachineFactory]) -> TaskRolloutSpec:
+    """Validate and lower ``task`` in a single pass onto ``factories`` under ``TOOL_HARNESS``."""
     check_authored(task)
     judge = judge_spec(task.grader)
     connection = None
@@ -295,28 +270,27 @@ def lower_with_settings(
         connection = JudgeConnection(
             "http://forge-judge.invalid/v1", "inference-effect", default_model=settings.judge_model
         )
-    grader = grading_environment(task)
-    if grader is not None and grader.docker_image not in (None, GRADER_BASE_IMAGE):
-        raise InvalidTaskSpec(
-            f"grader image must be {GRADER_BASE_IMAGE} or null for ShellSim; got {grader.docker_image}"
-        )
-    timeout = verifier_timeout(task.grader)
+    task_update: dict[str, object] = {"environment_requirements": host_requirements(task.environment_requirements)}
+    grading = grading_environment(task)
+    if grading is not None:
+        if grading.docker_image not in (None, GRADER_BASE_IMAGE):
+            raise InvalidTaskSpec(
+                f"grader image must be {GRADER_BASE_IMAGE} or null for ShellSim; got {grading.docker_image}"
+            )
+        grading = host_requirements(grading)
+        task_update["grader"] = task.grader.model_copy(update={"environment": grading})
+    hosted = task.model_copy(update=task_update)
+    timeout = verifier_timeout(hosted.grader)
     if judge is not None:
         timeout = max(timeout, settings.judge_wait)
-    limits = settings.limits.model_copy(update={"verifier_timeout": timeout})
-    return lower(
-        task,
-        task_machine=settings.task_machine if SHELL_CAPABILITY in task.environment_requirements.capabilities else None,
-        verifier_machine=settings.verifier_machine if grader is not None else None,
-        limits=limits,
-        factories=factories,
+    has_shell = SHELL_CAPABILITY in hosted.environment_requirements.capabilities
+    spec = TaskRolloutSpec(
+        task=hosted,
+        harness=TOOL_HARNESS,
         judge_connection=connection,
+        task_machine=machine_runtime(settings.task_machine, hosted.environment_requirements) if has_shell else None,
+        verifier_machine=machine_runtime(settings.verifier_machine, grading) if grading is not None else None,
+        limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),
     )
-
-
-def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
-    """Reject candidate files when lowering provides no solver task machine."""
-    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and any(
-        candidate.files for candidate in candidates
-    ):
-        raise ValueError("Candidate files require a task machine")
+    rollout_engine(factories, command_timeout=None).check(spec)
+    return spec
