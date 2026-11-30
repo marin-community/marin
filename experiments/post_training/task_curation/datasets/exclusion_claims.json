@@ -1011,18 +1011,6 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
-    "TaskTrove:tasktrove-math_openreasoning-qa": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator user ruling 319 (2026-11-28): Admitted sources fail closed when CURRENT cannot re-verify them. CURRENT revision 18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree 0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9 has no declared original oracle delivery callback for this campaign. All 32 frozen sampled reply-graded tasks lack a declared oracle execution/delivery contract. Frozen plan s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/plan.json sha256=7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. Clears through repair-env-grader-lexical with this source's own declared oracle delivery contract and qualified same-task oracle/noop re-verification at the current definition.",
-          "sha256": "c2f437c021f32e3116753ca7856fa98ce907577560f6818c0ade62f458e56dea",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T040118-27d488010d5a43afba8058f82c77f91c/sources/45247a4ae50647945db9c901eb081e0f5f8c3ee55e36cab82edc017bb9e5161c/current.json"
-        },
-        "reason": "execution-requirement-missing"
-      }
-    ],
     "TaskTrove:tasktrove-math_oracle-qa": [
       {
         "evidence": {
