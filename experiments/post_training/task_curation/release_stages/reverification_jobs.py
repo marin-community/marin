@@ -26,11 +26,6 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.release_stages import guard
-from experiments.post_training.task_curation.release_stages.__main__ import (
-    _bundled_landing_log,
-    _submit_environment,
-    _submit_secrets,
-)
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
@@ -93,6 +88,13 @@ class RegionalWorkerTarget(Protocol):
 
 def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -> str:
     """Bundle a clean landed driver and only its explicitly selected authority."""
+    # Break the CLI -> proof reader -> ownership -> submission cycle.
+    from experiments.post_training.task_curation.release_stages.__main__ import (  # noqa: PLC0415
+        _bundled_landing_log,
+        _submit_environment,
+        _submit_secrets,
+    )
+
     revision = require_clean_landed_checkout()
     if not guard.sha_is_ancestor(revision, guard.atlas_landed_tip(REPO_ROOT), REPO_ROOT):
         raise ValueError("The control driver is not landed on the maintained integration branch")

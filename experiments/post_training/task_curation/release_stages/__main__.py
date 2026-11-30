@@ -87,6 +87,7 @@ from experiments.post_training.task_curation.release_stages.build_gate import (
     BUILD_EVIDENCE_URI_ENV,
     build_gate,
 )
+from experiments.post_training.task_curation.release_stages.frozen_build import BuildExecutionScope
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
     REPO_ROOT,
@@ -358,7 +359,15 @@ def mode_run(args) -> int:
     plan = _plan_document(args)
     _attest_revision(args, plan)
     assert_submission_allowed(REPO_ROOT)
-    checks = build_gate(plan.release_id, plan.drift_evidence, REPO_ROOT, receipt_root=plan.release_root)
+    checks = build_gate(
+        plan.release_id,
+        plan.drift_evidence,
+        REPO_ROOT,
+        receipt_root=plan.release_root,
+        scope=BuildExecutionScope(
+            plan_uri=str(StoragePath(plan.release_root) / "release-plan.json"), data_revision=plan.source_revision
+        ),
+    )
     if checks.demotions() != plan.drift_demotions:
         raise ValueError("Admission drift decisions changed; derive a fresh plan before building")
     selection = SliceSelection(source=args.source, max_files=args.max_files)
@@ -686,14 +695,13 @@ def _plan_argument(plan_path: Path | str) -> str:
 
 
 def _bundle_revision(plan: ReleasePlan, plan_path: Path | str) -> str:
-    """The newest landed tip whose plan document is the pinned plan.
+    """Select the landed producer while preserving the unchanged frozen data plan.
 
-    A fresh cut bundles at its re-pin landing (the plan document inside the bundle
-    carries the current artifact version); a fix-forward resume bundles at the newest
-    landed fix. Both are the same rule: the newest origin tip whose plan file is
-    unchanged. A sealed derived plan has no repo file: it pins a storage document
-    the bundle reads directly, so the rule reduces to the freeze containment. Git
-    runs here, on the submitting checkout — never inside the bundle.
+    A fresh cut bundles the newest landed tip. A continuation bundles its actual
+    clean landed checkout, which must contain the data freeze and remain on the
+    integration history. Unrelated post-cut landings do not change its scope or
+    producer. Repository plan files must match the selected producer exactly;
+    storage plans retain their original digest-bound document.
     """
     subprocess.run(["git", "fetch", "--quiet", "origin", "atlas-env-audit"], cwd=REPO_ROOT, check=True)
     tip = subprocess.run(
@@ -703,6 +711,15 @@ def _bundle_revision(plan: ReleasePlan, plan_path: Path | str) -> str:
         text=True,
         check=True,
     ).stdout.strip()
+    head = guard.repo_head(REPO_ROOT)
+    if head != plan.source_revision:
+        if not guard.sha_is_ancestor(head, tip, REPO_ROOT) or not guard.sha_is_ancestor(
+            plan.source_revision, head, REPO_ROOT
+        ):
+            raise ValueError("Continuation producer must be landed and contain the frozen data execution")
+        # A continuation attests its actual producer, independent of unrelated
+        # post-cut landings that arrive during the frozen-cut admission check.
+        tip = head
     if "://" in str(plan_path):
         pinned = subprocess.run(
             ["git", "merge-base", "--is-ancestor", plan.source_revision, tip],
@@ -821,7 +838,7 @@ def _bundled_landing_log(landing_log: Path, bundle_revision: str) -> bytes:
         "at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
         "sha": bundle_revision,
         "who": "atlas-release submit",
-        "what": "attested landed: bundle revision is the atlas-env-audit tip and contains the plan freeze",
+        "what": "attested landed: bundle revision is on atlas-env-audit and contains the plan freeze",
     }
     return (entries.rstrip("\n") + "\n" + json.dumps(entry, sort_keys=True) + "\n").encode()
 
@@ -837,7 +854,15 @@ def _submit_root(args) -> int:
         )
     plan = _plan_document(args)
     plan_path = args.plan
-    checks = build_gate(plan.release_id, plan.drift_evidence, REPO_ROOT, receipt_root=plan.release_root)
+    checks = build_gate(
+        plan.release_id,
+        plan.drift_evidence,
+        REPO_ROOT,
+        receipt_root=plan.release_root,
+        scope=BuildExecutionScope(
+            plan_uri=str(StoragePath(plan.release_root) / "release-plan.json"), data_revision=plan.source_revision
+        ),
+    )
     if checks.demotions() != plan.drift_demotions:
         raise ValueError("Admission drift decisions changed; derive a fresh plan before submission")
     stages = tuple(_selected_nodes(release_graph(plan), args.stage)) if args.stage else ()

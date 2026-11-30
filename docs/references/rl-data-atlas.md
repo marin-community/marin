@@ -256,6 +256,14 @@ with reasons. The QC defect types page defines the six typed defect categories
 and links each to its reviews.
 
 The default view hides QUICK, BAD, Excluded and Pending entries and folds measured duplicate/subset groups. Source cells contain only the source name and optional fold toggle. Origin/build information, dataset links and qualified overlap notes belong in Evidence/detail views.
+A release continuation validates the frozen data execution's declarations, recipe
+inputs and admitted scope. Its separately attested metadata producer runs the
+maintained proof readers against that cut. The receipt pins both revisions, the
+data tree, the complete declaration digest and the unchanged plan. A post-cut
+admission waits for the next build; it cannot expand this cut's gate scope.
+Regional workers require the exact scoped receipt. Unavailable evidence blocks
+the build.
+
 Pair reviews apply to the exact two input populations they measured. Identity
 composition selects records for the selected release before checking for conflicts. A current
 review can supersede an archived review of older inputs; the composition receipt

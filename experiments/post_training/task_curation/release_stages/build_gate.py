@@ -25,7 +25,12 @@ from experiments.post_training.task_curation.release_stages.atlas_drift import (
 )
 from experiments.post_training.task_curation.release_stages.build_warnings import PendingWarning, pending_warnings
 from experiments.post_training.task_curation.release_stages.drift_bindings import derive_drift_bindings
-from experiments.post_training.task_curation.release_stages.guard import attested_revision
+from experiments.post_training.task_curation.release_stages.frozen_build import (
+    BuildExecutionScope,
+    measure_frozen,
+    validate_scope,
+)
+from experiments.post_training.task_curation.release_stages.guard import attested_revision, repo_head
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.source_owners import PENDING_ADMISSION_OWNER
@@ -84,9 +89,16 @@ def check_build(
 
 
 def build_gate(
-    release_id: str, evidence: ArtifactRef | None, repo_root: Path, *, receipt_root: str | None
+    release_id: str,
+    evidence: ArtifactRef | None,
+    repo_root: Path,
+    *,
+    receipt_root: str | None,
+    scope: BuildExecutionScope | None = None,
 ) -> DriftReport:
     """Warn and check before graph/cache selection; seal each write-mode attempt."""
+    if scope is not None and scope.data_revision != repo_head(repo_root):
+        return frozen_build_gate(release_id, evidence, repo_root, receipt_root=receipt_root, scope=scope)
     sources = all_sources()
     warnings = pending_warnings(sources, pending_rows())
     for warning in warnings:
@@ -109,6 +121,41 @@ def build_gate(
         "drift": report.model_dump(mode="json"),
         "blocked": report.blocked,
     }
+    return seal_attempt(document, report, receipt_root)
+
+
+def frozen_build_gate(
+    release_id: str,
+    evidence: ArtifactRef | None,
+    repo_root: Path,
+    *,
+    receipt_root: str | None,
+    scope: BuildExecutionScope,
+) -> DriftReport:
+    producer = repo_head(repo_root)
+    if attested_revision() is None:
+        document = measure_frozen(scope, release_id, evidence, repo_root)
+    else:
+        uri, digest = os.environ.get(BUILD_EVIDENCE_URI_ENV), os.environ.get(BUILD_EVIDENCE_SHA256_ENV)
+        if not uri or not digest:
+            raise ValueError("Regional continuation requires its sealed frozen admission scope")
+        document = read_ref(ArtifactRef(uri=uri, sha256=digest))
+    if document["kind"] != "atlas-build-admission-v1" or document["release_id"] != release_id:
+        raise ValueError("Frozen admission attempt belongs to another release")
+    report = validate_scope(document, scope, producer)
+    for warning in document["pending"]:
+        print(f"WARNING Pending {warning['source_id']} owner={warning['owner']}: {warning['question']}")
+    document = {
+        **document,
+        "checked_at": datetime.now(UTC).isoformat(),
+        "drift": report.model_dump(mode="json"),
+        "blocked": report.blocked,
+    }
+    return seal_attempt(document, report, receipt_root)
+
+
+def seal_attempt(document: dict, report: DriftReport, receipt_root: str | None) -> DriftReport:
+    release_id = document["release_id"]
     if receipt_root is not None:
         raw = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
         path = StoragePath(f"{receipt_root}/build-attempts/{uuid.uuid4().hex}.json")
