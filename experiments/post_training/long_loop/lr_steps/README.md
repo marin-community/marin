@@ -106,6 +106,14 @@ recorded. At terminal selection, the best-policy evaluation supplies the
 step-50 replicate when step 50 is best. Otherwise register one canonical
 standalone Micro210 of step 50. This measures rollout/async variance under a shared seed without
 evaluating the same checkpoint twice.
+For an authorized recovery, use a fresh version and pass `--native-checkpoint`
+with the committed `global_step_N` directory. This restores optimizer,
+scheduler, RNG, data order, rollout state and prompt-exposure history through
+the native resume contract. Pass `--resume-elapsed` with the seconds consumed
+before that checkpoint. The new allocation retains the remaining budget, so
+its absolute deadline moves by the downtime between the checkpoint and the
+recovery start. Preserve the prior best-checkpoint and validation-selection
+metadata in the new checkpoint root before submission.
 L3r-250 extends the queued `.735` arm; it does not add a separate fifty-step
 L3r. Its objective is validation reward on the frozen training-pool cohort.
 It pins native step 50 explicitly for export and the matched-window drift

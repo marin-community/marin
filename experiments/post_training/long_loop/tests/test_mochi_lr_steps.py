@@ -113,6 +113,24 @@ def test_public_cli_accepts_documented_arm_value(tmp_path):
         assert context.params["arm"] == "lr-s-150"
 
 
+def test_shape1_recovery_restores_full_state_and_preserves_remaining_clock():
+    original = arm_round(Arm.LR3_RATIO_SHAPE1, "2026.11.30.741", "/fixture/pool")
+    checkpoint = "/fixture/741/checkpoints/global_step_5"
+    resumed = arm_round(
+        Arm.LR3_RATIO_SHAPE1, "2026.11.30.744", "/fixture/pool", native_checkpoint=checkpoint, resume_elapsed=4000
+    )
+    trainer = resumed.rl.recipe["trainer"]
+    assert resumed.rl.native_checkpoint == checkpoint
+    assert resumed.adopted_model == original.adopted_model
+    assert trainer["resume_mode"] == "from_path"
+    assert trainer["restore_dataloader_state"] is True
+    assert trainer["reset_global_step_on_resume"] is False
+    assert trainer["policy"]["optimizer_config"] == original.rl.recipe["trainer"]["policy"]["optimizer_config"]
+    assert resumed.rl.max_steps == 50
+    assert resumed.rl.execution["job_timeout_seconds"] == original.rl.execution["job_timeout_seconds"] - 4000
+    assert resumed.rl.execution["coordinator_timeout_hours"] == original.rl.execution["coordinator_timeout_hours"] - 1
+
+
 def test_shape1_arm_charges_only_the_approved_shaping_keys():
     control = load_round(CONTROL)
     spec = arm_round(Arm.LR3_RATIO_SHAPE1, "2026.11.30.741", "/fixture/shared-validation")

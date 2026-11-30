@@ -56,13 +56,19 @@ class Arm(StrEnum):
     LR3_RATIO_SHAPE1 = "lr-3e-5-ratio-shape1"
 
 
-def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
+def arm_round(
+    arm: Arm, version: str, pool_uri: str, *, native_checkpoint: str | None = None, resume_elapsed: int = 0
+) -> AdoptedRlRound:
     """Preserve the control recipe except the arm and the shared validation/save protocol."""
     control = load_round(CONTROL)
     if not isinstance(control, AdoptedRlRound):
         raise TypeError("The .715 control must be an adopted RL round")
     recipe = copy.deepcopy(control.rl.recipe)
     trainer = recipe["trainer"]
+    if native_checkpoint is not None:
+        trainer.update(resume_mode="from_path", restore_dataloader_state=True, reset_global_step_on_resume=False)
+    elif resume_elapsed:
+        raise ValueError("Resume elapsed time requires a native checkpoint")
     optimizer = trainer["policy"]["optimizer_config"]
     lr3_protocol = arm in (Arm.LR3_RATIO, Arm.LR3_RATIO_SHAPE1, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4)
     sampling_scale = {Arm.LR3_RATIO_SCALE2: 2, Arm.LR3_RATIO_SCALE4: 4}.get(arm, 1)
@@ -151,12 +157,17 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
                 max_steps=max_steps,
                 retained_checkpoints=1,
                 native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
+                native_checkpoint=native_checkpoint,
                 role_plan=role_plan,
                 pools={"uri": pool_uri},
                 execution={
                     **control.rl.execution,
                     "coordinator_name": f"mochi-{arm.value}-{version}",
                     "coordinator_secret_sources": tuple((name, f"env:{name}") for name in CAMPAIGN_SECRET_NAMES),
+                    "job_timeout_seconds": control.rl.execution["job_timeout_seconds"] - resume_elapsed,
+                    "coordinator_timeout_hours": (
+                        control.rl.execution["coordinator_timeout_hours"] - resume_elapsed // 3600
+                    ),
                 },
             ),
         )
@@ -221,6 +232,13 @@ def arm_evaluation(spec: AdoptedRlRound, training: ArtifactStep) -> ArtifactStep
 @click.option("--arm", type=click.Choice([arm.value for arm in Arm]), required=True)
 @click.option("--validation-pool", "pool_uri", required=True)
 @click.option("--validation-output", type=click.Path(path_type=Path), required=True)
+@click.option("--native-checkpoint", help="Resume full native state from a committed global_step_N directory.")
+@click.option(
+    "--resume-elapsed",
+    type=click.IntRange(min=0),
+    default=0,
+    help="Seconds consumed before the checkpoint; recovery preserves the remaining budget.",
+)
 @click.option(
     "--coordinator-memory", default=None, help="Training allocation memory after a measured host-memory failure."
 )
@@ -231,6 +249,8 @@ def main(
     arm: str,
     pool_uri: str,
     validation_output: Path,
+    native_checkpoint: str | None,
+    resume_elapsed: int,
     coordinator_memory: str | None,
     snapshot_reference_registry: tuple[str, ...],
     daytona_target: str,
@@ -238,7 +258,10 @@ def main(
     """Validate and run an arm with canonical native training and frozen best/final evaluation."""
     configure_coreweave_s3()
     version = resolve_version(f"mochi-lr-steps/{arm}", None)
-    spec = apply_coordinator_memory(arm_round(Arm(arm), version, pool_uri), coordinator_memory)
+    spec = apply_coordinator_memory(
+        arm_round(Arm(arm), version, pool_uri, native_checkpoint=native_checkpoint, resume_elapsed=resume_elapsed),
+        coordinator_memory,
+    )
     os.environ.update(MARIN_PREFIX=spec.storage.output_prefix, MARIN_TEMP_PREFIX=spec.storage.temporary_prefix)
     training, terminal = arm_graph(spec)
     rendered = materialized_config(training, spec.storage.output_prefix)
