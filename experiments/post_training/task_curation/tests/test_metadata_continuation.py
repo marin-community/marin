@@ -4,10 +4,12 @@
 """A measured metadata continuation preserves frozen populations and fails closed on gaps."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from experiments.post_training.task_curation.release_stages import metadata_continuation as continuation
+from experiments.post_training.task_curation.release_stages import policy_recut
 from experiments.post_training.task_curation.release_stages.manifest import read_ref, seal_json
 
 
@@ -137,3 +139,26 @@ def test_correction_cannot_replace_a_foreign_population(measured_cut, tmp_path):
     reference = seal_json(str(tmp_path / "manifest.json"), manifest)
     with pytest.raises(ValueError, match="changed frozen population"):
         continuation.verified(reference)
+
+
+def test_payload_source_growth_does_not_repeat_remote_continuation_verification(monkeypatch):
+    calls = []
+    reference = continuation.ArtifactRef(uri="sealed-continuation", sha256="a" * 64)
+    declarations = {str(index): {"id": str(index)} for index in range(100)}
+    monkeypatch.setattr(
+        policy_recut,
+        "verified",
+        lambda _: SimpleNamespace(
+            declarations=declarations,
+            cut=SimpleNamespace(decision=SimpleNamespace(source_id="99"), continuation=reference),
+        ),
+    )
+
+    def remote_pending(ref):
+        calls.append(ref)
+        return {"98"}
+
+    monkeypatch.setattr(continuation, "pending_ids", remote_pending)
+    selected = policy_recut.payload(reference)
+    assert set(selected) == set(declarations) - {"98", "99"}
+    assert calls == [reference]

@@ -233,7 +233,8 @@ def payload(reference: ArtifactRef) -> dict:
             pending_ids,
         )
 
-        selected = {key: row for key, row in selected.items() if key not in pending_ids(result.cut.continuation)}
+        omitted = pending_ids(result.cut.continuation)
+        selected = {key: row for key, row in selected.items() if key not in omitted}
     return selected
 
 
