@@ -168,6 +168,11 @@ def rederive_claim_retirement(execution: IngestExecution, revision: str, checkou
         capture_output=True,
         text=True,
     )
+    if result.returncode == PUSH_FREEZE_EXIT:
+        # The freeze can descend between the main push and this corrective
+        # commit: hold typed the same way — the worktree keeps the corrective
+        # commit and the resume re-derives it against the landed tree.
+        raise LandingHeld(_freeze_reason(result.stderr))
     if result.returncode != 0:
         print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
@@ -305,6 +310,34 @@ def stage_qualification(
 RACE_ATTEMPTS = 3
 REBASE_CONFLICT_EXIT = 3
 REGISTRY_RACE_EXIT = 10
+PUSH_FREEZE_EXIT = 75
+"""The coordinator's landing freeze refusal (EX_TEMPFAIL): nothing landed, the
+sealed landing commit is kept, and the driver records a typed, resumable hold."""
+
+
+class LandingHeld(Exception):
+    """The coordinator's landing freeze held the push before its lock.
+
+    The freeze sentinel refused the push (exit 75): no bytes reached the
+    remote, the landing worktree keeps its complete sealed commit for
+    inspection, and the driver records the hold and exits cleanly — a later
+    run resumes by discarding the deterministic attempt and rebuilding it
+    against the current tip (ruling 2026-11-30).
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(f"landing held: frozen ({reason})")
+        self.reason = reason
+
+
+def _freeze_reason(stderr: str) -> str:
+    """The sentinel's one-line reason from the refusal's stderr."""
+    for line in stderr.splitlines():
+        if line.startswith("reason: "):
+            return line.removeprefix("reason: ")
+    return "the landing freeze sentinel exists"
+
+
 RACE_MARKERS = (
     "rebase onto origin/atlas-env-audit conflicts",
     "Atlas qualification pointers moved; rebase and rebuild this proposal",
@@ -466,6 +499,12 @@ def commit_qualification(execution: IngestExecution, report: ArtifactRef, checko
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
             rederive_claim_retirement(execution, revision, checkout)
             return revision
+        if result.returncode == PUSH_FREEZE_EXIT:
+            # The coordinator's freeze sentinel refused the push before its lock:
+            # nothing landed and the worktree keeps its complete sealed commit.
+            # The driver records the typed hold and exits cleanly — retrying is
+            # the freeze's owner's decision, never this loop's.
+            raise LandingHeld(_freeze_reason(result.stderr))
         raced = result.returncode in (REBASE_CONFLICT_EXIT, REGISTRY_RACE_EXIT) or any(
             marker in (result.stdout + result.stderr) for marker in RACE_MARKERS
         )

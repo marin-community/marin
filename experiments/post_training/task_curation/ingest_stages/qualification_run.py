@@ -16,15 +16,85 @@ from experiments.post_training.task_curation.ingest_stages.eligibility import re
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.host_inputs import catalog_snapshot
 from experiments.post_training.task_curation.ingest_stages.landing import (
+    LandingHeld,
     commit_qualification,
     prepare_landing_environment,
 )
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
+LANDING_HOLD_RELPATH = "landing-held-frozen.json"
+
 
 def _git(checkout: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+
+def _hold_state_path(execution: IngestExecution) -> StoragePath:
+    return StoragePath(execution.artifact_root) / LANDING_HOLD_RELPATH
+
+
+def record_landing_hold(execution: IngestExecution, checkout: Path, reason: str) -> None:
+    """Record the typed HOLD after the frozen push refused and keep the sealed commit.
+
+    The push refused before its lock (exit 75): the landing worktree keeps its
+    complete, committed landing selection for inspection and a later resume, and
+    this receipt documents that state for the resume's inspection guard (the
+    identity-following landing was held this way during the 2026-11-30 release
+    freeze). A repeat hold overwrites the receipt: the latest held commit is
+    the resume's truth, and earlier held attempts were discarded on resume.
+    """
+
+    subject = _git(checkout, "rev-parse", "HEAD")
+    branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
+    document = {
+        "kind": "landing-held-frozen",
+        "reason": reason,
+        "source_id": execution.policy.source_id,
+        "landing_branch": branch,
+        "landing_commit": subject,
+    }
+    _hold_state_path(execution).write_bytes(
+        (json.dumps(document, indent=2, sort_keys=True) + "\n").encode(), auto_mkdir=True
+    )
+
+
+def read_landing_hold(execution: IngestExecution) -> dict | None:
+    """The recorded freeze HOLD state, or ``None`` when no hold was recorded."""
+    path = _hold_state_path(execution)
+    if not path.exists():
+        return None
+    return json.loads(path.read_bytes())
+
+
+def _discard_held_landing(execution: IngestExecution, checkout: Path, target: Path, branch: str, held: dict) -> None:
+    """Discard a freeze-held landing attempt after verifying it matches its receipt.
+
+    The hold receipt names the held commit and branch; the resume only
+    discards what the receipt recorded (a mismatch is a manual-inspection
+    error, never a blind discard), then clears the receipt so a subsequent
+    hold re-records cleanly.
+    """
+    if held.get("landing_branch") != branch:
+        raise ValueError(
+            f"A held landing needs inspection: receipt names branch {held.get('landing_branch')}, "
+            f"this execution's branch is {branch}"
+        )
+    if target.exists():
+        if (
+            subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", held["landing_commit"]],
+                cwd=checkout,
+                check=False,
+                capture_output=True,
+            ).returncode
+            != 0
+        ):
+            raise ValueError(f"A held landing needs inspection: held commit {held['landing_commit']} is gone")
+        subprocess.run(["git", "worktree", "remove", "--force", str(target)], cwd=checkout, check=False)
+    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", branch], cwd=checkout, check=False).returncode == 0:
+        subprocess.run(["git", "branch", "-D", branch], cwd=checkout, check=False)
+    _hold_state_path(execution).rm()
 
 
 def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> str | None:
@@ -52,9 +122,30 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
             raise ValueError("Saved landing belongs to another completed worker report")
         return saved["revision"]
     revision = already_landed(execution, report, checkout)
+    target = checkout.parent / f"atlas-ingest-landing-{execution.policy.digest()[:16]}"
+    branch = f"benfeuer/atlas-ingest-landing-{execution.policy.digest()[:16]}"
+    held = read_landing_hold(execution)
+    if held is not None and revision is not None:
+        # The main push landed but the freeze held the corrective claim-retirement
+        # re-derivation: its commit is deterministic from the landed tree, and the
+        # held worktree keeps it. Fail closed for inspection — after the freeze
+        # lifts, re-derive the retirement against the landed tree (the receipt
+        # records the held branch and commit) rather than sealing over it.
+        raise ValueError(
+            "A held corrective landing needs inspection: the qualification landed but "
+            "a freeze-held corrective commit remains; re-derive the retirement after "
+            "the freeze lifts"
+        )
+    if held is not None:
+        # A freeze-held attempt: the sentinel refused the push before its lock,
+        # nothing landed, and the worktree keeps the sealed commit. The attempt
+        # is deterministic from the sealed report, so the resume discards it
+        # (after verifying it matches the hold receipt) and rebuilds against the
+        # CURRENT tip — re-pushing a held commit built on a pre-freeze base
+        # could bypass the landing-time gates that landed while the freeze was
+        # in force.
+        _discard_held_landing(execution, checkout, target, branch, held)
     if revision is None:
-        target = checkout.parent / f"atlas-ingest-landing-{execution.policy.digest()[:16]}"
-        branch = f"benfeuer/atlas-ingest-landing-{execution.policy.digest()[:16]}"
         exists = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", branch], cwd=checkout, check=False
         ).returncode
@@ -80,6 +171,14 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         try:
             prepare_landing_environment(target)
             revision = commit_qualification(execution, report, target, landing_log)
+        except LandingHeld as hold:
+            # The freeze refused the push before its lock: nothing landed. Keep
+            # the sealed landing commit and its worktree for the resume (the
+            # hold receipt records them) and surface the typed hold to the
+            # driver, which exits cleanly — a later run discards the attempt
+            # and rebuilds it against the current tip.
+            record_landing_hold(execution, target, hold.reason)
+            raise
         except BaseException:
             # A failed or raced attempt is deterministic from the sealed report — the next
             # retry rebuilds it — so a discarded attempt must not leave the worktree and

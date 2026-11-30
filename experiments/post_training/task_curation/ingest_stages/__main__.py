@@ -33,7 +33,7 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
 from experiments.post_training.task_curation.ingest_stages.preflight import worker_preflight
 from experiments.post_training.task_curation.ingest_stages.publication_parent import PARENT_ROLE, publication_execution
-from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
+from experiments.post_training.task_curation.ingest_stages.qualification_run import LandingHeld, land_qualification
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
 from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
 from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
@@ -191,8 +191,22 @@ def run_execution(
 
 
 def land_and_claim(args: argparse.Namespace, execution: IngestExecution, completed: ArtifactRef) -> dict:
-    """Land the completed worker's qualification and claim the queue row's terminal verdict."""
-    revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
+    """Land the completed worker's qualification and claim the queue row's terminal verdict.
+
+    A coordinator landing freeze holds the push (the sentinel refused it before
+    its lock): the hold is a clean, typed exit — nothing landed, the sealed
+    landing commit is kept, and a later ``--execution-revision`` run resumes.
+    """
+    try:
+        revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
+    except LandingHeld as hold:
+        result = {
+            "source_id": execution.policy.source_id,
+            "landing_held": "frozen",
+            "reason": hold.reason,
+        }
+        alert(args.watchdog_feed, "atlas-ingest-held", execution.policy.source_id, result)
+        return result
     outputs = read_ref(completed)["outputs"]
     declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
     declaration = read_ref(declaration_ref)

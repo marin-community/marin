@@ -15,11 +15,17 @@
 # pushes the branch unchanged. If the target moved, it aborts: re-merge the new tip first.
 #
 # ATLAS_PUSH_TARGET / ATLAS_PUSH_LOG / ATLAS_PUSH_LOCK override the target branch, the
-# landing log and the lock file (tests set them to temporary paths).
+# landing log and the lock file (tests set them to temporary paths). ATLAS_PUSH_FREEZE
+# overrides the freeze sentinel's path; a coordinator-owned landing freeze is a sentinel
+# file whose one line names the reason: when it exists, the push refuses BEFORE taking
+# the lock, prints the reason and exits 75 (EX_TEMPFAIL) so an unattended driver records
+# a typed HOLD and resumes after the freeze lifts — the sentinel is never a lock held
+# by a lane.
 set -euo pipefail
 TARGET="${ATLAS_PUSH_TARGET:-atlas-env-audit}"
 LOCK="${ATLAS_PUSH_LOCK:-$HOME/.local/share/atlas-push/lock}"
 LOG="${ATLAS_PUSH_LOG:-$HOME/.local/share/atlas-push/landings.jsonl}"
+FREEZE="${ATLAS_PUSH_FREEZE:-$HOME/.local/share/atlas-push/FREEZE}"
 mkdir -p "$(dirname "$LOCK")"
 
 test_cmd=""; who=""; what=""; waiver_file=""; registry_update=""; wait_s=7200
@@ -36,6 +42,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n $test_cmd && -n $who && -n $what ]] || { echo "usage: atlas-push --test CMD --who SESSION --what SUMMARY" >&2; exit 2; }
+
+if [[ -f $FREEZE ]]; then
+  echo "HELD: the landing freeze sentinel exists at $FREEZE" >&2
+  echo "reason: $(head -n1 "$FREEZE" 2>/dev/null || true)" >&2
+  echo "retry after the coordinator removes the sentinel" >&2
+  exit 75
+fi
 
 if [[ -z ${ATLAS_PUSH_LOCKED:-} ]]; then
   echo "waiting for the atlas-push lock (up to ${wait_s}s)..." >&2

@@ -35,7 +35,16 @@ def landing_fixture(tmp_path: Path) -> dict[str, Path]:
     run(["git", "add", "-A"], work)
     run(["git", "commit", "-q", "-m", "seed the landing layout"], work)
     run(["git", "push", "-q", "origin", "HEAD:atlas-env-audit"], work)
-    return {"origin": origin, "work": work, "log": tmp_path / "landings.jsonl", "lock": tmp_path / "lock"}
+    return {
+        "origin": origin,
+        "work": work,
+        "log": tmp_path / "landings.jsonl",
+        "lock": tmp_path / "lock",
+        # Tests never read this machine's real freeze sentinel: every push's
+        # default points at an absent path so the coordinator's live freeze
+        # cannot hold a test landing, and the frozen tests pass their own.
+        "freeze": tmp_path / "no-freeze",
+    }
 
 
 def push(
@@ -46,6 +55,7 @@ def push(
         "ATLAS_PUSH_TARGET": "atlas-env-audit",
         "ATLAS_PUSH_LOG": str(landing["log"]),
         "ATLAS_PUSH_LOCK": str(landing["lock"]),
+        "ATLAS_PUSH_FREEZE": str(landing["freeze"]),
     }
     if extra_env:
         env.update(extra_env)
@@ -258,3 +268,64 @@ def test_declaration_audit_receives_object_storage_credentials(landing, tmp_path
     assert result.returncode == 0, result.stderr
     assert marker.exists()
     assert origin_tip(landing) == run(["git", "rev-parse", "HEAD"], work).stdout.strip()
+
+
+def test_a_frozen_push_is_refused_before_the_lock(landing, tmp_path) -> None:
+    """The coordinator's freeze sentinel refuses the push before taking the lock:
+    exit 75 (EX_TEMPFAIL), the sentinel's one-line reason on stderr, and nothing
+    reaches the remote or the landing log."""
+    work = landing["work"]
+    run(["git", "checkout", "-q", "-b", "worker/frozen"], work)
+    commit(work, "frozen.txt", "a change the freeze holds")
+    before = origin_tip(landing)
+
+    sentinel = tmp_path / "FREEZE"
+    sentinel.write_text("Coordinator freeze test: release cut in flight\nsecond line ignored\n")
+
+    # The lock file exists while a landing waits on it; the freeze refuses before
+    # touching it, so its size is the assertion's subject.
+    landing["lock"].write_bytes(b"")
+
+    result = push(landing, extra_env={"ATLAS_PUSH_FREEZE": str(sentinel)})
+
+    assert result.returncode == 75, result.stderr
+    assert "HELD: the landing freeze sentinel exists" in result.stderr
+    assert "reason: Coordinator freeze test: release cut in flight" in result.stderr
+    assert origin_tip(landing) == before
+    assert not landing["log"].exists()
+    assert landing["lock"].stat().st_size == 0, "the freeze refuses before taking the lock"
+
+
+def test_a_frozen_push_refuses_after_the_wait_loop_reexec(landing, tmp_path) -> None:
+    """The refusal must also hold on the inner re-exec: the wait loop re-execs the
+    script with ATLAS_PUSH_LOCKED=1, and the frozen path refuses identically there
+    (a sentinel created while a landing waits is honored, not raced past)."""
+    work = landing["work"]
+    run(["git", "checkout", "-q", "-b", "worker/frozen-wait"], work)
+    commit(work, "frozen-wait.txt", "a change that waits then holds")
+    before = origin_tip(landing)
+
+    sentinel = tmp_path / "FREEZE"
+    sentinel.write_text("Coordinator freeze test: created while a landing waits\n")
+
+    result = push(landing, extra_env={"ATLAS_PUSH_FREEZE": str(sentinel), "ATLAS_PUSH_LOCKED": "1"})
+
+    assert result.returncode == 75, result.stderr
+    assert "reason: Coordinator freeze test: created while a landing waits" in result.stderr
+    assert origin_tip(landing) == before
+
+
+def test_no_sentinel_means_unchanged_behavior(landing, tmp_path) -> None:
+    """Without a sentinel file, the push behaves exactly as before: a clean linear
+    landing whose receipt lands in the log. The sentinel's absence must be inert."""
+    work = landing["work"]
+    run(["git", "checkout", "-q", "-b", "worker/unfrozen"], work)
+    commit(work, "unfrozen.txt", "an ordinary landing")
+
+    result = push(landing, extra_env={"ATLAS_PUSH_FREEZE": str(tmp_path / "no-such-sentinel")})
+
+    assert result.returncode == 0, result.stderr
+    tip = origin_tip(landing)
+    assert tip == run(["git", "rev-parse", "HEAD"], work).stdout.strip()
+    entry = json.loads(landing["log"].read_text().splitlines()[-1])
+    assert entry["sha"] == tip and entry["what"] == "test landing"
