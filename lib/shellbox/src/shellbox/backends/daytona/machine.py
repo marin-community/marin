@@ -221,7 +221,7 @@ class DaytonaMachine:
         timeout = None if operation.startswith("artifact.") else PROVIDER_REQUEST_TIMEOUT
         return await self.provider_wait_policy.request(operation, request, request_timeout=timeout)
 
-    async def _control_exec(self, command: str, *, cwd: str = CONTROL_CWD, timeout: float | None = None):
+    async def _control_exec(self, command: str, *, cwd: str | None = CONTROL_CWD, timeout: float | None = None):
         timeout = self.provider_wait_policy.control_timeout(timeout)
 
         async def execute():
@@ -763,8 +763,11 @@ class DaytonaMachineFactory:
             machine = DaytonaMachine(sandbox, spec, lifetime, self.provider_wait_policy)
             effective_spec = spec
             if not spec.workdir:
+                # Resolve the image WORKDIR from the sandbox's default directory —
+                # the provider's own start cwd — never from the control cwd, which
+                # would pin every machine to / instead of the image's WORKDIR.
                 default_cwd = await machine._control_exec(
-                    _control_command("pwd -L"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
+                    _control_command("pwd -L"), cwd=None, timeout=INTERRUPT_TIMEOUT
                 )
                 image_workdir = default_cwd.result.removesuffix("\n")
                 if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
