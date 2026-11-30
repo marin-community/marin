@@ -234,7 +234,7 @@ def _apply_data_parallel_size(
         raise click.ClickException("multi-host TPU serving does not support --data-parallel-size > 1")
     chips_needed = tensor_parallel_size * data_parallel_size
     for tpu_type in plan.tpu_types:
-        chips = get_tpu_topology(tpu_type).chips_per_vm
+        chips = get_tpu_topology(tpu_type).chip_count
         if chips_needed > chips:
             raise click.ClickException(
                 f"--tensor-parallel-size x --data-parallel-size needs {chips_needed} chips, but {tpu_type} has {chips}"
