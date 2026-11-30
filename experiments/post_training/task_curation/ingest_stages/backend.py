@@ -144,12 +144,13 @@ def control_host_environment() -> dict[str, str]:
     """The worker secrets a task-declared grader env may resolve against.
 
     The grader's own collect/grade commands declare env vars by name (the
-    substitute judge's credential rides as ``TOGETHER_API_KEY``); the worker
+    substitute judge's credential rides as ``TOGETHER_API_KEY``; the nemotron-gym
+    agentic sources' grader envs template ``OPENAI_API_KEY``), the worker
     receives them as the forwarded secret bundle, not ``os.environ``, so the
     controls resolve them through the maintained bundle lookup. A declared var
     the bundle does not carry still fails closed at resolution.
     """
-    return {name: key for name in (TOGETHER_API_KEY_ENV,) if (key := get_secret(name))}
+    return {name: key for name in (TOGETHER_API_KEY_ENV, "OPENAI_API_KEY") if (key := get_secret(name))}
 
 
 def baked_sample(
