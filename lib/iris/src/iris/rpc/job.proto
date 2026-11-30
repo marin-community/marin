@@ -761,6 +761,9 @@ message JobTags {
   // iris.cluster.types.MAX_JOB_DESCRIPTION_CHARS characters.
   string description = 3;
   JobCategory category = 4;
+  // The GitHub issue the job is for, as free text (normally the issue URL), at
+  // most iris.cluster.types.MAX_JOB_GH_ISSUE_CHARS characters.
+  string gh_issue = 5;
 }
 
 // A destination an ALLOWLIST task may reach beyond the cluster's allowlist.

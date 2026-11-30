@@ -133,13 +133,15 @@ a peer only if that peer's policy names it explicitly."""
 
 # Longest JobTags.description the controller accepts.
 MAX_JOB_DESCRIPTION_CHARS = 1000
+# Longest JobTags.gh_issue the controller accepts.
+MAX_JOB_GH_ISSUE_CHARS = 1000
 
 JOB_CATEGORY_NAMES: dict[int, str] = {
     number: name.removeprefix("JOB_CATEGORY_").lower().replace("_", "-")
     for name, number in job_pb2.JobCategory.items()
     if number != job_pb2.JOB_CATEGORY_UNSPECIFIED
 }
-"""Each job category's tag value, as ``--category`` takes it and Finelog stores it (``pre-training``)."""
+"""Each job category's tag value, as ``--tracking-category`` takes it and Finelog stores it (``pre-training``)."""
 JOB_CATEGORIES: dict[str, int] = {name: number for number, name in JOB_CATEGORY_NAMES.items()}
 
 
@@ -156,6 +158,7 @@ def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
     category = stored.get("category")
     return job_pb2.JobTags(
         description=stored.get("description"),
+        gh_issue=stored.get("gh_issue"),
         category=JOB_CATEGORIES[category] if category is not None else None,
     )
 

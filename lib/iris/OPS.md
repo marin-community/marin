@@ -140,13 +140,14 @@ Logs default to the last 1,000 lines. Search older output server-side:
 iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpoint'
 ```
 
-Tag each root job you submit with what it is for: `--category <kind>` and
-`--description "<what it does>"` (SDK:
+Tag each root job you submit with what it is for: `--tracking-category <kind>`,
+`--description "<what it does>"` and, when the job is for a GitHub issue,
+`--tracking-gh-issue <issue URL>` (SDK:
 `IrisClient.submit(tags=job_pb2.JobTags(...))`). The categories, a fixed list,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
 tag it leaves unset comes from the parent. The tags go to Finelog `iris.controller_db__job_config.tags`.
 Put the command's own arguments after `--`: without it, an argument named like
-an iris option (`--memory`, `--category`, ...) is taken by iris.
+an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
 
 Kubernetes rejects `EXISTING_JOB_POLICY_RECREATE` for an active job. Cancel it
 and verify its Pods are gone before submitting the replacement; a terminal job

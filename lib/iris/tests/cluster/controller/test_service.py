@@ -272,8 +272,9 @@ def test_an_earlier_builds_text_project_and_category_are_dropped_and_its_descrip
     [
         job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION),
         job_pb2.JobTags(description="made-up description"),
+        job_pb2.JobTags(gh_issue="https://github.com/marin-community/marin/issues/1"),
     ],
-    ids=["category-only", "description-only"],
+    ids=["category-only", "description-only", "gh-issue-only"],
 )
 def test_a_job_with_one_tag_rebuilds_with_only_that_tag_set(service, state, tags):
     request = make_job_request("one-tag")

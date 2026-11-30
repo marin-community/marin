@@ -333,7 +333,10 @@ def test_a_replaced_child_gets_its_own_job_key(state):
 def test_job_config_rows_carry_tags_and_children_inherit_them(state):
     rows = _attach(state, "marin")
     root = make_job_request("train")
-    root.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_PRE_TRAINING, description="Sweep sizes."))
+    issue = "https://github.com/marin-community/marin/issues/1"
+    root.tags.CopyFrom(
+        job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_PRE_TRAINING, description="Sweep sizes.", gh_issue=issue)
+    )
     submit_job(state, "train", root)
     submit_job(state, "/test-user/train/data", make_job_request("/test-user/train/data"))
     evaluation = make_job_request("/test-user/train/eval")
@@ -343,9 +346,9 @@ def test_job_config_rows_carry_tags_and_children_inherit_them(state):
 
     tags = {c.job_id: json.loads(c.tags) if c.tags is not None else None for c in rows.job_configs}
     assert tags == {
-        "/test-user/train": {"category": "pre-training", "description": "Sweep sizes."},
-        "/test-user/train/data": {"category": "pre-training", "description": "Sweep sizes."},
-        "/test-user/train/eval": {"category": "evaluation", "description": "Sweep sizes."},
+        "/test-user/train": {"category": "pre-training", "description": "Sweep sizes.", "gh_issue": issue},
+        "/test-user/train/data": {"category": "pre-training", "description": "Sweep sizes.", "gh_issue": issue},
+        "/test-user/train/eval": {"category": "evaluation", "description": "Sweep sizes.", "gh_issue": issue},
         "/test-user/untagged": None,
     }
 

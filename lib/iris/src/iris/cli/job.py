@@ -52,6 +52,7 @@ from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     JOB_CATEGORIES,
     MAX_JOB_DESCRIPTION_CHARS,
+    MAX_JOB_GH_ISSUE_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
@@ -1065,11 +1066,18 @@ Examples:
     ),
 )
 @click.option(
-    "--category",
+    "--tracking-category",
     type=click.Choice(list(JOB_CATEGORIES)),
     default=None,
     help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
     + _JOB_TAG_RETENTION,
+)
+@click.option(
+    "--tracking-gh-issue",
+    type=str,
+    default=None,
+    help=f"Job tag: the GitHub issue the job is for, as its URL, up to {MAX_JOB_GH_ISSUE_CHARS} characters. "
+    "Child jobs inherit it. " + _JOB_TAG_RETENTION,
 )
 @click.option(
     "--description",
@@ -1136,7 +1144,8 @@ def run(
     container_profile: str | None,
     egress_policy: str | None,
     egress_allow: tuple[str, ...],
-    category: str | None,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
     description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
@@ -1214,10 +1223,11 @@ def run(
             extra_bundle_includes=include,
             tags=(
                 job_pb2.JobTags(
-                    category=JOB_CATEGORIES[category] if category else job_pb2.JOB_CATEGORY_UNSPECIFIED,
+                    category=JOB_CATEGORIES[tracking_category] if tracking_category else None,
                     description=description,
+                    gh_issue=tracking_gh_issue,
                 )
-                if category or description
+                if tracking_category or description or tracking_gh_issue
                 else None
             ),
         )
