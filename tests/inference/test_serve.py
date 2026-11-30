@@ -1111,26 +1111,30 @@ def test_iris_serve_configures_region_placement(
     assert services[0].iris.worker_resources.regions == expected_worker_regions
 
 
-@pytest.mark.parametrize(("flags", "requires_reserved"), [([], False), (["--no-preemptible"], True)])
-def test_iris_serve_no_preemptible_requires_reserved_capacity(monkeypatch, flags, requires_reserved):
-    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", *flags)
+@pytest.mark.parametrize(("flags", "non_preemptible"), [([], False), (["--no-preemptible"], True)])
+def test_iris_serve_no_preemptible_sets_the_preemptible_constraint(monkeypatch, flags, non_preemptible):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", *flags)
 
     assert result.exit_code == 0, result.output
     constraints = client.submit.call_args.kwargs["constraints"] or []
     preemptible = [c for c in constraints if c.key == WellKnownAttribute.PREEMPTIBLE]
-    assert bool(preemptible) is requires_reserved
-    if requires_reserved:
+    assert bool(preemptible) is non_preemptible
+    if non_preemptible:
         assert [value.value for value in preemptible[0].values] == ["false"]
+    # Brokered workers are submitted from these resources, so they get the same constraint.
+    assert services[0].iris.worker_resources.preemptible is not non_preemptible
 
 
 @pytest.mark.parametrize(
     ("flags", "band"), [([], "PRIORITY_BAND_INHERIT"), (["--priority", "production"], "PRIORITY_BAND_PRODUCTION")]
 )
 def test_iris_serve_priority_sets_job_band(monkeypatch, flags, band):
-    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, *flags)
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, *flags)
 
     assert result.exit_code == 0, result.output
     assert client.submit.call_args.kwargs["priority_band"] == job_pb2.PriorityBand.Value(band)
+    # Serving's own submissions (model preparation, brokered workers) read the same band.
+    assert services[0].iris.priority == job_pb2.PriorityBand.Value(band)
 
 
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
