@@ -52,9 +52,12 @@ def digest(value: object) -> str:
 
     Event values may carry NaN; for NaN-free values the hash equals ``canonical_sha256``'s.
     """
-    document = json.dumps(
-        {"value": json_value(value)}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=True
-    )
+    return json_digest(json_value(value))
+
+
+def json_digest(encoded: object) -> str:
+    """``digest`` of a value whose ``json_value`` is ``encoded``."""
+    document = json.dumps({"value": encoded}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=True)
     return hashlib.sha256(document.encode()).hexdigest()
 
 

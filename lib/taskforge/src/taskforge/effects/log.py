@@ -3,7 +3,6 @@
 
 import asyncio
 import base64
-import hashlib
 import json
 import os
 import time
@@ -31,6 +30,7 @@ from taskforge.effects.events import (
     json_value,
 )
 from taskforge.effects.issues import LogFailure
+from taskforge.model.content_hash import json_digest
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Terminal
 
@@ -105,10 +105,7 @@ def _decode(data: Mapping[str, Any], known: dict[str, Event[object]]) -> Event[o
             # Later records refer to this one by the digest of its stored form.
             document = cast(list[Any], json_value((data["type"], event.identity())))
             document[1][MAPPING_TAG]["value"] = data["payload"]["value"]
-            encoded = json.dumps(
-                {"value": document}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=True
-            )
-            known[hashlib.sha256(encoded.encode()).hexdigest()] = event
+            known[json_digest(document)] = event
     elif cls is Retrying:
         event = Retrying(restored["request"], restored["attempt"], restored["cause"])
     else:
