@@ -60,6 +60,7 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
         None,
+        "rl",
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -111,11 +112,32 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
 
 
 @pytest.mark.parametrize("gh_issue", [None, "marin-community/marin#7"])
-def test_the_coordinator_is_tagged_rl_with_the_runs_issue(gh_issue) -> None:
+def test_the_coordinator_carries_the_launchers_category_and_the_runs_issue(gh_issue) -> None:
     _, request = _coordinator_request(
-        [_step(_execution())], "experiments.test_rl", ("--run",), Path("/workspace/marin"), {}, gh_issue
+        [_step(_execution())], "experiments.test_rl", ("--run",), Path("/workspace/marin"), {}, gh_issue, "rl"
     )
     assert (request.tracking_category, request.tracking_gh_issue) == ("rl", gh_issue)
+
+
+@pytest.mark.parametrize(
+    ("decorator", "category"),
+    [(rl_build_options, "rl"), (rl_build_options(tracking_category="evaluation"), "evaluation")],
+    ids=["default", "evaluation"],
+)
+def test_a_launcher_that_is_not_rl_work_names_its_category(monkeypatch, decorator, category) -> None:
+    submitted = []
+    monkeypatch.setattr(
+        "marin.rl.cli.submit_or_run", lambda *_args, **kwargs: submitted.append(kwargs["tracking_category"])
+    )
+
+    @click.command()
+    @decorator
+    def launch():
+        return [_step(_execution())]
+
+    result = CliRunner().invoke(launch, ["--version", "2026.09.21", "--run"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert submitted == [category]
 
 
 def test_coordinator_request_requires_a_skyrl_step() -> None:
@@ -127,6 +149,7 @@ def test_coordinator_request_requires_a_skyrl_step() -> None:
             Path("/workspace/marin"),
             {},
             None,
+            "rl",
         )
 
 
