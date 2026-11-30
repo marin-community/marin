@@ -116,9 +116,12 @@ def verify_binding(
     The chain: the staged contexts manifest names the release pin the context
     was materialized from; its recorded tarball digest matches the staged
     archive's bytes; the bindings line names the manifest's source; the
-    manifest carries exactly one entry for that source. A mismatch anywhere
-    means the image was built from different bytes than the release declares,
-    and the rewrite refuses.
+    manifest carries exactly one entry for that source. A rewrite may target
+    the original pin or any revision whose ``repair-provenance.json`` chains
+    back to it with the same context digest and image — that is what makes the
+    command idempotent rather than refusing its own output. A mismatch
+    anywhere means the image was built from different bytes than the release
+    declares, and the rewrite refuses.
     """
     entries = [entry for entry in contexts_manifest if entry.get("source_id") == binding.source_id]
     if len(entries) != 1:
@@ -126,11 +129,11 @@ def verify_binding(
             f"The staged contexts manifest carries {len(entries)} entries for {binding.source_id}; exactly one expected"
         )
     entry = entries[0]
-    if entry["release_repo"] != repo or entry["release_revision"] != revision:
+    if entry["release_repo"] != repo:
         raise ValueError(
-            "The staged context was materialized from "
-            f"{entry['release_repo']}@{entry['release_revision'][:12]}; this rewrite targets {repo}@{revision[:12]}"
+            f"The staged context was materialized from {entry['release_repo']}; this rewrite targets {repo}"
         )
+    resolve_rewrite_origin(repo, revision, entry, binding)
     archive = StoragePath(entry["context_uri"]).read_bytes()
     staged_context_sha256 = hashlib.sha256(archive).hexdigest()
     if entry["context_sha256"] != staged_context_sha256:
@@ -145,6 +148,37 @@ def verify_binding(
         context_sha256=staged_context_sha256,
         declared_context_sha256="",
     )
+
+
+def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: ImageBinding) -> None:
+    """Accept the manifest's pin or any provenance-chained rewrite of it.
+
+    Each hop must record the same staged context digest and the same pinned
+    image the binding names; a provenance chain that reaches the manifest's
+    release pin proves the rows this rewrite targets were produced by this
+    same repair. Anything else refuses.
+    """
+    origin = entry["release_revision"]
+    seen = set()
+    current = revision
+    while current != origin:
+        if current in seen:
+            raise ValueError(f"Repair provenance cycles at {current[:12]}: {repo}")
+        seen.add(current)
+        try:
+            path = hf_hub_download(repo, PROVENANCE_FILENAME, repo_type="dataset", revision=current)
+        except (FileNotFoundError, OSError, ValueError) as exc:
+            raise ValueError(
+                f"Revision {current[:12]} is neither the manifest's release pin {origin[:12]} nor a "
+                "provenance-carrying rewrite of it"
+            ) from exc
+        provenance = json.loads(Path(path).read_bytes())
+        if provenance.get("context_sha256") != entry["context_sha256"]:
+            raise ValueError(f"Revision {current[:12]} was rewritten from a different context than the manifest staged")
+        if provenance.get("docker_image") != binding.image:
+            raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
+        current = provenance["source_revision"]
+    return
 
 
 def row_json_style(serialized: str) -> str:

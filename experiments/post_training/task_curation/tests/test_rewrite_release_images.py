@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from experiments.post_training.task_curation.rewrite_release_images import (
+    PROVENANCE_FILENAME,
     ImageBinding,
     declared_context_digests,
     read_bindings,
@@ -164,10 +165,23 @@ def hf(monkeypatch, tmp_path):
     pq.write_table(release_table(), local)
     monkeypatch.setattr(
         "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
-        lambda repo, filename, repo_type, revision: str(local),
+        hf_download_factory(str(local), {}),
     )
     monkeypatch.chdir(tmp_path)
     return api
+
+
+def hf_download_factory(tasks_path: str, extra_documents: dict[str, str]):
+    """A hf_hub_download stub: the tasks table plus per-revision extra documents."""
+
+    def download(repo, filename, repo_type, revision):
+        if filename == PROVENANCE_FILENAME:
+            if revision not in extra_documents:
+                raise FileNotFoundError(f"no provenance at {revision}")
+            return extra_documents[revision]
+        return tasks_path
+
+    return download
 
 
 def test_binding_line_parses_source_and_digest_pinned_image():
@@ -221,6 +235,85 @@ def test_verify_binding_refuses_foreign_release_pin(storage):
         verify_binding(
             repo=REPO,
             revision="a" * 40,
+            binding=binding(),
+            contexts_manifest=[{**contexts_manifest()[0], "release_repo": "open-athena/other-release"}],
+        )
+
+
+def test_verify_binding_accepts_provenance_chained_rewrite(storage, hf, monkeypatch, tmp_path):
+    staged_fixtures(storage)
+    rewritten = "0" * 40
+    provenance_path = tmp_path / "chained-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": CONTEXT_SHA256,
+                "docker_image": IMAGE,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
+    )
+    verified = verify_binding(
+        repo=REPO,
+        revision=rewritten,
+        binding=binding(),
+        contexts_manifest=contexts_manifest(),
+    )
+    assert verified.image == IMAGE
+    assert verified.context_sha256 == CONTEXT_SHA256
+
+
+def test_verify_binding_refuses_chain_with_different_image(storage, hf, monkeypatch, tmp_path):
+    staged_fixtures(storage)
+    rewritten = "0" * 40
+    provenance_path = tmp_path / "chained-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": CONTEXT_SHA256,
+                "docker_image": "ghcr.io/other@sha256:" + "e" * 64,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
+    )
+    with pytest.raises(ValueError, match="different image"):
+        verify_binding(
+            repo=REPO,
+            revision=rewritten,
+            binding=binding(),
+            contexts_manifest=contexts_manifest(),
+        )
+
+
+def test_verify_binding_refuses_chain_with_different_context(storage, hf, monkeypatch, tmp_path):
+    staged_fixtures(storage)
+    rewritten = "0" * 40
+    provenance_path = tmp_path / "chained-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": "9" * 64,
+                "docker_image": IMAGE,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
+    )
+    with pytest.raises(ValueError, match="different context"):
+        verify_binding(
+            repo=REPO,
+            revision=rewritten,
             binding=binding(),
             contexts_manifest=contexts_manifest(),
         )
