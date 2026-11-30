@@ -17,6 +17,7 @@ import subprocess
 import pytest
 from finestore.rl.status_taxonomy import ExclusionReason
 
+from experiments.post_training.task_curation import exclusion_registry
 from experiments.post_training.task_curation.claim_retirement import (
     CLAIMS_DOCUMENT_RELPATH,
     ClaimRetirement,
@@ -66,10 +67,16 @@ def _checkout_with_claims(tmp_path, rows: dict):
 
 
 def test_the_checked_in_document_serves_the_registry_interface():
-    """The migrated claims document serves manual_exclusion_claims exactly."""
-    claims = manual_exclusion_claims(SOURCE)
-    assert len(claims) == 1
-    assert claims[0].reason is ExclusionReason.NO_SUPPORTED_BACKEND
+    """The migrated claims document serves manual_exclusion_claims exactly.
+
+    The document's rows shift as landings retire claims; the test reads
+    whichever row the document currently carries rather than pinning one."""
+    document = json.loads((exclusion_registry.CLAIMS_DOCUMENT).read_text())["claims"]
+    assert document, "the claims document carries no rows"
+    source_id, rows = sorted(document.items())[0]
+    claims = manual_exclusion_claims(source_id)
+    assert len(claims) == len(rows)
+    assert claims[0].model_dump(mode="json") == rows[0]
     assert manual_exclusion_claims("TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3") == ()
 
 
