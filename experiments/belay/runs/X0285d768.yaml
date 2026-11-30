@@ -1,0 +1,14 @@
+experiment: X0285d768
+track: competitive-d768
+runs:
+  seed0:
+    seed: 0
+    variant: num_experts 384 -> 512 (top-8 kept), every rung
+    flags:
+    - --model-set
+    - num_experts=512
+  control:
+    seed: 0
+    variant: competitive-d768 control
+    control: true
+    shared: s7n-d768
