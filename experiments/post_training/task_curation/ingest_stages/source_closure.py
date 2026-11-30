@@ -186,6 +186,17 @@ def stage_closure(config: SourceClosureConfig, checkout: Path) -> dict:
     document_path = checkout / CLAIMS_DOCUMENT_RELPATH
     document = json.loads(document_path.read_text())
     claims = document.setdefault("claims", {})
+    existing = claims.get(config.source_id, ())
+    evidence_json = claim.evidence.model_dump(mode="json")
+    duplicate = next(
+        (row for row in existing if row.get("reason") == config.reason and row.get("evidence") == evidence_json),
+        None,
+    )
+    if duplicate is not None:
+        raise ValueError(
+            f"{config.source_id} already carries the identical {config.reason} closure claim; "
+            "one closure per source — a second landing would double-record the decision"
+        )
     claims.setdefault(config.source_id, []).append(claim.model_dump(mode="json"))
     document_path.write_text(json.dumps(document, indent=2) + "\n")
     key = hashlib.sha256(config.source_id.encode()).hexdigest()[:16]

@@ -189,3 +189,27 @@ def test_stage_closure_records_a_license_ban_claim(tmp_path, monkeypatch):
     staged = stage_closure(config, checkout)
     assert staged["claim"]["reason"] == "license-ban"
     assert staged["claim"]["binding"] == "preserve-measured-population"
+
+
+def test_closing_an_already_closed_source_refuses(tmp_path, monkeypatch):
+    """One closure per source: a second staging of the identical typed claim
+    would double-record the decision, so the staging fails closed and the
+    document keeps exactly one row."""
+    receipt = _overlap_receipt(tmp_path)
+    config = _duplicate_config(receipt)
+
+    checkout = tmp_path / "checkout"
+    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
+    document_path.parent.mkdir(parents=True, exist_ok=True)
+    document_path.write_text(json.dumps({"version": 1, "claims": {}}))
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.source_closure.refresh_fingerprints",
+        lambda *args, **kwargs: {"proposal": "staged", "registry_proposal": "staged-registry"},
+    )
+
+    stage_closure(config, checkout)
+    with pytest.raises(ValueError, match="already carries the identical"):
+        stage_closure(config, checkout)
+    rows = json.loads(document_path.read_text())["claims"][SOURCE]
+    assert len(rows) == 1
