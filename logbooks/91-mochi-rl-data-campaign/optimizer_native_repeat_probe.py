@@ -32,7 +32,7 @@ from experiments.post_training.long_loop.optimizer_reshard_probe import probe_co
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
 SOURCE = "a73434a70cd94a8ee26a198e457af9fc90d335b9"
-REGISTRATION = "PENDING"
+REGISTRATION = "31023b8f07078413814bcab7bea4772c"
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261130-reshard-72645"
 NATIVE = "s3://marin-us-east-08a/tmp/ttl=14d/skyrl/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/checkpoints/global_step_45"
 BATCH = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-028/2026.11.28.726/exports/dumped_data/global_step_46_training_input.pkl"
