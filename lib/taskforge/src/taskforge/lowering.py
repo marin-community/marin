@@ -252,23 +252,28 @@ class LoweringSettings:
     verifier_machine: MachineSettings
     limits: RolloutLimits
     judge_model: str = ""
+    judge_wait: float = 0.0
 
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
     """Derive shared machine limits and rollout timeouts from ``policy.settings``."""
-    solver = policy.settings.solver
+    cfg = policy.settings
+    solver = cfg.solver
+    # ModelClient enforces solver.time_limit as a sustained-generation clock starting at first token;
+    # leaving model_turn_timeout=None prevents RolloutEngine from cutting off provider.unavailable_wait.
     limits = RolloutLimits(
         max_turns=None,
         max_total_tokens=None,
-        model_turn_timeout=solver.time_limit,
+        model_turn_timeout=None,
         tool_turn_timeout=solver.tool_timeout,
         total_turn_timeout=None,
         attempt_timeout=solver.attempt_timeout,
         verifier_timeout=None,
         cleanup_timeout=solver.cleanup_timeout,
     )
-    machine = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=policy.settings.sandbox.memory_mb, cpus=1))
-    return LoweringSettings(machine, machine, limits, policy.settings.judge.model)
+    machine = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=cfg.sandbox.memory_mb, cpus=1))
+    judge_wait = max(cfg.provider.unavailable_wait + cfg.provider.stall_timeout, solver.time_limit)
+    return LoweringSettings(machine, machine, limits, cfg.judge.model, judge_wait)
 
 
 def lower_with_settings(
@@ -297,7 +302,7 @@ def lower_with_settings(
         )
     timeout = verifier_timeout(task.grader)
     if judge is not None:
-        timeout = max(timeout, settings.limits.model_turn_timeout or 0)
+        timeout = max(timeout, settings.judge_wait)
     limits = settings.limits.model_copy(update={"verifier_timeout": timeout})
     return lower(
         task,

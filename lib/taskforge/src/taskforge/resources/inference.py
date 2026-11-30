@@ -1,28 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Taskforge values at the boundary of the existing GLM transport and continuation engine."""
+"""Recorded inference requests and their executor in front of ``ModelClient``."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Protocol, override
 
 from taskforge.content_hash import digest
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, Retrying
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
-from taskforge.effects.retry import Notify, retry_effect
-from taskforge.llm.client import (
-    RETRYABLE_STATUSES,
-    Attempt,
-    AttemptOutcome,
-    ContextExhausted,
-    ModelRequestRejected,
-    ModelUnavailable,
-)
-from taskforge.llm.client import Completion as ProviderCompletion
-from taskforge.llm.policy import LLMPolicy
-from taskforge.llm.wire import replay_arguments
-from taskforge.models import TOOL_SCHEMA, Completion, FinishReason, Message, ToolCall, ToolSchema, Usage
+from taskforge.effects.retry import Notify
+from taskforge.llm.client import ModelContextExceeded, ModelUnavailable, format_retries
+from taskforge.llm.policy import LLMPolicy, WireMessage
+from taskforge.llm.wire import wire_message
+from taskforge.models import TOOL_SCHEMA, Completion, Message, ToolSchema
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,100 +53,45 @@ class InferenceClient(Protocol):
 
 
 class CompletionBackend(Protocol):
-    """The subset of GlmClient used here, injectable without a network connection."""
-
     @property
     def model(self) -> str: ...
     async def complete(
-        self,
-        messages: Sequence[dict[str, object]],
-        policy: LLMPolicy,
-        request_fields: Mapping[str, object] | None = None,
-    ) -> ProviderCompletion: ...
-
-
-def _message(message: Message) -> dict[str, object]:
-    wire: dict[str, object] = {"role": message.role, "content": message.content}
-    if message.reasoning:
-        wire["reasoning_content"] = message.reasoning
-    if message.tool_call_id is not None:
-        wire["tool_call_id"] = message.tool_call_id
-    if message.tool_calls:
-        wire["tool_calls"] = [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.name, "arguments": replay_arguments(call.arguments)},
-            }
-            for call in message.tool_calls
-        ]
-    return wire
+        self, messages: Sequence[WireMessage], policy: LLMPolicy, request_fields: Mapping[str, object] | None = None
+    ) -> Completion: ...
 
 
 @dataclass(frozen=True, slots=True)
 class GlmInference(InferenceClient):
-    """Translate retryable transport failures; invalid requests remain typed bugs."""
+    """Bridge ``InferenceRequest`` to ``ModelClient``, translating outages to ``Restart``."""
 
     client: CompletionBackend
-    provider_digest: str
+    role: str
 
     @override
     def fingerprint(self) -> Fingerprint:
-        return Fingerprint("inference", digest((self.client.model, self.provider_digest)), ReplayPolicy.CACHE)
+        return Fingerprint("inference", digest((self.client.model, self.role)), ReplayPolicy.CACHE)
 
     @override
     async def complete(self, request: InferenceRequest) -> Completion:
-        policy = request.sampling
-        fields: dict[str, object] = {
-            "tools": [
-                {"type": "function", "function": TOOL_SCHEMA.dump_python(tool, mode="json")} for tool in request.tools
-            ]
-        }
+        tools = [{"type": "function", "function": TOOL_SCHEMA.dump_python(t, mode="json")} for t in request.tools]
         try:
-            result = await self.client.complete(
-                tuple(_message(message) for message in request.conversation), policy, fields
+            return await self.client.complete(
+                tuple(wire_message(m) for m in request.conversation), request.sampling, {"tools": tools}
             )
+        except ModelContextExceeded as error:
+            raise ContextExceeded(str(error), retries=format_retries(error.attempts)) from error
         except ModelUnavailable as error:
-            raise Restart(
-                "GLM transport exhausted its retry or hold budget", retries=_retries(error.attempts)
-            ) from error
-        except ContextExhausted as error:
-            raise ContextExceeded(error.body) from error
-        except ModelRequestRejected as error:
-            if error.status not in RETRYABLE_STATUSES:
-                raise
-            raise Transient(
-                f"GLM request rejected with status {error.status}", retries=_retries(error.attempts)
-            ) from error
-        return Completion(
-            result.content,
-            tuple(ToolCall(call.id, call.name, call.arguments) for call in result.tool_calls),
-            FinishReason(result.finish_reason),
-            Usage(**asdict(result.usage)),
-            result.continuations,
-            result.reasoning,
-            _retries(result.attempts),
-        )
-
-
-def _retries(attempts: Sequence[Attempt]) -> tuple[str, ...]:
-    return tuple(
-        f"{attempt.outcome}:{attempt.http_status}"
-        for attempt in attempts[:-1]
-        if attempt.outcome != AttemptOutcome.COMPLETED
-    )
+            raise Restart(str(error), retries=format_retries(error.attempts)) from error
 
 
 async def complete(event: InferenceRequest, client: InferenceClient, *, notify: Notify) -> Completion:
-    async def attempt() -> Completion:
-        try:
-            result = await client.complete(event)
-        except (Transient, Restart, Hold) as error:
-            for index, cause in enumerate(error.retries, 1):
-                notify(Retrying(event, index, str(cause)))
-            raise
-        for index, cause in enumerate(result.retries, 1):
-            notify(Retrying(event, index, cause))
-        return result
-
-    return await retry_effect(event, attempt, notify)
+    """Execute ``event`` once; ``ModelClient`` owns retries and reports them via ``Retrying`` notes."""
+    try:
+        result = await client.complete(event)
+    except (Transient, Restart, Hold, ContextExceeded) as error:
+        for index, cause in enumerate(error.retries, 1):
+            notify(Retrying(event, index, str(cause)))
+        raise
+    for index, cause in enumerate(result.retries, 1):
+        notify(Retrying(event, index, cause))
+    return result

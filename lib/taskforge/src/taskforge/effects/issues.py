@@ -48,8 +48,15 @@ class PublicationFailed(LogFailure):
     """Storage refused publication or exhausted retries; the head stays at its last version."""
 
 
-class ContextExceeded(Exception):
-    """The provider rejected the conversation because its context window is full."""
+class ContextExceeded(EffectIssue):
+    """The provider rejected the prompt because it exceeded the model context window.
+
+    ``ModelClient`` raises ``ModelContextExceeded`` instead of returning an error-body
+    ``Completion`` so judge graders never cache overflow messages as verdicts; ``GlmInference``
+    translates it to ``ContextExceeded`` (which harnesses convert to ``StopReason.CONTEXT_LIMIT``),
+    and ``solver_turn`` maps both ``ModelContextExceeded`` and ``GenerationTimedOut`` (sustained
+    active generation past ``solver.time_limit``) to ``GenerationLimitReached``.
+    """
 
 
 def describe_exception(error: BaseException) -> str:

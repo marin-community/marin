@@ -50,17 +50,16 @@ from taskforge.effects.issues import (
     UnsupportedFormat,
     exception_reasons,
 )
-from taskforge.llm.glm_client import EndpointSource
+from taskforge.llm.transport import API_ROOT, EndpointSource, endpoint_source
 from taskforge.models import Incomplete, Stage, Terminal, Workpiece
 from taskforge.policy import DEFAULTS_DIR, Policy, load_policy, parse_overlay
 from taskforge.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.report import report
 from taskforge.state import RunStatus, StateWriter, read_state
-from taskforge.wiring import endpoint_source, install, runtime
+from taskforge.wiring import install, runtime
 
 logger = logging.getLogger(__name__)
 
-API_ROOT = "/v1"
 SUPERSEDED, NEEDS_MIGRATION, CORRUPT = 3, 4, 5
 OUTCOMES: Mapping[int, tuple[str, str]] = MappingProxyType(
     {

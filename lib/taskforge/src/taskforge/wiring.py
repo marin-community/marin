@@ -7,17 +7,15 @@ import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 from typing import override
 
 import httpx
-from iris.client.client import iris_ctx
 from iris.cluster.client import get_job_info
-from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
-from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
+from rolloutengine.models import GenerationLimitReached, GradedRollout, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
 from taskcompendium.grading_result import GradeResult
@@ -32,8 +30,10 @@ from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Tool
 from taskforge.harness.tools import adversary_tools, standard_tools
-from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
-from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
+from taskforge.llm.client import GenerationTimedOut, ModelClient, ModelContextExceeded
+from taskforge.llm.glm_provider import GlmProvider
+from taskforge.llm.policy import LLMPolicy, RetryPolicy
+from taskforge.llm.transport import EndpointSource, Pool, PooledEndpoint, RelayEndpoint
 from taskforge.llm.wire import model_turn
 from taskforge.lowering import (
     SANDBOX_SCHEDULING_TIMEOUT,
@@ -54,7 +54,6 @@ from taskforge.resources.env import Env, EnvFactory, ShellboxEnvFactory
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
-from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.runtime import Clock, Now, Resources, now
 from taskforge.resources.verifier import RoundVerifier
@@ -63,46 +62,6 @@ from taskforge.stages.author import AuthorReference, author_reference
 from taskforge.stages.rules import default_review
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class RelayEndpoint(EndpointSource):
-    """Endpoint resolved lazily from an Iris relay job for ``model``."""
-
-    job: str
-    token: str = field(repr=False)
-    pool: Pool
-    model: str
-
-    @override
-    def current(self) -> GlmEndpoint:
-        client = iris_ctx().client
-        if client is None:
-            raise RuntimeError("Iris client is unavailable inside the task")
-        endpoints = client.resolver_for_job(JobName.from_string(self.job)).resolve(self.model).endpoints
-        if not endpoints:
-            raise RuntimeError(f"GLM relay {self.job} has no registered endpoint for {self.model}")
-        url = endpoints[0].url.rstrip("/")
-        return GlmEndpoint(url if url.endswith("/v1") else f"{url}/v1", self.token, self.pool)
-
-
-def endpoint_source(base_url: str | None, relay_job: str | None, token: str, model: str, pool: str) -> EndpointSource:
-    if bool(base_url) == bool(relay_job):
-        raise ValueError("Set exactly one of --glm-relay-job and --glm-base-url")
-    if relay_job:
-        return RelayEndpoint(relay_job, token, Pool(pool), model)
-    assert base_url is not None
-    return FixedEndpoint(GlmEndpoint(base_url, token, Pool(pool)))
-
-
-@dataclass(frozen=True, slots=True)
-class PooledEndpoint(EndpointSource):
-    source: EndpointSource
-    pool: Pool
-
-    @override
-    def current(self) -> GlmEndpoint:
-        return replace(self.source.current(), pool=self.pool)
 
 
 def install(ctx: Context, resources: Resources) -> None:
@@ -156,7 +115,23 @@ class Environments(EnvFactory):
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
     if request.continuation is not None or request.prompt_token_ids is not None:
         raise ValueError("GLM solver requires messages trace")
-    return model_turn(await client.complete(request.messages, sampling, request.options))
+    try:
+        completion = await client.complete(request.messages, sampling, request.options)
+    except (GenerationTimedOut, ModelContextExceeded) as error:
+        raise GenerationLimitReached(()) from error
+    return model_turn(completion)
+
+
+def retry_policy(policy: Policy, role: str) -> RetryPolicy:
+    """Build the ``RetryPolicy`` for ``role``; only solver calls carry a generation ``time_limit``."""
+    provider = policy.settings.provider
+    return RetryPolicy(
+        provider.unavailable_wait,
+        provider.backoff_initial,
+        provider.backoff_maximum,
+        provider.backoff_factor,
+        time_limit=policy.settings.solver.time_limit if role == "solver" else None,
+    )
 
 
 def build_resources(
@@ -168,22 +143,15 @@ def build_resources(
     base_engine = rollout_engine(factories, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest((settings, command_timeout))
-    provider = policy.settings.provider
     sampling = policy_sampling(policy)
-    inference = {
-        role: GlmInference(
-            client,
-            digest((provider, role, policy.settings.role_context_tokens(role), policy.settings.role_pool(role))),
-        )
-        for role, client in clients.items()
-    }
+    inference = {role: GlmInference(client, role) for role, client in clients.items()}
     return Resources(
         Environments(factories, settings),
         inference["author"],
         RolloutResource(
             verifiers.rollouts,
             partial(solver_turn, clients["solver"], sampling),
-            digest((provider, clients["solver"].model, sampling, execution)),
+            digest((clients["solver"].model, sampling, policy.settings.solver.time_limit, execution)),
         ),
         GradingResource(verifiers.grades, execution, base_engine),
         Clock(),
@@ -280,33 +248,19 @@ async def runtime(
         "shellsim": shellsim_factory(output_budget_mb=cfg.sandbox.output_budget_mb),
     }
     headers = {"x-api-key": parallel_api_key}
+    stall = cfg.provider.stall_timeout
+    connections = cfg.provider.max_connections
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = ("author", "solver", "adversary", "judge") if cfg.judge.model else ("author", "solver", "adversary")
         for role in roles:
             model = cfg.role_model(role)
-            provider = LLMProviderConfig(
-                model=model,
-                max_attempts=1,
-                hold_timeout=0,
-                backoff_initial=cfg.provider.backoff_initial,
-                backoff_maximum=cfg.provider.backoff_maximum,
-                backoff_factor=cfg.provider.backoff_factor,
-                stall_timeout=cfg.provider.stall_timeout,
-                max_connections=cfg.provider.max_connections,
-            )
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
             if role == "judge":
                 role_source = PooledEndpoint(role_source, Pool(cfg.judge.pool))
-            logger.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
-            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
-            clients[role] = WaitingBackend(
-                client,
-                cfg.provider.unavailable_wait,
-                provider.backoff_initial,
-                provider.backoff_maximum,
-                provider.backoff_factor,
-            )
+            logger.info("MODEL role=%s model=%s endpoint=%r", role, model, role_source)
+            provider = await owned.enter_async_context(GlmProvider(role_source, model, stall, connections))
+            clients[role] = ModelClient(provider, retry_policy(policy, role), role=role)
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )

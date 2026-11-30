@@ -173,9 +173,9 @@ class PolicySettings(_Section):
     def _check_deadlines(self) -> "PolicySettings":
         if not self.solver.time_limit < self.solver.attempt_timeout:
             raise ValueError("solver.attempt_timeout must exceed solver.time_limit")
-        min_wait = self.provider.unavailable_wait + self.provider.stall_timeout
-        if self.solver.time_limit < min_wait:
-            raise ValueError("solver.time_limit must cover provider.unavailable_wait + provider.stall_timeout")
+        min_attempt = self.provider.unavailable_wait + self.provider.stall_timeout
+        if self.solver.attempt_timeout < min_attempt:
+            raise ValueError("solver.attempt_timeout must cover provider.unavailable_wait + provider.stall_timeout")
         return self
 
     def role_model(self, role: str) -> str:
@@ -194,22 +194,6 @@ class PolicySettings(_Section):
                 return self.decision_model.model
             case _:
                 raise ValueError(f"Unknown model role: {role!r}")
-
-    def role_context_tokens(self, role: str) -> int:
-        match role:
-            case "author":
-                return self.author.context_tokens
-            case "solver" | "judge":
-                return self.solver.context_tokens
-            case "adversary":
-                return self.adversary.context_tokens
-            case "solve_review":
-                return self.solve_review.context_tokens
-            case _:
-                raise ValueError(f"Unknown context role: {role!r}")
-
-    def role_pool(self, role: str) -> str:
-        return self.judge.pool if role == "judge" else self.provider.pool
 
 
 @dataclass(frozen=True, slots=True)
