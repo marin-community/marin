@@ -221,16 +221,22 @@ def lexical_catalog(marina_kernel: Kernel, marina_database: DatabaseSpec) -> Ite
             migrate(connection)
             connection.execute(text("INSERT INTO atlas_loads VALUES ('lexical','fixture','lexical',NOW(),NOW())"))
             observations = {}
+            review_cases = review_declarations()
+            review_source_ids = {declaration.id for _, declaration in review_cases}
             for _, declaration in [
                 *contamination_declarations(),
-                *review_declarations(),
+                *review_cases,
                 (False, pending_review_declaration()),
                 (False, filtered_declaration(0)),
                 (False, filtered_declaration(1)),
             ]:
                 if declaration.id == "Marin:unmeasured":
                     declaration = declaration.model_copy(update={"pipeline": None})
-                if declaration.id.rpartition(":")[2] in {"clean", "eval", "required"}:
+                if declaration.id in review_source_ids or declaration.id.rpartition(":")[2] in {
+                    "clean",
+                    "eval",
+                    "required",
+                }:
                     declaration = with_declaration_admission_census(declaration)
                 if declaration.id == "Marin:clean":
                     declaration = QualifiedSourceDeclaration.model_validate(
@@ -266,6 +272,10 @@ def lexical_catalog(marina_kernel: Kernel, marina_database: DatabaseSpec) -> Ite
                         }
                     )
                 suffix = declaration.id.rpartition(":")[2]
+                if declaration.id in review_source_ids:
+                    # These cases vary review coverage, not admission. Give their
+                    # synthetic populations explicit current-pin count evidence.
+                    observations[declaration.id] = count_evidence(declaration, 0, 0)
                 if suffix in {"clean", "eval", "stale-clean", "required"}:
                     observation = count_evidence(
                         declaration, 1 if suffix == "required" else 0, None if suffix == "required" else 1
