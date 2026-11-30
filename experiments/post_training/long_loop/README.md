@@ -1392,6 +1392,12 @@ changed fixture content fails the gate. Receipts include the response count
 and routing case for each measurement. A recipe with this guard disabled is
 not qualified merely because the sizing code exists.
 
+Sizing preservation writes rank-private temporary files on the worker's local
+disk and restores with memory mapping. Provision scratch disk for the model,
+optimizer and master shards; keeping those snapshots as CPU tensor clones can
+exhaust host RAM before the GPU capacity test finishes. The files are removed
+after restoration, including a failed sizing attempt.
+
 The trainer-only probe accepts matching `--max-response-length`,
 `--replay-manifest-uri` and `--replay-manifest-sha256` options. For a matching
 native geometry, `--native-policy-checkpoint` loads retained policy/optimizer
