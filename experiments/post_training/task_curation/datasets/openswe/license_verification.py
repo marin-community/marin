@@ -308,11 +308,15 @@ def stage_keep_only_rows(
 
 
 def load_upstream_rows(source_file: str) -> list[dict]:
-    """The pinned upstream source file's rows, from the pinned revision."""
+    """The pinned upstream source file's rows, from the pinned revision.
+
+    Splits on raw newline bytes only: the problem statements carry Unicode line
+    separators that str.splitlines would treat as record boundaries.
+    """
     from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     path = hf_hub_download(UPSTREAM_DATASET, source_file, revision=UPSTREAM_REVISION, repo_type="dataset")
-    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    return [json.loads(line) for line in Path(path).read_bytes().split(b"\n") if line.strip()]
 
 
 def main() -> None:
@@ -328,6 +332,9 @@ def main() -> None:
     parser.add_argument("--stage-release-root", type=Path, help="Also stage the keep-only release rows here.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from rigging.filesystem.s3_compat import configure_coreweave_s3  # noqa: PLC0415
+
+    configure_coreweave_s3()
 
     partition = json.loads(StoragePath(args.partition).read_text())
     sweep = read_sweep_repos(json.loads(StoragePath(args.sweep_results).read_text()))

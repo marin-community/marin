@@ -265,8 +265,9 @@ def test_hardmath_exception_admits_exactly_this_source_and_scope(monkeypatch):
         exceptions = [ban for ban in registry["bans"] if ban.get("exception")]
         # The 2026-11-26 option-(a) ruling adds the pafitis:hardmath@rhs variant row; this row
         # stays the base identity's exception. Ruling 48 (2026-11-27) adds the TaskTrove
-        # OpenSWE keep-only exception, so the recorded census is three.
-        assert len(exceptions) == 3
+        # OpenSWE keep-only exception; the openswe_other later wave (2026-11-29) adds the
+        # sibling source file's exception, so the recorded census is four.
+        assert len(exceptions) == 4
         exception = next(ban["exception"] for ban in exceptions if ban["source_id"] == source_id)
         assert exception["upstream_revision"] == revision
         assert exception["use"] == "train"
@@ -327,9 +328,10 @@ def test_hardmath_rhs_variant_exception_admits_the_declared_pin_and_scopes_exact
     try:
         registry = json.loads(license_registry.LICENSE_BANS)
         exceptions = [ban for ban in registry["bans"] if ban.get("exception")]
-        # Ruling 48 (2026-11-27) adds the TaskTrove OpenSWE keep-only exception, so the
-        # recorded census is three.
-        assert len(exceptions) == 3
+        # Ruling 48 (2026-11-27) adds the TaskTrove OpenSWE keep-only exception; the
+        # openswe_other later wave (2026-11-29) adds the sibling source file's
+        # exception, so the recorded census is four.
+        assert len(exceptions) == 4
         variant_row = next(ban for ban in exceptions if ban["source_id"] == variant_id)
         assert variant_row["upstream_id"] == upstream
         assert variant_row["exception"]["use"] == "train"

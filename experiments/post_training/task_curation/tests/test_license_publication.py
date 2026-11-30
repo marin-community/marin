@@ -896,6 +896,9 @@ def record_openswe_ruling(monkeypatch):
     ban = licensing.license_bans()["TaskTrove:GAIR__OpenSWE__openswe_oss"]
     assert ban.upstream_id == "GAIR/OpenSWE"
     assert ban.exception is not None and ban.exception.use == "train"
+    sibling = licensing.license_bans()["TaskTrove:GAIR__OpenSWE__openswe_other"]
+    assert sibling.upstream_id == "GAIR/OpenSWE"
+    assert sibling.exception is not None and sibling.exception.use == "train"
     return ban
 
 
@@ -939,12 +942,20 @@ def test_openswe_ban_stays_without_the_sanctioned_pin_or_use(monkeypatch):
     )
     # A non-train use stays banned.
     refused(openswe_keep_only_receipt(), "TaskTrove:GAIR__OpenSWE__openswe_oss", "publish")
-    # The sibling openswe_other source carries no exception.
+    # The sibling openswe_other source refuses the same keep-only pin WITHOUT its
+    # resolved upstream: its own exception scopes the verified GAIR/OpenSWE@a8db93af
+    # pin, so a receipt whose pins miss that revision stays banned.
     refused(
-        openswe_keep_only_receipt("TaskTrove:GAIR__OpenSWE__openswe_other"),
+        openswe_keep_only_receipt("TaskTrove:GAIR__OpenSWE__openswe_other").model_copy(update={"resolved_source": None}),
         "TaskTrove:GAIR__OpenSWE__openswe_other",
         "train",
     )
+    # The sibling's own receipt at the verified pin publishes for train use: the
+    # later wave's exception scopes its resolved source, like the oss source's.
+    sibling = openswe_keep_only_receipt("TaskTrove:GAIR__OpenSWE__openswe_other")
+    licensing.require_unbanned(sibling.source_id, sibling.dataset_id, sibling, "train")
+    # The sibling at a non-train use stays banned.
+    refused(sibling, "TaskTrove:GAIR__OpenSWE__openswe_other", "publish")
     # The exception is source-scoped: another source pinned at GAIR/OpenSWE is
     # banned by the upstream-dataset fallback.
     upstream_receipt = source_receipt(b"---\nlicense: other\n---\n").model_copy(

@@ -4,7 +4,7 @@
 """Versioned user decisions; Python packaging preserves this registry in hosted backends."""
 
 LICENSE_BANS = r"""{
-  "version": "2026.11.28.b-license-exceptions.1",
+  "version": "2026.11.30.a-license-exceptions.1",
   "bans": [
     {
       "source_id": "FWeindel:validated-tasks/tmax11-v1.1",
@@ -479,8 +479,8 @@ LICENSE_BANS = r"""{
     },
     {
       "source_id": "TaskTrove:GAIR__OpenSWE__openswe_other",
-      "upstream_id": "unverified-origin:7ec063219ea6",
-      "upstream_revision": "aec964ce07a928fbd7c6ba21e5c1dfbd54e38285",
+      "upstream_id": "GAIR/OpenSWE",
+      "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
       "classification": "unknown",
       "license_ids": [
         "apache-2.0",
@@ -494,7 +494,19 @@ LICENSE_BANS = r"""{
       ],
       "decided_at": "2026-11-15T17:27:51.574676+00:00",
       "decision_by": "user via coordinator",
-      "issue_url": "https://github.com/marin-community/marin/issues/11497"
+      "issue_url": "https://github.com/marin-community/marin/issues/11497",
+      "exception": {
+        "decided_at": "2026-11-29T00:00:00+00:00",
+        "decision_by": "user via coordinator (Claude session b610073d)",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+          "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/base-commit-license-verification-other.json"
+        ],
+        "rationale": "Ruling 48 (2026-11-17), sibling source file, via the later-wave word: train use, verified pin.",
+        "receipt_sha256": "96a4357cafb5df14abe70e7b2d58e5820fe99c384d98f2c445b15a0661a277e7",
+        "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+        "use": "train"
+      }
     },
     {
       "source_id": "pafitis:hardmath",
