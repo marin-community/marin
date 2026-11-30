@@ -116,3 +116,51 @@ def test_the_guard_no_longer_trips_after_a_raced_attempt(checkout: Path, tmp_pat
     assert not attempts[0].exists()
     # The successful attempt's worktree is removed by the flow itself.
     assert not attempts[1].exists()
+
+
+def test_the_landing_worktree_uses_tip_code_and_seals_both_identities(
+    checkout: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The landing stages on the CURRENT tip's code while the staged content
+    stays the sealed receipts' data: the worktree branch carries files that
+    exist only at the checkout's tip (not at the execution's sealed
+    revision), and the landing receipt records both identities —
+    sealed_execution_revision (the code that produced the receipts) and
+    landing_code_revision (the tip). The content source is pinned to the
+    sealed report: the stager reads the caller's report reference, so the
+    staged admission digest cannot drift from the sealed receipts."""
+    report_ref = ArtifactRef(uri=REPORT, sha256="0" * 64)
+    execution_record = execution(checkout, tmp_path)
+    # Diverge the two identities: the checkout advances past the sealed revision.
+    (checkout / "tip-only-file.txt").write_text("tip code\n")
+    git(checkout, "add", "tip-only-file.txt")
+    git(checkout, "commit", "-m", "tip-only workflow improvement")
+    landing_code = git(checkout, "rev-parse", "HEAD")
+    assert landing_code != execution_record.source_revision
+
+    seen_worktrees = []
+    report_refs = []
+
+    def staged_attempt(execution, report, target, landing_log):
+        seen_worktrees.append(target)
+        report_refs.append(report)
+        # The worktree's code is the tip's: the tip-only file is present.
+        assert (target / "tip-only-file.txt").read_text() == "tip code\n"
+        (target / "pointer.json").write_text("{}\n")
+        git(target, "add", "pointer.json")
+        git(target, "commit", "-m", "Register a measured Atlas source qualification")
+        return git(target, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(qualification_run, "prepare_landing_environment", lambda target: None)
+    monkeypatch.setattr(qualification_run, "commit_qualification", staged_attempt)
+    landing_log = tmp_path / "landing-log.jsonl"
+
+    revision = qualification_run.land_qualification(execution_record, report_ref, checkout, landing_log)
+
+    assert revision
+    assert len(seen_worktrees) == 1
+    assert report_refs[0] == report_ref  # the content source is the sealed report itself
+    saved = json.loads((tmp_path / "artifacts" / "landing.json").read_text())
+    assert saved["revision"] == revision
+    assert saved["sealed_execution_revision"] == execution_record.source_revision
+    assert saved["landing_code_revision"] == landing_code

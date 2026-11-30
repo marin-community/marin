@@ -21,6 +21,10 @@ from experiments.post_training.task_curation.registry import RegistryReference, 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 
+def _git(checkout: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+
 def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> str | None:
     """Recover an interrupted remote push by comparing the complete qualification."""
     subprocess.run(["git", "fetch", "origin", "atlas-env-audit"], cwd=checkout, check=True)
@@ -57,8 +61,13 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
                 f"An interrupted landing needs inspection: worktree {target}, branch {branch}; "
                 "preserve its changes before retry"
             )
+        # The landing stages on the CURRENT tip's code: the staged content is the
+        # sealed receipts' data, so landed workflow improvements (claim
+        # retirement, family supersession, gate fixes) apply to older sealed
+        # executions. Both identities seal into the landing receipt below.
+        landing_code_revision = _git(checkout, "rev-parse", "HEAD")
         subprocess.run(
-            ["git", "worktree", "add", "-b", branch, str(target), execution.source_revision], cwd=checkout, check=True
+            ["git", "worktree", "add", "-b", branch, str(target), landing_code_revision], cwd=checkout, check=True
         )
         try:
             prepare_landing_environment(target)
@@ -72,5 +81,13 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
             subprocess.run(["git", "branch", "-D", branch], cwd=checkout, check=False)
             raise
         subprocess.run(["git", "worktree", "remove", str(target)], cwd=checkout, check=True)
-    seal_manifest({"revision": revision, "report": report.model_dump(mode="json")}, str(path))
+    seal_manifest(
+        {
+            "revision": revision,
+            "report": report.model_dump(mode="json") if report is not None else None,
+            "sealed_execution_revision": execution.source_revision,
+            "landing_code_revision": landing_code_revision,
+        },
+        str(path),
+    )
     return revision
