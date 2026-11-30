@@ -35,6 +35,8 @@ _REMOTE_CACHE_PREFIX = Path("tmp") / "vllm-compilation-cache"
 def local_marin_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     prefix = tmp_path / "marin"
     monkeypatch.setenv("MARIN_PREFIX", str(prefix))
+    # Parallel test workers would otherwise share one workspace and lock per cache key.
+    monkeypatch.setattr(vllm_cache, "_LOCAL_CACHE_ROOT", tmp_path / "local")
     return prefix
 
 

@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -27,6 +27,8 @@ from marin.inference.config import ServingGeometry
 from marin.inference.vllm_cache import RESTORE_DEADLINE_SECONDS, VllmCompilationCache, VllmCompilationCacheReference
 
 logger = logging.getLogger(__name__)
+
+_Read = TypeVar("_Read")
 
 _TIMEOUT_SECONDS = 30 * 60.0
 _POLL_SECONDS = 1.0
@@ -215,21 +217,39 @@ def _wait_for_coordinator_state(
     check_alive: Callable[[], None] | None = None,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
 ) -> _GangState:
-    client = _coordinator_client(launch.coordinator_name)
-    state = _GangState.WAITING
+    return _poll_coordinator(
+        launch,
+        lambda client: client.state(),
+        lambda state: state in states,
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+    )
 
-    def refresh_state() -> bool:
-        nonlocal state
+
+def _poll_coordinator(
+    launch: IrisGangIdentity,
+    read: Callable[[ActorClient], _Read],
+    done: Callable[[_Read], bool],
+    *,
+    check_alive: Callable[[], None] | None = None,
+    maximum_poll_seconds: float = _MAX_POLL_SECONDS,
+) -> _Read:
+    """Read the leader's coordinator with backoff until ``done`` accepts the value."""
+    client = _coordinator_client(launch.coordinator_name)
+    values: list[_Read] = []
+
+    def refresh() -> bool:
         if check_alive is not None:
             check_alive()
-        state = client.state()
+        values.append(read(client))
         return True
 
     polling = ExponentialBackoff(initial=_POLL_SECONDS, maximum=maximum_poll_seconds)
     while True:
-        _wait_until(refresh_state, error_message="Timed out contacting the vLLM leader")
-        if state in states:
-            return state
+        _wait_until(refresh, error_message="Timed out contacting the vLLM leader")
+        value = values.pop()
+        if done(value):
+            return value
         time.sleep(polling.next_interval())
 
 
@@ -310,9 +330,9 @@ def share_iris_vllm_compilation_cache(
     restores: dict[int, bool] = {}
     started = time.monotonic()
     deadline = started + timeout_seconds
+    reference_json = reference.model_dump_json() if reference is not None else None
     try:
         client = _coordinator_client(launch.coordinator_name)
-        reference_json = reference.model_dump_json() if reference is not None else None
 
         def share() -> bool:
             client.share_compilation_cache(reference_json)
@@ -379,26 +399,20 @@ def restore_iris_vllm_compilation_cache(
     """
     if launch.task_index == 0:
         raise RuntimeError("The vLLM leader does not restore a follower compilation cache")
-    client = _coordinator_client(launch.coordinator_name)
-    shared: tuple[bool, str | None] = (False, None)
-    state = _GangState.WAITING
 
-    def refresh() -> bool:
-        nonlocal shared, state
-        check_alive()
-        shared = client.compilation_cache()
-        state = client.state()
-        return True
+    def shared_or_stopping(read: tuple[tuple[bool, str | None], _GangState]) -> bool:
+        (is_shared, _), state = read
+        return is_shared or state is _GangState.STOPPING
 
-    polling = ExponentialBackoff(initial=_POLL_SECONDS, maximum=maximum_poll_seconds)
-    while True:
-        _wait_until(refresh, error_message="Timed out contacting the vLLM leader")
-        is_shared, reference_json = shared
-        if is_shared:
-            break
-        if state is _GangState.STOPPING:
-            return None
-        time.sleep(polling.next_interval())
+    (is_shared, reference_json), _ = _poll_coordinator(
+        launch,
+        lambda client: (client.compilation_cache(), client.state()),
+        shared_or_stopping,
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+    )
+    if not is_shared:
+        return None
     if reference_json is None:
         logger.info("vLLM leader has no managed compilation cache; follower %d skips restore", launch.task_index)
         return None
@@ -409,6 +423,7 @@ def restore_iris_vllm_compilation_cache(
     except Exception:
         logger.warning("vLLM follower %d failed to restore the compilation cache", launch.task_index, exc_info=True)
     restored = cache is not None and cache.restored
+    client = _coordinator_client(launch.coordinator_name)
 
     def acknowledge_restore() -> bool:
         client.compilation_cache_restored(launch.task_index, restored)

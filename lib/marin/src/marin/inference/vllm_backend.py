@@ -133,7 +133,8 @@ class VllmBackend:
     ) -> Iterator[VllmEnvironment]:
         """Yield a VllmEnvironment; call ``wait_until_ready()`` before using its endpoint.
 
-        ``on_compilation_cache_ready`` receives the restored cache reference before vLLM launches.
+        ``on_compilation_cache_ready`` runs before vLLM launches. It receives the managed
+        cache reference even when the restore missed, and ``None`` for a caller-managed cache.
         """
         chat_template_content = _resolved_chat_template(spec)
         resolved_port = available_port(self.host) if self.port is None or self.config.router is not None else self.port

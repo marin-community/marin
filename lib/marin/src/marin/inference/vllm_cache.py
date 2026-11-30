@@ -48,6 +48,8 @@ _TRANSFER_PROCESS_GRACE_SECONDS = 5
 _DIGEST_PATTERN = r"^[0-9a-f]{64}$"
 _TRANSIENT_SUFFIXES = (".lock", ".tmp")
 _XLA_CACHE_SUBDIR = "xla"
+# Compiler caches live in this subdirectory of the per-key workspace on every host.
+_LOCAL_CACHE_SUBDIR = "cache"
 _CHAT_TEMPLATE_ARG = "--chat-template"
 _CHAT_TEMPLATE_DIGEST_ARG = "--chat-template-sha256"
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
@@ -569,7 +571,7 @@ class VllmCompilationCache:
         """
         if reference.cache_key != _cache_key(reference.identity):
             raise ValueError("vLLM compilation cache reference key does not match its identity")
-        local_cache_dir = _local_entry_dir(reference.cache_key) / "cache"
+        local_cache_dir = _local_entry_dir(reference.cache_key) / _LOCAL_CACHE_SUBDIR
         if str(local_cache_dir) != reference.local_cache_dir:
             logger.warning(
                 "Skipping vLLM compilation cache restore key=%s: local path %s differs from leader path %s",
@@ -609,7 +611,7 @@ class VllmCompilationCache:
         if workspace is None:
             return None
         local_temp_dir, lock_file = workspace
-        local_cache_dir = local_temp_dir / "cache"
+        local_cache_dir = local_temp_dir / _LOCAL_CACHE_SUBDIR
         local_cache_dir.mkdir()
 
         child_environment = dict(environment)

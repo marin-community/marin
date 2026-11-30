@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
