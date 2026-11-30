@@ -50,32 +50,42 @@ approved = ops.campaign_secret_environment()
 os.environ.update(approved)
 configure_coreweave_s3()
 cases = {}
+frozen = None
+if a.phase == "submit":
+    frozen = json.loads((out / "plan.json").read_text())
+    assert frozen["source"] == source
 for scale, arm, version in [
     (1, Arm.LR3_RATIO, "2026.11.30.0"),
     (2, Arm.LR3_RATIO_SCALE2, "2026.11.30.739"),
     (4, Arm.LR3_RATIO_SCALE4, "2026.11.30.740"),
 ]:
-    round_spec = arm_round(arm, version, POOL)
-    if scale == 1:
-        round_spec = dataclasses.replace(round_spec, rl=dataclasses.replace(round_spec.rl, max_steps=50))
-    training, _ = arm_graph(round_spec)
-    rendered = materialized_config(training, round_spec.storage.output_prefix)
-    raw = rendered.launch_config_yaml.encode()
-    digest = hashlib.sha256(raw).hexdigest()
-    uri = BASE + "/source-" + digest + ".yaml"
-    local = out / f"scale{scale}-launch.yaml"
-    local.write_bytes(raw)
-    if a.phase == "plan":
-        StoragePath(uri).write_bytes(raw)
-    assert StoragePath(uri).read_bytes() == raw
-    record = {
-        "config_uri": uri,
-        "config_sha256": digest,
-        "max_sequence_length": 131072,
-        "max_response_length": 98304,
-        "replay_manifest_uri": ROUTER_STRESS_MANIFEST,
-        "replay_manifest_sha256": ROUTER_STRESS_SHA256,
-    }
+    if frozen is not None:
+        record = frozen["cases"][str(scale)]
+        raw = StoragePath(record["config_uri"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == record["config_sha256"]
+        (out / f"scale{scale}-launch.yaml").write_bytes(raw)
+    else:
+        round_spec = arm_round(arm, version, POOL)
+        if scale == 1:
+            round_spec = dataclasses.replace(round_spec, rl=dataclasses.replace(round_spec.rl, max_steps=50))
+        training, _ = arm_graph(round_spec)
+        rendered = materialized_config(training, round_spec.storage.output_prefix)
+        raw = rendered.launch_config_yaml.encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        uri = BASE + "/source-" + digest + ".yaml"
+        local = out / f"scale{scale}-launch.yaml"
+        local.write_bytes(raw)
+        if a.phase == "plan":
+            StoragePath(uri).write_bytes(raw)
+        assert StoragePath(uri).read_bytes() == raw
+        record = {
+            "config_uri": uri,
+            "config_sha256": digest,
+            "max_sequence_length": 131072,
+            "max_response_length": 98304,
+            "replay_manifest_uri": ROUTER_STRESS_MANIFEST,
+            "replay_manifest_sha256": ROUTER_STRESS_SHA256,
+        }
     cfg = case_config(record, BASE + "/" + a.kind + f"/scale{scale}")
     assert cfg.trainer.train_batch_size == 64 * scale and cfg.generator.n_samples_per_prompt == 8 * scale
     assert cfg.trainer.policy_mini_batch_size == 64 * scale and cfg.trainer.micro_train_batch_size_per_gpu == 1
