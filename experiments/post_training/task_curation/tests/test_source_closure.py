@@ -12,6 +12,7 @@ from finestore.rl.status_taxonomy import ExclusionBinding, ExclusionReason
 
 from experiments.post_training.task_curation.claim_retirement import CLAIMS_DOCUMENT_RELPATH
 from experiments.post_training.task_curation.ingest_stages.source_closure import (
+    DeliveryContractMissingEvidence,
     DuplicateOfSourceEvidence,
     LicenseBanEvidence,
     SealedReceipt,
@@ -119,6 +120,27 @@ def test_license_ban_claim_shape(tmp_path):
     assert claim.evidence.kind.value == "receipt"
     assert claim.evidence.uri == str(assessment)
     assert "12467" in claim.evidence.message
+
+
+def test_delivery_contract_missing_claim_shape(tmp_path):
+    census = tmp_path / "grading-contract-census.json"
+    census.write_text(
+        json.dumps({"rows_censused": 1917, "rows_carrying_patch": 0, "rows_with_nonempty_fail_to_pass": 0})
+    )
+    config = SourceClosureConfig(
+        source_id="TaskTrove:GAIR__OpenSWE__openswe_other",
+        reason="delivery-contract-missing",
+        ruling="the oracle-1/noop-0 gate is unsatisfiable; close evidenced",
+        delivery_contract_missing=DeliveryContractMissingEvidence(
+            census=SealedReceipt(uri=str(census), sha256=hashlib.sha256(census.read_bytes()).hexdigest()),
+        ),
+    )
+    claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
+    assert claim.reason is ExclusionReason.DELIVERY_CONTRACT_MISSING
+    assert claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
+    assert claim.evidence.kind.value == "receipt"
+    assert claim.evidence.uri == str(census)
+    assert "unsatisfiable by construction" in claim.evidence.message
 
 
 def test_config_reason_evidence_pairing_is_enforced(tmp_path):

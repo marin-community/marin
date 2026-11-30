@@ -11,11 +11,14 @@ source's fingerprint entry through the landed refresh machinery's staging
 functions in-process, and lands everything through atlas-push in one
 maintained landing.
 
-Two reasons are implemented: ``duplicate-of-source`` (a canonical keeper plus a
+Three reasons are implemented: ``duplicate-of-source`` (a canonical keeper plus a
 sealed overlap/census/provenance receipt — an overlap-shaped receipt's
-duplicate verdict must name the canonical keeper as the counterpart) and
+duplicate verdict must name the canonical keeper as the counterpart),
 ``license-ban`` (the sealed license assessment; the claim carries the
-receipt-backed preserve-measured-population binding the taxonomy requires).
+receipt-backed preserve-measured-population binding the taxonomy requires) and
+``delivery-contract-missing`` (a sealed census measuring the population's rows
+as carrying no verifier contract of their own — no oracle execution or
+answer-delivery contract — with the same preserved-population binding).
 The closure receipt is sha256-verified before use.
 """
 
@@ -76,16 +79,26 @@ class LicenseBanEvidence(BaseModel):
     assessment: SealedReceipt
 
 
+class DeliveryContractMissingEvidence(BaseModel):
+    """The delivery-contract-missing closure's evidence: the sealed census that
+    measures the population's rows as carrying no verifier contract of their own."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    census: SealedReceipt
+
+
 class SourceClosureConfig(BaseModel):
     """The reviewed config that drives one typed closure landing."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_id: str = Field(min_length=1)
-    reason: Literal["duplicate-of-source", "license-ban"]
+    reason: Literal["duplicate-of-source", "license-ban", "delivery-contract-missing"]
     ruling: str = Field(min_length=1)
     duplicate_of_source: DuplicateOfSourceEvidence | None = None
     license_ban: LicenseBanEvidence | None = None
+    delivery_contract_missing: DeliveryContractMissingEvidence | None = None
 
     def receipt(self) -> SealedReceipt:
         """The closure's sealed evidence document for the configured reason."""
@@ -93,6 +106,12 @@ class SourceClosureConfig(BaseModel):
             if self.duplicate_of_source is None:
                 raise ValueError("a duplicate-of-source closure config carries no duplicate_of_source evidence")
             return self.duplicate_of_source.receipt
+        if self.reason == "delivery-contract-missing":
+            if self.delivery_contract_missing is None:
+                raise ValueError(
+                    "a delivery-contract-missing closure config carries no delivery_contract_missing census"
+                )
+            return self.delivery_contract_missing.census
         if self.license_ban is None:
             raise ValueError("a license-ban closure config carries no license_ban assessment")
         return self.license_ban.assessment
@@ -160,7 +179,25 @@ def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusio
                 sha256=config.duplicate_of_source.receipt.sha256,
             ),
         )
-    assert config.license_ban is not None
+    if config.reason == "delivery-contract-missing":
+        assert config.delivery_contract_missing is not None
+        message = (
+            f"Coordinator ruling: {config.ruling} The sealed census measures the population's rows as "
+            "carrying no verifier contract of their own — no gold or test patch and empty test lists on "
+            "every row, so the oracle and no-op arms run on identical repo states and the oracle-1/noop-0 "
+            "requirement is unsatisfiable by construction. Clears when a replacement ruling admits a "
+            "republished population whose rows carry a verifier contract a receipt binds."
+        )
+        return ExclusionClaim(
+            reason=ExclusionReason.DELIVERY_CONTRACT_MISSING,
+            binding=ExclusionBinding.PRESERVE_MEASURED_POPULATION,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.RECEIPT,
+                message=message,
+                uri=config.delivery_contract_missing.census.uri,
+                sha256=config.delivery_contract_missing.census.sha256,
+            ),
+        )
     message = (
         f"Coordinator ruling: {config.ruling} The sealed license assessment is the closure's evidence; the "
         "sealed population remains lineage and re-admission requires a shared policy ruling "
