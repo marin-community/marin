@@ -1117,7 +1117,7 @@ def clear_rendezvous(rendezvous_dir: str) -> None:
 
 
 def _ray_port_flags(ports: Mapping[RayPort, int]) -> list[str]:
-    # The launcher resolves the named endpoints. Ray assigns ports to its worker processes.
+    # Ray workers bind port zero and report the bound port to the raylet.
     return [
         f"--metrics-export-port={ports[RayPort.METRICS]}",
         f"--runtime-env-agent-port={ports[RayPort.RUNTIME_ENV_AGENT]}",

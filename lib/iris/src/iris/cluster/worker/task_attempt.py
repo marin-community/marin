@@ -436,7 +436,7 @@ class TaskAttempt:
         # Restore host-port reservations and re-mark them taken so the worker
         # never re-allocates an in-use port to a new task after restart.
         instance.ports = dict(discovered.ports)
-        port_allocator.reserve(list(discovered.ports.values()))
+        port_allocator.reserve(instance.ports.values())
         # The previous worker's DNS filter died with it; the container's resolv.conf still names its address.
         if egress_dns is not None and instance.workdir is not None:
             egress_dns.restore(instance.workdir.name)

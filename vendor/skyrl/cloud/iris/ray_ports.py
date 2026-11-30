@@ -21,13 +21,14 @@ class RayPort(StrEnum):
 
 
 RAY_WORKER_PORTS = tuple(port for port in RayPort if port not in (RayPort.HEAD, RayPort.DASHBOARD, RayPort.CLIENT))
+_RAY_BINDS_PORT_ZERO = (RayPort.NODE_MANAGER, RayPort.OBJECT_MANAGER)
 
 
 def resolve_ray_ports(assigned_ports: Mapping[str, int], names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
-    """Resolve the requested Ray endpoints, claiming unassigned ports until exit."""
+    """Claim a port until exit for each endpoint that needs a number before it binds."""
     ports = {port: assigned_ports.get(port, 0) for port in names}
     assigned = {port for port in ports.values() if port}
     for port, value in ports.items():
-        if not value:
+        if not value and port not in _RAY_BINDS_PORT_ZERO:
             ports[port] = allocate_tcp_port(excluded=assigned)
     return ports

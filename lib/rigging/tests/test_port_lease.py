@@ -76,3 +76,18 @@ def test_reserve_restores_an_allocation_for_a_bound_port():
     restored.release([port])
     assert other.allocate() == [port]
     other.release([port])
+
+
+def test_reserve_keeps_contested_port_unavailable_to_this_allocator():
+    previous = PortAllocator()
+    (port,) = previous.allocate()
+    allocator = PortAllocator(range(port, port + 1))
+
+    allocator.reserve([port])
+    previous.release([port])
+
+    with pytest.raises(RuntimeError):
+        allocator.allocate()
+    allocator.release([port])
+    assert allocator.allocate() == [port]
+    allocator.release([port])

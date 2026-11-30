@@ -4,6 +4,7 @@
 """Allocate TCP ports before a server can bind them."""
 
 import errno
+import logging
 import os
 import socket
 import sys
@@ -18,6 +19,7 @@ from random import randrange
 from filelock import FileLock, Timeout
 
 DYNAMIC_TCP_PORTS = range(20_000, 24_000)
+logger = logging.getLogger(__name__)
 
 
 def _probe_tcp_port(port: int) -> None:
@@ -34,21 +36,26 @@ def _probe_tcp_port(port: int) -> None:
                 raise
 
 
-def _lock_port(port: int) -> Callable[[], None]:
+def _try_lock_port(port: int) -> Callable[[], None] | None:
     if sys.platform == "linux":
         # Host-network containers share abstract socket names across filesystems.
         lock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             lock.bind(f"\0rigging-tcp-port-{port}")
-        except BaseException:
+        except BaseException as error:
             lock.close()
+            if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
+                return None
             raise
         return lock.close
 
     directory = Path(tempfile.gettempdir()) / f"rigging-tcp-ports-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
     file_lock = FileLock(directory / str(port), thread_local=False)
-    file_lock.acquire(timeout=0)
+    try:
+        file_lock.acquire(timeout=0)
+    except Timeout:
+        return None
     return file_lock.release
 
 
@@ -57,7 +64,7 @@ class PortAllocator:
 
     def __init__(self, port_range: range = DYNAMIC_TCP_PORTS):
         self._ports = port_range
-        self._locks: dict[int, Callable[[], None]] = {}
+        self._locks: dict[int, Callable[[], None] | None] = {}
         self._mutex = threading.Lock()
 
     def allocate(self, count: int = 1, *, excluded: Collection[int] = ()) -> list[int]:
@@ -70,15 +77,13 @@ class PortAllocator:
             for port in chain(self._ports[first:], self._ports[:first]):
                 if port in excluded or port in self._locks:
                     continue
-                release = None
-                try:
-                    release = _lock_port(port)
-                    _probe_tcp_port(port)
-                except Timeout:
+                release = _try_lock_port(port)
+                if release is None:
                     continue
+                try:
+                    _probe_tcp_port(port)
                 except BaseException as error:
-                    if release is not None:
-                        release()
+                    release()
                     if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
                         continue
                     raise
@@ -93,12 +98,17 @@ class PortAllocator:
     def reserve(self, ports: Iterable[int]) -> None:
         """Restore allocations for servers that may already have bound their ports."""
         with self._mutex, ExitStack() as rollback:
-            selected: dict[int, Callable[[], None]] = {}
+            selected: dict[int, Callable[[], None] | None] = {}
             for port in ports:
                 if port in self._locks or port in selected:
                     continue
-                release = _lock_port(port)
-                rollback.callback(release)
+                release = _try_lock_port(port)
+                if release is None:
+                    # Another process claimed the lease while this worker was down.
+                    # Keep tracking the live task and exclude the port locally.
+                    logger.warning("TCP port %d already has a lease during reservation", port)
+                else:
+                    rollback.callback(release)
                 selected[port] = release
             self._locks.update(selected)
             rollback.pop_all()
