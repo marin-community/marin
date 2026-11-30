@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from html import escape
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from experiments.post_training import rl_compose, rl_gate, rl_index
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_presets import Preset
 from experiments.post_training.snowball_rl import SNOWBALL
+
+_NIGHTLY_MOCHI_PRESETS = ("speed-medium", "learning-medium")
 
 
 def select_presets(selection: str) -> list[tuple[str, Preset]]:
@@ -79,6 +82,7 @@ def main() -> int:
     source.add_argument("--comment-event", type=Path, help="GitHub issue_comment event payload.")
     source.add_argument("--check-presets", help="Validate a selector list before launch setup.")
     parser.add_argument("--presets", default="", help="Space-separated models or model/preset selectors.")
+    parser.add_argument("--scheduled-date", type=date.fromisoformat, help="UTC date of the scheduled invocation.")
     args = parser.parse_args()
     try:
         if args.comment_event is not None:
@@ -90,6 +94,9 @@ def main() -> int:
         selected = select_presets(args.presets)
     except ValueError as error:
         parser.error(str(error))
+    if args.scheduled_date is not None:
+        mochi_preset = _NIGHTLY_MOCHI_PRESETS[args.scheduled_date.toordinal() % len(_NIGHTLY_MOCHI_PRESETS)]
+        selected = [(model, preset) for model, preset in selected if model != MOCHI.model or preset.name == mochi_preset]
     configure_coreweave_s3()
     records = rl_index.list_attempts()
     started = []
@@ -99,6 +106,8 @@ def main() -> int:
             version = rl_gate.config_version(rl_gate.compose_preset(preset))
             cohort = completed_controls(records, model=model, preset=preset.name, version=version)
             count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
+            if args.scheduled_date is not None and model == MOCHI.model:
+                count = 1
             print(
                 json.dumps({"model": model, "preset": preset.name, "version": version, "requested": count}), flush=True
             )

@@ -353,11 +353,22 @@ def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):
     assert {attempt.issue for attempt in read_attempts(export_root).values()} == {winner}
 
 
-def test_nightly_fills_current_main_cohorts_and_waits_for_each_child(monkeypatch):
+@pytest.mark.parametrize(
+    "scheduled_date, mochi_requests",
+    [
+        (None, {"speed-medium": "5", "learning-medium": "5"}),
+        ("2026-11-30", {"speed-medium": "1"}),
+        ("2026-12-01", {"learning-medium": "1"}),
+    ],
+)
+def test_nightly_fills_current_main_cohorts_and_waits_for_each_child(monkeypatch, scheduled_date, mochi_requests):
     monkeypatch.setattr(nightly, "configure_coreweave_s3", lambda: None)
     monkeypatch.setattr(gate, "compose_preset", lambda preset: preset.name)
     monkeypatch.setattr(gate, "config_version", lambda config: "current")
-    monkeypatch.setattr("sys.argv", ["rl_nightly_controls", "--batch", "123-1"])
+    argv = ["rl_nightly_controls", "--batch", "123-1"]
+    if scheduled_date is not None:
+        argv.extend(["--scheduled-date", scheduled_date])
+    monkeypatch.setattr("sys.argv", argv)
     base = AttemptSummary.model_validate_json(
         json.dumps(
             progress_record()
@@ -397,9 +408,15 @@ def test_nightly_fills_current_main_cohorts_and_waits_for_each_child(monkeypatch
 
     monkeypatch.setattr(nightly.subprocess, "Popen", submit)
     assert nightly.main() == 1
-    assert list(requests) == waited and len(requests) == 7
+    assert list(requests) == waited
+    assert {name: count for (module, name), count in requests.items() if module.endswith(".mochi_rl")} == mochi_requests
+    assert len(requests) == 5 + len(mochi_requests)
     assert requests["experiments.post_training.snowball_rl", "learning-medium"] == "3"
-    assert all(count == "5" for (_, name), count in requests.items() if name != "learning-medium")
+    assert all(
+        count == "5"
+        for (module, name), count in requests.items()
+        if module.endswith(".snowball_rl") and name != "learning-medium"
+    )
     assert all(name != "data-medium" for _, name in requests)
 
 
