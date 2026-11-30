@@ -98,3 +98,20 @@ def test_lower_adopted_handle_has_no_deps_guard(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     spec = ArtifactStep.adopt("datasets/x", "2026.06.28", source="src").lower()
     assert spec.override_output_path == "datasets/x/2026.06.28"
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_absolute_artifact_path_needs_no_workstation_cluster_config(monkeypatch, pinned):
+    monkeypatch.setenv("MARIN_CLUSTER", "missing-workstation-only-cluster")
+    location = "s3://fixture-regional-bucket/catalog"
+    step = ArtifactStep.adopt("fixture/catalog", "2026.11.29", source=location)
+    if pinned:
+        step = ArtifactStep(
+            name="fixture/catalog",
+            version="2026.11.29",
+            override_path=location,
+            artifact_type=Artifact,
+            run=lambda config: None,
+            build_config=lambda context: {},
+        )
+    assert step.path() == location

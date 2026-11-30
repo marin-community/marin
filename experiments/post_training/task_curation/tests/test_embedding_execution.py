@@ -8,6 +8,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import marin.execution.lazy as lazy
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -269,4 +270,5 @@ def test_regional_validation_reads_pinned_producers_without_constructing_a_runti
         raise AssertionError("A regional receipt validator must not construct a graph runtime")
 
     monkeypatch.setattr(execution, "run_stage", construct_runtime)
+    monkeypatch.setattr(lazy, "marin_prefix", construct_runtime)
     assert execution.verify_inputs(inputs) == corpus
