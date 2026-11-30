@@ -38,8 +38,16 @@ def test_resurvey_command_excludes_the_built_environment():
     needs the host environment.
     """
     command = resurvey_command(execution(), Path("/checkout"))
-    exclude = command[command.index("--exclude") + 1]
-    assert exclude == r"(^|/)\.venv(/|$)"
+    excludes = [value for index, value in enumerate(command) if command[index - 1] == "--exclude"]
+    assert r"(^|/)\.venv(/|$)" in excludes
+    for pattern in (
+        r"(^|/)vendor(/|$)",
+        r"(^|/)experiments/evaluation(/|$)",
+        r"(^|/)tests(/|$)",
+        r"(^|/)experiments/post_training/task_curation/ingest_stages/landing_proposals(/|$)",
+    ):
+        assert pattern in excludes, pattern
+    assert "uv.lock" not in " ".join(excludes)
 
 
 def test_resurvey_command_keeps_every_source_suffix_include():

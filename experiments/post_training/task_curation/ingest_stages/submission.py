@@ -101,6 +101,21 @@ def resurvey_job_name(execution: IngestExecution) -> str:
     return f"{JOB_PREFIX}-{execution.policy.digest()[:12]}-{execution.source_revision[:12]}-resurvey"
 
 
+RESURVEY_EXCLUDES = (
+    r"(^|/)\.venv(/|$)",
+    # Trees the in-region resurvey worker never imports: the vendored RL/harbor stacks,
+    # the evaluation experiments, the test suites, and the grafana/pulumi assets. The
+    # tracked source-suffix bulk otherwise compresses to the iris cap's edge and the
+    # landing worktree's staged proposals push it over (the multiturnchat run #14
+    # resurvey refusal). The dependency locks stay: the in-region setup builds the
+    # worker's environment from them.
+    r"(^|/)vendor(/|$)",
+    r"(^|/)experiments/evaluation(/|$)",
+    r"(^|/)tests(/|$)",
+    r"(^|/)infra/grafana(/|$)",
+    r"(^|/)infra/pulumi(/|$)",
+    r"(^|/)experiments/post_training/task_curation/ingest_stages/landing_proposals(/|$)",
+)
 RESURVEY_SECRETS = ("CW_KEY_ID", "CW_KEY_SECRET")
 """The resurvey reads registry and prepared-population bytes in-region; no other credentials."""
 RESURVEY_CPU = 16
@@ -371,10 +386,10 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
     for suffix in sorted(SOURCE_SUFFIXES):
         command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
     # prepare_landing_environment builds the bundle worktree a REAL .venv (its gates
-    # validate the bundle's own code). The source-suffix includes would sweep
-    # site-packages into the bundle and blow iris's 25MB cap (the multiturnchat run #9
-    # resurvey refusal); the worker never needs the host environment.
-    command.extend(["--exclude", r"(^|/)\.venv(/|$)"])
+    # validate the bundle's own code), and the landing worktree carries the staged
+    # proposals: both are bulk the worker never needs.
+    for pattern in RESURVEY_EXCLUDES:
+        command.extend(["--exclude", pattern])
     for name in RESURVEY_SECRETS:
         command.extend(["--secret", name, f"env:{name}"])
     return [
