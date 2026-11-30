@@ -64,12 +64,15 @@ def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[s
     return resolved
 
 
-def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> MachineSpec:
-    """Bind package requirements and omit advisory local memory before feature checks."""
+def bound_machine_spec(requirements: EnvironmentRequirements, spec: MachineSpec) -> MachineSpec:
+    """Bind package requirements while preserving the machine's declared memory budget.
+
+    The allocation survives preparation so capacity-aware factories admit against the declared
+    budget; a backend that treats memory as advisory ignores it at its own feature check.
+    """
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
-        memory_mb=None if factory.backend == Backend.LOCAL else spec.memory_mb,
     )
 
 
@@ -83,7 +86,7 @@ def validate_machine_spec(requirements: EnvironmentRequirements, factory: Machin
         raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
     if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
         raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
-    factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
+    factory.check_environment(requirements, bound_machine_spec(requirements, spec))
 
 
 def prepare_machine_spec(
@@ -97,7 +100,7 @@ def prepare_machine_spec(
     Lock preparation performs I/O. Async callers run it off-thread under their startup deadline.
     Resource installation, setup commands, machine creation and cleanup remain with the caller.
     """
-    spec = bound_machine_spec(requirements, factory, spec)
+    spec = bound_machine_spec(requirements, spec)
     validate_machine_spec(requirements, factory, spec)
     required_variables = resolve_env_vars(requirements.environment_variables, host_environment)
     variables: Mapping[str, str] = {}

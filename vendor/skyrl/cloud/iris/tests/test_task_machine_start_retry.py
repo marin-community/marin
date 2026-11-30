@@ -75,6 +75,9 @@ class ResettingFactory:
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         ShellSimMachineFactory().check_environment(requirements, spec)
 
+    async def close(self) -> None:
+        pass
+
     async def create(self, spec: MachineSpec) -> Machine:
         self.creations += 1
         fails = self.creations <= self.failures

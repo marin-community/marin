@@ -64,6 +64,31 @@ DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
 LAUNCH_SOURCE = Path(launch.__file__).read_text()
+KEEPER_PAYLOAD = """\
+read -r ready && [ "$ready" = shellbox-ready ] || exit 1
+command -v sleep >/dev/null || { echo "The machine's keeper needs sleep" >&2; exit 1; }
+while :
+do
+    sleep 2147483647 &
+    keeper=$!
+    wait "$keeper" 2>/dev/null
+    while kill -0 "$keeper" 2>/dev/null
+    do
+        sleep 1
+        wait "$keeper" 2>/dev/null
+    done
+done
+"""
+"""The guest PID namespace's init, which ``--as-pid-1`` makes PID 1.
+
+The init owns the machine's lifecycle and reaps its orphans. Guest processes
+whose parents exit reparent to PID 1, so only the init can collect them, and
+guest code observes a dead daemon through ``kill -0`` and ``/proc`` just as it
+does on the Docker backend's ``--init``. The init also keeps the sleeper
+``sleep 2147483647`` running: grading quiesces spare the machine's PID 1 and
+spare exactly that argv, and an init that would exit when the sleeper dies
+would close the machine mid-grading.
+"""
 NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
 FILE_SIZE_LIMIT = 1 << 30
@@ -230,15 +255,21 @@ def _sandbox_argv(
     mounts: Iterable[Mount],
     network: NetworkPolicy,
 ) -> list[str]:
-    """The bwrap invocation that runs a program over ``root`` with the system directories and ``mounts``.
+    """The bwrap invocation that runs the machine's keeper program over ``root``.
 
     The system directories are read-only, or, with ``layers``, overlaid by the machine's layer of each.
     The program runs without capabilities; as root, bwrap needs no user namespace for its own.
+    ``--as-pid-1`` makes the payload the guest PID namespace's PID 1: the machine's lifecycle
+    keeper must be PID 1, because grading quiesces kill every process outside their ancestry
+    except PID 1, and a keeper below PID 1 dies with them, closing the machine mid-grading.
+    The payload (``KEEPER_PAYLOAD``) is an init that keeps the sleeper ``sleep 2147483647``
+    running as its child, for graders that spare machines by that exact argv, and reaps the
+    guest's orphaned processes, which reparent to PID 1.
     """
     argv = [str(bwrap), "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try"]
     if network == NetworkPolicy.DENY:
         argv.append("--unshare-net")
-    argv += ["--new-session", "--die-with-parent", "--cap-drop", "ALL"]
+    argv += ["--as-pid-1", "--new-session", "--die-with-parent", "--cap-drop", "ALL"]
     argv += ["--bind", str(root), "/"]
     overlaid = () if layers is None else _overlaid_directories()
     for path in SYSTEM_DIRECTORIES:
@@ -534,6 +565,7 @@ class LocalMachine:
                 "--unshare-pid",
                 "--unshare-uts",
                 "--unshare-cgroup-try",
+                "--as-pid-1",
                 "--new-session",
                 "--die-with-parent",
                 "--cap-drop",
@@ -601,7 +633,7 @@ class LocalMachine:
                 self._environment["PATH"],
                 "/bin/sh",
                 "-c",
-                'read -r ready && [ "$ready" = shellbox-ready ] || exit 1; exec sleep 2147483647',
+                KEEPER_PAYLOAD,
             ]
             prefix = () if peer is None else peer._network_namespaces
             config = {
@@ -1112,6 +1144,7 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
 
 
 def local_process_capabilities(cgroup_parent: Path | None) -> frozenset[str]:
+    """The capability set a LOCAL machine serves, widened when a cgroup unit exists."""
     capabilities = LINUX_PROCESS_CAPABILITIES
     if cgroup_parent is not None:
         capabilities = capabilities | {"retained_command_cancellation", "process_scope"}
@@ -1125,13 +1158,15 @@ def check_local_environment(
     source = _check_spec(spec)
     origin = source.source if isinstance(source, PreparedImage) else source
     reference = origin.reference if isinstance(origin, RegistryImage) else None
+    capabilities = LINUX_PROCESS_CAPABILITIES
     if cgroup_parent is not None:
         check_cgroup_parent(cgroup_parent)
+        capabilities = capabilities | {"retained_command_cancellation", "process_scope"}
     check_execution_requirements(
         requirements,
         spec,
         semantics=CommandSemantics.LINUX_PROCESS,
-        capabilities=local_process_capabilities(cgroup_parent),
+        capabilities=capabilities,
         image_reference=reference,
     )
 
