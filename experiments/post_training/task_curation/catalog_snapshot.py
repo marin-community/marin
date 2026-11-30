@@ -47,7 +47,7 @@ from finestore.rl.curation import (
     register_catalog,
     validate_items,
 )
-from finestore.rl.curation import QualifiedSourceDeclaration as SourceDeclaration
+from finestore.rl.curation import SourceDeclaration as CatalogSourceDeclaration
 from finestore.store import DataStore
 from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.filesystem.storage_path import StoragePath
@@ -379,7 +379,7 @@ class PublicationSource(Protocol):
     def info(self) -> SourceInfo: ...
 
     @property
-    def declaration(self) -> SourceDeclaration: ...
+    def declaration(self) -> CatalogSourceDeclaration: ...
 
 
 def publish_assembly_snapshot(

@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from finestore.rl.curation import CurationCatalog
-from finestore.rl.curation import QualifiedSourceDeclaration as SourceDeclaration
+from finestore.rl.curation import SourceDeclaration as CatalogSourceDeclaration
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -92,8 +92,12 @@ def _seal(release_root: str, name: str, value: dict) -> ArtifactRef:
     raw = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
     path = StoragePath(f"{release_root}/{name}")
     if path.exists():
-        raise ValueError(f"snapshot artifact already exists at {path}; bump the release prefix instead of overwriting")
-    path.write_bytes(raw, auto_mkdir=True)
+        if path.read_bytes() != raw:
+            raise ValueError(
+                f"snapshot artifact already exists at {path}; bump the release prefix instead of overwriting"
+            )
+    else:
+        path.write_bytes(raw, auto_mkdir=True)
     if path.read_bytes() != raw:
         raise ValueError(f"seal readback mismatch at {path}")
     return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
@@ -139,7 +143,7 @@ class _CarriedDeclarationSource:
     """A source view whose declaration is the served row (a deliberate exclusion):
     the assembly publication projects the served declaration verbatim."""
 
-    def __init__(self, source: PublicationSource, served_declaration: SourceDeclaration) -> None:
+    def __init__(self, source: PublicationSource, served_declaration: CatalogSourceDeclaration) -> None:
         self._source = source
         self._served_declaration = served_declaration
 
@@ -148,7 +152,7 @@ class _CarriedDeclarationSource:
         return self._source.info
 
     @property
-    def declaration(self) -> SourceDeclaration:
+    def declaration(self) -> CatalogSourceDeclaration:
         return self._served_declaration
 
 
@@ -189,7 +193,10 @@ def frozen_publication_sources(inputs: SnapshotPublicationInputs, live_sources: 
     if missing:
         raise ValueError(f"Frozen snapshot sources cannot resolve their identity: {sorted(missing)}")
     for source_id, row in sorted(frozen.items()):
-        model = QualifiedSourceDeclaration if "actor_census_input" in row else SourceDeclaration
+        qualified = row["status"] == "Available" or any(
+            key in row for key in ("actor_census_input", "current_release", "within_source_dedup")
+        )
+        model = QualifiedSourceDeclaration if qualified else CatalogSourceDeclaration
         sources.append(_CarriedDeclarationSource(by_id[source_id], model.model_validate(row)))
     return sources
 
@@ -300,6 +307,7 @@ def run_snapshot_publication(
         current = carry_deliberate_exclusions(inputs, verify_current_declarations(inputs), prior_declarations_uri)
         verify_no_prior_drift(inputs, current, prior_declarations_uri)
         _identity, _backend = verify_survey_alignment(inputs, current)
+        frozen_sources = frozen_publication_sources(inputs, all_sources()) if inputs.policy_recut is not None else None
         proof: dict[str, object] = {
             "kind": "snapshot-publication",
             "release_id": inputs.release_id,
@@ -328,7 +336,8 @@ def run_snapshot_publication(
             return proof
         configure_coreweave_s3()
         contracts_ref = seal_contracts(inputs)
-        binding = _seal(inputs.release_root, "snapshot-binding-receipt.json", proof)
+        binding_digest = hashlib.sha256((json.dumps(proof, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+        binding = _seal(inputs.release_root, f"snapshot-bindings/{binding_digest}.json", proof)
         catalog = CurationCatalog(inputs.catalog_root)
         if catalog.current().snapshot_id != inputs.prior_snapshot_id:
             raise ValueError(
@@ -338,10 +347,8 @@ def run_snapshot_publication(
         publish = publish if publish is not None else publish_assembly_snapshot
         # The publication writes the carried declarations: an excluded source's served
         # row publishes verbatim, not the frozen layer's re-pin.
-        sources = []
-        live_sources = all_sources()
-        if inputs.policy_recut is not None:
-            sources = frozen_publication_sources(inputs, live_sources)
+        sources = frozen_sources if frozen_sources is not None else []
+        live_sources = {} if frozen_sources is not None else all_sources()
         for source in (() if inputs.policy_recut else live_sources.values()):
             source_id = canonical_source_id(source.info.id)
             if source_id in inputs.deliberate_exclusions and source_id in current:

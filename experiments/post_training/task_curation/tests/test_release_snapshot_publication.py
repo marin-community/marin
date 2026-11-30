@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -204,6 +205,12 @@ def test_seal_contracts_verifies_actor_binding_and_seals(tmp_path, monkeypatch):
     assert (
         binding_ref.sha256 == hashlib.sha256((tmp_path / "releases/rtest/fresh-contracts.json").read_bytes()).hexdigest()
     )
+    original = Path(binding_ref.uri).read_bytes()
+    assert sp.seal_contracts(inputs) == binding_ref
+    assert Path(binding_ref.uri).read_bytes() == original
+    with pytest.raises(ValueError, match="already exists"):
+        sp._seal(inputs.release_root, "fresh-contracts.json", {"contracts": []})
+    assert Path(binding_ref.uri).read_bytes() == original
 
 
 def test_check_only_emits_alerts_and_zero_writes(tmp_path, monkeypatch):
@@ -223,6 +230,39 @@ def test_check_only_emits_alerts_and_zero_writes(tmp_path, monkeypatch):
     assert not (tmp_path / "releases/rtest").exists() or not list((tmp_path / "releases/rtest").iterdir())
     rows = [json.loads(line) for line in feed.read_text().splitlines()]
     assert [row["kind"] for row in rows] == ["STAGE_START", "STAGE_FINISH"]
+
+
+def test_corrected_producer_preserves_failed_attempt_bindings(tmp_path, monkeypatch):
+    inputs = _inputs(tmp_path)
+    state = {"snapshot": inputs.prior_snapshot_id, "revision": "a" * 40}
+    monkeypatch.setattr(sp, "verify_repo_state", lambda *_: state["revision"])
+    monkeypatch.setattr(sp, "verify_current_declarations", lambda _: {"Test:One": {}, "Test:Two": {}})
+    monkeypatch.setattr(sp, "verify_no_prior_drift", lambda *_: None)
+    monkeypatch.setattr(sp, "verify_survey_alignment", lambda *_: ({}, {}))
+    monkeypatch.setattr(sp, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(sp, "all_sources", dict)
+    monkeypatch.setattr(sp, "seal_contracts", lambda _: sp._seal(inputs.release_root, "fresh-contracts.json", {}))
+    monkeypatch.setattr(
+        sp, "CurationCatalog", lambda _: SimpleNamespace(current=lambda: SimpleNamespace(snapshot_id=state["snapshot"]))
+    )
+
+    def publish(*_args, **_kwargs):
+        if state["revision"] == "a" * 40:
+            raise ValueError("adapter failed")
+        state["snapshot"] = inputs.snapshot_id
+        return SimpleNamespace(model_dump=lambda **_: {"snapshot_id": inputs.snapshot_id})
+
+    kwargs = dict(check_only=False, repo_root=tmp_path, prior_declarations_uri="unused", feeds=(), publish=publish)
+    with pytest.raises(ValueError, match="adapter failed"):
+        sp.run_snapshot_publication(inputs, **kwargs)
+    bindings = Path(inputs.release_root) / "snapshot-bindings"
+    original = {path.name: path.read_bytes() for path in bindings.iterdir()}
+    state["revision"] = "b" * 40
+    result = sp.run_snapshot_publication(inputs, **kwargs)
+    assert result["source_revision"] == "b" * 40
+    assert len(list(bindings.iterdir())) == 2
+    assert all((bindings / name).read_bytes() == raw for name, raw in original.items())
+    assert json.loads(Path(result["binding_receipt"]["uri"]).read_bytes())["source_revision"] == "b" * 40
 
 
 def test_deliberate_exclusions_carry_the_served_declaration(tmp_path, monkeypatch):
