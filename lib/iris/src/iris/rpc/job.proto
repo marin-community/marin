@@ -721,8 +721,9 @@ enum EgressPolicy {
 // The kind of work a job does. On a root job it is what the whole job tree is
 // for; on a child job, what that child does. The controller refuses a value
 // not listed here. Each value's lowercase name is stored in the controller DB
-// and kept in Finelog permanently, so values may be added but never renamed or
-// removed.
+// and kept in Finelog permanently, so once released, values may be added but
+// never renamed or removed. (Before release, CI_TESTING was named TESTING; the
+// numbers did not change.)
 enum JobCategory {
   JOB_CATEGORY_UNSPECIFIED = 0;
   // Base and MoE language-model training.
@@ -738,10 +739,10 @@ enum JobCategory {
   JOB_CATEGORY_DATA_PROCESSING = 5;
   // Inference servers and their workers; on a root job, a standing service.
   JOB_CATEGORY_INFERENCE = 6;
-  // A training job under a pre-training or SFT root.
+  // A training job, usually a child job of a pre-training, SFT, or RL job.
   JOB_CATEGORY_TRAINING = 7;
   // Canaries, ferries, CI and smoke runs.
-  JOB_CATEGORY_TESTING = 8;
+  JOB_CATEGORY_CI_TESTING = 8;
   // Dev sessions, interactive and one-off engineering runs, ad hoc benchmarks.
   JOB_CATEGORY_DEVELOPMENT = 9;
   // Platform services, dashboards and maintenance jobs.
