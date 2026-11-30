@@ -6,6 +6,7 @@
 import hashlib
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -13,6 +14,7 @@ import pytest
 from taskcompendium.identity import canonical_sha256
 
 import experiments.post_training.task_curation.datasets.rst as rst_module
+from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.conversion import (
     ConvertedPopulation,
     improve_conversion_diff,
@@ -22,8 +24,10 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     ROW_LOCATOR_COLUMN,
     TASK_COLUMN,
     RowChange,
+    RowDiffManifest,
     assert_allowed_fields,
     changed_paths,
+    improve_declare_record,
     partition,
     task_digest,
 )
@@ -278,3 +282,112 @@ def test_improve_conversion_diff_requires_converter_claims(tmp_path, monkeypatch
     job, _ = improve_job(tmp_path, served, candidate)
     with pytest.raises(ValueError, match="IMPROVE_ROW_CLAIMS"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
+
+
+def improve_policy(changes: tuple[str, ...]) -> IngestConfig:
+    payload = {
+        "source_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3",
+        "upstream": {"repository": "a/b", "revision": REVISION, "path": "."},
+        "intended_use": ["train"],
+        "converter_module": "experiments.post_training.task_curation.datasets.rst",
+        "cluster": "cw-us-east-08a",
+        "mode": "improve",
+        "improvement": {
+            "changes": list(changes),
+            "evidence": f"hf://datasets/a/b@{REVISION}/record.json",
+            **({"build_context_root": "s3://bucket/contexts/"} if "environment-rebuild" in changes else {}),
+        },
+    }
+    return IngestConfig.model_validate(payload)
+
+
+def declare_job(root: Path, counts: dict) -> StageJob:
+    policy = improve_policy(("environment-rebuild", "ruled-row-exclusion"))
+    work = root / uuid4().hex
+    manifest = RowDiffManifest(rows=(), **counts)
+    diff_ref = seal_manifest(manifest.model_dump(mode="json"), str(work / "improve-diff.json"))
+    starting_ref = seal_manifest(
+        {
+            "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": {
+                "dataset_id": "original/d",
+                "dataset_revision": "e" * 40,
+                "status": "Available",
+            }
+        },
+        str(work / "starting.json"),
+    )
+    execution = IngestExecution(
+        policy=policy,
+        source_revision=REVISION,
+        artifact_version="2026.11.30.1",
+        artifact_root=str(root / "artifacts"),
+        worker_argv=("uv", "run", "python"),
+        initial_artifacts={},
+    )
+    inputs = StageInputs(
+        stage=IngestStage.DECLARE,
+        source_id=policy.source_id,
+        config_sha256=policy.digest(),
+        source_revision=REVISION,
+        worker_argv_sha256=canonical_sha256({"argv": list(execution.worker_argv)}),
+        dependencies={},
+        artifacts={"starting-declarations": starting_ref, "convert/improve-diff": diff_ref},
+    )
+    return StageJob(execution=execution, inputs=inputs, output_root=str(root / "out"))
+
+
+def test_improve_declare_seals_the_record(tmp_path) -> None:
+    outputs = improve_declare_record(
+        declare_job(
+            tmp_path,
+            {"served_count": 3, "candidate_count": 2, "unchanged_count": 1, "improved_count": 1, "dropped_count": 1},
+        )
+    )
+    record = json.loads(Path(outputs["improvement-record"].uri).read_text())
+    assert record["served_dataset_id"] == "original/d"
+    assert record["served_revision"] == "e" * 40
+    assert record["candidate_revision"] == REVISION
+    assert record["changes"] == ["environment-rebuild", "ruled-row-exclusion"]
+    assert (record["served_count"], record["candidate_count"]) == (3, 2)
+
+
+def test_improve_declare_reverifies_conservation(tmp_path) -> None:
+    with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*does not partition"):
+        improve_declare_record(
+            declare_job(
+                tmp_path,
+                {"served_count": 5, "candidate_count": 2, "unchanged_count": 1, "improved_count": 1, "dropped_count": 1},
+            )
+        )
+    with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*does not equal"):
+        improve_declare_record(
+            declare_job(
+                tmp_path,
+                {"served_count": 3, "candidate_count": 3, "unchanged_count": 1, "improved_count": 1, "dropped_count": 1},
+            )
+        )
+
+
+def test_improve_declare_requires_the_diff_and_the_starting_pin(tmp_path) -> None:
+    job = declare_job(
+        tmp_path,
+        {"served_count": 3, "candidate_count": 2, "unchanged_count": 1, "improved_count": 1, "dropped_count": 1},
+    )
+    stripped = StageJob(
+        execution=job.execution,
+        inputs=job.inputs.model_copy(
+            update={"artifacts": {"starting-declarations": job.inputs.artifacts["starting-declarations"]}}
+        ),
+        output_root=job.output_root + "-2",
+    )
+    with pytest.raises(ValueError, match="improve-diff manifest"):
+        improve_declare_record(stripped)
+    bare = StageJob(
+        execution=job.execution,
+        inputs=job.inputs.model_copy(
+            update={"artifacts": {"convert/improve-diff": job.inputs.artifacts["convert/improve-diff"]}}
+        ),
+        output_root=job.output_root + "-3",
+    )
+    with pytest.raises(ValueError, match="starting declaration"):
+        improve_declare_record(bare)

@@ -47,7 +47,8 @@ from experiments.post_training.task_curation.census_binding import (
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission, qualified_source
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestStage
+from experiments.post_training.task_curation.ingest_stages.improve_diff import improve_declare_record
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode, IngestStage
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.overlap import baseline_survey, review_population
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
@@ -494,7 +495,10 @@ def declare_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Publish, remeasure and seal a qualification for host-side Git landing."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
     parent_receipt(job.execution, IngestStage.SAMPLE_QC, job.inputs.dependencies[IngestStage.SAMPLE_QC])
-    return publish_qualification(job)
+    outputs = publish_qualification(job)
+    if job.execution.policy.mode is IngestMode.IMPROVE:
+        outputs.update(improve_declare_record(job))
+    return outputs
 
 
 def publish_qualification(job: StageJob) -> dict[str, ArtifactRef]:

@@ -111,10 +111,10 @@ def execution_handlers(
     """Select each stage's handler for one execution.
 
     A stage the config's carry-forward input covers runs the shared carry-forward
-    verifier in every workflow. Improve keeps its fail-closed guards: uncovered stages
-    before the plan's re-entry point (except CONVERT, which computes the conservation
-    diff) and the declare stage must not run ingest work — the conservation declare
-    body is still to land.
+    verifier in every workflow. Improve keeps its fail-closed guards for uncovered
+    stages before the plan's re-entry point (CONVERT is exempt — it computes the
+    conservation diff; DECLARE runs the generic qualification publication plus the
+    conservation record).
     """
     covered = set(policy.carry_forward.receipts) if policy.carry_forward is not None else set()
 
@@ -122,7 +122,7 @@ def execution_handlers(
         def run(job: StageJob) -> dict[str, ArtifactRef]:
             raise ValueError(
                 f"the improve plan carries {stage.value} forward; its carry-forward verifier "
-                "or the conservation declare body is not implemented, so the execution fails closed"
+                "is not covered by the config, so the execution fails closed"
             )
 
         return run
@@ -136,7 +136,7 @@ def execution_handlers(
             and plan is not None
             and stage is not IngestStage.CLAIM
             and stage is not IngestStage.CONVERT
-            and (not plan.re_measures(stage) or stage is IngestStage.DECLARE)
+            and not plan.re_measures(stage)
         ):
             handlers[stage] = refuse(stage)
         else:

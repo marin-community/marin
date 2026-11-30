@@ -88,8 +88,8 @@ def test_execution_handlers_refuse_pre_reentry_and_declare() -> None:
         handlers[IngestStage.LICENSE](None)
     with pytest.raises(ValueError, match="carries stage-upstream forward"):
         handlers[IngestStage.STAGE_UPSTREAM](None)
-    with pytest.raises(ValueError, match="conservation declare body"):
-        handlers[IngestStage.DECLARE](None)
+    # DECLARE runs the generic qualification publication plus the conservation record.
+    assert handlers[IngestStage.DECLARE] is generic[IngestStage.DECLARE]
     # The claim stage behaves generically for improve (the synthetic work claim).
     assert handlers[IngestStage.CLAIM] is generic[IngestStage.CLAIM]
     # Re-measured stages pass through to the generic handlers.
@@ -108,8 +108,8 @@ def test_execution_handlers_guard_census_reentry_classes() -> None:
     with pytest.raises(ValueError, match="carries dedup forward"):
         handlers[IngestStage.DEDUP](None)
     assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
-    with pytest.raises(ValueError, match="conservation declare body"):
-        handlers[IngestStage.DECLARE](None)
+    # DECLARE runs the generic qualification publication plus the conservation record.
+    assert handlers[IngestStage.DECLARE] is generic[IngestStage.DECLARE]
 
 
 def test_execution_handlers_select_the_carry_verifier_in_every_mode() -> None:
