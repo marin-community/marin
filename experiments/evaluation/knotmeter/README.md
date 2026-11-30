@@ -4,6 +4,17 @@ The recipe pins Snowball's model and tokenizer revisions, the released AgentX
 harness, and the Weka trace revision and checksum. Prepare the replay once on
 CPU. Run it against both servers using the same receipt and accelerator type.
 
+For an Iris job, pass `agentx_environment()` from
+`experiments.evaluation.knotmeter.iris_environment` as the job's `environment`.
+Use the `workload` module as the CPU preparation entry point. For a colocated
+server and profiler, pass the server's workspace extras to
+`agentx_environment(extras=...)` and launch the profiler from that job. Iris
+installs the pinned harness in `.agentx-venv` during setup.
+
+To prepare or profile from a local checkout, first provision the same venv by
+running `bash experiments/evaluation/knotmeter/setup-agentx.sh` from the repository
+root.
+
 ```bash
 uv run python -m experiments.evaluation.knotmeter.workload \
   --series experiments/evaluation/knotmeter/snowball-v01-tpu-64k.yaml \

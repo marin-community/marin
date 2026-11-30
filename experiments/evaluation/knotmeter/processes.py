@@ -10,7 +10,9 @@ import signal
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TextIO
 
 import psutil
 
@@ -42,13 +44,11 @@ def sample_client(process: subprocess.Popen, output: Path, stopped: threading.Ev
             stopped.wait(10)
 
 
-def logged_process(command: list[str], environment: dict[str, str], log: Path) -> subprocess.Popen:
-    """Keep file artifacts and native Iris logs, including interrupted attempts."""
-    return subprocess.Popen(
-        ["bash", "-o", "pipefail", "-c", '"$@" 2>&1 | tee "$AGENTX_LOG_FILE"', "agentx-log", *command],
-        env=environment | {"AGENTX_LOG_FILE": str(log)},
-        start_new_session=True,
-    )
+def _stream_log(output: TextIO, artifact: TextIO) -> None:
+    for line in output:
+        artifact.write(line)
+        artifact.flush()
+        print(line, end="", flush=True)
 
 
 def stop_group(process: subprocess.Popen) -> None:
@@ -72,7 +72,23 @@ def stop_group(process: subprocess.Popen) -> None:
 def run_logged(
     command: list[str], environment: dict[str, str], log: Path, timeout: int, *, sample: Path | None = None
 ) -> None:
-    with logged_process(command, environment, log) as process:
+    """Run a child process while streaming its logs and sampling its process tree."""
+    with (
+        log.open("w") as artifact,
+        subprocess.Popen(
+            command,
+            env=environment,
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        ) as process,
+        ThreadPoolExecutor(max_workers=1) as log_reader,
+    ):
+        assert process.stdout is not None
+        log_copy = log_reader.submit(_stream_log, process.stdout, artifact)
         stopped = threading.Event()
         sampler = threading.Thread(target=sample_client, args=(process, sample, stopped)) if sample is not None else None
         if sampler is not None:
@@ -82,7 +98,10 @@ def run_logged(
             if result:
                 raise subprocess.CalledProcessError(result, command)
         finally:
-            stop_group(process)
-            stopped.set()
-            if sampler is not None:
-                sampler.join()
+            try:
+                stop_group(process)
+            finally:
+                stopped.set()
+                if sampler is not None:
+                    sampler.join()
+                log_copy.result()

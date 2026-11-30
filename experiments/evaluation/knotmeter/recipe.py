@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build isolated upstream commands without importing the Marin workspace."""
+"""Build commands for the separately provisioned AgentX runtime."""
 
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import yaml
 DIRECTORY = Path(__file__).parent
 SERIES_PATH = DIRECTORY / "snowball-v01-tpu-64k.yaml"
 REQUIREMENTS_PATH = DIRECTORY / "requirements-harness.txt"
+AGENTX_BIN = DIRECTORY.parents[2] / ".agentx-venv" / "bin"
 PREPARATION_VERSION = 1
 SERVER_PORT = 38197
 
@@ -19,22 +20,18 @@ def load_series(path: Path = SERIES_PATH) -> dict:
     return yaml.safe_load(path.read_text())
 
 
-def harness_command(series: dict) -> list[str]:
-    return [
-        "uvx",
-        "--python",
-        "3.12",
-        "--from",
-        f"agentx-harness=={series['harness_version']}",
-        "--with-requirements",
-        str(REQUIREMENTS_PATH),
-    ]
+def _agentx_executable(name: str) -> str:
+    executable = AGENTX_BIN / name
+    if not executable.is_file():
+        raise FileNotFoundError(
+            f"{executable} is missing. Use agentx_environment() on Iris or run bash {DIRECTORY / 'setup-agentx.sh'}."
+        )
+    return str(executable)
 
 
-def preparation_command(series: dict, series_path: Path, bundle: Path) -> list[str]:
+def preparation_command(series_path: Path, bundle: Path) -> list[str]:
     return [
-        *harness_command(series),
-        "python",
+        _agentx_executable("python"),
         "-m",
         "experiments.evaluation.knotmeter.prepare",
         "--series",
@@ -97,8 +94,7 @@ def benchmark_command(
     series: dict, concurrency: int, url: str, output: Path, *, metrics_url: str | None = None
 ) -> list[str]:
     return [
-        *harness_command(series),
-        "agentx",
+        _agentx_executable("agentx"),
         *profile_arguments(series, concurrency, url, output, metrics_url=metrics_url),
     ]
 

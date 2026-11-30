@@ -70,7 +70,7 @@ def preparation_recipe(series: dict) -> dict:
 def check_native_cache(bundle: Path, series_path: Path, log: Path) -> None:
     series = load_series(series_path)
     run_logged(
-        [*preparation_command(series, series_path, bundle), "--check"],
+        [*preparation_command(series_path, bundle), "--check"],
         workload_environment(bundle, series),
         log,
         timeout=300,
@@ -131,7 +131,7 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
     for variable in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "TRANSFORMERS_OFFLINE"):
         environment.pop(variable, None)
     run_logged(
-        preparation_command(series, series_path, bundle),
+        preparation_command(series_path, bundle),
         environment,
         work / "preparation.log",
         timeout=series["prepare_timeout"],
