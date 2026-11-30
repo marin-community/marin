@@ -230,6 +230,8 @@ evaluations:
     protocol: package-timeouts
     run:
       concurrency: 32
+      task_machine:
+        image_build: declarative
   bixbench-pi:
     benchmark: bixbench
     protocol: package-timeouts
