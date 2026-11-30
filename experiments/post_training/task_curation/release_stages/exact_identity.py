@@ -206,8 +206,8 @@ def compare(left: IdentityCensus, right: IdentityCensus) -> dict:
     }
 
 
-def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
-    """Measure a registered regional identity census without changing either population."""
+def verified_inputs(reference: ArtifactRef, repo_root: Path) -> ExactIdentityInputs:
+    """Validate the landed worker and exact frozen release scope before any census."""
     inputs = ExactIdentityInputs.model_validate(read_ref(reference))
     if guard.attested_revision() != inputs.producer_revision:
         raise ValueError("Exact identity worker differs from its sealed producer")
@@ -218,8 +218,13 @@ def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
         raise ValueError("Exact identity inputs belong to another frozen cut")
     if inputs.artifact_root != str(StoragePath(plan["release_root"]) / "exact-identity"):
         raise ValueError("Exact identity output is outside its frozen release")
-    sources = sorted(inputs.fingerprints)
-    measured = [census(inputs.fingerprints[source], StoragePath(inputs.artifact_root).bucket) for source in sources]
+    return inputs
+
+
+def seal_measurement(
+    reference: ArtifactRef, inputs: ExactIdentityInputs, sources: list[str], measured: list[IdentityCensus]
+) -> ArtifactRef:
+    """Seal the population diagnostics and refuse incomplete exact totals."""
     attempt = StoragePath(inputs.artifact_root) / "attempts" / uuid4().hex
     residuals = {}
     for source, measured_source in zip(sources, measured, strict=True):
@@ -257,3 +262,11 @@ def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     if residuals:
         raise ValueError(f"Exact identity UNAVAILABLE; complete population diagnostics sealed at {result.uri}")
     return result
+
+
+def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
+    """Measure both complete populations and publish their typed diagnostic result."""
+    inputs = verified_inputs(reference, repo_root)
+    sources = sorted(inputs.fingerprints)
+    measured = [census(inputs.fingerprints[source], StoragePath(inputs.artifact_root).bucket) for source in sources]
+    return seal_measurement(reference, inputs, sources, measured)
