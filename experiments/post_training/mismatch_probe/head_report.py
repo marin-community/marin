@@ -6,8 +6,7 @@
 The Snowball and Mochi head probes run the same five arms (BF16 baseline,
 BF16 repeat, FP32 serving only, FP32 learner only, FP32 in both) over the
 same collected responses and captured routes. This module holds the archive
-checks and scoring those probes share; the per-model report CLIs import
-:func:`summarize` and pass their archive paths in arm order.
+checks, scoring and repeat contrasts for those probes.
 """
 
 from __future__ import annotations
@@ -34,12 +33,15 @@ from experiments.post_training.mismatch_probe.report import (
     ArchiveData,
     _comparison_rows,
     _finite_json,
+    _rescore_scoring,
     _route_counts,
+    _trainer_scoring,
     load_archive,
 )
 
-REPLAY = "trainer@0:router_replay"
-SERVING = "vllm.rescore@0"
+ROUTER_REPLAY_MODE = "router_replay"
+REPLAY = _trainer_scoring(0, ROUTER_REPLAY_MODE)
+SERVING = _rescore_scoring(0)
 METRICS = (
     "tokens",
     "abs_mean",

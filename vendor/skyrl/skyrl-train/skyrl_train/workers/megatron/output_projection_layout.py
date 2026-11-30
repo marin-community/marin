@@ -90,6 +90,9 @@ def use_fp32_output_projection(projection: nn.Module) -> None:
 
 def install_fp32_output_projection(model_chunks) -> None:
     """Enable the FP32 head on supported TP1 GPT output layers."""
+    # megatron.core is optional in CPU test environments: tests stub these
+    # modules in sys.modules before calling this function, so the imports
+    # must stay local to keep this module importable without megatron.
     from megatron.core.tensor_parallel.layers import ColumnParallelLinear
     from megatron.core.utils import get_attr_wrapped_model
 
