@@ -295,8 +295,9 @@ def _sample(
     extracted = detail.get("extracted")
     metrics = detail.get("metrics", {})
     if not metrics and grade.reward is not None and grade.status in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE):
-        if len(protocol.metrics) == 1:
-            metrics = {protocol.primary_metric: grade.reward}
+        graded = [metric.name for metric in protocol.metrics if metric.any_trial_of is None]
+        if len(graded) == 1:
+            metrics = {graded[0]: grade.reward}
         elif grade.status is Outcome.GRADED:
             raise ValueError(f"Multi-metric grader must return its named metrics: {protocol.benchmark}")
         # Submission extraction can fail before source component metrics exist.
@@ -317,7 +318,7 @@ def _sample(
         ),
         grading=Grading(
             method="taskcompendium:" + task.grader.kind,
-            metric=protocol.primary_metric,
+            metric=protocol.attempt_metric,
             score=grade.reward,
             passed=grade.passed,
             detail=json.dumps(dataclasses.asdict(grade), allow_nan=False),
@@ -326,7 +327,7 @@ def _sample(
         correct=(
             grade.reward == 1
             if grade.reward is not None
-            and next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
+            and next(metric.kind for metric in protocol.metrics if metric.name == protocol.attempt_metric)
             == MetricKind.BINARY
             else None
         ),

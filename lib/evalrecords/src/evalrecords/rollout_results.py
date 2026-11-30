@@ -73,7 +73,8 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     for name, entries in groups.items():
         datasets = {entry["dataset"] for entry, _ in entries}
         rows = [row for row in attempts.values() if row["dataset"] in datasets]
-        primary = next(metric for metric in entries[0][1].metrics if metric.name == entries[0][1].primary_metric)
+        protocol = entries[0][1]
+        primary = next(metric for metric in protocol.metrics if metric.name == protocol.attempt_metric)
         errors = defaultdict(int)
         scored, correct = 0, 0
         for attempt in rows:
@@ -118,6 +119,15 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
+def _any_trial(observations: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """One observation per item that passes when any of the item's trials passes."""
+    items: dict[str, tuple[float, float]] = {}
+    for source, value, weight in observations:
+        passed, first_weight = items.get(source, (0.0, weight))
+        items[source] = (max(passed, value), first_weight)
+    return [(source, value, weight) for source, (value, weight) in items.items()]
+
+
 def _benchmark_summary(
     protocol: EvaluationProtocol,
     datasets: list[str],
@@ -144,11 +154,11 @@ def _benchmark_summary(
             continue
         sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
         observed = dict(sample["metrics"] or {})
-        if protocol.primary_metric not in observed:
+        if protocol.attempt_metric not in observed:
             score = (sample["grading"] or {}).get("score")
             if score is None:
                 continue
-            observed[protocol.primary_metric] = score
+            observed[protocol.attempt_metric] = score
         weights = {}
         if protocol.summary is SummaryKind.WEIGHTED_MEAN:
             grade = json.loads(sample["grading"]["detail"])
@@ -167,6 +177,14 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
+    for metric in protocol.metrics:
+        if metric.any_trial_of is None:
+            continue
+        if metric.any_trial_of in values:
+            values[metric.name] = _any_trial(values[metric.any_trial_of])
+        for group_metrics in group_values.values():
+            if metric.any_trial_of in group_metrics:
+                group_metrics[metric.name] = _any_trial(group_metrics[metric.any_trial_of])
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])

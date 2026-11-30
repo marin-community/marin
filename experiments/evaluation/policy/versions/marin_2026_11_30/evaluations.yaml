@@ -20,7 +20,8 @@ together_key: &together_key
 - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
 
 # Chat benchmarks that set no reply cap of their own get 65,536 tokens, the budget the October policy's 73,728-token
-# window left them, so a reply that never closes its reasoning costs the same on every baseline.
+# window left them, so a reply that never closes its reasoning costs the same on every baseline. ARC-AGI-2,
+# IMO-AnswerBench, IMO-ProofBench and FrontierScience set no cap here: each reply gets the window its prompt leaves.
 evaluations:
   # Knowledge and reasoning.
   gpqa-diamond:
@@ -35,8 +36,6 @@ evaluations:
       max_tokens: 65536
   arc-agi-2:
     benchmark: arc-agi-2
-    run:
-      max_tokens: 65536
   winogrande:
     benchmark: winogrande
   boolq:
@@ -101,14 +100,12 @@ evaluations:
   imo-answerbench:
     benchmark: imo-answerbench
     run:
-      max_tokens: 65536
       judge: *together_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: *together_key
   imo-proofbench:
     benchmark: imo-proofbench
     run:
-      max_tokens: 65536
       judge: *glm_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: *together_key
@@ -135,14 +132,12 @@ evaluations:
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
     run:
-      max_tokens: 65536
       judge: *together_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: *together_key
   frontierscience-research:
     benchmark: frontierscience-research
     run:
-      max_tokens: 65536
       judge: *together_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: *together_key
@@ -157,6 +152,8 @@ evaluations:
       max_tokens: 65536
   cruxeval:
     benchmark: cruxeval
+    run:
+      max_tokens: 65536
   livecodebench:
     benchmark: livecodebench
     run:

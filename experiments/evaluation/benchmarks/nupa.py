@@ -77,7 +77,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     ),
                     protocol=EvaluationProtocol(
                         benchmark=name,
-                        version="2026.11.28",
+                        version="2026.11.30",
                         operation=OperationKind.CHAT_GENERATION,
                         # NUPA measures direct answers without chain of thought (arXiv 2411.03766, section 2.4), so
                         # thinking is off; the cap leaves room for models that still reason at their lowest effort.
@@ -85,7 +85,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                             temperature=None,
                             top_p=None,
                             top_k=None,
-                            max_tokens=16384,
+                            max_tokens=65536,
                             stop=(),
                             chat_template_kwargs={"enable_thinking": False},
                         ),

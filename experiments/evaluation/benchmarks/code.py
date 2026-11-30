@@ -45,6 +45,7 @@ def python_source(
     source: HfSource,
     population: int,
     max_tokens: int | None,
+    version: str,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     completion = suite == "humaneval"
     return RlDataSource(
@@ -70,7 +71,7 @@ def python_source(
             ),
             protocol=EvaluationProtocol(
                 benchmark=name,
-                version="2026.11.02",
+                version=version,
                 operation=OperationKind.TEXT_GENERATION if completion else OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -109,6 +110,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=164,
             max_tokens=1024,
+            version="2026.11.02",
         ),
         python_source(
             name="HumanEvalPlus",
@@ -121,6 +123,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=164,
             max_tokens=None,
+            version="2026.11.02",
         ),
         python_source(
             name="MBPPPlus",
@@ -134,6 +137,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=378,
             max_tokens=None,
+            version="2026.11.02",
         ),
         python_source(
             name="CruxEval",
@@ -146,7 +150,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 read=read_crux,
             ),
             population=1600,
-            max_tokens=2048,
+            max_tokens=None,
+            version="2026.11.30",
         ),
     ]
 

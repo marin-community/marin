@@ -66,8 +66,8 @@ A report of this policy's results states, for each model, the reasoning setting 
 of models that cannot turn reasoning off (Glimmer, K2, Mistral, Trinity, Beam, GLM, and Snowball, which often ignores
 `/nothink`) are labelled with the setting they ran at, not as non-thinking. Each score is reported with the mean
 output tokens per item, so differences in reasoning compute stay visible. Reports name each agent evaluation's
-harness, and note that chat evaluations cap replies at 65,536 tokens, below the output budgets some developers
-report with.
+harness, and note that chat evaluations cap replies at 65,536 tokens (ARC-AGI-2, IMO-AnswerBench, IMO-ProofBench and
+FrontierScience at the window the prompt leaves), below the output budgets some developers report with.
 
 ## Evaluations
 
@@ -89,6 +89,10 @@ Pi leaves out the tasks whose images that install cannot build over, which fail 
 mostly Alpine, and `qemu-startup`, whose `apt-get update` fails). Compare Pi with the other harness on the tasks both
 run.
 
+ARC-AGI-2's primary metric is ARC Prize's pass@2 (`pass_at_2`): a test input passes if either of its two attempts
+is correct, and each input weighs one over its task's test-input count. Its task-weighted pass@1 (`accuracy`) is
+reported beside it.
+
 Judged evaluations use Together's `openai/gpt-oss-120b`, except IMO-ProofBench and PHYSICS-Verified, which use
 Together's `zai-org/GLM-5.3-Flash`. GLM-5.3-Flash is also a baseline, so its scores on those two are graded by
 itself.
@@ -103,12 +107,13 @@ Run, with a known difference:
 | Benchmark | October | This policy |
 | --- | --- | --- |
 | Every baseline | served at 73,728 tokens | served at 131,072 |
-| Chat benchmarks without their own reply cap | replies up to the 73,728-token window | replies up to 65,536 tokens |
+| Chat benchmarks without their own reply cap | replies up to the 73,728-token window | replies up to 65,536 tokens; ARC-AGI-2, IMO-AnswerBench, IMO-ProofBench and FrontierScience up to the window less the prompt and a 64-token reserve |
 | Terminal-Bench 2.1, OT-TBLite, BixBench, DS-1000, BFCL | every agent 1,800 s and verifier 300 s | each package's own limits: up to 12,000 s on Terminal-Bench 2.1, 600–3,600 s on OT-TBLite, 3,600 s on BixBench, 900 s on DS-1000, 300 s on BFCL |
 | BixBench | MiniMax-M3 judge served beside the candidate | Together `openai/gpt-oss-120b` |
 | GPQA Diamond, MRCR, IFBench, OlympiadBench and the other chat benchmarks of [#12221](https://github.com/marin-community/marin/pull/12221) | reasoning and answer graded together | final answer graded |
 | GSM8K | 0-shot "Answer:" prompt, thinking off | lm-eval's gsm8k_cot_llama: 8-shot chain of thought as chat turns, each asking for "The final answer is N", at the thinking-on setting |
-| NUPA | thinking left to the model, replies up to the window | thinking off, as the benchmark specifies; replies up to 16,384 tokens for models that still reason |
+| NUPA | thinking left to the model, replies up to the window | thinking off, as the benchmark specifies; replies up to 65,536 tokens for models that still reason |
+| CRUXEval | replies up to 2,048 tokens, thinking off | thinking off, replies up to 65,536 tokens for models that still reason |
 | OlympiadBench | 30 Evalchemy items, 14 of them multimodal physics without their figures, 10 trials, replies up to 32,768 tokens | OE_TO_maths_en_COMP (675 text-only math problems), 1 trial, replies up to 65,536; a multi-part answer needs every part |
 | IFBench | thinking off | the thinking-on setting, final answer graded |
 | SimpleQA Verified | replies up to 2,048 tokens | up to 16,384, for models that reason with thinking off |

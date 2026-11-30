@@ -304,6 +304,9 @@ class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
+    any_trial_of: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The binary metric this one reduces per item: an item passes when any of its trials passes it (pass@k
+    over the protocol's trials). Graders don't emit such a metric; the summary derives it."""
 
 
 class Metrics:
@@ -378,7 +381,20 @@ class EvaluationProtocol(EvaluationModel):
                 raise ValueError("Each likelihood metric must declare its normalization")
         elif self.likelihood_metrics:
             raise ValueError("Generation protocols cannot declare likelihood metrics")
+        graded = {metric.name: metric for metric in self.metrics if metric.any_trial_of is None}
+        for metric in self.metrics:
+            if metric.any_trial_of is None:
+                continue
+            source = graded.get(metric.any_trial_of)
+            if metric.kind is not MetricKind.BINARY or source is None or source.kind is not MetricKind.BINARY:
+                raise ValueError(f"{metric.name} must be binary and reduce a graded binary metric over trials")
         return self
+
+    @property
+    def attempt_metric(self) -> str:
+        """The metric each attempt is graded on: the primary metric, or the graded one it reduces over trials."""
+        primary = next(metric for metric in self.metrics if metric.name == self.primary_metric)
+        return primary.any_trial_of or primary.name
 
     @property
     def fingerprint(self) -> str:
