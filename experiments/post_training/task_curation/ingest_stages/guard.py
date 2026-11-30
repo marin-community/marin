@@ -27,6 +27,35 @@ from experiments.post_training.task_curation.release_stages.guard import (
 
 STAGE_DIRECTORY = Path("experiments/post_training/task_curation/ingest_stages")
 SOURCE_SUFFIXES = frozenset({".py", ".json", ".toml", ".yaml", ".yml", ".sh", ".lock", ".proto"})
+
+# The worker bundle carries what the workers import and sync: the machinery's
+# experiments tree, the workspace sources the container's scoped uv-sync builds
+# (the WORKER_PACKAGES path-dep closure spans lib/ and infra/ — marin-root's
+# closure reaches marin-deploy at infra/deploy, and the machinery imports
+# infra.marina.apps.rl_data_catalog), and the root lock/config the sync reads.
+# The root LICENSE rides (marin-root's hatchling reads ../../LICENSE) and the
+# root config/ rides (lib/rigging's hatchling forced-includes ../../config as
+# rigging/clusters — the worker's uv sync fails without it).
+# Everything else in the repository is excluded so the bundle stops tracking
+# total repository growth — the repo-wide suffix sweep this replaces also
+# re-admitted tests and docs (iris --include overrides the default exclusions),
+# and its weight grew with every lane's landing until it crossed iris's 25MB
+# bundle cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
+# checkout_witness filters its tracked-file set with the same pattern: the
+# witness attests exactly what the bundle carries, because the worker
+# re-verifies every witness digest against the bundle's checkout in-region.
+BUNDLE_SOURCE_ROOTS = (
+    "experiments/",
+    "lib/",
+    "infra/",
+    "config/",
+)
+BUNDLE_EXCLUDE_PATTERN = (
+    "^(?!("
+    + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS)
+    + "|pyproject\\.toml$|uv\\.lock$|LICENSE$|.python-version$"
+    + "|atlas-ingest-request\\.json$|atlas-ingest-landings\\.jsonl$|atlas-resurvey-request\\.json$))"
+)
 PIN_LITERAL = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
 LOCATION_LITERAL = re.compile(r"(?:s3|gs|hf|file|https?)://[^\s/]+|/(?:Users|home|workspace|tmp)/\S+")
 MEASURED_FIELDS = frozenset(
@@ -141,21 +170,39 @@ def local_source_path(repo_root: Path, name: str) -> Path:
 
 
 def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
-    """Measure Git-visible source/config bytes, including current preflight edits."""
+    """Measure the machinery's Git-visible source/config bytes, including preflight edits.
+
+    The witness attests exactly the files the worker bundle carries: the tracked
+    source-suffix files inside the bundle's keep-set (the same
+    BUNDLE_EXCLUDE_PATTERN the iris submission excludes with) plus the stage
+    and converter files the policy requires. Files outside the bundle cannot
+    execute in the container, and the worker re-verifies every witness digest
+    against the bundle's checkout in-region — a witness file the bundle drops
+    dies there (the slim bundle dropped the repo's skill YAMLs and the
+    openreasoning prepare died on .agents/skills in-region).
+    """
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
     names = (
         subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=repo_root)
         .decode()
         .split("\0")
     )
-    # Agent-workflow metadata is harness material, not worker source: nothing in
-    # the worker's import graph reads it, and the slimmed ingest bundles carry
-    # only the machinery's source roots (mirroring iris's collector, which
-    # excludes the same trees). Attesting it would force those files into every
-    # bundle or fail the container's witness verification.
-    names = [name for name in names if name and not name.startswith((".agents/", ".claude/", ".codex/", ".github/"))]
+    # Agent-workflow metadata (and every other tracked tree outside the bundle's
+    # keep-set) is subsumed by the BUNDLE_EXCLUDE_PATTERN filter below — the
+    # witness attests exactly what the bundle carries, per the docstring.
     required = required_source_files(repo_root, policy)
-    paths = {repo_root / name for name in names if Path(name).suffix in SOURCE_SUFFIXES} | required
+    out_of_bundle = sorted(
+        path.relative_to(repo_root).as_posix()
+        for path in required
+        if re.search(BUNDLE_EXCLUDE_PATTERN, path.relative_to(repo_root).as_posix()) is not None
+    )
+    if out_of_bundle:
+        raise ValueError(f"required stage or converter files sit outside the worker bundle: {out_of_bundle[:8]}")
+    paths = {
+        repo_root / name
+        for name in names
+        if name and Path(name).suffix in SOURCE_SUFFIXES and re.search(BUNDLE_EXCLUDE_PATTERN, name) is None
+    } | required
     files = {}
     for path in sorted(paths):
         name = path.relative_to(repo_root).as_posix()
@@ -166,6 +213,9 @@ def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
 def verify_source_witness(repo_root: Path, policy: IngestConfig, witness: SourceWitness) -> None:
     if witness.policy_sha256 != policy.digest():
         raise ValueError("source witness belongs to another ingest policy")
+    out_of_bundle = sorted(name for name in witness.files if re.search(BUNDLE_EXCLUDE_PATTERN, name) is not None)
+    if out_of_bundle:
+        raise ValueError(f"the witness attests files the worker bundle drops: {out_of_bundle[:8]}")
     required = {path.relative_to(repo_root).as_posix() for path in required_source_files(repo_root, policy)}
     if required - witness.files.keys():
         raise ValueError("worker has unattested stage or converter files")

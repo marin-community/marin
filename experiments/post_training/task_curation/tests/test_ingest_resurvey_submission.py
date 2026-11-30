@@ -8,10 +8,8 @@ from pathlib import Path
 
 from experiments.post_training.task_curation.ingest_stages.environment import WORKER_PACKAGES
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
-from experiments.post_training.task_curation.ingest_stages.submission import (
-    BUNDLE_EXCLUDE_PATTERN,
-    resurvey_command,
-)
+from experiments.post_training.task_curation.ingest_stages.guard import BUNDLE_EXCLUDE_PATTERN
+from experiments.post_training.task_curation.ingest_stages.submission import resurvey_command
 
 CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/multiturnchat-repair.json"
 

@@ -14,7 +14,7 @@ from iris.cluster.bundle import MAX_BUNDLE_SIZE_BYTES
 from iris.cluster.client.bundle import collect_workspace_files, create_workspace_zip
 
 from experiments.post_training.task_curation.ingest_stages.environment import WORKER_PACKAGES
-from experiments.post_training.task_curation.ingest_stages.submission import (
+from experiments.post_training.task_curation.ingest_stages.guard import (
     BUNDLE_EXCLUDE_PATTERN,
     BUNDLE_SOURCE_ROOTS,
 )

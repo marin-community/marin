@@ -14,6 +14,8 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.guard import (
+    BUNDLE_EXCLUDE_PATTERN,
+    BUNDLE_SOURCE_ROOTS,
     STAGE_DIRECTORY,
     assert_bundle_allowed,
     assert_checkout_allowed,
@@ -23,10 +25,6 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
 from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
-from experiments.post_training.task_curation.ingest_stages.submission import (
-    BUNDLE_EXCLUDE_PATTERN,
-    BUNDLE_SOURCE_ROOTS,
-)
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"
 
@@ -240,3 +238,33 @@ def test_the_worker_bundle_keeps_the_root_config_dir(checkout):
     for path in ("config/marin.yaml", "config/other-cluster.yaml"):
         assert re.search(BUNDLE_EXCLUDE_PATTERN, path) is None, f"the bundle excludes {path}"
     assert re.search(BUNDLE_EXCLUDE_PATTERN, "README.md") is not None
+
+
+def test_the_witness_stays_inside_the_worker_bundle(checkout):
+    """The witness attests only files the worker bundle carries.
+
+    The worker re-verifies every witness digest against the bundle's checkout
+    in-region; a witness file the bundle's exclude drops dies there — the slim
+    bundle dropped the repo's tracked skill YAMLs and the openreasoning prepare
+    died on .agents/skills in-region. The witness therefore shares the bundle's
+    keep-set: tracked source files outside it are not attested.
+    """
+    root, policy = checkout
+    skill = root / ".agents/skills/research-engineering/agents/openai.yaml"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("agent: default\n")
+    workflow = root / ".github/workflows/ci.yaml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: push\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Worker"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Add out-of-bundle source files"], cwd=root, check=True)
+
+    witness = checkout_witness(root, policy)
+
+    assert ".agents/skills/research-engineering/agents/openai.yaml" not in witness.files
+    assert ".github/workflows/ci.yaml" not in witness.files
+    converter = Path(*policy.converter_module.split(".")).with_suffix(".py")
+    assert converter.as_posix() in witness.files
+    for name in witness.files:
+        assert re.search(BUNDLE_EXCLUDE_PATTERN, name) is None, f"witness attests {name} outside the bundle"
