@@ -40,6 +40,7 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestStage
 from experiments.post_training.task_curation.ingest_stages.publication import declare_stage
 from experiments.post_training.task_curation.ingest_stages.receipts import StageInputs
+from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
@@ -52,10 +53,13 @@ TASKS = 3
 TASK_SPECS_SHA256 = "c" * 64
 CONVERTER_VERSION = "2026.11.29.fixture"
 CONVERTER_REVISION = "d" * 40
+RULED_LOCATOR = "tasks.parquet:2420"
+RULED_ID = "rst-validated-2420"
 
 
-def task(env_image: str | None = None) -> dict:
+def task(doc_id: str, env_image: str | None = None) -> dict:
     return {
+        "id": doc_id,
         "context": {"messages": ["solve it"]},
         "environment_requirements": {"docker_image": env_image, "docker_build": None},
         "grader": {"kind": "script", "environment": {"docker_image": env_image}},
@@ -127,7 +131,22 @@ def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
     table = pa.table(
         {
             ROW_LOCATOR_COLUMN: list(rows),
-            TASK_COLUMN: [json.dumps(row) for row in rows.values()],
+            TASK_COLUMN: [json.dumps(document) for document in rows.values()],
+        }
+    )
+    path = root / name
+    pq.write_table(table, str(path))
+    return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def release_parquet(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
+    """The staged candidate release: one row per TaskSpec document, content-hash bound."""
+    documents = [(identity, json.dumps(document)) for identity, document in rows.items()]
+    table = pa.table(
+        {
+            "id": [identity for identity, _ in documents],
+            "task_spec": [serialized for _, serialized in documents],
+            "task_sha256": [hashlib.sha256(serialized.encode()).hexdigest() for _, serialized in documents],
         }
     )
     path = root / name
@@ -136,7 +155,15 @@ def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
 
 
 def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> ConvertedPopulation:
-    shard = parquet_shard(root, "candidate.parquet", candidate_rows)
+    table = pa.table(
+        {
+            ROW_LOCATOR_COLUMN: [locator(str(index)) for index, identity in enumerate(sorted(candidate_rows))],
+            TASK_COLUMN: [json.dumps(document) for _, document in sorted(candidate_rows.items())],
+        }
+    )
+    path = root / "candidate.parquet"
+    pq.write_table(table, str(path))
+    shard = ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     return ConvertedPopulation(
         input_sha256=SHA,
         manifest=ArtifactRef(uri=str(root / "manifest.json"), sha256=SHA),
@@ -146,9 +173,23 @@ def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> Conver
     )
 
 
-def diff_job(root: Path, served_rows: dict[str, dict]) -> StageJob:
+def diff_job(root: Path, served_rows: dict[str, dict], candidate_rows: dict[str, dict] | None = None) -> StageJob:
+    """Serve rows at positional locators (sorted-identity order) and stage the candidate release."""
     policy = reconciliation_policy()
-    served = parquet_shard(root, "served.parquet", served_rows)
+    candidate_rows = (
+        {identity: dict(document) for identity, document in served_rows.items()}
+        if candidate_rows is None
+        else candidate_rows
+    )
+    positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served_rows))}
+    served = parquet_shard(root, "served.parquet", {positions[identity]: row for identity, row in served_rows.items()})
+    release = release_parquet(root, "tasks.parquet", candidate_rows)
+    staged = StagedUpstream(
+        inventory=ArtifactRef(uri=str(root / "inventory.json"), sha256=SHA),
+        worker_region="us-east-1",
+        files={policy.upstream.path: release},
+    )
+    staged_ref = seal_manifest(staged.model_dump(mode="json"), str(root / "staged.json"))
     execution = IngestExecution(
         policy=policy,
         source_revision=REVISION,
@@ -164,13 +205,38 @@ def diff_job(root: Path, served_rows: dict[str, dict]) -> StageJob:
         source_revision=REVISION,
         worker_argv_sha256=canonical_sha256({"argv": list(execution.worker_argv)}),
         dependencies={},
-        artifacts=dict(execution.initial_artifacts),
+        artifacts={**execution.initial_artifacts, "stage-upstream/staged": staged_ref},
     )
     return StageJob(execution=execution, inputs=inputs, output_root=str(root / "out"))
 
 
+def ruled_diff_job(root: Path, served_rows: dict[str, dict], candidate_rows: dict[str, dict] | None = None) -> StageJob:
+    """Serve the ruled row at the real document's positional locator (tasks.parquet:2420)."""
+    job = diff_job(
+        root,
+        {identity: row for identity, row in served_rows.items() if identity != RULED_ID},
+        candidate_rows,
+    )
+    positions = {
+        identity: locator(str(index))
+        for index, identity in enumerate(sorted(identity for identity in served_rows if identity != RULED_ID))
+    }
+    positions[RULED_ID] = RULED_LOCATOR
+    served = parquet_shard(
+        root, "served-ruled.parquet", {positions[identity]: row for identity, row in served_rows.items()}
+    )
+    execution = job.execution.model_copy(
+        update={"initial_artifacts": {**job.execution.initial_artifacts, "served-release": served}}
+    )
+    inputs = job.inputs.model_copy(update={"artifacts": {**job.inputs.artifacts, "served-release": served}})
+    return StageJob(execution=execution, inputs=inputs, output_root=job.output_root + "-ruled")
+
+
 def test_reconciliation_diff_seals_the_zero_change_manifest(tmp_path) -> None:
-    served = {locator("a"): task("img@1"), locator("b"): task("img@1")}
+    served = {
+        "rst-validated-a": task("rst-validated-a", "img@1"),
+        "rst-validated-b": task("rst-validated-b", "img@1"),
+    }
     outputs = improve_conversion_diff(diff_job(tmp_path, served), conversion_population(tmp_path, served))
     manifest = json.loads(Path(outputs["improve-diff"].uri).read_text())
     assert (manifest["served_count"], manifest["candidate_count"]) == (2, 2)
@@ -179,24 +245,29 @@ def test_reconciliation_diff_seals_the_zero_change_manifest(tmp_path) -> None:
 
 def test_reconciliation_diff_needs_no_converter_claims(tmp_path) -> None:
     """Zero byte change proves the class; the converter carries no IMPROVE_ROW_CLAIMS."""
-    served = {locator("a"): task("img@1")}
+    served = {"rst-validated-a": task("rst-validated-a", "img@1")}
     outputs = improve_conversion_diff(diff_job(tmp_path, served), conversion_population(tmp_path, served))
     assert "improve-diff" in outputs
 
 
 def test_reconciliation_diff_refuses_a_byte_change(tmp_path) -> None:
-    served = {locator("a"): task("img@1"), locator("b"): task("img@1")}
-    candidate = {locator("a"): task("img@2"), locator("b"): task("img@1")}
+    served = {
+        "rst-validated-a": task("rst-validated-a", "img@1"),
+        "rst-validated-b": task("rst-validated-b", "img@1"),
+    }
+    candidate = {
+        "rst-validated-a": task("rst-validated-a", "img@2"),
+        "rst-validated-b": task("rst-validated-b", "img@1"),
+    }
     with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*re-routes"):
-        improve_conversion_diff(diff_job(tmp_path, served), conversion_population(tmp_path, candidate))
+        improve_conversion_diff(diff_job(tmp_path, served, candidate), conversion_population(tmp_path, candidate))
 
 
 def test_reconciliation_diff_refuses_a_ruled_drop(tmp_path) -> None:
-    served = {locator("a"): task("img@1"), "tasks.parquet:2420": task("img@1")}
+    served = {"rst-validated-a": task("rst-validated-a", "img@1"), RULED_ID: task(RULED_ID, "img@1")}
+    candidate = {"rst-validated-a": task("rst-validated-a", "img@1")}
     with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*re-routes"):
-        improve_conversion_diff(
-            diff_job(tmp_path, served), conversion_population(tmp_path, {locator("a"): task("img@1")})
-        )
+        improve_conversion_diff(ruled_diff_job(tmp_path, served, candidate), conversion_population(tmp_path, candidate))
 
 
 def census_summary(root: Path, revision: str = REVISION) -> dict:

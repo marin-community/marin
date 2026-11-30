@@ -40,6 +40,7 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     RowChange,
     assert_allowed_fields,
     partition,
+    release_rows,
     rows_from_parquet,
     ruled_survivors,
 )
@@ -198,13 +199,17 @@ def converted_outputs(job: StageJob, result: ConversionResult, grader: dict[str,
 
 
 def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> dict[str, ArtifactRef]:
-    """The improve CONVERT branch: partition served vs candidate rows; fail closed.
+    """The improve CONVERT branch: partition the pins' rows; fail closed.
 
     The served release is staged as ``initial_artifacts['served-release']`` (a normalized
-    population shard bound by URI + sha256). The partition is the stored-byte conservation
-    proof (DESIGN section 4.2); every improved row must be claimed by exactly one of the
-    converter's ``IMPROVE_ROW_CLAIMS`` change classes and stay inside that class's allowed
-    changed fields, claimed rows must actually change, and every ruled row must drop.
+    population shard bound by URI + sha256); the candidate pin's bytes are the staged
+    release documents themselves (DESIGN section 2.1 step 1). Rows key by the stable
+    TaskSpec identity both pins carry — never the positional parquet locator, which shifts
+    at any dropped row. The ruled document's positional locators translate through the
+    served side. Every improved row must be claimed by exactly one of the converter's
+    ``IMPROVE_ROW_CLAIMS`` change classes and stay inside that class's allowed changed
+    fields, claimed rows must actually change, every ruled row must drop, and the
+    conversion must have reproduced every candidate row.
     """
     policy = job.execution.policy
     if policy.mode is not IngestMode.IMPROVE or policy.improvement is None:
@@ -216,11 +221,35 @@ def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> di
         )
     verify_evidence([served_ref])
     served = rows_from_parquet(served_ref.uri)
-    candidate: dict[str, dict] = {}
-    for _, shard in sorted(converted.normalized.items()):
-        candidate.update(rows_from_parquet(shard.uri))
-    ruled = {entry.task_id for entry in load_ruled_exclusions(policy.source_id)}
-    manifest = partition(served, candidate, ruled)
+    staged_ref = job.inputs.artifacts.get("stage-upstream/staged")
+    if staged_ref is None:
+        raise ValueError("the improve diff requires the staged candidate release (stage-upstream/staged)")
+    staged = StagedUpstream.model_validate(read_ref(staged_ref))
+    release_ref = staged.files.get(policy.upstream.path)
+    if release_ref is None:
+        raise ValueError(f"the improve diff requires the staged candidate release file {policy.upstream.path}")
+    verify_evidence([release_ref])
+    candidate = release_rows(release_ref.uri)
+    ruled_locators = {entry.task_id for entry in load_ruled_exclusions(policy.source_id)}
+    # A ruled locator the served release lacks is inert at this pin (the row was already
+    # dropped or never existed here); any real drop it meant to cover still refuses
+    # through the partition's unruled-drop check. A drop-class execution with nothing to
+    # drop at this pin is vacuous and refuses.
+    ruled = {served.locator_identities[locator] for locator in ruled_locators if locator in served.locator_identities}
+    if ImprovementChange.RULED_ROW_EXCLUSION in policy.improvement.changes and not ruled:
+        raise ValueError(
+            "RULED_EXCLUSION_MISMATCH: the ruled document names no row the served release carries; "
+            "the ruling does not apply at this pin"
+        )
+    manifest = partition(served.by_identity, candidate, ruled)
+    converted_count = sum(
+        len(rows_from_parquet(shard.uri).by_identity) for _, shard in sorted(converted.normalized.items())
+    )
+    if converted_count != manifest.candidate_count:
+        raise ValueError(
+            f"CONSERVATION_VIOLATION: the conversion produced {converted_count} rows, not the "
+            f"candidate release's {manifest.candidate_count}"
+        )
     survivors = ruled_survivors(manifest, ruled)
     if survivors:
         raise ValueError(f"CONSERVATION_VIOLATION: ruled rows survive in the candidate: {survivors}")

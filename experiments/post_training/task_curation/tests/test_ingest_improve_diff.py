@@ -29,6 +29,8 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     changed_paths,
     improve_declare_record,
     partition,
+    release_rows,
+    rows_from_parquet,
     task_digest,
 )
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
@@ -37,14 +39,16 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
     IngestStage,
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import StageInputs
+from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 
 REVISION = "0" * 40
 SHA = "0" * 64
 
 
-def task(env_image: str | None = None, docker_build: dict | None = None, **overrides) -> dict:
+def task(doc_id: str, env_image: str | None = None, docker_build: dict | None = None, **overrides) -> dict:
     document = {
+        "id": doc_id,
         "context": {"messages": ["solve it"]},
         "environment_requirements": {"docker_image": env_image, "docker_build": docker_build},
         "grader": {"kind": "script", "environment": {"docker_image": env_image}},
@@ -61,44 +65,70 @@ def locator(name: str) -> str:
 
 def test_partition_accounts_for_every_row() -> None:
     served = {
-        locator("a"): task(env_image="img@1"),
-        locator("b"): task(env_image="img@1"),
-        locator("c"): task(env_image="img@1"),
-        locator("d"): task(env_image="img@1"),
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+        "rst-validated-c": task("rst-validated-c", env_image="img@1"),
+        "rst-validated-d": task("rst-validated-d", env_image="img@1"),
     }
     candidate = {
-        locator("a"): task(env_image="img@1"),
-        locator("b"): task(env_image="img@2"),
-        locator("c"): task(env_image="img@1"),
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@2"),
+        "rst-validated-c": task("rst-validated-c", env_image="img@1"),
     }
-    ruled = {locator("d")}
+    ruled = {"rst-validated-d"}
     manifest = partition(served, candidate, ruled)
     assert (manifest.served_count, manifest.candidate_count) == (4, 3)
     assert (manifest.unchanged_count, manifest.improved_count, manifest.dropped_count) == (2, 1, 1)
     improved = [row for row in manifest.rows if row.change is RowChange.IMPROVED]
-    assert [row.row_locator for row in improved] == [locator("b")]
+    assert [row.row_locator for row in improved] == ["rst-validated-b"]
     assert improved[0].changed_paths == ("environment_requirements.docker_image", "grader.environment.docker_image")
     dropped = [row for row in manifest.rows if row.change is RowChange.DROPPED_RULED]
-    assert [row.row_locator for row in dropped] == [locator("d")]
+    assert [row.row_locator for row in dropped] == ["rst-validated-d"]
+
+
+def test_partition_rows_key_by_identity_not_position() -> None:
+    """The dropped-middle-row shape (623 → 621): a candidate that drops a middle row
+    keeps matching later rows by their stable TaskSpec identity, not their shifted
+    positional locator (coordinator ruling 2026-11-30)."""
+    served = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+        "rst-validated-c": task("rst-validated-c", env_image="img@1"),
+        "rst-validated-d": task("rst-validated-d", env_image="img@1"),
+        "rst-validated-e": task("rst-validated-e", env_image="img@1"),
+    }
+    # The candidate drops the middle row c; every later row shifts one position earlier.
+    candidate = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+        "rst-validated-d": task("rst-validated-d", env_image="img@1"),
+        "rst-validated-e": task("rst-validated-e", env_image="img@1"),
+    }
+    manifest = partition(served, candidate, ruled={"rst-validated-c"})
+    assert (manifest.served_count, manifest.candidate_count) == (5, 4)
+    assert (manifest.unchanged_count, manifest.improved_count, manifest.dropped_count) == (4, 0, 1)
+    assert [row.row_locator for row in manifest.rows if row.change is RowChange.DROPPED_RULED] == ["rst-validated-c"]
+    # With positional keying, d and e would collide with shifted documents and false-flag
+    # as improved; identity keying keeps them unchanged.
 
 
 def test_partition_refuses_a_new_candidate_row() -> None:
-    served = {locator("a"): task()}
-    candidate = {locator("a"): task(), locator("new"): task()}
+    served = {"rst-validated-a": task("rst-validated-a")}
+    candidate = {"rst-validated-a": task("rst-validated-a"), "rst-validated-new": task("rst-validated-new")}
     with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*new"):
         partition(served, candidate, set())
 
 
 def test_partition_refuses_an_unruled_drop() -> None:
-    served = {locator("a"): task(), locator("b"): task()}
-    candidate = {locator("a"): task()}
+    served = {"rst-validated-a": task("rst-validated-a"), "rst-validated-b": task("rst-validated-b")}
+    candidate = {"rst-validated-a": task("rst-validated-a")}
     with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*without a ruled exclusion"):
         partition(served, candidate, set())
 
 
 def test_changed_paths_are_leaf_level_dotted() -> None:
-    served = task(env_image="img@1", labels={"note": "x"})
-    candidate = task(env_image="img@2", docker_build={"context": "c"}, labels={"note": "y"})
+    served = task("rst-validated-a", env_image="img@1", labels={"note": "x"})
+    candidate = task("rst-validated-a", env_image="img@2", docker_build={"context": "c"}, labels={"note": "y"})
     paths = changed_paths(served, candidate)
     assert "environment_requirements.docker_build" in paths
     assert "environment_requirements.docker_image" in paths
@@ -107,8 +137,9 @@ def test_changed_paths_are_leaf_level_dotted() -> None:
 
 
 def test_task_digest_is_canonical_over_bytes_not_key_order() -> None:
-    left = task(env_image="img@1")
+    left = task("rst-validated-a", env_image="img@1")
     right = {
+        "id": "rst-validated-a",
         "labels": {},
         "grader": {"kind": "script", "environment": {"docker_image": "img@1"}},
         "resources": {"oracle": []},
@@ -116,6 +147,26 @@ def test_task_digest_is_canonical_over_bytes_not_key_order() -> None:
         "context": {"messages": ["solve it"]},
     }
     assert task_digest(left) == task_digest(right)
+
+
+def test_rows_from_parquet_keys_by_the_task_identity_and_fails_closed(tmp_path) -> None:
+    served_rows = {
+        locator("0"): task("rst-validated-a", env_image="img@1"),
+        locator("1"): task("rst-validated-b", env_image="img@1"),
+    }
+    served = parquet_shard(tmp_path, "served.parquet", served_rows)
+    shard = rows_from_parquet(served.uri)
+    assert set(shard.by_identity) == {"rst-validated-a", "rst-validated-b"}
+    assert shard.locator_identities == {locator("0"): "rst-validated-a", locator("1"): "rst-validated-b"}
+    duplicated = {
+        locator("0"): task("rst-validated-a", env_image="img@1"),
+        locator("1"): task("rst-validated-a", env_image="img@2"),
+    }
+    with pytest.raises(ValueError, match="ROW_IDENTITY_DUPLICATE"):
+        rows_from_parquet(parquet_shard(tmp_path, "duplicate.parquet", duplicated).uri)
+    anonymous = {locator("0"): {**task("rst-validated-a"), "id": None}}
+    with pytest.raises(ValueError, match="ROW_IDENTITY_MISSING"):
+        rows_from_parquet(parquet_shard(tmp_path, "anonymous.parquet", anonymous).uri)
 
 
 def test_assert_allowed_fields_per_class() -> None:
@@ -143,6 +194,32 @@ def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
     return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def release_parquet(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
+    """The staged candidate release: one row per TaskSpec document, content-hash bound."""
+    documents = [(identity, json.dumps(document)) for identity, document in rows.items()]
+    table = pa.table(
+        {
+            "id": [identity for identity, _ in documents],
+            "task_spec": [serialized for _, serialized in documents],
+            "task_sha256": [hashlib.sha256(serialized.encode()).hexdigest() for _, serialized in documents],
+        }
+    )
+    path = root / name
+    pq.write_table(table, str(path))
+    return ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def staged_upstream(root: Path, path: str, release: ArtifactRef) -> ArtifactRef:
+    staged = StagedUpstream(
+        inventory=ArtifactRef(uri=str(root / "inventory.json"), sha256=SHA),
+        worker_region="us-east-1",
+        files={path: release},
+    )
+    document = root / "staged.json"
+    document.write_text(staged.model_dump_json())
+    return ArtifactRef(uri=str(document), sha256=hashlib.sha256(document.read_bytes()).hexdigest())
+
+
 def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> ConvertedPopulation:
     shard = parquet_shard(root, "candidate.parquet", candidate_rows)
     return ConvertedPopulation(
@@ -159,12 +236,11 @@ def improve_job(
     served_rows: dict[str, dict],
     candidate_rows: dict[str, dict],
     changes: tuple[str, ...] = ("environment-rebuild", "ruled-row-exclusion"),
-) -> tuple[StageJob, dict[str, dict]]:
-    # The ruled set comes from the checked-in ruled_task_exclusions document; this test's
-    # drop fixture uses a locator the document genuinely rules out.
-    payload = {
+) -> StageJob:
+    """Serve rows at positional locators (sorted-identity order) and stage the candidate release."""
+    policy_payload = {
         "source_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3",
-        "upstream": {"repository": "a/b", "revision": REVISION, "path": "."},
+        "upstream": {"repository": "a/b", "revision": REVISION, "path": "tasks.parquet"},
         "intended_use": ["train"],
         "converter_module": "experiments.post_training.task_curation.datasets.rst",
         "cluster": "cw-us-east-08a",
@@ -175,8 +251,11 @@ def improve_job(
             **({"build_context_root": "s3://bucket/contexts/"} if "environment-rebuild" in changes else {}),
         },
     }
-    policy = IngestConfig.model_validate(payload)
-    served = parquet_shard(root, "served.parquet", served_rows)
+    policy = IngestConfig.model_validate(policy_payload)
+    positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served_rows))}
+    served = parquet_shard(root, "served.parquet", {positions[identity]: row for identity, row in served_rows.items()})
+    release = release_parquet(root, "tasks.parquet", candidate_rows)
+    staged = staged_upstream(root, policy.upstream.path, release)
     execution = IngestExecution(
         policy=policy,
         source_revision=REVISION,
@@ -192,96 +271,200 @@ def improve_job(
         source_revision=REVISION,
         worker_argv_sha256=canonical_sha256({"argv": list(execution.worker_argv)}),
         dependencies={},
-        artifacts=dict(execution.initial_artifacts),
+        artifacts={**execution.initial_artifacts, "stage-upstream/staged": staged},
     )
-    return StageJob(execution=execution, inputs=inputs, output_root=str(root / "out")), candidate_rows
+    return StageJob(execution=execution, inputs=inputs, output_root=str(root / "out"))
 
 
 RULED_LOCATOR = "tasks.parquet:2420"
+RULED_ID = "rst-validated-2420"
+
+
+def diff_rows() -> tuple[dict[str, dict], dict[str, dict]]:
+    """Served rows incl. the ruled row at the real document locator, and the candidate."""
+    served = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+        RULED_ID: task(RULED_ID),
+    }
+    candidate = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@2"),
+    }
+    return served, candidate
+
+
+def ruled_job(root: Path, served_rows: dict[str, dict], candidate_rows: dict[str, dict], changes) -> StageJob:
+    """Serve the ruled row at the real document's positional locator (tasks.parquet:2420)."""
+    job = improve_job(root, served_rows, candidate_rows, changes)
+    served = {**served_rows}
+    positions = {identity: locator(str(index)) for index, identity in enumerate(sorted(served))}
+    positions[RULED_ID] = RULED_LOCATOR
+    shard_rows = {positions[identity]: row for identity, row in served.items()}
+    served_ref = parquet_shard(root, "served-ruled.parquet", shard_rows)
+    execution = job.execution.model_copy(
+        update={"initial_artifacts": {**job.execution.initial_artifacts, "served-release": served_ref}}
+    )
+    inputs = job.inputs.model_copy(
+        update={
+            "artifacts": {
+                **job.inputs.artifacts,
+                "served-release": served_ref,
+            }
+        }
+    )
+    return StageJob(execution=execution, inputs=inputs, output_root=job.output_root)
 
 
 def test_improve_conversion_diff_seals_the_partition(tmp_path, monkeypatch) -> None:
-    served = {
-        locator("a"): task(env_image="img@1"),
-        locator("b"): task(env_image="img@1"),
-        RULED_LOCATOR: task(),
-    }
-    candidate = {locator("a"): task(env_image="img@1"), locator("b"): task(env_image="img@2")}
+    served, candidate = diff_rows()
     monkeypatch.setattr(
         rst_module,
         "IMPROVE_ROW_CLAIMS",
-        {"environment-rebuild": [locator("b")], "ruled-row-exclusion": []},
+        {"environment-rebuild": ["rst-validated-b"], "ruled-row-exclusion": []},
         raising=False,
     )
-    job, _ = improve_job(tmp_path, served, candidate)
-    converted = conversion_population(tmp_path, candidate)
-    outputs = improve_conversion_diff(job, converted)
+    job = ruled_job(tmp_path, served, candidate, ("environment-rebuild", "ruled-row-exclusion"))
+    outputs = improve_conversion_diff(job, conversion_population(tmp_path, candidate))
     manifest = json.loads(Path(outputs["improve-diff"].uri).read_text())
     assert manifest["served_count"] == 3 and manifest["candidate_count"] == 2
     assert (manifest["unchanged_count"], manifest["improved_count"], manifest["dropped_count"]) == (1, 1, 1)
+    assert [row["row_locator"] for row in manifest["rows"] if row["change"] == "dropped-ruled"] == [RULED_ID]
 
 
 def test_improve_conversion_diff_refuses_an_unclaimed_improvement(tmp_path, monkeypatch) -> None:
-    served = {locator("a"): task(env_image="img@1"), locator("b"): task(env_image="img@1")}
-    candidate = {locator("a"): task(env_image="img@1"), locator("b"): task(env_image="img@2")}
+    served, candidate = diff_rows()
     monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {}, raising=False)
-    job, _ = improve_job(tmp_path, served, candidate, changes=("environment-rebuild",))
+    job = ruled_job(tmp_path, served, candidate, ("environment-rebuild",))
     with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*not claimed"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
 
 
 def test_improve_conversion_diff_refuses_a_claim_that_did_not_change(tmp_path, monkeypatch) -> None:
-    served = {locator("a"): task(env_image="img@1"), locator("b"): task(env_image="img@1")}
-    candidate = {locator("a"): task(env_image="img@1"), locator("b"): task(env_image="img@1")}
+    served, _ = diff_rows()
+    candidate = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+    }
     monkeypatch.setattr(
         rst_module,
         "IMPROVE_ROW_CLAIMS",
-        {"environment-rebuild": [locator("b")], "ruled-row-exclusion": []},
+        {"environment-rebuild": ["rst-validated-b"], "ruled-row-exclusion": []},
         raising=False,
     )
-    job, _ = improve_job(tmp_path, served, candidate, changes=("environment-rebuild",))
+    job = ruled_job(tmp_path, served, candidate, ("environment-rebuild",))
     with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*did not change"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
 
 
 def test_improve_conversion_diff_refuses_escaping_paths(tmp_path, monkeypatch) -> None:
-    served = {locator("a"): task(env_image="img@1")}
-    candidate = {locator("a"): task(env_image="img@1", context={"messages": ["changed"]})}
+    served = {"rst-validated-a": task("rst-validated-a", env_image="img@1")}
+    candidate = {"rst-validated-a": task("rst-validated-a", env_image="img@1", context={"messages": ["changed"]})}
     monkeypatch.setattr(
         rst_module,
         "IMPROVE_ROW_CLAIMS",
-        {"environment-rebuild": [locator("a")], "ruled-row-exclusion": []},
+        {"environment-rebuild": ["rst-validated-a"], "ruled-row-exclusion": []},
         raising=False,
     )
-    job, _ = improve_job(tmp_path, served, candidate, changes=("environment-rebuild",))
+    job = improve_job(tmp_path, served, candidate, ("environment-rebuild",))
     with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*may not change"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
 
 
 def test_improve_conversion_diff_refuses_a_ruled_survivor(tmp_path, monkeypatch) -> None:
-    served = {locator("a"): task(), RULED_LOCATOR: task()}
-    candidate = {locator("a"): task(), RULED_LOCATOR: task()}
+    served = {"rst-validated-a": task("rst-validated-a"), RULED_ID: task(RULED_ID)}
+    candidate = {"rst-validated-a": task("rst-validated-a"), RULED_ID: task(RULED_ID)}
     monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {"ruled-row-exclusion": []}, raising=False)
-    job, _ = improve_job(tmp_path, served, candidate, changes=("ruled-row-exclusion",))
+    job = ruled_job(tmp_path, served, candidate, ("ruled-row-exclusion",))
     with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*ruled rows survive"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
 
 
 def test_improve_conversion_diff_requires_the_served_release(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {}, raising=False)
-    job, _ = improve_job(tmp_path, {}, {})
+    job = improve_job(tmp_path, {}, {})
     job.execution.initial_artifacts.pop("served-release")
     with pytest.raises(ValueError, match="served-release"):
         improve_conversion_diff(job, conversion_population(tmp_path, {}))
 
 
+def test_improve_conversion_diff_requires_the_staged_release(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {}, raising=False)
+    job = improve_job(tmp_path, {}, {})
+    stripped = StageJob(
+        execution=job.execution,
+        inputs=job.inputs.model_copy(
+            update={
+                "artifacts": {name: ref for name, ref in job.inputs.artifacts.items() if name != "stage-upstream/staged"}
+            }
+        ),
+        output_root=job.output_root + "-2",
+    )
+    with pytest.raises(ValueError, match="stage-upstream/staged"):
+        improve_conversion_diff(stripped, conversion_population(tmp_path, {}))
+
+
 def test_improve_conversion_diff_requires_converter_claims(tmp_path, monkeypatch) -> None:
-    served = {locator("a"): task()}
-    candidate = {locator("a"): task()}
+    served, candidate = diff_rows()
     monkeypatch.delattr("experiments.post_training.task_curation.datasets.rst.IMPROVE_ROW_CLAIMS", raising=False)
-    job, _ = improve_job(tmp_path, served, candidate)
+    job = ruled_job(tmp_path, served, candidate, ("environment-rebuild", "ruled-row-exclusion"))
     with pytest.raises(ValueError, match="IMPROVE_ROW_CLAIMS"):
         improve_conversion_diff(job, conversion_population(tmp_path, candidate))
+
+
+def test_improve_conversion_diff_translates_only_the_pin_locators(tmp_path, monkeypatch) -> None:
+    """Ruled locators the served release carries translate; the rest are inert at this pin."""
+    served = {"rst-validated-a": task("rst-validated-a")}
+    candidate = {"rst-validated-a": task("rst-validated-a")}
+    monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {"ruled-row-exclusion": []}, raising=False)
+    job = improve_job(tmp_path, served, candidate, ("environment-rebuild",))
+    outputs = improve_conversion_diff(job, conversion_population(tmp_path, candidate))
+    manifest = json.loads(Path(outputs["improve-diff"].uri).read_text())
+    assert manifest["dropped_count"] == 0
+
+
+def test_improve_conversion_diff_refuses_a_vacuous_drop_class(tmp_path, monkeypatch) -> None:
+    """A ruled-row-exclusion execution whose ruling names no row at this pin refuses."""
+    served = {"rst-validated-a": task("rst-validated-a")}
+    candidate = {"rst-validated-a": task("rst-validated-a")}
+    monkeypatch.setattr(rst_module, "IMPROVE_ROW_CLAIMS", {"ruled-row-exclusion": []}, raising=False)
+    job = improve_job(tmp_path, served, candidate, ("ruled-row-exclusion",))
+    with pytest.raises(ValueError, match="RULED_EXCLUSION_MISMATCH"):
+        improve_conversion_diff(job, conversion_population(tmp_path, candidate))
+
+
+def test_improve_conversion_diff_refuses_a_lossy_conversion(tmp_path, monkeypatch) -> None:
+    """The conversion must reproduce every candidate row the release bytes carry."""
+    served, candidate = diff_rows()
+    monkeypatch.setattr(
+        rst_module,
+        "IMPROVE_ROW_CLAIMS",
+        {"environment-rebuild": ["rst-validated-b"], "ruled-row-exclusion": []},
+        raising=False,
+    )
+    job = ruled_job(tmp_path, served, candidate, ("environment-rebuild", "ruled-row-exclusion"))
+    lossy = conversion_population(tmp_path, {"rst-validated-a": candidate["rst-validated-a"]})
+    with pytest.raises(ValueError, match=r"CONSERVATION_VIOLATION.*conversion produced"):
+        improve_conversion_diff(job, lossy)
+
+
+def test_release_rows_verify_the_content_hash_and_identity(tmp_path) -> None:
+    _, candidate = diff_rows()
+    release = release_parquet(tmp_path, "tasks.parquet", candidate)
+    assert set(release_rows(release.uri)) == {"rst-validated-a", "rst-validated-b"}
+    # A row whose serialized TaskSpec differs from its recorded content hash refuses.
+    document = json.dumps(candidate["rst-validated-a"])
+    table = pa.table(
+        {
+            "id": ["rst-validated-a"],
+            "task_spec": [document],
+            "task_sha256": [hashlib.sha256(b"tampered").hexdigest()],
+        }
+    )
+    path = tmp_path / "tampered.parquet"
+    pq.write_table(table, str(path))
+    with pytest.raises(ValueError, match="recorded content hash"):
+        release_rows(str(path))
 
 
 def improve_policy(changes: tuple[str, ...]) -> IngestConfig:

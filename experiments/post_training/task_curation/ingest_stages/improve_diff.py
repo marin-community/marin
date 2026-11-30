@@ -8,16 +8,21 @@ Every old row is accounted for exactly once (DESIGN section 4.2):
     rows(served)   = kept_unchanged + kept_improved + dropped_ruled
     rows(candidate) = kept_unchanged + kept_improved
 
-The partition is computed from stored bytes — the per-row task document digest — never
-from semantic identity alone. A candidate row that the served pin does not carry is a
-conservation violation (a new population is not an improvement of this source); a served
-row that disappears without a ruling is a conservation violation. A changed row's
-differing field paths must stay inside its change class's allowed prefixes.
+Rows key by the stable TaskSpec identity the task documents themselves carry — never by
+the positional parquet locator, which shifts at any dropped row (a 623→621 candidate
+misaligns every row after the first drop). The partition is computed from stored bytes —
+the per-row task document digest — never from semantic identity alone. A candidate row
+that the served pin does not carry is a conservation violation (a new population is not an
+improvement of this source); a served row that disappears without a ruling is a
+conservation violation. A changed row's differing field paths must stay inside its change
+class's allowed prefixes.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.storage_path import prefix_join
@@ -25,6 +30,10 @@ from taskcompendium.identity import canonical_sha256
 from zephyr.readers import load_parquet
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_stages.converter_binding import (
+    TASK_SHA256_COLUMN,
+    TASK_SPEC_COLUMN,
+)
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob
 from experiments.post_training.task_curation.ingest_stages.improve_plan import ALLOWED_FIELD_PREFIXES
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
@@ -35,10 +44,13 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 ROW_LOCATOR_COLUMN = "locator"
-"""The normalized-shard column carrying the row locator (``Source.row``)."""
+"""The normalized-shard column carrying the row's positional parquet locator."""
 
 TASK_COLUMN = "normalized"
 """The normalized-shard column carrying the row's TaskSpec document."""
+
+ID_COLUMN = "id"
+"""The staged release parquet's row-id column; the TaskSpec document carries the same id."""
 
 
 class RowChange(StrEnum):
@@ -53,6 +65,7 @@ class RowDiff(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     row_locator: str
+    """The row's stable TaskSpec identity — the id both pins' documents carry."""
     change: RowChange
     served_digest: str | None = None
     candidate_digest: str | None = None
@@ -116,7 +129,12 @@ def partition(
     candidate: Mapping[str, Mapping],
     ruled: set[str],
 ) -> RowDiffManifest:
-    """Partition the served and candidate rows and enforce conservation; fail closed."""
+    """Partition the served and candidate rows and enforce conservation; fail closed.
+
+    Both maps key by the rows' stable TaskSpec identity (``rows_from_parquet`` /
+    ``release_rows``) and ``ruled`` holds served-pin identities translated from the ruled
+    document's positional locators.
+    """
     rows: list[RowDiff] = []
     for locator in sorted(served):
         served_digest = task_digest(served[locator])
@@ -168,12 +186,78 @@ def partition(
     )
 
 
-def rows_from_parquet(uri: str) -> dict[str, dict]:
-    """The row-locator → TaskSpec-document map of one normalized population shard."""
-    rows: dict[str, dict] = {}
+class ShardRows(NamedTuple):
+    """One normalized population shard's rows keyed by stable TaskSpec identity.
+
+    ``by_identity`` maps the TaskSpec's own stable id to its document; the id is what both
+    pins' documents carry and survives releases that drop rows. ``locator_identities``
+    cross-maps the shard's positional parquet locator to that id — the ruled-exclusion
+    document binds served-pin positional locators, so the improve diff translates them
+    through the served side.
+    """
+
+    by_identity: dict[str, dict]
+    locator_identities: dict[str, str]
+
+
+def _stable_identity(document: Mapping, positional: str, source: str) -> str:
+    identity = document.get("id") if isinstance(document, Mapping) else None
+    if not isinstance(identity, str) or not identity:
+        raise ValueError(f"ROW_IDENTITY_MISSING: the row at {positional} in {source} carries no stable TaskSpec id")
+    return identity
+
+
+def rows_from_parquet(uri: str) -> ShardRows:
+    """One normalized population shard's rows, keyed by stable TaskSpec identity; fail closed.
+
+    A row whose document carries no id, or two rows carrying the same id, refuses — the
+    conservation partition cannot account for rows it cannot name.
+    """
+    by_identity: dict[str, dict] = {}
+    locator_identities: dict[str, str] = {}
+    first_positions: dict[str, str] = {}
     for row in load_parquet(uri):
+        positional = row[ROW_LOCATOR_COLUMN]
         task = row[TASK_COLUMN]
-        rows[row[ROW_LOCATOR_COLUMN]] = task if isinstance(task, dict) else json.loads(task)
+        document = task if isinstance(task, dict) else json.loads(task)
+        identity = _stable_identity(document, str(positional), uri)
+        if identity in by_identity:
+            raise ValueError(
+                f"ROW_IDENTITY_DUPLICATE: {identity} appears at {first_positions[identity]} "
+                f"and {positional} in {uri}"
+            )
+        by_identity[identity] = document
+        locator_identities[str(positional)] = identity
+        first_positions[identity] = str(positional)
+    return ShardRows(by_identity, locator_identities)
+
+
+def release_rows(uri: str) -> dict[str, dict]:
+    """One staged candidate release parquet's rows, keyed by stable TaskSpec identity.
+
+    The candidate pin's bytes are the staged release documents themselves (DESIGN section
+    2.1 step 1): each row's serialized TaskSpec must match its recorded content hash, and
+    the document's own id must equal the release's row id. Missing or duplicate identities
+    refuse.
+    """
+    rows: dict[str, dict] = {}
+    for record in load_parquet(uri):
+        serialized = record[TASK_SPEC_COLUMN]
+        if not isinstance(serialized, str):
+            raise ValueError(f"ROW_IDENTITY_MISSING: the release row at {record.get(ID_COLUMN)!r} carries no TaskSpec")
+        digest = hashlib.sha256(serialized.encode()).hexdigest()
+        recorded = record[TASK_SHA256_COLUMN]
+        if digest != recorded:
+            raise ValueError(
+                f"the release row {record.get(ID_COLUMN)!r} differs from its recorded content hash {recorded}"
+            )
+        document = json.loads(serialized)
+        identity = _stable_identity(document, str(record.get(ID_COLUMN)), uri)
+        if identity != record.get(ID_COLUMN):
+            raise ValueError(f"the release row id {record.get(ID_COLUMN)!r} differs from its TaskSpec id {identity!r}")
+        if identity in rows:
+            raise ValueError(f"ROW_IDENTITY_DUPLICATE: {identity} appears twice in {uri}")
+        rows[identity] = document
     return rows
 
 
