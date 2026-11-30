@@ -35,6 +35,7 @@ from finestore.rl.status_taxonomy import (
     ExclusionReason,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.source_fingerprints import DuplicateLabel
 
@@ -188,18 +189,27 @@ def stage_closure(config: SourceClosureConfig, checkout: Path) -> dict:
     claims.setdefault(config.source_id, []).append(claim.model_dump(mode="json"))
     document_path.write_text(json.dumps(document, indent=2) + "\n")
     key = hashlib.sha256(config.source_id.encode()).hexdigest()[:16]
-    refresh = refresh_fingerprints(
-        (config.source_id,),
-        checkout,
-        checkout
-        / "experiments/post_training/task_curation/fingerprint-refresh-proposals"
-        / f"source-closure-{key}.json",
-    )
+    try:
+        refresh = refresh_fingerprints(
+            (config.source_id,),
+            checkout,
+            checkout
+            / "experiments/post_training/task_curation/fingerprint-refresh-proposals"
+            / f"source-closure-{key}.json",
+        )
+    except ValueError as error:
+        # A closure adds status metadata, not population identity: the
+        # fingerprint binds the dataset pin and the converter revision, so a
+        # current entry needs no rebind (the plan only fires when the
+        # declaration's population projection drifted).
+        if "fingerprint input is current" not in str(error):
+            raise
+        refresh = None
     return {
         "claims_document": CLAIMS_DOCUMENT_RELPATH.as_posix(),
         "claim": claim.model_dump(mode="json"),
-        "fingerprint_plan": refresh["proposal"],
-        "registry_proposal": refresh["registry_proposal"],
+        "fingerprint_plan": refresh["proposal"] if refresh else None,
+        "registry_proposal": refresh["registry_proposal"] if refresh else None,
     }
 
 
@@ -221,10 +231,11 @@ def land_closure(config: SourceClosureConfig, checkout: Path, who: str, staged: 
     )
     paths = [
         staged["claims_document"],
-        staged["fingerprint_plan"],
-        staged["registry_proposal"],
         STATUS_EXTRAS_OUTPUT,
     ]
+    if staged["fingerprint_plan"] is not None:
+        paths.append(staged["fingerprint_plan"])
+        paths.append(staged["registry_proposal"])
     subprocess.run(["git", "add", *paths], cwd=checkout, check=True)
     short = config.source_id.rsplit("/", 1)[-1].rsplit("__", 1)[-1]
     subprocess.run(
@@ -235,8 +246,7 @@ def land_closure(config: SourceClosureConfig, checkout: Path, who: str, staged: 
     subprocess.run(
         [
             "./infra/ci/atlas-push",
-            "--registry-update",
-            staged["registry_proposal"],
+            *(["--registry-update", staged["registry_proposal"]] if staged["registry_proposal"] else []),
             "--waivers",
             "experiments/post_training/task_curation/declaration-projection-waivers.json",
             "--test",
@@ -262,6 +272,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def close_source_main(argv: list[str] | None = None) -> int:
+    # The receipt verification fetches sealed artifacts (often s3://); the
+    # compat must be configured before any fetch.
+    configure_coreweave_s3()
     args = build_parser().parse_args(argv)
     config = SourceClosureConfig.model_validate_json(args.config.read_text())
     if args.dry_run:

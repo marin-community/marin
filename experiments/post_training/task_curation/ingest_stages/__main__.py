@@ -36,6 +36,7 @@ from experiments.post_training.task_curation.ingest_stages.qualification_run imp
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
 from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
 from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
+from experiments.post_training.task_curation.ingest_stages.source_closure import close_source_main
 from experiments.post_training.task_curation.ingest_stages.submission import (
     job_name,
     review_sample,
@@ -264,7 +265,12 @@ def ingest_main() -> int:
 
 
 def repair_main() -> int:
-    return main([IngestMode.REPAIR.value, *sys.argv[1:]])
+    argv = sys.argv[1:]
+    if argv and argv[0] == "close-source":
+        # The typed closure verb shares the entry point; the s3-compat must be
+        # configured before the command fetches its sealed receipts.
+        return close_source_main(argv[1:])
+    return main([IngestMode.REPAIR.value, *argv])
 
 
 def improve_main() -> int:
