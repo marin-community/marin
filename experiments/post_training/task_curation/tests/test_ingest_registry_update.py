@@ -281,3 +281,77 @@ def test_archive_parent_conflict_leaves_repository_pointers_unchanged(archive, s
         publish_update(expected, {"Source:second": fingerprint}, PopulationLocations(), registry_head=archive.head)
 
     assert {path: (checkout / path).read_bytes() for path in original} == original
+
+
+def pointers_with_dedup(archive: RegistryArchive, fingerprint, locators_reference, rows: dict) -> RegistryPointers:
+    """Seed the fixed-path dedup document and select it in the pointers."""
+    dedup = archive.store(rows, "experiments/post_training/task_curation/datasets/within_source_dedup.json")
+    return RegistryPointers(fingerprints=fingerprint, locators=locators_reference, dedup=dedup)
+
+
+def test_publish_update_merges_dedup_rows_at_the_fixed_document_path(archive, selected):
+    _, pointers, fingerprint = selected
+    registered = {"Source:first": {"receipt": "old"}}
+    expected = pointers_with_dedup(archive, pointers.fingerprints, pointers.locators, registered)
+    fresh = {"Source:repaired": {"receipt": "fresh"}}
+    update = publish_update(
+        expected,
+        {"Source:second": fingerprint},
+        PopulationLocations(),
+        registry_head=archive.head,
+        dedup_rows=fresh,
+    )
+    assert update.proposed.dedup.path == expected.dedup.path
+    assert update.proposed.dedup.revision != expected.dedup.revision
+    merged = read_registry_document(update.proposed.dedup)
+    assert merged == {**registered, **fresh}
+
+
+def test_publish_update_without_dedup_rows_keeps_the_expected_dedup_pointer(archive, selected):
+    _, pointers, fingerprint = selected
+    expected = pointers_with_dedup(
+        archive, pointers.fingerprints, pointers.locators, {"Source:first": {"receipt": "old"}}
+    )
+    update = publish_update(
+        expected,
+        {"Source:second": fingerprint},
+        PopulationLocations(),
+        registry_head=archive.head,
+    )
+    assert update.proposed.dedup == expected.dedup
+
+
+def test_verify_update_refuses_a_dedup_path_move(archive, selected):
+    _, pointers, fingerprint = selected
+    expected = pointers_with_dedup(
+        archive, pointers.fingerprints, pointers.locators, {"Source:first": {"receipt": "old"}}
+    )
+    # Content-addressed fingerprints and locators, so the dedup check is what fires.
+    baseline = publish_update(
+        expected,
+        {"Source:second": fingerprint},
+        PopulationLocations(),
+        registry_head=archive.head,
+        dedup_rows={"Source:first": {"receipt": "old"}},  # an unchanged merge keeps the pointer
+    )
+    moved = baseline.proposed.dedup.model_copy(update={"path": "experiments/post_training/task_curation/elsewhere.json"})
+    update = RegistryUpdate(
+        expected=baseline.expected,
+        proposed=RegistryPointers(
+            fingerprints=baseline.proposed.fingerprints, locators=baseline.proposed.locators, dedup=moved
+        ),
+    )
+    with pytest.raises(ValueError, match="cannot move the dedup document path"):
+        registry_update.verify_update(update)
+
+
+def test_publish_update_refuses_fresh_rows_without_a_registered_dedup_pointer(archive, selected):
+    _, pointers, fingerprint = selected
+    with pytest.raises(ValueError, match="dedup pointer must be registered"):
+        publish_update(
+            pointers,
+            {"Source:second": fingerprint},
+            PopulationLocations(),
+            registry_head=archive.head,
+            dedup_rows={"Source:repaired": {"receipt": "fresh"}},
+        )
