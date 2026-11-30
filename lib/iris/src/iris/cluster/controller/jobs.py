@@ -1046,9 +1046,9 @@ def _launch_job(
     launch = replace(launch, submission=submission)
     if submission is not None:
         with dependencies.db.read_snapshot() as snapshot:
-            receipt = submissions.find_receipt(snapshot, submission)
-        if receipt is not None:
-            return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
+            replay = submissions.replay_response(snapshot, submission)
+        if replay is not None:
+            return replay
     band = _resolve_launch_priority(dependencies, request, launch)
     _validate_launch_profile(dependencies, request, launch)
     _validate_launch_capacity(dependencies, request, launch)

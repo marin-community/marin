@@ -116,7 +116,7 @@ def record_receipt(
 
 
 def replay_response(tx: Tx, submission: SubmissionIdentity | None) -> controller_pb2.Controller.LaunchJobResponse | None:
-    """Recover a completed admission at a read or serialized write boundary."""
+    """Return a launch response for a matching receipt, or None if there is no receipt."""
     if submission is None:
         return None
     receipt = find_receipt(tx, submission)

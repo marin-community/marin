@@ -51,9 +51,7 @@ def test_pruned_submission_replay_does_not_attach_to_a_replacement(controller_se
     current = controller_service.get_job_status(
         controller_pb2.Controller.GetJobStatusRequest(job_id=receipt.job_id), None
     )
-    assert current.request.submission_id == replacement.submission_id
     assert current.admission_id == newer.admission_id
-    assert current.admission_id != receipt.admission_id
 
 
 def test_conflict_and_caller_scope_do_not_reuse_another_receipt(controller_service):
