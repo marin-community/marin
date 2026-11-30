@@ -427,11 +427,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      - name: Install local sandbox tools
+        run: *install_sandbox_tools
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+      - name: Require local namespace support
+        run: |
+          uv run --package marin-taskcompendium --frozen --extra pipeline --group test python -c \
+            'from shellbox.backends.local.machine import LocalMachineFactory; LocalMachineFactory()'
       - name: Test TaskCompendium
         run: uv run --package marin-taskcompendium --frozen --extra pipeline --group test pytest lib/taskcompendium/tests -q
 

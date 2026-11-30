@@ -37,6 +37,10 @@ class GradingFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    CANDIDATE_MACHINE = "candidate_machine"
+    """A candidate request failed on the worker or went unanswered, or the grading command ended while one was still
+    running and its grade has no failure of its own. Every candidate outcome reaches the grader as a result, so none
+    of these is the candidate's outcome."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,7 @@ _GRADING_ERROR_TYPES = MappingProxyType(
         GradingFailure.EXECUTION: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_EXIT: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_TIMEOUT: VERIFIER_TIMEOUT_ERROR,
+        GradingFailure.CANDIDATE_MACHINE: VERIFIER_RUNTIME_ERROR,
     }
 )
 

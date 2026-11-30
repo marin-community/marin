@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from shellbox.candidate import CandidateMachines
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -61,6 +62,12 @@ from taskcompendium.models import (
     validate_output_paths,
     verifyit_answer_file,
     verifyit_spec,
+)
+from taskcompendium.runtime.candidate_relay import (
+    CandidateRelay,
+    admitted_candidates,
+    candidate_client_file,
+    serve_candidates,
 )
 from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user, validate_machine_spec
 from taskcompendium.runtime.output_capture import selected_output_files
@@ -490,6 +497,8 @@ def _grading_files(
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
         if grading.grader.judge is not None:
             files.append(StagedFile(JUDGE_SPEC_PATH, render_spec(grading.grader.judge).encode()))
+        if grading.grader.candidate_environment is not None:
+            files.append(candidate_client_file())
     if task.answer_type in CONVERSATION_ANSWERS:
         if grading.spec is not None:
             answer_path = verifyit_answer_file(grading.spec)
@@ -512,6 +521,7 @@ async def grade_in_sandbox(
     task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    candidate_machines: CandidateMachines | None = None,
 ) -> GradeResult:
     """Grade with a ``GraderMachine`` placement: a verifyit or script grader in a fresh machine.
 
@@ -520,9 +530,14 @@ async def grade_in_sandbox(
     machine; graders that collect inputs or copy artifacts require it. Machine failures propagate.
     Input unpacking and environment setup use ``machine_spec.startup_timeout``. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
+
+    A script grader that declares a candidate environment runs its candidate programs in
+    ``candidate_machines``; without them, or when they may not run hostile programs from the declared
+    image, this raises ``UnsupportedMachineSpec`` before any machine is created.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
     validate_machine_spec(placement.environment, factory, machine_spec)
+    candidates = admitted_candidates(grading.grader, candidate_machines)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
     if isinstance(answers, GradeResult):
@@ -538,7 +553,16 @@ async def grade_in_sandbox(
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, task_machine, dict(os.environ), judge_connection
+        task,
+        attempt,
+        grading,
+        submissions,
+        factory,
+        machine_spec,
+        task_machine,
+        dict(os.environ),
+        judge_connection,
+        candidates,
     )
 
 
@@ -652,6 +676,7 @@ async def grade_empty_in_sandbox(
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    candidate_machines: CandidateMachines | None = None,
 ) -> GradeResult:
     """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
 
@@ -659,10 +684,11 @@ async def grade_empty_in_sandbox(
     an empty file where it reads an answer file, and no workspace files. This runs the grader
     regardless of the task's empty-submission policy, so its result shows whether the grader runs
     and what it awards an empty answer. Graders that collect inputs from the task machine are
-    unsupported. Machine failures propagate.
+    unsupported. Machine failures propagate. ``candidate_machines`` is as in ``grade_in_sandbox``.
     """
     grading, placement = _grader_machine_grading(task, None, timeout)
     validate_machine_spec(placement.environment, factory, machine_spec)
+    candidates = admitted_candidates(grading.grader, candidate_machines)
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -671,7 +697,7 @@ async def grade_empty_in_sandbox(
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, None, dict(os.environ), judge_connection
+        task, attempt, grading, submissions, factory, machine_spec, None, dict(os.environ), judge_connection, candidates
     )
 
 
@@ -685,6 +711,7 @@ async def _grade_staged(
     task_machine: Machine | None,
     host_environment: Mapping[str, str],
     judge_connection: JudgeConnection | None,
+    candidates: CandidateMachines | None,
 ) -> GradeResult:
     """Stage the submissions with the task's other grader inputs in a fresh machine and grade them there."""
     placement = grading.placement
@@ -756,6 +783,7 @@ async def _grade_staged(
                         grading,
                         preparation_timeout=machine_spec.startup_timeout,
                         user=setup_user(factory.backend),
+                        candidates=candidates,
                     )
                 return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
             finally:
@@ -775,6 +803,7 @@ async def _grade_on(
     *,
     preparation_timeout: float | None,
     user: str | None,
+    candidates: CandidateMachines | None,
 ) -> GradeResult:
     setup_started = time.monotonic()
     await _install_grading_archive(machine, archive_path, preparation_timeout, user)
@@ -794,7 +823,15 @@ async def _grade_on(
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)
     setup_seconds = time.monotonic() - setup_started
-    result = await _staged_reward(machine, grading, {})
+    if candidates is None:
+        result = await _staged_reward(machine, grading, {})
+    else:
+        # Candidate runs belong to this grade: they are settled before the relay exits, and the grading
+        # machine closes only after that.
+        relay = CandidateRelay(candidates, grading.limit)
+        async with serve_candidates(machine, relay) as env:
+            result = await _staged_reward(machine, grading, env)
+        result = relay.final_grade(result)
     return replace(result, verifier_setup_seconds=setup_seconds)
 
 

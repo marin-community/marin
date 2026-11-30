@@ -800,8 +800,11 @@ structured verdict, retaining scored, invalid-task and infrastructure-error
 outcomes with their details. A scripted judge declares `ScriptGrader.judge`.
 The runtime stages `/tests/judge.toml` and sets the judge connection for the verifier.
 A fresh Daytona verifier receives a machine-local endpoint. Its requests are forwarded through the host client, where the upstream key stays.
+A grader with `ScriptGrader.candidate_environment` runs candidate programs through `/tests/candidate_client.py`, each request in a fresh machine of that image on the worker.
+The worker's `candidate_machines` must admit the image. RolloutEngine does not supply them yet: grading such a task raises `UnsupportedMachineSpec`, and the engine reports the attempt as interrupted while grading.
+See [TaskCompendium](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/README.md#what-is-a-grader) for the client and the relay's limits.
 
-`GradeResult.failure` identifies timeout, execution failure, missing reward, empty reward, or invalid reward.
+`GradeResult.failure` identifies timeout, execution failure, missing reward, empty reward, invalid reward, or a candidate request that failed on the worker, went unanswered, or was still running when the grading command ended with a grade that has no failure of its own.
 An incorrect answer receives a numeric grade. A grading failure has no reward.
 Score bounds describe the grader's native range.
 

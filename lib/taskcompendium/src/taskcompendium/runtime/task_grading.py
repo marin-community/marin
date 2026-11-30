@@ -5,6 +5,7 @@
 
 import asyncio
 
+from shellbox.candidate import CandidateMachines
 from shellbox.machine import MachineFactory, MachineSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -29,11 +30,14 @@ def grade_task(
     machine_factory: MachineFactory | None = None,
     machine_spec: MachineSpec | None = None,
     judge_connection: JudgeConnection | None = None,
+    candidate_machines: CandidateMachines | None = None,
 ) -> GradeResult:
     """Grade with an explicit judge connection, in process, or in a fresh grading machine.
 
     A ``NoGrader`` task is unavailable. Judge and machine failures become infrastructure errors, as does a
-    grader placed in the agent's machine, which ended with its attempt.
+    grader placed in the agent's machine, which ended with its attempt. ``candidate_machines`` runs the
+    candidate programs of a script grader that declares a candidate environment; grading such a task
+    without admitted candidate machines raises ``UnsupportedMachineSpec`` before any machine exists.
     """
     grader = task.grader
     if isinstance(grader, NoGrader):
@@ -47,7 +51,16 @@ def grade_task(
     if machine_factory is None or machine_spec is None:
         return GradeResult(Outcome.INFRA_ERROR, None, "Sandbox grading requires a machine factory and specification")
     validate_machine_spec(grader.placement.environment, machine_factory, machine_spec)
-    return asyncio.run(sandbox_grade(task, attempt, machine_factory, machine_spec, judge_connection=judge_connection))
+    return asyncio.run(
+        sandbox_grade(
+            task,
+            attempt,
+            machine_factory,
+            machine_spec,
+            judge_connection=judge_connection,
+            candidate_machines=candidate_machines,
+        )
+    )
 
 
 async def sandbox_grade(
@@ -58,11 +71,18 @@ async def sandbox_grade(
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    candidate_machines: CandidateMachines | None = None,
 ) -> GradeResult:
     """Run ``grade_in_sandbox``, reporting machine failures as infrastructure errors instead of raising."""
     try:
         return await grade_in_sandbox(
-            task, attempt, machine_factory, machine_spec, timeout=timeout, judge_connection=judge_connection
+            task,
+            attempt,
+            machine_factory,
+            machine_spec,
+            timeout=timeout,
+            judge_connection=judge_connection,
+            candidate_machines=candidate_machines,
         )
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

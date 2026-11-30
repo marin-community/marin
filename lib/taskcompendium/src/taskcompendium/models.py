@@ -482,6 +482,8 @@ class EnvironmentRequirements(BaseModel):
 
 GRADER_ROOTS = ("/tests", "/logs/verifier")
 """Paths the grading machine reserves for grader files and verdicts."""
+CANDIDATE_CLIENT_PATH = "/tests/candidate_client.py"
+"""Where the runtime stages its candidate client for a script grader that declares a candidate environment."""
 
 
 def normalized_absolute_path(value: str) -> str:
@@ -719,6 +721,14 @@ def verifyit_spec(grader: VerifyitGrader) -> Spec:
         raise ValueError(f"Invalid {grader.mode!r} verifier parameters: {error}") from error
 
 
+class CandidateEnvironment(BaseModel):
+    """The clean image a script grader's candidate programs run in; verifier data must not be baked into it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    docker_image: str = Field(pattern=DOCKER_IMAGE_PATTERN)
+
+
 class ScriptGrader(BaseModel):
     """A command run in the machine ``placement`` selects; ``reward`` says how it scores.
 
@@ -731,6 +741,10 @@ class ScriptGrader(BaseModel):
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
     supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
     to grade blank plain-text submissions when the source requires per-item metrics for them.
+
+    ``candidate_environment`` requires a ``GraderMachine`` placement. The grader then runs candidate programs
+    through the client the runtime stages at ``/tests/candidate_client.py``, each in a fresh machine of that
+    image on the worker, never in its own machine.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
@@ -746,6 +760,7 @@ class ScriptGrader(BaseModel):
     timeout: float = Field(default=600.0, gt=0)
     empty_output: EmptyOutputPolicy = EmptyOutputPolicy.ZERO
     judge: JudgeSpec | None = None
+    candidate_environment: CandidateEnvironment | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_grader(self) -> "ScriptGrader":
@@ -754,6 +769,11 @@ class ScriptGrader(BaseModel):
                 validate_judge_spec(self.judge)
             except InvalidTask as error:
                 raise ValueError(str(error)) from error
+        if self.candidate_environment is not None:
+            if not isinstance(self.placement, GraderMachine):
+                raise ValueError("A candidate environment requires a GraderMachine placement")
+            if self.conversation_path == CANDIDATE_CLIENT_PATH:
+                raise ValueError("The conversation path collides with the candidate client")
         if self.cwd is not None:
             normalized_absolute_path(self.cwd)
         normalized_absolute_path(self.conversation_path)
@@ -1139,6 +1159,8 @@ class TaskSpec(BaseModel):
             installed = {f"/tests/{resource.path}" for resource in self.resources.verifier}
             if self.grader.conversation_path in installed:
                 raise ValueError("The conversation path collides with a verifier resource")
+            if self.grader.candidate_environment is not None and CANDIDATE_CLIENT_PATH in installed:
+                raise ValueError("A verifier resource collides with the candidate client")
         return self
 
 

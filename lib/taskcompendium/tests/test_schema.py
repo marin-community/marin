@@ -17,6 +17,7 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
+    CandidateEnvironment,
     CommandSemantics,
     ConversationInput,
     ConversationTrace,
@@ -299,6 +300,8 @@ GRADER_MACHINE = {
 }
 SCRIPT = {"kind": "script", "argv": ["python3", "/tests/grade.py"], "placement": GRADER_MACHINE}
 VERIFYIT_ENVIRONMENT = {"kind": "verifyit", "placement": GRADER_MACHINE}
+CANDIDATE_IMAGE = "python@sha256:" + "b" * 64
+CANDIDATE_SCRIPT = SCRIPT | {"candidate_environment": {"docker_image": CANDIDATE_IMAGE}}
 
 
 @pytest.mark.parametrize(
@@ -379,12 +382,57 @@ VERIFYIT_ENVIRONMENT = {"kind": "verifyit", "placement": GRADER_MACHINE}
             {"grader": {**SCRIPT, "environment": GRADER_MACHINE["environment"]}},
             id="schema-0.30-grader-environment-in-current-schema",
         ),
+        pytest.param(
+            {"grader": CANDIDATE_SCRIPT | {"placement": {"kind": "agent_machine"}}},
+            id="candidate-environment-in-the-agent-machine",
+        ),
+        pytest.param(
+            {"grader": SCRIPT | {"candidate_environment": {"docker_image": "python:3.12-slim"}}},
+            id="candidate-image-without-digest",
+        ),
+        pytest.param(
+            {
+                "grader": (
+                    SCRIPT
+                    | {"candidate_environment": {"docker_image": CANDIDATE_IMAGE, "setup_commands": ["pip install x"]}}
+                )
+            },
+            id="candidate-environment-beyond-its-image",
+        ),
+        pytest.param(
+            {
+                "grader": CANDIDATE_SCRIPT,
+                "resources": {
+                    "verifier": [
+                        {"path": "candidate_client.py", "source": {"kind": "inline_file", "content_base64": "eA=="}}
+                    ]
+                },
+            },
+            id="verifier-resource-replaces-candidate-client",
+        ),
+        pytest.param(
+            {"grader": CANDIDATE_SCRIPT | {"conversation_path": "/tests/candidate_client.py"}},
+            id="conversation-replaces-candidate-client",
+        ),
     ],
 )
 def test_task_validation_rejects_invalid_grading_contracts(specification, update):
     wire = specification.model_dump(mode="json")
     with pytest.raises(ValidationError):
         TaskSpec.model_validate({**wire, **update})
+
+
+def test_candidate_environment_round_trips_and_stays_out_of_tasks_without_one(specification):
+    grader = ScriptGrader(argv=("python3", "/tests/grade.py"), placement=GraderMachine(environment=GRADING_ENVIRONMENT))
+    declared = ScriptGrader(
+        argv=grader.argv,
+        placement=grader.placement,
+        candidate_environment=CandidateEnvironment(docker_image=CANDIDATE_IMAGE),
+    )
+    without, with_candidates = (specification.model_copy(update={"grader": value}) for value in (grader, declared))
+
+    assert "candidate_environment" not in json.loads(without.model_dump_json())["grader"]
+    assert TaskSpec.model_validate_json(with_candidates.model_dump_json()) == with_candidates
 
 
 def test_task_json_rejects_prior_schema_version(specification):

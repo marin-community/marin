@@ -68,6 +68,7 @@ def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | Non
         GradingFailure.INVALID_REWARD: Cause.GRADER_INVALID_REWARD,
         GradingFailure.GRADER_EXIT: Cause.GRADER_EXECUTION,
         GradingFailure.EXECUTION: Cause.GRADER_INFRA,
+        GradingFailure.CANDIDATE_MACHINE: Cause.GRADER_INFRA,
         None: Cause.GRADER_INFRA,
     }[grade.failure]
 
