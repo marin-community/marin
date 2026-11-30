@@ -169,7 +169,7 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
 @click.option("--tokenizer-uri", required=True)
 @click.option("--tokenizer-revision", required=True)
 @click.option("--name", required=True)
-@rl_build_options
+@rl_build_options(tracking_category="evaluation")
 def main(
     model_uri: str, model_manifest_sha256: str, tokenizer_uri: str, tokenizer_revision: str, name: str
 ) -> ArtifactStep:

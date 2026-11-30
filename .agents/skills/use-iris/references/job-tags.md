@@ -36,6 +36,14 @@ whatever the root says. An evaluation root's vLLM servers are therefore
 `inference`, and a pre-training pipeline's tokenization is `data-processing`: to
 group compute by purpose, group by the root job's category, not each job's own.
 
+- RL launchers (`marin.rl.cli`): the coordinator is `rl`, unless the launcher
+  names its own kind of work with `rl_build_options(tracking_category=...)`, as
+  the Micro210 evaluation does (`evaluation`). The shared RL runner
+  `experiments/post_training/rl.py`, used by `snowball_rl.py` and `mochi_rl.py`,
+  also tags it with `--issue N`'s issue. The SkyRL job inherits both. Run from
+  inside an Iris job, a launcher runs its graph in place and submits no
+  coordinator, so the jobs take the enclosing job's tags.
+
 Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
 `ActorConfig(tracking_category=...)`; only the Iris backend uses them.
 

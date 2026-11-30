@@ -100,6 +100,8 @@ from experiments.post_training.task_curation.selection import FULL_VALIDATION_FI
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
+# The repository whose issue number --issue names.
+_ISSUE_REPOSITORY = "marin-community/marin"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -794,6 +796,7 @@ def _submit_from_launcher(
     max_concurrent: int,
     context: click.Context,
     preset: presets.Preset,
+    issue: int | None,
 ) -> tuple[JobName, dict[str, str]]:
     module = _entry_module(module)
     submitted_at = datetime.now(UTC).isoformat()
@@ -828,7 +831,14 @@ def _submit_from_launcher(
         environment["GIT_COMMIT"] = revision
     if preset.output_ttl_days is not None:
         environment["MARIN_PREFIX"] = recipe.run_prefix(preset)
-    job = submit_or_run(module, handles, max_concurrent, environment, argv=argv)
+    job = submit_or_run(
+        module,
+        handles,
+        max_concurrent,
+        environment,
+        argv=argv,
+        gh_issue=f"{_ISSUE_REPOSITORY}#{issue}" if issue is not None else None,
+    )
     submitted = [
         {
             "name": step.name,
@@ -883,7 +893,7 @@ def _run_command(
                 build_artifacts(*following, max_concurrent=max_concurrent)
             return
         job, cached_attempts = _submit_from_launcher(
-            entry_module, argv, handles, rl_handles, max_concurrent, context, preset
+            entry_module, argv, handles, rl_handles, max_concurrent, context, preset, options["issue"]
         )
         if options["wait"]:
             _wait_for_run(
