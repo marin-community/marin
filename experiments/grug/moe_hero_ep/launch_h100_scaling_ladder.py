@@ -13,6 +13,15 @@ sequence batch of 1024.
 
 Use ``--batch-size`` for one-off batch comparisons. The step count and compute-scaled optimizer are
 recomputed from the override unless ``--num-steps`` is also set.
+
+``--lce-phase`` continues a finished 4K rung through Mochi's long-context phases, scaled to the rung's
+schedule: phase 1 trains at 16K (qk_mult 1.48) for 29.3% of the schedule and phase 2 at 65K (qk_mult 1.66)
+for 4.7%, the shares Mochi spent at each length. Tokens per step stay at the 4K batch's. The optimizer and
+data stages keep the rung's schedule; the steps past it run under a ``ScheduleExtension`` that moves the
+learning rate from the schedule's floor to 1% of peak, as Mochi's 262K extension did. Phase 1 initializes
+from the rung's final checkpoint and phase 2 from phase 1's. The rungs train on simulated epochs, which
+levanter cannot combine with ``prior_context_phases``, so a phase reads its step's position in the
+re-chunked data without skipping the shuffle windows earlier phases left unread.
 """
 
 import dataclasses
@@ -51,6 +60,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
 )
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.launch_scaling_ladder import TOKENS_PER_ACTIVE_PARAM
+from experiments.grug.moe_hero_ep.optimizer import ScheduleExtension
 from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _EP_CAPACITY_FACTOR,
     SEQ_LEN,
@@ -80,6 +90,47 @@ PROCESS_STALL_TIMEOUT = timedelta(hours=1)
 STARTUP_TIMEOUT = timedelta(seconds=2 * RESTORE_BARRIER_TIMEOUT)
 MAX_RETRIES_FAILURE = 3
 MAX_TASK_FAILURES = 3
+
+
+@dataclasses.dataclass(frozen=True)
+class LcePhase:
+    seq_len: int
+    qk_mult: float
+    schedule_share: float
+    """Fraction of the rung's schedule spent at ``seq_len``."""
+
+
+# Mochi's 390,251-step schedule trained at 4K to step 257,553, at 16K to 372,000 and at 65K to the end.
+MOCHI_SCHEDULE_STEPS = 390_251
+LCE_PHASES = (
+    LcePhase(seq_len=16_384, qk_mult=1.48, schedule_share=(372_000 - 257_553) / MOCHI_SCHEDULE_STEPS),
+    LcePhase(seq_len=65_536, qk_mult=1.66, schedule_share=(MOCHI_SCHEDULE_STEPS - 372_000) / MOCHI_SCHEDULE_STEPS),
+)
+# Mochi's 262K extension moved its learning rate from the schedule's floor to 1% of peak.
+LCE_FINAL_LR_RATIO = 0.01
+
+
+@dataclasses.dataclass(frozen=True)
+class LceContinuation:
+    """Where an LCE phase sits past a rung's 4K schedule."""
+
+    phase: LcePhase
+    start_step: int
+    stop_step: int
+    schedule_extension: ScheduleExtension
+
+
+def lce_continuation(schedule_steps: int, phase_number: int) -> LceContinuation:
+    """The ``phase_number``-th (1-based) LCE phase of a rung whose 4K schedule ran ``schedule_steps`` steps."""
+    if not 1 <= phase_number <= len(LCE_PHASES):
+        raise ValueError(f"phase_number must be in 1..{len(LCE_PHASES)}, got {phase_number}")
+    phase_steps = [max(1, round(phase.schedule_share * schedule_steps)) for phase in LCE_PHASES]
+    return LceContinuation(
+        phase=LCE_PHASES[phase_number - 1],
+        start_step=schedule_steps + sum(phase_steps[: phase_number - 1]),
+        stop_step=schedule_steps + sum(phase_steps[:phase_number]),
+        schedule_extension=ScheduleExtension(steps=sum(phase_steps), final_lr_ratio=LCE_FINAL_LR_RATIO),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -129,13 +180,21 @@ def build_h100_ladder_run(
     checkpoint_every: int | None = None,
     wandb_project: str = DEFAULT_WANDB_PROJECT,
     version: str | None = None,
+    lce_phase: int | None = None,
+    initialize_from_checkpoint: str | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
     The default step budget trains for ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter.
     Narrow-rung evaluation runs every 5% of training. Permanent checkpoints default to the final
     step, with one rolling hourly checkpoint on region-local temporary storage for recovery.
+
+    ``lce_phase`` (1 or 2) instead continues the rung past its 4K schedule through that long-context
+    phase (see ``lce_continuation``), starting from ``initialize_from_checkpoint``. It evaluates four
+    times per phase at the phase's context length.
     """
+    if (lce_phase is None) != (initialize_from_checkpoint is None):
+        raise ValueError("lce_phase and initialize_from_checkpoint must be set together")
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
     if not wandb_project.strip():
@@ -155,10 +214,12 @@ def build_h100_ladder_run(
     elif num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}")
 
+    # The 4K schedule's FLOPs decide simulated epoching, so a continuation reads the same data stages.
     flops_per_example, _ = _compute_flops(model_config=model)
     run_flops = flops_per_example * batch_size * num_steps
     steps_per_eval = max(1, round(num_steps / 20))
     keep_permanent = None if checkpoint_every is None else [{"every": checkpoint_every}]
+    # The optimizer is sized from the 4K schedule in every phase, so a continuation keeps its hyperparameters.
     optimizer = dataclasses.replace(
         MoeHeuristic().build_optimizer_config(
             num_train_steps=num_steps,
@@ -168,6 +229,20 @@ def build_h100_ladder_run(
         ),
         use_syrk=True,
     )
+    train_batch_size = batch_size
+    stop_step = num_steps
+    if lce_phase is not None:
+        continuation = lce_continuation(num_steps, lce_phase)
+        phase = continuation.phase
+        model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
+        train_batch_size = global_tokens_per_step // phase.seq_len
+        if train_batch_size % rung.global_device_count:
+            raise ValueError(
+                f"{phase.seq_len}-token batch {train_batch_size} must divide {rung.global_device_count} devices"
+            )
+        optimizer = dataclasses.replace(optimizer, schedule_extension=continuation.schedule_extension)
+        stop_step = continuation.stop_step
+        steps_per_eval = max(1, round((stop_step - continuation.start_step) / 4))
     grug_trainer = GrugTrainerConfig(
         data_seed=None,
         log_every=1,
@@ -196,10 +271,13 @@ def build_h100_ladder_run(
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
         temporary_checkpoint_path = temporary_checkpoint_base_path(ctx.output_path)
+        load_checkpoint_path = checkpoint_resume_paths(ctx.output_path)
+        if initialize_from_checkpoint is not None:
+            load_checkpoint_path.append(initialize_from_checkpoint)
         trainer = TrainerConfig(
             id=run_id,
             seed=0,
-            train_batch_size=batch_size,
+            train_batch_size=train_batch_size,
             num_train_steps=num_steps,
             profiler=ProfilerConfig(enabled=False),
             mp=jmp.get_policy(HERO_MIXED_PRECISION),
@@ -217,6 +295,7 @@ def build_h100_ladder_run(
                     f"shape-{size}",
                     f"h100-nodes-{rung.task_count}",
                     f"ep{rung.gpus_per_task}",
+                    f"ctx-{model.max_seq_len}",
                     HARRIER_MIX_2026_08_18_TAG,
                 ],
                 group="moe-hero-ep-h100-scaling-ladder",
@@ -232,7 +311,9 @@ def build_h100_ladder_run(
             use_explicit_mesh_axes=True,
             require_accelerator=True,
             allow_nondivisible_batch_size=False,
-            load_checkpoint_path=checkpoint_resume_paths(ctx.output_path),
+            load_checkpoint_path=load_checkpoint_path,
+            # A continuation must start from a checkpoint: its own resume checkpoint or the one it initializes from.
+            load_checkpoint=True if initialize_from_checkpoint is not None else None,
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
@@ -249,7 +330,7 @@ def build_h100_ladder_run(
             data=harrier_mix_2026_08_18_data_config(
                 ctx=ctx,
                 total_steps=num_steps,
-                batch_size=batch_size,
+                batch_size=train_batch_size,
                 max_seq_len=model.max_seq_len,
                 enable_simulated_epoching=run_flops <= SIMULATED_EPOCHING_MAX_FLOPS,
                 validation=validation,
@@ -266,7 +347,7 @@ def build_h100_ladder_run(
                 dropless_eval=True,
                 dropless_eval_moe_implementation="sonic",
             ),
-            stop_after_steps=num_steps,
+            stop_after_steps=stop_step,
             processes_per_task=rung.gpus_per_task,
             max_retries_failure=MAX_RETRIES_FAILURE,
             max_task_failures=MAX_TASK_FAILURES,
@@ -312,6 +393,17 @@ def build_h100_ladder_run(
     show_default=True,
     help="W&B project for the run.",
 )
+@click.option(
+    "--lce-phase",
+    type=click.IntRange(min=1, max=len(LCE_PHASES)),
+    default=None,
+    help="Continue the finished 4K rung through this long-context phase: 1 is 16K, 2 is 65K.",
+)
+@click.option(
+    "--initialize-from-checkpoint",
+    default=None,
+    help="Checkpoint step directory an LCE phase starts from: the rung's final 4K step, or phase 1's final step.",
+)
 @build_options
 def main(
     run_id: str,
@@ -320,6 +412,8 @@ def main(
     batch_size: int,
     checkpoint_every: int | None,
     wandb_project: str,
+    lce_phase: int | None,
+    initialize_from_checkpoint: str | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_h100_ladder_run(
         run_id=run_id,
@@ -328,6 +422,8 @@ def main(
         batch_size=batch_size,
         checkpoint_every=checkpoint_every,
         wandb_project=wandb_project,
+        lce_phase=lce_phase,
+        initialize_from_checkpoint=initialize_from_checkpoint,
     )
 
 
