@@ -53,7 +53,7 @@ from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import HfSource, RecipeSource
 from experiments.post_training.task_curation.source import RlDataSource
 
-VERSION = "2026.11.20"
+VERSION = "2026.11.30"
 PROTOCOL = "hinted"
 GSM8K_POOL_FILE = "main/train-00000-of-00001.parquet"
 MATH500_SOURCE = HfSource("HuggingFaceH4/MATH-500", MATH500_REVISION, ("test.jsonl",), SourceFormat.JSONL)
@@ -71,9 +71,12 @@ UNHINTED_TOP_K = -1
 GSM8K_TRIALS = {HintMethod.NONE: 64, HintMethod.TRUNCATION: 32, HintMethod.MASKING: 32}
 MATH500_TRIALS = {HintMethod.NONE: 32, HintMethod.TRUNCATION: 16, HintMethod.MASKING: 16}
 GSM8K_METRICS = (Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),)
+# math-verify first: it is the primary metric and the reward. lm-eval's Minerva exact match cannot score 28 of
+# the 500 references against themselves, which would read as problems no hint makes solvable.
 MINERVA_METRICS = tuple(
-    Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in ("exact_match,none", "math_verify,none")
+    Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in ("math_verify,none", "exact_match,none")
 )
+MATH500_SCORER = "minerva_math_verify"
 
 
 def hinted_protocol(
@@ -175,7 +178,7 @@ def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 ),
             ),
             inputs={},
-            scorer="minerva_math",
+            scorer=MATH500_SCORER,
             grader=MATH_GRADER,
             protocol=hinted_protocol(
                 benchmark=f"math500-hinted-{method.value}",

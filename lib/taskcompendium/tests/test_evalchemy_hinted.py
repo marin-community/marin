@@ -163,3 +163,31 @@ def test_minerva_exemplar_references_hold_no_final_answer():
 def test_first_hash_scorer_matches_the_paper_rule(response, expected, reward, extracted):
     result = score("gsm8k_first_hash", {"expected": expected}, response)
     assert (result.reward, result.detail["extracted"]) == (reward, extracted)
+
+
+def minerva_reply(answer: str) -> str:
+    return f"We compute it.\nFinal Answer: The final answer is ${answer}$. I hope it is correct."
+
+
+# Reference forms that lm-eval's Minerva normalization cannot match to themselves or misreads, from a check of
+# the pinned MATH-500 file: an interval, a vector, a decimal without a leading zero, a short-form fraction, a
+# mixed number and an unordered list.
+@pytest.mark.parametrize(
+    ("reference", "right", "wrong"),
+    [
+        ("(-2,1)", "(-2,1)", "(-2,2)"),
+        (
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 2 \\ 1 \end{pmatrix}",
+        ),
+        (".35625", "0.35625", "0.3562"),
+        (r"\frac9{19}", r"\frac{9}{19}", r"\frac{19}{9}"),
+        (r"1\frac{4}{5}", r"\frac{9}{5}", r"\frac{4}{5}"),
+        ("3, 5, 7", "7, 5, 3", "357"),
+    ],
+)
+def test_hinted_math_scorer_grades_answers_minerva_exact_match_cannot(reference, right, wrong):
+    config = {"document": {"solution": rf"So the answer is $\boxed{{{reference}}}$."}}
+    assert score("minerva_math_verify", config, minerva_reply(right)).reward == 1.0
+    assert score("minerva_math_verify", config, minerva_reply(wrong)).reward == 0.0
