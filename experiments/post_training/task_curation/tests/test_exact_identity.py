@@ -30,8 +30,8 @@ def converted(question=QUESTION, answer="A"):
     return task.model_copy(update={"grader": VerifyitGrader(mode="mcq", parameters={"expected": answer, "options": 2})})
 
 
-def native(question=QUESTION, answer="A"):
-    prompt = WRAPPER + question
+def native(question=QUESTION, answer="A", wrapper=WRAPPER):
+    prompt = wrapper + question
     task = TaskSpec.model_validate(task_document("original", prompt))
     contract = {
         "native_row": {
@@ -64,6 +64,19 @@ def test_cross_grader_identity_ignores_only_declared_delivery_wrappers():
     foreign = task.model_copy(update={"context": converted().context})
     with pytest.raises(ValueError, match="differs from its grader contract"):
         exact.choice_identity(foreign)
+
+
+def test_generic_native_header_preserves_the_exact_question_and_answer():
+    header = (
+        MCQA_FORMAT_PREFIX + "'Answer: \\boxed{X}' where X is the correct option "
+        "(e.g. 'Answer: \\boxed{A}', 'Answer: \\boxed{1}', 'Answer: \\boxed{E}')."
+    )
+    question = "Question?\n\nA: One\nI: Nine"
+    key = exact.choice_identity(native(question, "I", header + "\n\n"))
+    assert key == exact.ChoiceIdentity("Question? A: One I: Nine", "I")
+    assert key != exact.choice_identity(native(question, "A", header + "\n\n"))
+    with pytest.raises(ValueError, match="Unrecognized native MCQA delivery header"):
+        exact.choice_identity(native(question, "I", header.replace("correct option", "arbitrary option") + "\n\n"))
 
 
 def test_census_measures_multiplicity_and_verifies_bytes(tmp_path, monkeypatch):

@@ -35,6 +35,10 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 
 logger = logging.getLogger(__name__)
 DELIVERY_SUFFIX = re.compile(r"\n\nReturn one option letter from (?:A through [A-Z]|[A-Z](?:, [A-Z])+)\.\Z")
+GENERIC_NATIVE_HEADER = (
+    MCQA_FORMAT_PREFIX + "'Answer: \\boxed{X}' where X is the correct option "
+    "(e.g. 'Answer: \\boxed{A}', 'Answer: \\boxed{1}', 'Answer: \\boxed{E}')."
+)
 
 
 class ExactIdentityInputs(BaseModel):
@@ -58,6 +62,8 @@ class ChoiceIdentity:
 def native_question(prompt: str) -> str:
     """Remove the native formatting header without adjudicating question quality."""
     header, separator, question = prompt.partition("\n\n")
+    if header == GENERIC_NATIVE_HEADER and separator and question.strip():
+        return question
     listed = LISTED_OPTIONS.search(header)
     if listed is None or not separator or not question.strip():
         raise ValueError("Unrecognized native MCQA delivery header")
