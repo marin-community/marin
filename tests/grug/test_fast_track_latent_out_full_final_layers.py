@@ -15,6 +15,7 @@ import numpy as np
 from experiments.belay.model_probe import SEQ, tiny_config, tiny_mesh
 from experiments.grug.fast_track.model import KimiDeltaAttention, Transformer, forward_flops_per_token
 from experiments.grug.fast_track.optimizer import GrugMoeMuonHConfig
+from experiments.grug.fast_track.train import _to_dropless_local
 
 _FINAL = 2
 
@@ -75,3 +76,25 @@ def test_flops_drop_the_latent_up_and_widen_the_expert_write():
     d, latent, inter, k = config.hidden_dim, config.latent_dim, config.intermediate_dim, config.num_experts_per_token
     per_layer = 2 * (inter * (d - latent) * k - latent * d)
     assert forward_flops_per_token(on) - forward_flops_per_token(off) == _FINAL * per_layer
+
+
+def test_dropless_eval_runs_the_full_width_banks_on_scatter():
+    # The dropless eval's default local kernel (sonic) rejects a w_down wider than its input, so the full-width
+    # banks take scatter and the latent banks keep the selected kernel.
+    with jax.set_mesh(tiny_mesh()):
+        model = _to_dropless_local(Transformer.init(_config(), key=jax.random.key(0)))
+    assert model.stacked_blocks.stacked.mlp.expert_mlp.implementation == "sonic"
+    assert model.kda_blocks.stacked.mlp.expert_mlp.implementation == "sonic"
+
+    # sonic needs Triton, so trace on CPU with the latent banks on scatter and the full-width banks as converted.
+    def latent_banks(m):
+        return [m.stacked_blocks.stacked.mlp.expert_mlp, m.kda_blocks.stacked.mlp.expert_mlp]
+
+    model = eqx.tree_at(
+        latent_banks, model, [dataclasses.replace(bank, implementation="scatter") for bank in latent_banks(model)]
+    )
+    tokens = jnp.zeros((2, SEQ), jnp.int32)
+    weight = jnp.ones(tokens.shape, jnp.float32)
+    with jax.set_mesh(tiny_mesh()):
+        loss = eqx.filter_eval_shape(lambda m: m.next_token_loss(tokens, weight), model)
+    assert loss.shape == ()
