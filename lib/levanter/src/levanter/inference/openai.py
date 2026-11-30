@@ -1330,7 +1330,7 @@ class InferenceServer:
     def reload(
         self, weight_callback: WeightSource, *, expected_version: int | None = None, policy_id: str | None = None
     ) -> int:
-        """Install the weights and immutable policy identity in one serving version."""
+        """Install weights and return the new local serving version."""
         return self.inference_context.reload(weight_callback, expected_version=expected_version, policy_id=policy_id)
 
     def address(self):

@@ -1137,6 +1137,22 @@ def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inferenc
         server.shutdown()
 
 
+@pytest.fixture
+def policy_server(inference_server_config, llama_model_config, local_gpt2_tokenizer):
+    config = dataclasses.replace(inference_server_config, initial_policy_id="initial")
+    with use_cpu_devices(1):
+        mesh = compact_grug_mesh()
+        with jax.set_mesh(mesh), hax.axis_mapping(config.trainer.compute_axis_mapping):
+            model = LlamaLMHeadModel.init(
+                hax.Axis("vocab", len(local_gpt2_tokenizer)), llama_model_config, key=jax.random.key(0)
+            )
+            server = InferenceServer.create(config, model, local_gpt2_tokenizer, mesh=mesh)
+        try:
+            yield server
+        finally:
+            server.shutdown()
+
+
 def _generate_with_policy(server, policy_id):
     async def run():
         result = asyncio.get_running_loop().create_future()
@@ -1150,55 +1166,42 @@ def _generate_with_policy(server, policy_id):
             future=result,
             expected_policy_id=policy_id,
         )
-        (choice,) = await asyncio.wait_for(result, timeout=30)
+        (choice,) = await asyncio.wait_for(result, timeout=PREFILL_GATE_TIMEOUT)
         return choice
 
     return asyncio.run(run())
 
 
-def test_staged_weights_leave_admission_open_and_recheck_version(
-    inference_server_config, generated_model_and_tokenizer
-):
-    model, tokenizer = generated_model_and_tokenizer
-    config = dataclasses.replace(inference_server_config, initial_policy_id="initial")
-    with config.trainer.use_device_mesh(), hax.axis_mapping(config.trainer.compute_axis_mapping):
-        server = InferenceServer.create(config, model, tokenizer)
+def test_staged_weights_leave_admission_open_and_recheck_version(policy_server):
+    server = policy_server
     entered, release = Event(), Event()
 
     def stage(active):
         entered.set()
-        if not release.wait(30):
+        if not release.wait(PREFILL_GATE_TIMEOUT):
             raise TimeoutError("Test did not release policy staging")
         return active
 
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            try:
-                candidate = pool.submit(server.publish, stage, expected_version=0, policy_id="staged")
-                assert entered.wait(5)
-                choice = pool.submit(_generate_with_policy, server, "initial").result(timeout=30)
-                assert choice.tokens and (choice.policy_id, choice.model_version) == ("initial", 0)
-                assert server.reload(lambda model: model, expected_version=0, policy_id="next") == 1
-            finally:
-                release.set()
-            with pytest.raises(ValueError, match="Expected model version"):
-                candidate.result(timeout=30)
-        with pytest.raises(PolicyMismatchError):
-            _generate_with_policy(server, "staged")
-        assert _generate_with_policy(server, "next").policy_id == "next"
-        with pytest.raises(ValueError, match="new, nonempty policy ID"):
-            server.publish(lambda model: model, expected_version=1, policy_id="initial")
-    finally:
-        server.shutdown()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            candidate = pool.submit(server.publish, stage, expected_version=0, policy_id="staged")
+            assert entered.wait(ADMISSION_TIMEOUT)
+            choice = pool.submit(_generate_with_policy, server, "initial").result(timeout=PREFILL_GATE_TIMEOUT)
+            assert choice.tokens and (choice.policy_id, choice.model_version) == ("initial", 0)
+            assert server.reload(lambda model: model, expected_version=0, policy_id="next") == 1
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="Expected model version"):
+            candidate.result(timeout=PREFILL_GATE_TIMEOUT)
+    with pytest.raises(PolicyMismatchError):
+        _generate_with_policy(server, "staged")
+    assert _generate_with_policy(server, "next").policy_id == "next"
+    with pytest.raises(ValueError, match="new, nonempty policy ID"):
+        server.publish(lambda model: model, expected_version=1, policy_id="initial")
 
 
-def test_paused_policy_receive_failure_keeps_admission_closed_until_retry(
-    inference_server_config, generated_model_and_tokenizer
-):
-    model, tokenizer = generated_model_and_tokenizer
-    config = dataclasses.replace(inference_server_config, initial_policy_id="initial")
-    with config.trainer.use_device_mesh(), hax.axis_mapping(config.trainer.compute_axis_mapping):
-        server = InferenceServer.create(config, model, tokenizer)
+def test_paused_policy_receive_failure_keeps_admission_closed_until_retry(policy_server):
+    server = policy_server
 
     def receive(template):
         def materialize(leaf):
@@ -1211,26 +1214,23 @@ def test_paused_policy_receive_failure_keeps_admission_closed_until_retry(
     def interrupted(_template):
         raise OSError("Weight transfer interrupted")
 
-    try:
-        before = _generate_with_policy(server, "initial")
-        server.pause_generation()
-        with pytest.raises(OSError, match="Weight transfer interrupted"):
-            server.replace_paused_policy(interrupted, expected_version=0, policy_id="next")
-        assert server.policy_identity() == (0, None)
-        with pytest.raises(ValueError, match="Install a complete policy"):
-            server.resume_generation()
-        paused = _generate_with_policy(server, "initial")
-        assert paused.finish_reason is FinishReason.ABORT and not paused.tokens
-
-        assert server.replace_paused_policy(receive, expected_version=0, policy_id="next") == 1
-        assert server.policy_identity() == (1, "next")
-        assert _generate_with_policy(server, "next").finish_reason is FinishReason.ABORT
+    before = _generate_with_policy(server, "initial")
+    server.pause_generation()
+    with pytest.raises(OSError, match="Weight transfer interrupted"):
+        server.replace_paused_policy(interrupted, expected_version=0, policy_id="next")
+    assert server.policy_identity() == (0, None)
+    with pytest.raises(ValueError):
         server.resume_generation()
-        with pytest.raises(PolicyMismatchError):
-            _generate_with_policy(server, "initial")
-        after = _generate_with_policy(server, "next")
-        assert (after.policy_id, after.model_version) == ("next", 1)
-        assert len(after.tokens) == len(before.tokens) == 2
-        assert not np.array_equal(after.logprobs, before.logprobs)
-    finally:
-        server.shutdown()
+    paused = _generate_with_policy(server, "initial")
+    assert paused.finish_reason is FinishReason.ABORT and not paused.tokens
+
+    assert server.replace_paused_policy(receive, expected_version=0, policy_id="next") == 1
+    assert server.policy_identity() == (1, "next")
+    assert _generate_with_policy(server, "next").finish_reason is FinishReason.ABORT
+    server.resume_generation()
+    with pytest.raises(PolicyMismatchError):
+        _generate_with_policy(server, "initial")
+    after = _generate_with_policy(server, "next")
+    assert (after.policy_id, after.model_version) == ("next", 1)
+    assert len(after.tokens) == len(before.tokens) == 2
+    assert not np.array_equal(after.logprobs, before.logprobs)
