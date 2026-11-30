@@ -14,13 +14,20 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
 )
 
 REENTRY_STAGES: dict[ImprovementChange, IngestStage] = {
-    ImprovementChange.ENVIRONMENT_REBUILD: IngestStage.CONVERT,
-    ImprovementChange.GRADER_REPAIR: IngestStage.CONVERT,
-    ImprovementChange.ROW_CONTENT_REPAIR: IngestStage.CONVERT,
+    ImprovementChange.ENVIRONMENT_REBUILD: IngestStage.STAGE_UPSTREAM,
+    ImprovementChange.GRADER_REPAIR: IngestStage.STAGE_UPSTREAM,
+    ImprovementChange.ROW_CONTENT_REPAIR: IngestStage.STAGE_UPSTREAM,
     ImprovementChange.RULED_ROW_EXCLUSION: IngestStage.CENSUS,
     ImprovementChange.BINDING_RECONCILIATION: IngestStage.CENSUS,
 }
-"""The earliest stage each class re-measures; earlier stages run as carry-forward verifiers."""
+"""The earliest stage each class re-measures; earlier stages run as carry-forward verifiers.
+
+A version-creating class re-stages the candidate release's bytes: its upstream differs from
+the served pin once a row changes, so the parent's staged-bytes artifact cannot be provided
+unchanged and STAGE_UPSTREAM must re-measure (coordinator ruling 2026-11-30; the carried
+stages before its re-entry point are LICENSE alone). The row/binding classes change no
+TaskSpec bytes and re-enter at CENSUS.
+"""
 
 ALLOWED_FIELD_PREFIXES: dict[ImprovementChange, tuple[str, ...]] = {
     ImprovementChange.ENVIRONMENT_REBUILD: (

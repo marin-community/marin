@@ -41,11 +41,17 @@ def config(changes: tuple[str, ...], mode: str = "improve", carry: dict | None =
     return payload
 
 
-def test_plan_reenters_at_convert_for_environment_rebuild() -> None:
+def test_plan_reenters_at_stage_upstream_for_version_creating_classes() -> None:
+    """A version-creating class re-stages the candidate bytes: its upstream differs from
+    the served pin once a row changes, so the parent's staged-bytes artifact cannot be
+    provided unchanged (coordinator ruling 2026-11-30)."""
     policy = IngestConfig.model_validate(config(("environment-rebuild", "ruled-row-exclusion")))
     plan = improve_plan(policy)
     assert plan.changes == (ImprovementChange.ENVIRONMENT_REBUILD, ImprovementChange.RULED_ROW_EXCLUSION)
-    assert plan.reentry_stage is IngestStage.CONVERT
+    assert plan.reentry_stage is IngestStage.STAGE_UPSTREAM
+    for change in (ImprovementChange.GRADER_REPAIR, ImprovementChange.ROW_CONTENT_REPAIR):
+        single = improve_plan(IngestConfig.model_validate(config((change.value,))))
+        assert single.reentry_stage is IngestStage.STAGE_UPSTREAM
     assert (
         plan.allowed_fields[ImprovementChange.ENVIRONMENT_REBUILD]
         == ALLOWED_FIELD_PREFIXES[ImprovementChange.ENVIRONMENT_REBUILD]
@@ -71,12 +77,15 @@ def test_re_measures_boundaries() -> None:
     plan = improve_plan(IngestConfig.model_validate(config(("environment-rebuild",))))
     assert not plan.re_measures(IngestStage.CLAIM)
     assert not plan.re_measures(IngestStage.LICENSE)
-    assert not plan.re_measures(IngestStage.STAGE_UPSTREAM)
+    assert plan.re_measures(IngestStage.STAGE_UPSTREAM)
     assert plan.re_measures(IngestStage.CONVERT)
     assert plan.re_measures(IngestStage.SAMPLE_QC)
     census_plan = improve_plan(IngestConfig.model_validate(config(("binding-reconciliation",))))
     assert not census_plan.re_measures(IngestStage.CONVERT)
     assert census_plan.re_measures(IngestStage.CENSUS)
+    # The compound re-enters at the earliest class's re-entry point.
+    compound = improve_plan(IngestConfig.model_validate(config(("ruled-row-exclusion", "environment-rebuild"))))
+    assert compound.reentry_stage is IngestStage.STAGE_UPSTREAM
 
 
 def test_execution_handlers_refuse_pre_reentry_and_declare() -> None:
@@ -86,8 +95,9 @@ def test_execution_handlers_refuse_pre_reentry_and_declare() -> None:
     handlers = execution_handlers(policy, plan, generic)
     with pytest.raises(ValueError, match="carries license forward"):
         handlers[IngestStage.LICENSE](None)
-    with pytest.raises(ValueError, match="carries stage-upstream forward"):
-        handlers[IngestStage.STAGE_UPSTREAM](None)
+    # A version-creating execution re-measures from STAGE_UPSTREAM: the guarded stages
+    # before its re-entry point are LICENSE alone.
+    assert handlers[IngestStage.STAGE_UPSTREAM] is generic[IngestStage.STAGE_UPSTREAM]
     # DECLARE runs the generic qualification publication plus the conservation record.
     assert handlers[IngestStage.DECLARE] is generic[IngestStage.DECLARE]
     # The claim stage behaves generically for improve (the synthetic work claim).
@@ -129,5 +139,5 @@ def test_execution_handlers_select_the_carry_verifier_in_every_mode() -> None:
     policy = IngestConfig.model_validate(config(("environment-rebuild",), carry=carry))
     handlers = execution_handlers(policy, improve_plan(policy), generic)
     assert handlers[IngestStage.LICENSE] is carry_forward_stage
-    with pytest.raises(ValueError, match="carries stage-upstream forward"):
-        handlers[IngestStage.STAGE_UPSTREAM](None)
+    # The version-creating re-entry point re-measures the staged candidate bytes.
+    assert handlers[IngestStage.STAGE_UPSTREAM] is generic[IngestStage.STAGE_UPSTREAM]
