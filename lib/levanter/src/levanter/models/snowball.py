@@ -21,7 +21,7 @@ guards against drift.
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, Optional, Type, cast
+from typing import Any, Literal, NamedTuple, Optional, Type, cast, overload
 
 import equinox as eqx
 import jax
@@ -645,10 +645,11 @@ class SnowballDecodeRoutes(eqx.Module):
     token_valid: Array  # [position]
 
 
-class SnowballPagedResult(NamedTuple):
-    logits: NamedArray
+class SnowballCacheWithRoutes(NamedTuple):
+    """Updated KV cache and the routes selected in this decode call."""
+
     cache: ListCache[KvPageCache]
-    routes: SnowballDecodeRoutes | None
+    routes: SnowballDecodeRoutes
 
 
 class SnowballRouteReplay(eqx.Module):
@@ -1204,6 +1205,30 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             caches.append(KvPageCache(hax.named(pages, cache.kv_pages.axes)))
         return ListCache(tuple(caches))
 
+    @overload
+    def decode(
+        self,
+        input_ids: NamedArray,
+        kv_cache: ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+        *,
+        return_routes: Literal[False] = False,
+        sample_indices: NamedArray | None = None,
+    ) -> tuple[NamedArray, ListCache[KvPageCache]]: ...
+
+    @overload
+    def decode(
+        self,
+        input_ids: NamedArray,
+        kv_cache: ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+        *,
+        return_routes: Literal[True],
+        sample_indices: NamedArray | None = None,
+    ) -> tuple[NamedArray, SnowballCacheWithRoutes]: ...
+
     @named_call
     def decode(
         self,
@@ -1211,42 +1236,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         kv_cache: ListCache[KvPageCache],
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
-    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
+        *,
+        return_routes: bool = False,
+        sample_indices: NamedArray | None = None,
+    ) -> tuple[NamedArray, ListCache[KvPageCache] | SnowballCacheWithRoutes]:
         """Prefill or decode packed sequences using absolute positions and paged KV state.
 
         Tokens occupy a flat position axis, with a valid prefix described by batch_info.
-        Expert assignments are independent of other requests and padding.
-        """
-        logits, caches, _ = self._decode(input_ids, kv_cache, batch_info, pos_ids, capture_routes=False)
-        return logits, caches
-
-    def decode_with_routes(
-        self,
-        input_ids: NamedArray,
-        kv_cache: ListCache[KvPageCache],
-        batch_info: PageBatchInfo,
-        pos_ids: NamedArray,
-        *,
-        sample_indices: NamedArray | None = None,
-    ) -> SnowballPagedResult:
-        """Return logits, updated cache, and the selected expert IDs for every query row.
-
+        With return_routes, the second return value pairs the cache with this call's routes.
         The optional sample_indices limits only the vocabulary projection.
         """
-        return self._decode(
-            input_ids, kv_cache, batch_info, pos_ids, capture_routes=True, sample_indices=sample_indices
-        )
-
-    def _decode(
-        self,
-        input_ids: NamedArray,
-        kv_cache: ListCache[KvPageCache],
-        batch_info: PageBatchInfo,
-        pos_ids: NamedArray,
-        *,
-        capture_routes: bool,
-        sample_indices: NamedArray | None = None,
-    ) -> SnowballPagedResult:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
         if len(kv_cache) != len(self.transformer.blocks):
@@ -1264,7 +1263,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             block, pages, use_long = layer_data
             cache = KvPageCache(hax.named(pages, cache_axes))
             result, cache = block.decode(
-                x, cache, batch_info, pos_ids.array, use_long, token_valid, return_routes=capture_routes
+                x, cache, batch_info, pos_ids.array, use_long, token_valid, return_routes=return_routes
             )
             routes = None if result.routes is None else result.routes[:, 0]
             return result.output, (cache.kv_pages.array, routes)
@@ -1281,8 +1280,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             logits = jnp.einsum("pd,dv->pv", sampled, self.transformer.output_proj, out_sharding=P())
             output = hax.named(logits, (*sample_indices.axes, self.Vocab))
         caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
-        routes = SnowballDecodeRoutes(expert_ids, token_valid) if expert_ids is not None else None
-        return SnowballPagedResult(output, caches, routes)
+        if return_routes:
+            return output, SnowballCacheWithRoutes(caches, SnowballDecodeRoutes(expert_ids, token_valid))
+        return output, caches
 
     def _stacked_inference_blocks(self) -> SnowballBlock:
         stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)

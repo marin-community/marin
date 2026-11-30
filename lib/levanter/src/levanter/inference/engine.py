@@ -435,10 +435,11 @@ def _decode_for_sampling(
         return _gather_logits(logits, sample_indices), cache, None
     if not isinstance(model, SnowballLMHeadModel):
         raise ValueError("Expert route capture requires a Snowball model")
-    result = model.decode_with_routes(tokens, cache, batch_info, positions, sample_indices=sample_indices)
-    assert result.routes is not None
-    routes = routes.append(result.routes.expert_ids, slots, positions, batch_info.num_new_tokens)
-    return result.logits, result.cache, routes
+    logits, (cache, captured) = model.decode(
+        tokens, cache, batch_info, positions, return_routes=True, sample_indices=sample_indices
+    )
+    routes = routes.append(captured.expert_ids, slots, positions, batch_info.num_new_tokens)
+    return logits, cache, routes
 
 
 def _prefill_kernel(
