@@ -946,9 +946,9 @@ groups:
     folder: Alerts
     interval: 1m
     rules:
-      # Silent for ten minutes while Iris still reports the tasks running.
-      # Levanter publishes phase every minute, so this is the telemetry path or
-      # the process. TrainingProgressStalled defers rather than page again.
+      # The latest phase heartbeat reported training more than ten minutes ago.
+      # A fresh Iris row with running tasks yields telemetry_gone. Otherwise the
+      # reason is run_down. TrainingProgressStalled defers in both cases.
       - uid: training-telemetry-gone
         title: TrainingTelemetryGone
         condition: C
@@ -960,7 +960,7 @@ groups:
           notification: hero-run
           operator_behavior: hero
         annotations:
-          summary: "{{ $labels.cluster }}: {{ $labels.run }} publishes no telemetry while Iris runs its tasks"
+          summary: "{{ $labels.cluster }}: {{ $labels.run }} has stale training telemetry ({{ $labels.reason }})"
           runbook_url: https://github.com/marin-community/marin/blob/main/docs/ops/hero-run-health-alerts.md
         data:
           - refId: A
