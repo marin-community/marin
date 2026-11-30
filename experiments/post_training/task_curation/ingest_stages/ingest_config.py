@@ -82,7 +82,10 @@ class IngestConfig(BaseModel):
     converter_module: str
     cluster: str = Field(min_length=1)
     mode: IngestMode
-    requalification: Requalification | None = None
+    # Excluded when absent: an optional policy block that is not part of a config's
+    # content must not drift its digest, or executions sealed before the field existed
+    # resume at roots that no longer compute (the multiturnchat run #9 resume).
+    requalification: Requalification | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("converter_module")
     @classmethod
