@@ -31,10 +31,21 @@ class SavedBatch:
         self.state = state
 
 
+class SavedRoutes:
+    """Read the three-field compact-route pickle without dataset package imports."""
+
+    def __setstate__(self, state):
+        self.rows = state["rows"]
+        self.response_len = state["response_len"]
+        self.num_experts = state["num_experts"]
+
+
 class BatchReader(pickle.Unpickler):
     def find_class(self, module, name):
         if (module, name) == ("skyrl_train.training_batch", "TrainingInputBatch"):
             return SavedBatch
+        if (module, name) == ("skyrl_train.dataset.routed_expert_batch", "RoutedExpertRows"):
+            return SavedRoutes
         return super().find_class(module, name)
 
 
@@ -91,6 +102,7 @@ def inspect(uri):
     with StoragePath(uri).open("rb") as source:
         batch = BatchReader(source).load()
     state = batch.state
+    print(json.dumps({"uri": uri, "tensor_keys": sorted(state["batch_dict"])}), flush=True)
     attention = tensor(state, "attention_mask")
     lengths = attention.sum(-1).numpy().astype(np.int64)
     response = tensor(state, "response_mask")
@@ -114,10 +126,10 @@ def inspect(uri):
         "microbatch_rows": 1,
         "longest_row_index": int(lengths.argmax()),
         "route_rows": len(routes.rows),
-        "route_layers": routes.shape[2],
+        "route_layers": routes.rows[0].shape[1],
         "num_experts": routes.num_experts,
         "route_response_lengths": distribution([len(r) for r in routes.rows]),
-        "route_nbytes": routes.nbytes,
+        "route_nbytes": sum(row.nbytes for row in routes.rows),
         "replay_layer_loads": route_loads(routes.rows, routes.num_experts),
         "scope": "Response-aligned replay assignments only; prompt/native-topk and allocator scratch are not observed.",
     }
