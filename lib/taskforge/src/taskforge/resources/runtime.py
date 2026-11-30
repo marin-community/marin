@@ -22,6 +22,7 @@ from taskforge.resources.web import WebClient
 class Now(Event[float]):
     """Recorded wall-clock read keyed by call site."""
 
+    kind = "clock.now"
     key: str
 
 

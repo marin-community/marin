@@ -1,19 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run one workpiece through the single-arm stage pipeline; resume by replay."""
+"""Run one workpiece through the single-arm stage pipeline using fingerprinted RunStage effects."""
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from functools import partial
+from types import MappingProxyType
 
 from taskforge.config import TaskforgeConfig, Transitions, transition
 from taskforge.content_hash import digest
+from taskforge.effects.cache import EffectCache, TraceSink
 from taskforge.effects.context import Context
-from taskforge.effects.events import Note, StageCompleted
+from taskforge.effects.events import Fingerprint, Note, ReplayPolicy, Resolved, RunStage
 from taskforge.effects.issues import Hold, Restart, Transient, exception_reasons
-from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import Stopped, Submitted
 from taskforge.models import (
     Abandon,
@@ -38,19 +39,24 @@ from taskforge.policy import Policy
 from taskforge.proposal import TaskProposal
 from taskforge.resources.runtime import Resources
 from taskforge.stages.author import author
+from taskforge.stages.classify import replayable_grade
 from taskforge.stages.rules import review
 from taskforge.stages.validate import validate
 
 logger = logging.getLogger(__name__)
 
 type StageFn = Callable[[Context, Workpiece, TaskforgeConfig, Resources], Awaitable[Exit]]
+type StageHook = Callable[[Workpiece, Stage | None], Awaitable[None]]
 
-STAGES: Mapping[Stage, StageFn] = {
-    Stage.AUTHOR: author,
-    Stage.VALIDATE: validate,
-    Stage.REVIEW: review,
-}
+STAGES: Mapping[Stage, StageFn] = MappingProxyType(
+    {
+        Stage.AUTHOR: author,
+        Stage.VALIDATE: validate,
+        Stage.REVIEW: review,
+    }
+)
 
+STAGE_VERSION = "v2"
 STAGE_REPLAY_ATTEMPTS = 3
 """Bound consecutive interrupted reconstructions of one stage visit; effect executors own retries."""
 
@@ -131,72 +137,158 @@ def transitions(budget: Budget, policy: Policy) -> Transitions:
     )
 
 
+def advance(wp: Workpiece, stage: Stage, result: Exit, config: TaskforgeConfig) -> tuple[Workpiece, Stage | None]:
+    """Apply ``result`` from ``stage`` to ``wp`` and return ``(next_workpiece, next_stage)``."""
+    edge = config.transitions.get((stage, type(result)))
+    if edge is None:
+        raise ValueError(f"No transition for {stage}/{type(result).__name__}")
+    target, adapt = edge
+    updated = adapt(wp, result)
+    following = target(updated) if callable(target) else target
+    if following is None and updated.terminal is None:
+        raise ValueError("Transition stopped without a terminal workpiece")
+    return updated, None if updated.terminal is not None else following
+
+
 # ---------------------------------------------------------------------------
-# Coordinator loop
+# Per-stage handler fingerprinting and coordinator loop
 # ---------------------------------------------------------------------------
+
+
+def _prompt_digests(policy: Policy, prefix: str) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((key, prompt.sha256) for key, prompt in policy.prompts.items() if key.startswith(prefix)))
+
+
+def stage_fingerprint(stage: Stage, config: TaskforgeConfig, resources: Resources) -> Fingerprint:
+    """Fingerprint ``stage`` from its policy slice, prompt digests, and child resource fingerprints."""
+    policy = config.policy
+    cfg = policy.settings
+    if stage is Stage.AUTHOR:
+        policy_slice: object = (
+            cfg.author,
+            cfg.tools,
+            cfg.sandbox,
+            cfg.sampling,
+            cfg.provider,
+            cfg.solver.command_timeout,
+            cfg.solver.tool_timeout,
+            cfg.judge.model,
+            cfg.decision_model.model,
+            config.workspace.static,
+        )
+        prompts = _prompt_digests(policy, "author.")
+        child_fps: tuple[Fingerprint, ...] = (
+            resources.inference_for("author").fingerprint(),
+            resources.web.fingerprint(),
+            resources.grading.fingerprint(),
+            resources.clock.fingerprint(),
+        )
+    elif stage is Stage.VALIDATE:
+        policy_slice = (
+            cfg.solver,
+            cfg.adversary,
+            cfg.sandbox,
+            cfg.tools,
+            cfg.sampling,
+            cfg.provider,
+            cfg.judge,
+            cfg.decision_model,
+            cfg.author.workdir,
+        )
+        prompts = _prompt_digests(policy, "adversary.")
+        judge = resources.role_inference.get("judge")
+        child_fps = (
+            resources.rollouts.fingerprint(),
+            resources.grading.fingerprint(),
+            resources.inference_for("adversary").fingerprint(),
+            *((judge.fingerprint(),) if judge is not None else ()),
+            resources.web.fingerprint(),
+            resources.clock.fingerprint(),
+        )
+    else:
+        policy_slice = (config.band, config.budget, cfg.band, cfg.budget)
+        prompts = ()
+        child_fps = ()
+    return Fingerprint(
+        f"stage:{stage.value}", digest((STAGE_VERSION, policy_slice, prompts, child_fps)), ReplayPolicy.CACHE
+    )
+
+
+def _cacheable_effect(event: Resolved[object]) -> bool:
+    """Keep transient/infra grade failures and Incomplete review exits out of EffectCache."""
+    if isinstance(event.request, RunStage) and isinstance(event.value, Decided):
+        if isinstance(event.value.decision, Incomplete):
+            return False
+    return replayable_grade(event)
 
 
 async def run_workpiece(
     proposal: TaskProposal,
     config: TaskforgeConfig,
     resources: Resources,
-    log: EventLog,
     *,
+    cache: EffectCache | None = None,
+    trace: TraceSink | None = None,
     install: Callable[[Context, Resources], None],
+    on_stage: StageHook | None = None,
+    resume_held: bool = False,
 ) -> Workpiece:
-    """Run ``proposal`` through ``config.transitions`` until a terminal state or hold."""
-    ctx = Context(log=log)
+    """Run ``proposal`` through ``config.transitions`` via fingerprinted ``RunStage`` effects."""
+    ctx = Context(cache=cache, trace=trace, cacheable=_cacheable_effect)
     wp = Workpiece(proposal)
-    stage = config.initial_stage
-    config_digest = digest(config.policy)
-    interrupted = False
-    stage_attempts: dict[tuple[Stage, int], int] = {}
+    stage: Stage | None = config.initial_stage
+
+    async def execute_stage(event: RunStage) -> Exit:
+        for attempt in range(1, STAGE_REPLAY_ATTEMPTS + 1):
+            try:
+                return await STAGES[event.stage](ctx, event.workpiece, config, resources)
+            except* (Restart, Transient) as error:
+                cause = (
+                    f"Stage {event.stage} round {event.workpiece.round} attempt {attempt} of {STAGE_REPLAY_ATTEMPTS}: "
+                    + "; ".join(exception_reasons(error))
+                )
+                logger.warning("%s", cause)
+                ctx.notify(Note(cause))
+                if attempt >= STAGE_REPLAY_ATTEMPTS:
+                    raise
+        raise AssertionError("unreachable")
+
+    last_validate: RunStage | None = None
     try:
         async with ctx.scope("workpiece"):
             install(ctx, resources)
-            while wp.terminal is None:
-                key = (stage, wp.round)
-                attempt = stage_attempts.get(key, 1)
-                replay = False
-                result: Exit | None = None
-                try:
-                    result = await STAGES[stage](ctx, wp, config, resources)
-                except* (Restart, Transient) as error:
-                    cause = f"Stage {stage} round {wp.round} attempt {attempt} of {STAGE_REPLAY_ATTEMPTS}: " + (
-                        "; ".join(exception_reasons(error))
-                    )
-                    logger.warning("%s", cause)
-                    await ctx.emit(Note(cause))
-                    if attempt >= STAGE_REPLAY_ATTEMPTS:
-                        raise
-                    stage_attempts[key] = attempt + 1
-                    replay = True
-                if replay:
-                    continue
-                assert result is not None
-                stage_attempts.pop(key, None)
-                edge = config.transitions.get((stage, type(result)))
-                if edge is None:
-                    raise ValueError(f"No transition for {stage}/{type(result).__name__}")
-                target, adapt = edge
+            ctx.handle(
+                RunStage,
+                execute_stage,
+                fingerprint=lambda event: stage_fingerprint(event.stage, config, resources),
+            )
+            while stage is not None:
+                request = RunStage(stage, wp)
+                if stage is Stage.VALIDATE:
+                    last_validate = request
+                    if resume_held:
+                        cached_exit = await ctx.cached_value(request)
+                        if isinstance(cached_exit, Validated):
+                            probe = replace(wp, evidence=(*wp.evidence, cached_exit.result))
+                            outcome = config.review(probe, config.band, config.budget)
+                            decision = outcome.decision if isinstance(outcome, Decided) else outcome
+                            if isinstance(decision, Incomplete):
+                                await ctx.invalidate(request)
+                result = await ctx.emit(request)
                 previous_round = wp.round
-                wp = adapt(wp, result)
+                wp, next_stage = advance(wp, stage, result, config)
+                if isinstance(result, Decided) and isinstance(result.decision, Incomplete) and last_validate is not None:
+                    await ctx.invalidate(last_validate)
                 if wp.round != previous_round:
                     await resources.close_round()
-                await ctx.emit(StageCompleted(stage, config_digest, type(result).__name__, wp.round, wp.terminal))
-                following = target(wp) if callable(target) else target
-                if following is None and wp.terminal is None:
-                    raise ValueError("Transition stopped without a terminal workpiece")
-                if following is not None:
-                    stage = following
+                stage = next_stage
+                if on_stage is not None:
+                    await on_stage(wp, stage)
     except* (Hold, Restart, Transient) as error:
-        interrupted = True
         wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(exception_reasons(error))))
     finally:
         try:
             await ctx.drain()
         finally:
             await resources.close_round()
-    if interrupted:
-        await log.record(StageCompleted(stage, config_digest, "Held", wp.round, Terminal.HELD))
     return wp

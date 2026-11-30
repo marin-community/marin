@@ -15,9 +15,9 @@ from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import NumericSpec
 
+from taskforge.effects.cache import MemoryCache, MemoryTraceSink, ObjectEffectCache
 from taskforge.effects.context import Context
 from taskforge.effects.issues import ContextExceeded, Hold, OutputBudgetExhausted, Transient
-from taskforge.effects.log import EventLog, JsonlSink
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, ReturnRequest, Stopped, StopReason, Submitted, Tool, ToolResult
 from taskforge.harness.tools.adversary import AdversaryReport, ReportTool
@@ -69,15 +69,13 @@ def _setup_env(ctx: Context) -> FakeEnv:
             CommandResult(0, "controls ready", "", 0.1, False), {PurePosixPath("/workspace/controls.json"): b"[]"}
         ),
     }
-    env = FakeEnv("image", scripts, ctx.emit)
-    ctx.resource(env, env.fingerprint)
-    ctx.handle(RunCommand, partial(run_command, notify=ctx.emit), uses=(env,))
-    ctx.handle(ReadFile, partial(read_file, notify=ctx.emit), uses=(env,))
-    ctx.handle(WriteFile, partial(write_file, notify=ctx.emit), uses=(env,))
+    env = FakeEnv("image", scripts, ctx.notify)
+    ctx.handle(RunCommand, partial(run_command, notify=ctx.notify), env)
+    ctx.handle(ReadFile, partial(read_file, notify=ctx.notify), env)
+    ctx.handle(WriteFile, partial(write_file, notify=ctx.notify), env)
     web = FakeWeb({"query": "s" * 10000}, {"https://example.org": "f" * 10000})
-    ctx.resource(web, web.fingerprint)
-    ctx.handle(WebSearch, partial(search, notify=ctx.emit), uses=(web,))
-    ctx.handle(WebFetch, partial(fetch, notify=ctx.emit), uses=(web,))
+    ctx.handle(WebSearch, partial(search, notify=ctx.notify), web)
+    ctx.handle(WebFetch, partial(fetch, notify=ctx.notify), web)
     return env
 
 
@@ -99,8 +97,8 @@ async def test_malformed_report_and_schema_errors_recover_with_replayable_histor
         ),
         _call("report", {"findings": []}, "5"),
     )
-    log = EventLog()
-    ctx = Context(log=log)
+    trace = MemoryTraceSink()
+    ctx = Context(cache=MemoryCache(), trace=trace)
     client = FakeInference(script)
     _setup_env(ctx)
     result = await AgenticHarness(262144, LLMPolicy(), "continue", 20000).run(
@@ -113,7 +111,7 @@ async def test_malformed_report_and_schema_errors_recover_with_replayable_histor
     assert all(isinstance(json.loads(c.arguments), dict) for m in history for c in m.tool_calls)
     assert malformed in json.loads(history[0].tool_calls[0].arguments).values()
     assert "call report again" in history[1].content and "failed validation" in history[3].content
-    assert not any(isinstance(r.event, RunCommand) for r in log.records)
+    assert not any(row.kind == RunCommand.kind for row in trace.rows)
 
 
 async def test_web_transport_caches_results_and_classifies_http_errors() -> None:
@@ -123,22 +121,20 @@ async def test_web_transport_caches_results_and_classifies_http_errors() -> None
         requests.append(request)
         return httpx.Response(200, json={"results": ["evidence"]})
 
-    log = EventLog()
+    cache = MemoryCache()
     async with httpx.AsyncClient(
         base_url="https://api.parallel.ai/v1", transport=httpx.MockTransport(handler)
     ) as client:
         web = ParallelWeb(client)
-        ctx = Context(log=log)
-        ctx.resource(web, web.fingerprint)
-        ctx.handle(WebSearch, partial(search, notify=ctx.emit), uses=(web,))
-        ctx.handle(WebFetch, partial(fetch, notify=ctx.emit), uses=(web,))
+        ctx = Context(cache=cache)
+        ctx.handle(WebSearch, partial(search, notify=ctx.notify), web)
+        ctx.handle(WebFetch, partial(fetch, notify=ctx.notify), web)
         assert json.loads(await ctx.emit(WebSearch("query"))) == {"results": ["evidence"]}
         await ctx.emit(WebFetch("https://example.org"))
         await ctx.drain()
         replay_web = FakeWeb(identity=web.fingerprint().digest)
-        replay = Context(log=EventLog(replay_from=log.records))
-        replay.resource(replay_web, replay_web.fingerprint)
-        replay.handle(WebSearch, partial(search, notify=replay.emit), uses=(replay_web,))
+        replay = Context(cache=cache)
+        replay.handle(WebSearch, partial(search, notify=replay.notify), replay_web)
         assert json.loads(await replay.emit(WebSearch("query"))) == {"results": ["evidence"]}
         await replay.drain()
     assert [str(r.url) for r in requests] == ["https://api.parallel.ai/v1/search", "https://api.parallel.ai/v1/extract"]
@@ -158,12 +154,11 @@ async def test_web_transport_caches_results_and_classifies_http_errors() -> None
 
 
 async def test_grade_and_report_tools_snapshot_files_and_handle_errors() -> None:
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     _setup_env(ctx)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     grading = GradingResource(rollout_engine({}, command_timeout=1), "fixture")
-    ctx.resource(grading, grading.fingerprint)
-    ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grading,))
+    ctx.handle(GradeCandidate, partial(grade, notify=ctx.notify), grading)
     tool = GradeTool("/workspace/task.json", {}, settings)
     missing = await tool(ctx, json.dumps({"reply": "12"}))
     assert isinstance(missing, ToolResult) and "/workspace/task.json" in missing.content
@@ -227,8 +222,8 @@ async def test_grade_and_report_tools_snapshot_files_and_handle_errors() -> None
 async def test_tool_output_spill_slices_and_persisted_replay(
     tmp_path: Path, name: str, args: dict[str, object], original: str | None
 ) -> None:
-    sink = JsonlSink(str(tmp_path / "outputs.jsonl"))
-    ctx = Context(log=EventLog(sink=sink))
+    cache = ObjectEffectCache(str(tmp_path / "outputs"))
+    ctx = Context(cache=cache)
     env = _setup_env(ctx)
     tools: dict[str, Tool[object]] = {
         "shell": ShellTool(30, 120),
@@ -248,7 +243,7 @@ async def test_tool_output_spill_slices_and_persisted_replay(
         original[8:28]
     )
     await ctx.drain()
-    replay = Context(log=EventLog(replay_from=await sink.read()))
+    replay = Context(cache=cache)
     replay_env = _setup_env(replay)
     replay_client = FakeInference(())
     assert await harness.run(replay, initial, replay_client, tools) == result
@@ -257,7 +252,7 @@ async def test_tool_output_spill_slices_and_persisted_replay(
 
 
 async def test_file_tools_handle_byte_ranges_and_path_errors() -> None:
-    ctx = Context(log=EventLog())
+    ctx = Context()
     _setup_env(ctx)
     await ctx.emit(WriteFile(PurePosixPath("unicode"), "éXYZ".encode()))
     assert await ReadFileTool()(ctx, json.dumps({"path": "unicode", "offset": 2, "limit": 2})) == ToolResult("XY")
@@ -266,7 +261,7 @@ async def test_file_tools_handle_byte_ranges_and_path_errors() -> None:
     ) == ToolResult("w6k=")
     await ctx.drain()
     for failure in (FileNotFoundError(2, "missing", "/bad"), AbsoluteLinkError(TarInfo("/bad"))):
-        err_ctx = Context(log=EventLog())
+        err_ctx = Context()
 
         async def fail(_event: ReadFile | WriteFile, err: Exception = failure) -> bytes:
             raise err
@@ -284,7 +279,7 @@ async def test_file_tools_handle_byte_ranges_and_path_errors() -> None:
 async def test_empty_turns_nudge_until_finish_or_hold(fails: bool) -> None:
     script = (Completion("first"), Completion(""), Completion("second"), Completion(""), Completion(""))
     client = FakeInference((*script, Completion("") if fails else _call("finish", {"reason": "done"}, "finish")))
-    ctx = Context(log=EventLog())
+    ctx = Context()
     harness = AgenticHarness(262144, LLMPolicy(), "use tools", 20000)
     if fails:
         with pytest.raises(Hold, match="provider returned 3 empty completions"):
@@ -305,8 +300,8 @@ async def test_reasoning_only_length_retries_and_replays(tmp_path: Path, recover
         reasoning="loop",
     )
     client = FakeInference((failed, _call("finish", {"reason": "done"}, "finish") if recovers else failed))
-    sink = JsonlSink(str(tmp_path / "session.jsonl"))
-    ctx = Context(log=EventLog(sink=sink))
+    cache = ObjectEffectCache(str(tmp_path / "session"))
+    ctx = Context(cache=cache)
     initial = Conversation((Message(Role.USER, "build"),), ())
     harness = AgenticHarness(262144, LLMPolicy(), "use tools", 20000)
     tools: dict[str, Tool[object]] = {"finish": FinishTool()}
@@ -316,7 +311,7 @@ async def test_reasoning_only_length_retries_and_replays(tmp_path: Path, recover
         StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT
     )
     assert client.requests[0].conversation == client.requests[1].conversation == initial.messages
-    replay = Context(log=EventLog(replay_from=await sink.read()))
+    replay = Context(cache=cache)
     replay_client = FakeInference(())
     assert await harness.run(replay, initial, replay_client, tools) == result
     await replay.drain()
@@ -342,7 +337,7 @@ async def test_context_exit_counts_retained_turns_and_appended_tokens(overflow: 
             ),
         )
     )
-    ctx = Context(log=EventLog())
+    ctx = Context()
     _setup_env(ctx)
     result = await AgenticHarness(262144, LLMPolicy(), "continue", 20000).run(
         ctx, initial, FakeInference((first, second)), {"shell": ShellTool(30, 120)}
@@ -353,7 +348,7 @@ async def test_context_exit_counts_retained_turns_and_appended_tokens(overflow: 
 
 async def test_submit_gate_candidate_checks_and_mixed_return_turn(tmp_path: Path) -> None:
     # Check candidate-file rejection without a task machine in a separate context.
-    check_ctx = Context(log=EventLog())
+    check_ctx = Context()
     _setup_env(check_ctx)
     await check_ctx.emit(RunCommand("task", 30))
     bad_controls = (
@@ -386,8 +381,8 @@ async def test_submit_gate_candidate_checks_and_mixed_return_turn(tmp_path: Path
         assert isinstance(res, ToolResult) and "Candidate files require a task machine" in res.content
     await check_ctx.drain()
 
-    sink = JsonlSink(str(tmp_path / "draft.jsonl"))
-    ctx = Context(log=EventLog(sink=sink))
+    cache = ObjectEffectCache(str(tmp_path / "draft"))
+    ctx = Context(cache=cache)
     env = _setup_env(ctx)
     await ctx.emit(RunCommand("task", 30))
     await ctx.emit(RunCommand("controls", 30))
@@ -409,7 +404,7 @@ async def test_submit_gate_candidate_checks_and_mixed_return_turn(tmp_path: Path
     assert isinstance(result, Submitted) and result.submission.task == arithmetic_task()
     replies = [m for m in client.requests[1].conversation if m.role == Role.TOOL]
     assert [m.tool_call_id for m in replies] == ["a", "b"] and "called alone" in replies[0].content
-    replay = Context(log=EventLog(replay_from=await sink.read()))
+    replay = Context(cache=cache)
     replay_env = _setup_env(replay)
     replay_client = FakeInference(())
     await replay.emit(RunCommand("task", 30))

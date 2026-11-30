@@ -1,8 +1,11 @@
 # Taskforge
 
 Taskforge is an effect-driven task pipeline. Keep stages and models pure; put I/O,
-clock, id, randomness, and resource mutation behind executors. Replay resolved
-effects, never whole stages.
+clock, id, randomness, and resource mutation behind executors. Paid effects and
+fingerprinted `RunStage` visits write through `EffectCache`, telemetry rows flush
+through write-only `TraceSink` chunks, and each workpiece publishes fenced format-2
+`state.json` heads. Bump `STAGE_VERSION` in `coordinator.py` when stage semantics
+change incompatibly across cached runs.
 
 - Use frozen dataclasses with `slots=True`. Model fields use `Mapping`,
   `Sequence`, `tuple`, or `frozenset`; no mutable collections or module state.
@@ -25,5 +28,5 @@ effects, never whole stages.
 - `taskforge.llm` is the GLM transport kept from the previous package; extend it
   rather than adding a second client.
 - `Event` alone uses an explicit covariant `TypeVar`: PEP 695 infers invariance
-  for its phantom result type. The event-class registry is the module-state
-  exception needed for typed replay; logs never dynamically import classes.
+  for its phantom result type. Effect cache entries serialize with Pydantic
+  `TypeAdapter` and never dynamically import arbitrary classes.

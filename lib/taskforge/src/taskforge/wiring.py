@@ -59,6 +59,7 @@ from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rol
 from taskforge.resources.runtime import Clock, Now, Resources, now
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.author import AuthorReference, author_reference
 from taskforge.stages.rules import default_review
 
 logger = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ class RelayEndpoint(EndpointSource):
 
 def endpoint_source(base_url: str | None, relay_job: str | None, token: str, model: str, pool: str) -> EndpointSource:
     if bool(base_url) == bool(relay_job):
-        raise ValueError("Set exactly one of GLM_RELAY_JOB and GLM_BASE_URL")
+        raise ValueError("Set exactly one of --glm-relay-job and --glm-base-url")
     if relay_job:
         return RelayEndpoint(relay_job, token, Pool(pool), model)
     assert base_url is not None
@@ -105,12 +106,12 @@ class PooledEndpoint(EndpointSource):
 
 
 def install(ctx: Context, resources: Resources) -> None:
-    """Register resource handlers and cleanup observers on ``ctx``."""
+    """Register resource handlers, schema reference handler, and cleanup observers on ``ctx``."""
 
     async def cleanup_notes(event: Resolved[object]) -> None:
         value = event.value.grade if isinstance(event.value, GradedRollout) else event.value
         if isinstance(value, GradeResult) and value.diagnostics.get("cleanup_errors"):
-            await ctx.emit(Note(f"Cleanup failed: {value.diagnostics['cleanup_errors']}"))
+            ctx.notify(Note(f"Cleanup failed: {value.diagnostics['cleanup_errors']}"))
 
     rollouts = resources.rollouts
     grading = resources.grading
@@ -123,17 +124,17 @@ def install(ctx: Context, resources: Resources) -> None:
         )
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
-        resources.verifiers.notify = ctx.emit
+        resources.verifiers.notify = ctx.notify
+    ctx.handle(AuthorReference, author_reference)
     for event, execute, resource in (
-        (InferenceRequest, partial(complete, notify=ctx.emit), resources.inference_for("author")),
-        (SolverRollout, partial(run_rollout, notify=ctx.emit), rollouts),
-        (GradeCandidate, partial(grade, notify=ctx.emit), grading),
+        (InferenceRequest, partial(complete, notify=ctx.notify), resources.inference_for("author")),
+        (SolverRollout, partial(run_rollout, notify=ctx.notify), rollouts),
+        (GradeCandidate, partial(grade, notify=ctx.notify), grading),
         (Now, now, resources.clock),
-        (WebSearch, partial(search, notify=ctx.emit), resources.web),
-        (WebFetch, partial(fetch, notify=ctx.emit), resources.web),
+        (WebSearch, partial(search, notify=ctx.notify), resources.web),
+        (WebFetch, partial(fetch, notify=ctx.notify), resources.web),
     ):
-        ctx.resource(resource, resource.fingerprint)
-        ctx.handle(event, execute, uses=(resource,))
+        ctx.handle(event, execute, resource)
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +254,11 @@ def build_config(policy: Policy, factories: Mapping[str, MachineFactory]) -> Tas
 
 @asynccontextmanager
 async def runtime(
-    policy: Policy, source: EndpointSource, parallel_api_key: str
+    policy: Policy,
+    source: EndpointSource,
+    parallel_api_key: str,
+    *,
+    controller_url: str | None = None,
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
     """Open live model clients, sandbox factories, and web client for a run."""
     cfg = policy.settings
@@ -266,7 +271,7 @@ async def runtime(
         DEFAULT_RETRY_MAX_ELAPSED,
     )
     job = get_job_info()
-    controller = os.environ.get("IRIS_CONTROLLER_URL") or (job.controller_address if job else None)
+    controller = controller_url or os.environ.get("IRIS_CONTROLLER_URL") or (job.controller_address if job else None)
     if not controller:
         raise ValueError("Iris sandboxes require a controller URL or an Iris job context")
     container = IrisMachineFactory(controller_url=controller, scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT)

@@ -18,10 +18,10 @@ from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
 from taskforge.coordinator import decided
+from taskforge.effects.cache import MemoryCache
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import ContextExceeded, Hold, OutputBudgetExhausted, Restart
-from taskforge.effects.log import EventLog
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
@@ -132,7 +132,7 @@ async def test_author_hydrates_revision_caller_files_and_valid_schema_prompt(wor
         (inline_resource("workspace/reference/static.txt", b"static"),),
         lambda entry, _p: (inline_resource("workspace/reference/id.txt", entry.proposal.header.id.encode()),),
     )
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
     setup = replace(_config(harness), workspace=hydration)
     assert await author(ctx, replace(workpiece, submission=submission, session=saved), setup, bundle) == harness.result
@@ -165,7 +165,7 @@ async def test_author_hydrates_revision_caller_files_and_valid_schema_prompt(wor
 async def test_validate_restart_joins_adversary_and_author_cleanup_warns(
     workpiece: Workpiece, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx, restart_trial=1)
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     started = asyncio.Event()
@@ -210,7 +210,7 @@ async def test_validate_adversary_reports_are_graded_and_closed(
     claim = AdversaryClaim("wrong answer accepted", Candidate(reply), RewardBand(Outcome.GRADED, 1))
     harness = RecordingHarness(Returned("report", AdversaryReport((claim,)), Conversation((), ())))
     setup = _adversary_config(harness)
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     adversary_client = FakeInference(())
     bundle = replace(fake_resources(ctx), role_inference={"adversary": adversary_client})
     evidence = (await validate(ctx, workpiece, setup, bundle)).result
@@ -232,7 +232,7 @@ async def test_inconclusive_claim_reproduction_keeps_sibling_and_cannot_accept(
 ) -> None:
     claims = tuple(AdversaryClaim(f"{r} earns credit", Candidate(r), RewardBand(Outcome.GRADED, 1)) for r in ("13", "9"))
     setup = _adversary_config(RecordingHarness(Returned("report", AdversaryReport(claims), Conversation((), ()))))
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
 
     async def faulted(event: GradeCandidate, grading: GradingResource) -> GradeResult:
@@ -240,9 +240,9 @@ async def test_inconclusive_claim_reproduction_keeps_sibling_and_cannot_accept(
             if failure_mode == "output_limit":
                 raise OutputBudgetExhausted("output budget exhausted")
             return GradeResult(Outcome.INFRA_ERROR, None, "grader machine lost", failure=GradingFailure.EXECUTION)
-        return await grade(event, grading, notify=ctx.emit)
+        return await grade(event, grading, notify=ctx.notify)
 
-    ctx.handle(GradeCandidate, faulted, uses=(bundle.grading,))
+    ctx.handle(GradeCandidate, faulted, bundle.grading)
     evidence = (await validate(ctx, workpiece, setup, bundle)).result
     await ctx.drain()
     (adv,) = evidence.adversary
@@ -266,7 +266,7 @@ async def test_validate_returns_lowering_failure_and_manifest_prompt(workpiece: 
         )
     )
     wp = replace(workpiece, submission=replace(workpiece.submission, task=task))
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     setup = _config()
     bundle = fake_resources(ctx)
     result = (await validate(ctx, wp, setup, bundle)).result
@@ -312,7 +312,7 @@ async def test_validate_observer_holds_grader_outage_but_preserves_authored_defe
     workpiece: Workpiece, status: Outcome, failure: GradingFailure | None, cause: Cause
 ) -> None:
     setup = _config()
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
     grader = GradingResource(
         FakeEngine(
@@ -325,8 +325,7 @@ async def test_validate_observer_holds_grader_outage_but_preserves_authored_defe
         ),
         "broken",
     )
-    ctx.resource(grader, grader.fingerprint)
-    ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grader,))
+    ctx.handle(GradeCandidate, partial(grade, notify=ctx.notify), grader)
     if cause is Cause.GRADER_INFRA:
         with pytest.raises(ExceptionGroup) as caught:
             await validate(ctx, workpiece, setup, bundle)
@@ -342,7 +341,7 @@ async def test_validate_observer_holds_grader_outage_but_preserves_authored_defe
 @pytest.mark.parametrize("solver", [False, True])
 @pytest.mark.parametrize("failures", [1, 2])
 async def test_output_budget_retry(workpiece: Workpiece, solver: bool, failures: int) -> None:
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
     success = await FakeEngine().run_task(rollout_spec(arithmetic_task()), fixed_model)
     outcome = success if solver else Returned("report", AdversaryReport(()), Conversation((), ()))
@@ -436,7 +435,7 @@ async def test_adversary_interruptions_window_exhaustion_and_preemption(
 ) -> None:
     assert workpiece.submission is not None
     setup = _adversary_config(RecordingHarness(ExceptionGroup("observer", [kind("unavailable")])))
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
     if kind is Restart:
         with pytest.raises(ExceptionGroup) as caught:
@@ -449,7 +448,7 @@ async def test_adversary_interruptions_window_exhaustion_and_preemption(
     await ctx.drain()
     assert isinstance(bundle.envs, FakeEnvFactory) and bundle.envs.created[0].closed
 
-    ctx2 = Context(log=EventLog())
+    ctx2 = Context(cache=MemoryCache())
     exhaust = AgenticHarness(32, sampling(DEFAULT_POLICY), "report", 20000)
     setup2 = replace(_config(), adversaries={"finder": exhaust}, tools={"finder": {}})
     bundle2 = replace(fake_resources(ctx2), role_inference={"adversary": FakeInference((ContextExceeded("window"),))})

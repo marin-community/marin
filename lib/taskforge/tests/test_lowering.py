@@ -25,7 +25,6 @@ from taskcompendium.models import (
 from verifyit.spec import JudgeSpec
 
 from taskforge.effects.context import Context
-from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult
 from taskforge.harness.tools.submit import SubmitTool
 from taskforge.lowering import (
@@ -154,7 +153,7 @@ async def test_authored_interface_errors_return_tool_feedback(defect: str) -> No
     async def read(event: ReadFile) -> bytes:
         return files[str(event.path)]
 
-    ctx = Context(log=EventLog())
+    ctx = Context()
     ctx.handle(ReadFile, read)
     tool = SubmitTool(partial(submit_gate, settings=settings, factories=factories), "/task.json", "/controls.json")
     result = await tool(ctx, "{}")

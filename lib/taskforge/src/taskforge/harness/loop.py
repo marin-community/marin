@@ -60,10 +60,9 @@ class AgenticHarness(Harness):
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
         async with ctx.scope("harness"):
-            ctx.resource(client, client.fingerprint)
-            ctx.handle(InferenceRequest, partial(complete, notify=ctx.emit), uses=(client,))
+            ctx.handle(InferenceRequest, partial(complete, notify=ctx.notify), client)
             while True:
-                await ctx.check(Hold)
+                await ctx.check()
                 if prompt_tokens >= self.max_prompt_tokens:
                     return Stopped(
                         StopReason.CONTEXT_LIMIT,
@@ -100,7 +99,7 @@ class AgenticHarness(Harness):
                 if empty_completions == MAX_EMPTY_COMPLETIONS:
                     raise Hold(f"provider returned {MAX_EMPTY_COMPLETIONS} empty completions")
                 for call in result.tool_calls:
-                    await ctx.emit(ToolInvoked(call.id, call.name, call.arguments))
+                    ctx.notify(ToolInvoked(call.id, call.name, call.arguments))
                     tool = tools.get(call.name)
                     outcome = (
                         ToolResult(f"Unknown tool: {call.name}") if tool is None else await tool(ctx, call.arguments)
@@ -124,7 +123,7 @@ class AgenticHarness(Harness):
                         )
                         content = content[: self.output_chars] + marker
                     prompt_tokens += (len(content) + 3) // 4
-                    await ctx.emit(ToolReturned(call.id, call.name, content))
+                    ctx.notify(ToolReturned(call.id, call.name, content))
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )

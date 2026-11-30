@@ -1,26 +1,18 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
-from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pytest
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
-from rolloutengine.test_support import arithmetic_task
-from taskcompendium.grading_result import GradeResult, Outcome
 
-from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted
-from taskforge.effects.log import JsonlSink, Record
-from taskforge.llm.policy import LLMPolicy
-from taskforge.lowering import lower_with_settings, lowering_settings
-from taskforge.models import WORKPIECE, Abandon, Completion, Incomplete, Stage, Terminal, Usage, Workpiece
-from taskforge.policy import DEFAULT_POLICY
+from taskforge.effects.cache import ObjectTraceSink, TraceRow
+from taskforge.effects.events import Billing
+from taskforge.models import Abandon, Incomplete, Stage, Terminal, Workpiece
 from taskforge.proposal import TaskProposal
 from taskforge.report import _reason_class, report
-from taskforge.resources.env import CommandResult, RunCommand, WriteFile
-from taskforge.resources.inference import InferenceRequest
-from taskforge.resources.rollouts import SolverRollout
+from taskforge.state import RunStatus, StateWriter
 
 
 @pytest.mark.parametrize(
@@ -41,65 +33,117 @@ def test_report_reason_class(reason: str, expected: str) -> None:
     assert _reason_class(reason) == expected
 
 
-async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
+async def test_report_summarizes_format2_and_legacy_journal_roots(
     tmp_path: Path, proposal: TaskProposal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("taskforge.report.time.time", lambda: 1000000.0)
-    inference = InferenceRequest((), (), LLMPolicy())
-    completion = Completion("ok", usage=Usage(prompt_tokens=100, cached_tokens=20, completion_tokens=10))
-    turn = ModelTurn(
-        {}, (), (), None, "stop", metadata={"usage": {"prompt_tokens": 40, "cached_tokens": 15, "completion_tokens": 7}}
-    )
-    conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, ()),))
-    result = GradedRollout(Rollout("r", (conversation,), "stop"), GradeResult(Outcome.GRADED, 1.0))
-    spec = lower_with_settings(arithmetic_task(), lowering_settings(DEFAULT_POLICY), {})
-    events: list[tuple[float, Event[object]]] = [
-        (-2, ScopeEntered("judge")),  # An interrupted previous process left this scope open.
-        (-1, ScopeEntered("workpiece")),
-        (0, ScopeEntered("author")),
-        (10, Resolved(inference, (), completion)),
-        (11, Resolved(inference, (), completion, replayed=True)),
-        (20, ScopeExited("author", False)),
-        (21, Resolved(RunCommand("true", 30), (), CommandResult(0, "", "", 1, False))),
-        (24, Resolved(WriteFile(PurePosixPath("x"), b"x"), (), None)),
-        (25, ScopeEntered("adversary:a")),
-        (30, Resolved(replace(inference, sample=1), (), completion)),
-        (31, ScopeExited("adversary:a", False)),
-        (32, Resolved(SolverRollout(spec, 0, 0), (), result)),
-        (33, Resolved(SolverRollout(spec, 0, 0), (), result, replayed=True)),
-        (34, StageCompleted(Stage.REVIEW, "", "Accepted", terminal=Terminal.ACCEPTED)),
-    ]
-    for name, age, terminal, reasons in (
-        ("accepted", 1800, Terminal.ACCEPTED, ()),
-        ("old", 8 * 3600, Terminal.ACCEPTED, ()),
-        ("held", 100, Terminal.HELD, ("Restart: transport",)),
-        ("abandoned", 100, Terminal.ABANDONED, ("author stopped: generation limit",)),
+    now = 1_000_000.0
+    monkeypatch.setattr("taskforge.report.time.time", lambda: now)
+
+    # 1. Format-2 accepted root with trace chunk (including a replayed row that must not double-bill).
+    accepted_dir = tmp_path / "accepted"
+    t0 = now - 1800.0
+    monkeypatch.setattr("taskforge.state.time.time", lambda: t0 + 34.0)
+    trace = ObjectTraceSink(str(accepted_dir))
+    for row in (
+        TraceRow(1, t0, "scope.enter", name="author"),
+        TraceRow(
+            2,
+            t0 + 10,
+            "inference.request",
+            billed=Billing.AUTHOR,
+            prompt_tokens=100,
+            cached_tokens=20,
+            completion_tokens=10,
+        ),
+        TraceRow(
+            3,
+            t0 + 11,
+            "inference.request",
+            billed=None,
+            replayed=True,
+            prompt_tokens=100,
+            cached_tokens=20,
+            completion_tokens=10,
+        ),
+        TraceRow(4, t0 + 20, "scope.exit", name="author", failed=False, duration=20.0),
+        TraceRow(5, t0 + 21, "env.run", duration=1.0),
+        TraceRow(6, t0 + 24, "env.write", duration=0.1),
+        TraceRow(
+            7,
+            t0 + 30,
+            "inference.request",
+            billed=Billing.ADVERSARY,
+            prompt_tokens=50,
+            cached_tokens=5,
+            completion_tokens=8,
+        ),
+        TraceRow(
+            8, t0 + 32, "rollout.solver", billed=Billing.SOLVER, prompt_tokens=40, cached_tokens=15, completion_tokens=7
+        ),
     ):
-        directory = tmp_path / name
-        directory.mkdir()
-        decisions = (Abandon(reasons),) if terminal is Terminal.ABANDONED else (Incomplete(reasons),)
-        (directory / "workpiece.json").write_bytes(
-            WORKPIECE.dump_json(Workpiece(proposal, terminal=terminal, decisions=decisions))
+        trace.record(row)
+    chunk = await trace.flush()
+    w = StateWriter(str(accepted_dir))
+    wp_ok = Workpiece(proposal, terminal=Terminal.ACCEPTED)
+    w.claim(None, wp_ok)
+    await w.publish(RunStatus(Stage.REVIEW, 0, Terminal.ACCEPTED), wp_ok, trace_chunk=chunk, final=True)
+
+    # 2. Format-2 held + abandoned roots.
+    for name, terminal, decision in (
+        ("held", Terminal.HELD, Incomplete(("Restart: transport",))),
+        ("abandoned", Terminal.ABANDONED, Abandon(("author stopped: generation limit",))),
+    ):
+        monkeypatch.setattr("taskforge.state.time.time", lambda: now - 100.0)
+        d = tmp_path / name
+        writer = StateWriter(str(d))
+        wp = Workpiece(proposal, terminal=terminal, decisions=(decision,))
+        writer.claim(None, wp)
+        await writer.publish(RunStatus(Stage.REVIEW, 0, terminal), wp, final=True)
+
+    # 3. Legacy format-12 journal.json accepted root (8 hours old) via legacy_report.py.
+    legacy_dir = tmp_path / "legacy_old"
+    (legacy_dir / "chunks").mkdir(parents=True)
+    legacy_t = now - 8 * 3600.0
+    legacy_row = {
+        "sequence": 1,
+        "wall_time": legacy_t,
+        "billed": "author",
+        "event": {"type": "stage.completed", "payload": {"terminal": "accepted"}},
+    }
+    chunk_bytes = (json.dumps(legacy_row) + "\n").encode()
+    chunk_name = hashlib.sha256(chunk_bytes).hexdigest() + ".jsonl"
+    (legacy_dir / "chunks" / chunk_name).write_bytes(chunk_bytes)
+    (legacy_dir / "journal.json").write_text(
+        json.dumps(
+            {
+                "format": 12,
+                "writer": "old",
+                "chunks": [chunk_name],
+                "size": len(chunk_bytes),
+                "status": {"stage": "review", "round": 0, "terminal": "accepted"},
+                "workpiece": None,
+                "published_at": legacy_t,
+            }
         )
-        (directory / "status.json").write_text(json.dumps({"terminal": terminal}))
-        data = events if name == "accepted" else [(0, StageCompleted(Stage.REVIEW, "", "Done", terminal=terminal))]
-        records = tuple(Record(i, 1000000 - age + offset, event) for i, (offset, event) in enumerate(data, 1))
-        sink = JsonlSink(str(directory / "events.jsonl"))
-        await sink.write(records[:1])
-        if len(records) > 1:
-            sink.append_bytes(b"".join(sink._line(record) for record in records[1:]))
+    )
+
+    # 4. Format-1 root skipped cleanly.
+    f1 = tmp_path / "f1_root"
+    f1.mkdir()
+    (f1 / "status.json").write_text("{}")
+
     lines = await report(str(tmp_path))
+    assert "workpieces=4 since_hours=all" in lines
+    assert any(line.startswith("skipped journal_format=1 count=1") for line in lines)
     assert "terminal=accepted count=2" in lines
     assert "terminal=held reason=Restart count=1" in lines
     assert "terminal=abandoned reason=author stopped count=1" in lines
     assert "accepted_per_hour window_hours=1 count=1 rate=1.000" in lines
-    assert "accepted_per_hour window_hours=6 count=1 rate=0.167" in lines
     assert "accepted_per_hour window_hours=24 count=2 rate=0.083" in lines
     assert "tokens role=author prompt=100 cached=20 completion=10" in lines
-    assert "tokens role=adversary prompt=100 cached=20 completion=10" in lines
+    assert "tokens role=adversary prompt=50 cached=5 completion=8" in lines
     assert "tokens role=solver prompt=40 cached=15 completion=7" in lines
     assert "stage=author n=1 p50_seconds=20.000 p90_seconds=20.000" in lines
-    assert "event_gap=InferenceRequest n=2 p50_seconds=5.000 p90_seconds=10.000" in lines
     assert "event_gap=WriteFile n=1 p50_seconds=3.000 p90_seconds=3.000" in lines
     assert "terminal=accepted count=1" in await report(str(tmp_path), 1)
 

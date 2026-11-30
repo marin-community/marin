@@ -22,6 +22,7 @@ from taskforge.effects.retry import Notify, has_cause, retry_effect
 
 @dataclass(frozen=True, slots=True)
 class SolverRollout(Event[GradedRollout]):
+    kind = "rollout.solver"
     spec: TaskRolloutSpec
     trial: int
     attempt: int

@@ -24,9 +24,9 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 
+from taskforge.effects.cache import MemoryCache
 from taskforge.effects.context import Context
 from taskforge.effects.issues import Restart
-from taskforge.effects.log import EventLog
 from taskforge.harness.tools.adversary import AdversaryClaim
 from taskforge.lowering import (
     GRADING_MACHINE,
@@ -174,21 +174,19 @@ async def test_shared_verifier_reuses_resets_and_replaces_on_death_or_spec_chang
 async def test_fresh_confirmation_overrides_shared_and_replays() -> None:
     factory = _CountedFactory()
     pool, resource = _setup(factory)
-    log = EventLog()
+    cache = MemoryCache()
     candidate = _event()
     claim = AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
     try:
-        ctx = Context(log=log)
-        ctx.resource(resource, resource.fingerprint)
-        ctx.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=ctx.emit), uses=(resource,))
+        ctx = Context(cache=cache)
+        ctx.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=ctx.notify), resource)
         first = await claim_result(ctx, candidate.spec, claim)
         await ctx.drain()
         assert first.met and first.grade is not None and first.grade.diagnostics["verifier_fresh"] is True
         assert len(factory.machines) == 2 and factory.machines[1].closed
         await pool.close()
-        replay = Context(log=EventLog(replay_from=log.records))
-        replay.resource(resource, resource.fingerprint)
-        replay.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=replay.emit), uses=(resource,))
+        replay = Context(cache=cache)
+        replay.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=replay.notify), resource)
         assert await claim_result(replay, candidate.spec, claim) == first
         await replay.drain()
     finally:
@@ -197,9 +195,8 @@ async def test_fresh_confirmation_overrides_shared_and_replays() -> None:
     shared = FakeEngine((GradedRollout(Rollout("shared", (), "stop"), GradeResult(Outcome.GRADED, 1)),))
     fresh = FakeEngine((GradedRollout(Rollout("fresh", (), "stop"), GradeResult(Outcome.GRADED, 0)),))
     res2 = GradingResource(shared, "test", fresh)
-    ctx2 = Context(log=EventLog())
-    ctx2.resource(res2, res2.fingerprint)
-    ctx2.handle(GradeCandidate, partial(grade, notify=ctx2.emit), uses=(res2,))
+    ctx2 = Context(cache=MemoryCache())
+    ctx2.handle(GradeCandidate, partial(grade, notify=ctx2.notify), res2)
     finding = await claim_result(ctx2, candidate.spec, claim)
     await ctx2.drain()
     assert not finding.met and finding.grade is not None and finding.grade.reward == 0

@@ -36,7 +36,8 @@ from shellsim import SimulationError
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.staging import StagedFile, write_archive
 
-from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, digest
+from taskforge.content_hash import digest
+from taskforge.effects.events import Event, Fingerprint, ReplayPolicy
 from taskforge.effects.issues import Hold, OutputBudgetExhausted, Restart, Transient, describe_exception
 from taskforge.effects.retry import Notify, retry_effect
 from taskforge.models import DEFAULT_WORKDIR
@@ -53,23 +54,27 @@ class CommandResult:
 
 @dataclass(frozen=True, slots=True)
 class RunCommand(Event[CommandResult]):
+    kind = "env.run"
     cmd: str
     timeout: float
 
 
 @dataclass(frozen=True, slots=True)
 class WriteFile(Event[None]):
+    kind = "env.write"
     path: PurePosixPath
     data: bytes
 
 
 @dataclass(frozen=True, slots=True)
 class WriteFiles(Event[None]):
+    kind = "env.write_files"
     files: tuple[tuple[PurePosixPath, bytes], ...]
 
 
 @dataclass(frozen=True, slots=True)
 class ReadFile(Event[bytes]):
+    kind = "env.read"
     path: PurePosixPath
     offset: int = 0
     limit: int | None = None
