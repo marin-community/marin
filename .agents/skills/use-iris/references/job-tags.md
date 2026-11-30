@@ -36,6 +36,14 @@ whatever the root says. An evaluation root's vLLM servers are therefore
 `inference`, and a pre-training pipeline's tokenization is `data-processing`: to
 group compute by purpose, group by the root job's category, not each job's own.
 
+- Zephyr: a pipeline's coordinator is `data-processing`; its workers inherit it.
+- The inference launcher (`marin.inference`, including the standalone service
+  CLI): servers, broker workers, the broker and weight preparation are
+  `inference`.
+- `marin.experiment.train.train_job`: `training` by default; pass
+  `tracking_category="pre-training"` or `"sft"` when the training job is itself
+  the root.
+
 Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
 `ActorConfig(tracking_category=...)`; only the Iris backend uses them.
 

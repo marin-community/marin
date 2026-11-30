@@ -23,6 +23,9 @@ from marin.external_dependencies import VllmGpuRelease
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
 WORKER_PYTHON_VERSION = "3.12"
+# Iris tracking category of every job the inference launcher submits: servers,
+# broker workers, the broker and weight preparation.
+TRACKING_CATEGORY = "inference"
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
 DEFAULT_CUDA_VLLM_VERSION = "0.25.1"

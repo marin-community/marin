@@ -46,7 +46,13 @@ from pathlib import Path
 import click
 import requests
 from click.core import ParameterSource
-from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
+from fray.iris_backend import (
+    FrayIrisClient,
+    convert_constraints,
+    convert_job_tags,
+    convert_resources,
+    resolve_coscheduling,
+)
 from fray.types import ANY_REGION, GpuConfig, ResourceConfig, create_environment
 from iris.cli.connect import connect_controller
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
@@ -64,6 +70,7 @@ from rigging.timing import Duration
 
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    TRACKING_CATEGORY,
     WORKER_PYTHON_VERSION,
     BrokerConfig,
     InferenceProxyConfig,
@@ -760,6 +767,7 @@ def main(
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
+                tags=convert_job_tags(TRACKING_CATEGORY, None),
             )
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")

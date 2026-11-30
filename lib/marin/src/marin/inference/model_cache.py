@@ -14,7 +14,13 @@ from iris.cluster.constraints import WellKnownAttribute, region_constraint
 from levanter.model_cache import CacheMode, resolve_hf_model_ref
 from rigging.timing import Duration
 
-from marin.inference.config import InferenceEngineConfig, IrisConfig, ServedModelConfig, VllmEngineConfig
+from marin.inference.config import (
+    TRACKING_CATEGORY,
+    InferenceEngineConfig,
+    IrisConfig,
+    ServedModelConfig,
+    VllmEngineConfig,
+)
 from marin.inference.model_preparation import resolve_model_path
 
 logger = logging.getLogger(__name__)
@@ -152,6 +158,7 @@ def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentC
         priority=iris.priority,
         timeout=iris.task_timeout or _PREPARE_TIMEOUT,
         max_retries_failure=1,
+        tracking_category=TRACKING_CATEGORY,
     )
 
 
