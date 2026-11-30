@@ -45,6 +45,11 @@ from iris.rpc.proto_display import signal_name
 
 logger = logging.getLogger(__name__)
 
+# Allow the federation proxy's 60-second margin and time for the CLI's own hop.
+_EXEC_RPC_TIMEOUT_MARGIN_MS = 90_000
+# Connect accepts at most 10 digits in the timeout header.
+_CONNECT_MAX_TIMEOUT_MS = 9_999_999_999
+
 
 def _format_exit(exit_code: int) -> str:
     """Render an exit code, naming the signal for the shell's 128+signal convention."""
@@ -541,13 +546,16 @@ def task_exec(ctx, task_id: str, command: tuple[str, ...], timeout_seconds: int)
 
       iris task exec /user/job/0 --timeout 300 -- cat /proc/1/status
     """
+    rpc_timeout_ms = None
+    if timeout_seconds > 0:
+        rpc_timeout_ms = min(timeout_seconds * 1000 + _EXEC_RPC_TIMEOUT_MARGIN_MS, _CONNECT_MAX_TIMEOUT_MS)
     with rpc_client_for_ctx(ctx) as client:
         request = controller_pb2.Controller.ExecInContainerRequest(
             task_id=task_id,
             command=list(command),
             timeout_seconds=timeout_seconds,
         )
-        response = client.exec_in_container(request)
+        response = client.exec_in_container(request, timeout_ms=rpc_timeout_ms)
 
     if response.error:
         click.echo(f"Error: {response.error}", err=True)
