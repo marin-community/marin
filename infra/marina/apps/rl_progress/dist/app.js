@@ -3,8 +3,15 @@ import { controlHistory, showProgress } from './progress.js';
 const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
 const REPOSITORY = 'https://github.com/marin-community/marin';
+const PAGE_SIZE = 50;
+const FILTERS = {
+  model: 'model-filter', kind: 'kind-filter', status: 'status-filter', user: 'user-filter',
+  q: 'search-filter', issue: 'issue-filter', within: 'age-filter',
+};
 let runs = [];
 let controlModels = new Set();
+let visibleLimit = PAGE_SIZE;
+let detailRequest;
 const selectedAttempts = new Map();
 
 function element(tag, text, attrs = {}) {
@@ -32,9 +39,18 @@ function groupedRuns(records = runs) {
 function visibleRuns(groups) {
   return [...groups.values()].map((attempts) => attempts.find((run) => run.attempt_id === selectedAttempts.get(run.run_id)) ?? attempts[0]);
 }
-function route(run) { return '#' + new URLSearchParams({ run: run.run_id, attempt: run.attempt_id }); }
+const hashParams = () => new URLSearchParams(location.hash.slice(1));
+const attemptParams = (run) => new URLSearchParams({ run: run.run_id, attempt: run.attempt_id });
+function route(run) {
+  const params = attemptParams(run), current = hashParams();
+  for (const key of Object.keys(FILTERS)) if (current.has(key)) params.set(key, current.get(key));
+  return '#' + params;
+}
+function replaceHash(params) {
+  history.replaceState(null, '', location.pathname + location.search + (params.size ? `#${params}` : ''));
+}
 function selectedFromHash() {
-  const params = new URLSearchParams(location.hash.slice(1));
+  const params = hashParams();
   const runId = params.get('run');
   if (!runId) return null;
   const attempts = groupedRuns().get(runId) ?? [];
@@ -87,15 +103,12 @@ function attemptLinks(run, { detail = false, config } = {}) {
     button.onclick = () => { config.open = true; config.scrollIntoView({ block: 'nearest' }); };
     links.append(button);
   }
-  if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + route(run).slice(1) }));
+  if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + attemptParams(run) }));
   if (detail) links.append(element('a', 'Link to this run', { href: route(run) }));
   return links;
 }
-function showDetails(run) {
-  $('detail-title').textContent = run.label;
-  const body = $('detail-body'); body.replaceChildren();
-  const config = run.has_launch_config ? configuration(run) : null;
-  body.append(attemptLinks(run, { detail: true, config }));
+function renderDetails(run, body) {
+  body.replaceChildren();
   const fields = element('dl', null, { class: 'detail-grid' });
   const facts = [
     ['Model', run.model], ['Preset', series(run)], ['Preset version', run.preset_version],
@@ -116,7 +129,6 @@ function showDetails(run) {
   ];
   for (const [title, value] of facts) addField(fields, title, value);
   body.append(fields);
-  if (config) body.append(config);
   if (run.gate_result) {
     body.append(element('h3', `Gate report · ${run.gate_result.replicates} replicate(s)`));
     for (const row of run.gate_result.comparisons) body.append(element('p', comparison(row)));
@@ -131,32 +143,73 @@ function showDetails(run) {
   const evidence = element('ul', null, { class: 'evidence' });
   for (const text of run.evidence ?? []) evidence.append(element('li', text));
   body.append(evidence);
+}
+async function showDetails(run) {
+  detailRequest?.abort();
+  const request = new AbortController();
+  detailRequest = request;
+  $('detail-title').textContent = run.label;
+  const body = $('detail-body');
+  const details = element('div');
+  const config = run.has_launch_config ? configuration(run) : null;
+  body.replaceChildren(attemptLinks(run, { detail: true, config }));
+  if (config) body.append(config);
+  details.append(element('p', 'Loading details…', { class: 'note' }));
+  body.append(details);
   const dialog = $('run-detail');
   dialog.dataset.runId = run.run_id;
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('.dialog-scroll').scrollTop = 0;
+  try {
+    const params = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id });
+    const response = await fetch(`./api/attempt?${params}`, { signal: request.signal });
+    if (!response.ok) throw new Error(`Could not load details (${response.status}).`);
+    const record = await response.json();
+    if (!request.signal.aborted) renderDetails(record, details);
+  } catch (error) {
+    if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));
+  }
 }
 function followHash() {
+  const params = hashParams();
+  for (const [key, id] of Object.entries(FILTERS)) {
+    const input = $(id), before = input.value;
+    input.value = params.get(key) ?? (key === 'model' ? CONTROL_MODELS : '');
+    if (input instanceof HTMLSelectElement && input.selectedIndex === -1) input.selectedIndex = 0;
+    if (input.value !== before) visibleLimit = PAGE_SIZE;
+  }
   const run = selectedFromHash();
   if (run) selectedAttempts.set(run.run_id, run.attempt_id);
   render();
   if (run) showDetails(run);
-  else if ($('run-detail').open) $('run-detail').close();
+  else if ($('run-detail').open) closeDetails();
 }
 
+function runKind(run) {
+  if (run.is_control) return 'control';
+  return run.branch && run.branch !== 'main' && (run.gate || run.gate_result) ? 'gated' : 'other';
+}
 function render() {
   const model = $('model-filter').value;
-  const matching = model === CONTROL_MODELS ? runs.filter((run) => controlModels.has(run.model))
+  const modelRuns = model === CONTROL_MODELS ? runs.filter((run) => controlModels.has(run.model))
     : model ? runs.filter((run) => run.model === model) : runs;
+  const kind = $('kind-filter').value, status = $('status-filter').value, user = $('user-filter').value;
+  const search = $('search-filter').value.trim().toLowerCase(), issue = $('issue-filter').value;
+  const age = $('age-filter').value;
+  const earliest = Date.now() - Number(age) * 86400000;
+  const matching = modelRuns.filter((run) => (!kind || runKind(run) === kind)
+    && (!status || run.status === status) && (!user || run.user === user)
+    && (!search || [run.label, series(run)].some((value) => value.toLowerCase().includes(search)))
+    && (!issue || String(run.issue) === issue) && (!age || Date.parse(run.started_at) >= earliest));
   const groups = groupedRuns(matching), selected = visibleRuns(groups);
   const preset = $('progress-preset'), previous = preset.value;
-  const choices = new Map(matching.filter((run) => run.model && run.series && run.is_main_control)
+  const choices = new Map(modelRuns.filter((run) => run.model && run.series && run.is_main_control)
     .map((run) => [JSON.stringify([run.model, run.series]), `${run.model} · ${run.series}`]));
   preset.replaceChildren(...[...choices].sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => element('option', label, { value })));
   if (choices.has(previous)) preset.value = previous;
   $('progress-panel').hidden = !choices.size;
-  const history = matching.filter((run) => JSON.stringify([run.model, run.series]) === preset.value);
+  const history = modelRuns.filter((run) => JSON.stringify([run.model, run.series]) === preset.value);
   const controls = controlHistory(history);
   const branch = $('control-branch'), selectedBranch = branch.value;
   const availableBranches = ['main', ...[...controls.keys()].filter((name) => name !== 'main').sort()];
@@ -168,8 +221,11 @@ function render() {
   const empty = $('progress-empty');
   empty.hidden = hasControls;
   empty.textContent = `No completed controls with measurements for ${branch.value} on this preset.`;
-  $('count').textContent = `${selected.length} runs · ${matching.length} recorded attempts`;
-  $('attempts').replaceChildren(...[...selected].sort((a, b) => attemptTime(b) - attemptTime(a)).map((run) => {
+  const shown = selected.sort((a, b) => attemptTime(groups.get(b.run_id)[0]) - attemptTime(groups.get(a.run_id)[0]))
+    .slice(0, visibleLimit);
+  $('count').textContent = `${shown.length} of ${selected.length} runs · ${matching.length} recorded attempts`;
+  $('show-more').hidden = shown.length === selected.length;
+  $('attempts').replaceChildren(...shown.map((run) => {
     const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
     const open = () => { location.hash = route(run); };
     tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
@@ -188,37 +244,36 @@ function render() {
     const links = attemptLinks(run);
     if (links.childElementCount) name.append(links);
     const report = run.gate_result;
-    const objectives = element('td'), constraints = element('td'), verdict = element('td');
-    if (report) {
-      for (const row of report.comparisons) {
-        if (row.role === 'slice') continue;
-        const cell = row.role === 'objective' ? objectives : constraints;
-        cell.append(element('p', comparison(row), { class: row.passes === false ? 'warning' : '' }));
-      }
-      for (const row of report.invariants) constraints.append(element('p', invariant(row), { class: row.holds ? 'note' : 'warning' }));
-      objectives.append(element('span', `Report across ${report.replicates} replicate(s)`, { class: 'note' }));
-      verdict.append(element('strong', `${report.verdict}${report.effect ? ` · ${report.effect}` : ''}`));
-      if (report.reason) verdict.append(element('p', report.reason));
-    } else {
-      objectives.textContent = 'Report details unavailable';
-      constraints.textContent = '—';
-      verdict.textContent = '—';
+    tr.append(name, element('td', run.model ?? 'Not recorded'));
+    if (!report) {
+      tr.append(element('td', `No gate report (${run.is_control ? 'control' : 'ungated'})`, { colspan: '3', class: 'note' }));
+      return tr;
     }
-    tr.append(name, element('td', run.model ?? 'Not recorded'), objectives, constraints, verdict);
+    const objectives = element('td'), constraints = element('td'), verdict = element('td');
+    for (const row of report.comparisons) {
+      const cell = row.role === 'objective' ? objectives : constraints;
+      cell.append(element('p', comparison(row), { class: row.passes === false ? 'warning' : '' }));
+    }
+    for (const row of report.invariants) constraints.append(element('p', invariant(row), { class: row.holds ? 'note' : 'warning' }));
+    objectives.append(element('span', `Report across ${report.replicates} replicate(s)`, { class: 'note' }));
+    verdict.append(element('strong', `${report.verdict}${report.effect ? ` · ${report.effect}` : ''}`));
+    if (report.reason) verdict.append(element('p', report.reason));
+    tr.append(objectives, constraints, verdict);
     return tr;
   }));
 }
 async function refresh() {
   $('refresh').disabled = true; $('error').hidden = true;
   try {
-    const response = await fetch('./api/runs');
+    const response = await fetch('./api/runs?tracker=true');
     if (!response.ok) throw new Error(`Could not load runs (${response.status}).`);
     const data = await response.json(); runs = data.runs;
-    const filter = $('model-filter'), previous = filter.value;
     controlModels = new Set(runs.filter((run) => run.model && run.is_main_control).map((run) => run.model));
-    filter.replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
+    $('model-filter').replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
       element('option', 'All models', { value: '' }), ...[...controlModels].sort().map((model) => element('option', model, { value: model })));
-    if (previous === '' || controlModels.has(previous)) filter.value = previous;
+    const users = [...new Set(runs.map((run) => run.user).filter(Boolean))].sort();
+    $('user-filter').replaceChildren(element('option', 'All users', { value: '' }),
+      ...users.map((value) => element('option', value, { value })));
     $('warnings').hidden = !(data.skipped_records?.length);
     $('warnings').textContent = (data.skipped_records ?? []).map((record) => `Skipped malformed record ${record.run_id}/${record.attempt_id}: ${record.error}`).join('\n');
     followHash();
@@ -226,12 +281,27 @@ async function refresh() {
   finally { $('refresh').disabled = false; }
 }
 $('refresh').onclick = refresh;
-$('model-filter').onchange = render;
+$('show-more').onclick = () => { visibleLimit += PAGE_SIZE; render(); };
+for (const [key, id] of Object.entries(FILTERS)) {
+  const input = $(id);
+  input.addEventListener(input instanceof HTMLInputElement ? 'input' : 'change', () => {
+    const params = hashParams();
+    if (input.value === (key === 'model' ? CONTROL_MODELS : '')) params.delete(key);
+    else params.set(key, input.value);
+    replaceHash(params);
+    visibleLimit = PAGE_SIZE;
+    render();
+  });
+}
 $('progress-preset').onchange = render;
 $('control-branch').onchange = render;
 $('show-branches').onchange = render;
 function closeDetails() {
-  if (location.hash.startsWith('#run=')) history.replaceState(null, '', location.pathname + location.search);
+  const params = hashParams();
+  params.delete('run');
+  params.delete('attempt');
+  replaceHash(params);
+  detailRequest?.abort();
   const dialog = $('run-detail');
   dialog.close();
   $('attempts').querySelector(`tr[data-run-id="${CSS.escape(dialog.dataset.runId)}"]`)?.focus();

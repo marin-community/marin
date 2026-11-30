@@ -23,8 +23,7 @@ function scores(run) {
   const scores = new Map();
   for (const row of run.evaluations ?? []) {
     const coordinate = row.evaluation_score;
-    if (!coordinate?.final || !Number.isFinite(row.run)) continue;
-    if (!/^(family_mean|family\/[^/]+\/mean|mean)$/.test(coordinate.statistic)) continue;
+    if (!Number.isFinite(row.run)) continue;
     scores.set(`${coordinate.profile}/${coordinate.statistic}`, {
       value: row.run, comparability: coordinate.comparability,
     });

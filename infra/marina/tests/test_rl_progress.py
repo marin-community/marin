@@ -167,6 +167,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         ("test/wrong-sql-key", record | {"attempt_id": "bad"}),
         ("test/bad-shape", ["unexpected"]),
         ("test/bad-scalar", "unexpected"),
+        ("test/bad-evaluations", record | {"run_id": "test/bad-evaluations", "attempt_id": "bad", "evaluations": {}}),
         (
             "test/bad-result",
             record | {"run_id": "test/bad-result", "attempt_id": "bad", "gate_result": {"comparisons": "invalid"}},
@@ -236,7 +237,23 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
             }
         ],
     }
+    rich["evaluations"].append(
+        rich["evaluations"][0]
+        | {
+            "metric": "eval_lite@25/difficulty/hard/mean",
+            "evaluation_score": rich["evaluations"][0]["evaluation_score"] | {"statistic": "difficulty/hard/mean"},
+        }
+    )
     assert publish(rich)["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
+    tracker = client.get(api_path, params={"tracker": "true"}).json()
+    assert {row["run_id"] for row in tracker["skipped_records"]} == {row["run_id"] for row in payload["skipped_records"]}
+    projected = next(row for row in tracker["runs"] if row["attempt_id"] == rich["attempt_id"])
+    assert projected["evaluations"] == [{"run": 0.7, "evaluation_score": rich["evaluations"][0]["evaluation_score"]}]
+    assert "settings" not in projected and projected["has_launch_config"]
+    attempt_path = f"/a/{APPLET_ID}/api/attempt"
+    detail = client.get(attempt_path, params=config_query).json()
+    assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2
+    assert client.get(attempt_path, params=config_query | {"attempt_id": "unknown"}).status_code == 404
     for evaldash_ids in (None, ["existing-evaluation"]):
         previous_format = main_publication | {
             "preset_version": "same-version",
@@ -259,6 +276,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert set(skipped) == {
         "test/bad-shape",
         "test/bad-scalar",
+        "test/bad-evaluations",
         "test/bad-result",
         "test/huge-extra",
         "test/huge-gate",

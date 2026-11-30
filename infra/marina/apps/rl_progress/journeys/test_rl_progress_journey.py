@@ -3,7 +3,8 @@
 
 import re
 from copy import deepcopy
-from urllib.parse import urlencode
+from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
@@ -20,6 +21,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         "label": "Learning fixture",
         "series": "ad-hoc-training",
         "model": "snowball",
+        "user": "fixture-user",
         "branch": "experiment",
         "pr_number": 1234,
         "commit": "d" * 40,
@@ -164,6 +166,36 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     model_filter.select_option("snowball")
     expect(journey.page.get_by_role("button", name="Details for Updated learning fixture")).to_be_visible()
     expect(journey.page.get_by_role("button", name="Details for Mochi fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("cell", name="No gate report (control)")).to_have_attribute("colspan", "3")
+    page = journey.page
+    page.clock.set_fixed_time(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    page.get_by_label("Kind").select_option("gated")
+    page.get_by_label("Status").select_option("succeeded")
+    page.get_by_label("User").select_option("fixture-user")
+    page.get_by_label("Preset or name").fill("updated learning")
+    page.get_by_label("Issue number").fill("123")
+    window = page.get_by_label("Started within")
+    window.select_option("7")
+    expect(page.locator("#attempts > tr")).to_have_count(0)
+    window.select_option("30")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    filtered = {
+        "model": ["snowball"],
+        "kind": ["gated"],
+        "status": ["succeeded"],
+        "user": ["fixture-user"],
+        "q": ["updated learning"],
+        "issue": ["123"],
+        "within": ["30"],
+    }
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_label("Preset or name")).to_have_value("updated learning")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    journey.click("Updated learning fixture")
+    expect(dialog).to_contain_text("family/small/mean: 0.6250")
+    page.keyboard.press("Escape")
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:

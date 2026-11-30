@@ -26,6 +26,47 @@ _RETAINED_FIELDS = (
     "base_preset_version",
     "launch_config",
 )
+_TRACKER_FIELDS = (
+    "run_id",
+    "native_run_id",
+    "attempt_id",
+    "label",
+    "series",
+    "model",
+    "user",
+    "branch",
+    "commit",
+    "pr_number",
+    "dirty",
+    "preset_version",
+    "is_control",
+    "status",
+    "issue",
+    "iris_job_id",
+    "wandb_url",
+    "grafana_url",
+    "gate",
+    "run_date",
+    "started_at",
+    "completed_at",
+    "elapsed_excluding_eval_seconds",
+    "optimizer_steps",
+    "timing_scope",
+    "artifact_uri",
+)
+_RUNS = text(
+    """SELECT run_id, attempt_id,
+    CASE WHEN jsonb_typeof(record) <> 'object' THEN record
+         WHEN :tracker AND COALESCE(jsonb_typeof(record -> 'evaluations'), 'array') = 'array'
+             THEN (record - ARRAY['grader_report', 'launch_config', 'evaluations'])
+             || jsonb_build_object('evaluations', jsonb_path_query_array(record,
+                 '$.evaluations[*] ? (@.evaluation_score.final == true &&
+                     @.evaluation_score.statistic like_regex "^(family_mean|mean|family/[^/]+/mean)$")'))
+         ELSE record - 'grader_report' - 'launch_config' END AS record,
+    COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
+    COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
+    FROM rl_runs ORDER BY run_id, attempt_id"""
+)
 _UPSERT = text(
     """INSERT INTO rl_runs (run_id, attempt_id, record)
     VALUES (:run_id, :attempt_id, CAST(:record AS jsonb))
@@ -62,6 +103,30 @@ def migrate(connection: Connection) -> None:
     """
         )
     )
+
+
+def _validated_record(row) -> tuple[dict, AttemptSummary]:
+    record = row["record"]
+    if isinstance(record, dict) and record.get("issue") == "opted_out":
+        record = {**record, "issue": None}
+    summary = AttemptSummary.model_validate_json(json.dumps(record, allow_nan=False), strict=True)
+    if (summary.run_id, summary.attempt_id) != (row["run_id"], row["attempt_id"]):
+        raise ValueError("Stored key disagrees with the record identity")
+    return record, summary
+
+
+def _tracker_record(record: dict) -> dict:
+    result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
+    result["evaluations"] = [
+        {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
+        for evaluation in record["evaluations"]
+    ]
+    if report := record.get("gate_result"):
+        result["gate_result"] = {
+            field: report[field] for field in ("verdict", "effect", "reason", "replicates", "invariants")
+        }
+        result["gate_result"]["comparisons"] = [row for row in report["comparisons"] if row["role"] != "slice"]
+    return result
 
 
 def create_api(services):
@@ -144,30 +209,15 @@ def create_api(services):
             raise HTTPException(422, detail="Record contains text PostgreSQL cannot store as JSON.") from error
 
     @api.get("/runs")
-    def runs():
+    def runs(tracker: bool = False):
         records = []
         summaries = []
         skipped = []
         with engine.connect() as connection:
-            rows = connection.execute(
-                text(
-                    """SELECT run_id, attempt_id,
-                    CASE WHEN jsonb_typeof(record) = 'object' THEN record - 'grader_report' - 'launch_config'
-                         ELSE record END AS record,
-                    COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
-                    COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
-                    FROM rl_runs ORDER BY run_id, attempt_id"""
-                )
-            ).mappings()
+            rows = connection.execute(_RUNS, {"tracker": tracker}).mappings()
             for row in rows:
                 try:
-                    record = row["record"]
-                    if isinstance(record, dict) and record.get("issue") == "opted_out":
-                        record = {**record, "issue": None}
-                    encoded = json.dumps(record, allow_nan=False)
-                    summary = AttemptSummary.model_validate_json(encoded, strict=True)
-                    if (summary.run_id, summary.attempt_id) != (row["run_id"], row["attempt_id"]):
-                        raise ValueError("Stored key disagrees with the record identity")
+                    record, summary = _validated_record(row)
                 except (ValidationError, ValueError) as error:
                     reason = (
                         "; ".join(
@@ -179,6 +229,8 @@ def create_api(services):
                     )
                     skipped.append({"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason})
                     continue
+                if tracker:
+                    record = _tracker_record(record)
                 record["has_grader_report"] = row["has_grader_report"]
                 record["has_launch_config"] = row["has_launch_config"]
                 records.append(record)
@@ -187,6 +239,30 @@ def create_api(services):
         for record in records:
             record["is_main_control"] = (record["run_id"], record["attempt_id"]) in controls
         return {"runs": records, "skipped_records": skipped}
+
+    @api.get("/attempt")
+    def attempt(run_id: str, attempt_id: str):
+        with engine.connect() as connection:
+            row = (
+                connection.execute(
+                    text(
+                        """SELECT run_id, attempt_id,
+                    CASE WHEN jsonb_typeof(record) = 'object' THEN record - 'grader_report' - 'launch_config'
+                         ELSE record END AS record
+                    FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"""
+                    ),
+                    {"run_id": run_id, "attempt_id": attempt_id},
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            raise HTTPException(404, detail="No record for this attempt")
+        try:
+            record, _ = _validated_record(row)
+        except ValueError as error:
+            raise HTTPException(422, detail="Stored attempt failed validation") from error
+        return record
 
     @api.get("/configuration")
     def configuration(run_id: str, attempt_id: str):

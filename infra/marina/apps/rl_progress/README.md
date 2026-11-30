@@ -3,23 +3,27 @@
 Maintained source for the private [RL progress dashboard](https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/).
 The stable UUID is declared in `applet.toml`. Preserve it when releasing updates.
 
-Each run has one row with its attempts in a dropdown, latest first. Failed attempts
-are marked. The selected attempt supplies the run's details.
-The row shows the gate report's objectives (control → run, change and noise),
-guards and invariants, then verdict and effect. Replicate counts identify aggregate
-results. Attempts without report details remain descriptive; unknown measurements are explicit.
-A run-only link (`#run=<run_id>`) selects its latest attempt. Add
-`&attempt=<attempt_id>` to select a particular attempt. W&B links use the recorded
-run URL. The Grafana link uses the recorded native execution window. Filter by
-model or choose a preset to see its control history. Attempt details include the
-branch, commit, base version, explicit settings, composed configuration, and
-an issue link when recorded. The detail view includes per-step family, AAII
-category and difficulty means and scored and attempted answer counts.
+The tracker defaults to models with completed main controls. Choose **All models**
+to see other experiments. Filter by kind, status, user, preset or name, issue number,
+and start date. The URL hash keeps the filters when you share the page.
+
+The table starts with the newest 50 matching runs. **Show more** adds the next 50.
+Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
+and Iris details. Click the row or press Enter to open its selected attempt.
+The detail dialog also links to the recorded branch or PR, composed configuration,
+and grader report. A run-only link (`#run=<run_id>`) selects the latest attempt.
+Add `&attempt=<attempt_id>` to select an exact attempt.
+
+Rows with a gate report show objectives, guards, invariants, verdict and effect.
+Controls and ungated experiments without reports have one status note. The detail
+view includes the base version, settings, per-step family, AAII category and
+difficulty means, and scored and attempted answer counts.
 The attempt details link to a grader report when one was published. It shows
 training and evaluation success rates and verifier coverage by task and subset,
 with failure counts and grading latency by subset.
 
-Preset progress plots completed main controls in time order. The comparable
+The Preset menu lists presets with completed main controls. Preset progress plots
+those controls in time order. The comparable
 line joins consecutive points only when their stored task digests and
 evaluation protocols agree. The global line connects every control score.
 Enable **Show branch runs** to plot branch scores. Select a point to open its
@@ -49,9 +53,11 @@ measurements unknown; a missing window leaves elapsed time unknown with a timing
 
 `POST /api/runs` validates each submitted record with the shared
 `finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored
-record. `GET /api/runs` returns stored summaries with `has_grader_report` and lists malformed historical rows
-in `skipped_records`. The detail view reads the redacted configuration from
-`GET /api/configuration` with the run and attempt IDs. See the
+record. `GET /api/runs` returns stored summaries. The tracker uses
+`GET /api/runs?tracker=true` for its table and history values. The list includes
+`has_launch_config` and `has_grader_report` and reports malformed historical
+records in `skipped_records`. The detail view passes the run and attempt IDs to
+`GET /api/attempt` and `GET /api/configuration`. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
 for record semantics and publication retries.
 
