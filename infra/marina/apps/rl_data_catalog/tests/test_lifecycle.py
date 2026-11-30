@@ -13,6 +13,7 @@ from finestore.rl.curation import (
 )
 from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import DataRestriction, PendingStage, SourceStatus
+from marina.testing import isolated_database
 from sqlalchemy import create_engine, text
 
 from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
@@ -79,8 +80,14 @@ def test_verified_static_zero_becomes_excluded_with_its_audit_receipt():
     assert guarded["exclusion_claims"][-1]["evidence"]["sha256"] == "d" * 64
 
 
-def test_status_api_counts_include_actorless_pending_intake_in_the_database(database_url):
-    engine = create_engine(database_url)
+@pytest.fixture
+def actorless_database_url(database_url):
+    with isolated_database(database_url) as url:
+        yield url
+
+
+def test_status_api_counts_include_actorless_pending_intake_in_the_database(actorless_database_url):
+    engine = create_engine(actorless_database_url)
 
     def query(sql, parameters):
         with engine.begin() as connection:

@@ -310,6 +310,11 @@ def test_postpublish_diff_rereads_every_recorded_response_and_maps_changes_to_fa
 
 class _HierarchyReader:
     def get(self, path: str) -> Any:
+        if path == "api/source-statuses":
+            return {
+                "sources": [{"id": f"Marin:s{index}", "status": "Available"} for index in range(3)],
+                "counts": {"Available": 3, "Pending": 0, "Excluded": 0, "Deprecated": 0},
+            }
         assert path == "api/curriculum?release=current"
         return {"hierarchy": [{"kind": "subject", "subject_id": f"D{index:02d}"} for index in range(1, 21)]}
 
@@ -413,9 +418,10 @@ def test_full_sweep_splits_into_bounded_parallel_units(tmp_path, monkeypatch):
     assert by_family[release_check.SweepFamily.CURRICULUM] == layouts * 4
     assert by_family[release_check.SweepFamily.EVIDENCE] == layouts * 2
     assert by_family[release_check.SweepFamily.SOURCES] == layouts
+    assert by_family[release_check.SweepFamily.LIFECYCLE] == layouts
     assert by_family[release_check.SweepFamily.READABILITY] == layouts
     assert len({unit.label for unit in units}) == len(units)
-    assert len(representative) == layouts * 4
+    assert len(representative) == layouts * 5
 
 
 def test_release_cli_fails_closed_with_history_timeout_sql_and_bindings(tmp_path, monkeypatch):
@@ -471,7 +477,7 @@ def test_browser_api_response_serves_the_candidate_taxonomy_when_the_served_revi
     status, tables = release_check.browser_api_response(_NotFoundReader(), "api/taxonomy", [])
     assert status == 200
     assert tables == taxonomy_tables(requirement_values=[requirement.value for requirement in Requirement])
-    assert set(tables) == {"status", "stage", "reason", "use", "method", "backend", "backend-reason"}
+    assert set(tables) == {"status", "stage", "reason", "pending-reason", "use", "method", "backend", "backend-reason"}
 
 
 class _Flaky504Reader:
