@@ -87,6 +87,13 @@ trials:
   commit: 72b35a2893
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.3969
+  delta:
+  - -0.0137
+  steps: 39210
+  baseline: s7n-d1024 2.4106 (same commit, seed 0)
+  step_time_change: -3%
 - id: t005
   variant: num_experts 384 -> 512 (top-8 kept), every rung
   rung: competitive-d1280
