@@ -43,7 +43,7 @@ class NodePoolSpec:
 def derive_nodepools(config: IrisClusterConfig, provisioning: CoreweaveProvisioning) -> list[NodePoolSpec]:
     """Return one NodePoolSpec per scale group that defines a CoreWeave slice_template.
 
-    Scale groups without a CoreWeave `instance_type` are skipped, not errored.
+    An update strategy must name a scale group with a CoreWeave instance type.
     """
     label_prefix = config.platform.label_prefix
     cpu_scale_group = provisioning.kueue.cpu_scale_group
