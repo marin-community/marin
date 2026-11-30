@@ -12,8 +12,8 @@ from taskforge.models import (
     WORKPIECE,
     Abandon,
     Accept,
+    AdversaryOutcome,
     AdversaryResult,
-    AdversaryStatus,
     BandOutcome,
     Candidate,
     Cause,
@@ -49,7 +49,7 @@ def workpiece(proposal: TaskProposal) -> Workpiece:
         "task-digest",
         (TrialResult(0, GradeResult(Outcome.GRADED, 1.0)), TrialResult(1, None, Cause.AGENT_TIMEOUT)),
         (ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),),
-        (AdversaryResult("shortcut", AdversaryStatus.EXHAUSTED, (), ("exhausted its context window",)),),
+        (AdversaryResult("shortcut", AdversaryOutcome.EXHAUSTED_CONTEXT, (), ("exhausted its context window",)),),
     )
     session = Conversation(
         (

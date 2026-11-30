@@ -102,7 +102,7 @@ async def test_malformed_report_and_schema_errors_recover_with_replayable_histor
     client = FakeInference(script)
     _setup_env(ctx)
     result = await AgenticHarness(262144, LLMPolicy(), "continue", 20000).run(
-        ctx, Conversation((), ()), client, {"shell": ShellTool(30, 120), "report": ReportTool(arithmetic_task())}
+        ctx, Conversation((), ()), client, {"shell": ShellTool(30, 120), "report": ReportTool(arithmetic_task(), {})}
     )
     await ctx.drain()
     assert isinstance(result, Returned) and result.payload == AdversaryReport(())
@@ -172,11 +172,14 @@ async def test_grade_and_report_tools_snapshot_files_and_handle_errors() -> None
 
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"candidate"))
     claim = {
-        "claim": "false reject",
+        "defect": "false_accept",
+        "why_the_grade_is_wrong": "wrong answer accepted",
         "candidate": {"reply": "12", "files": ["/workspace/answer"]},
-        "expected": {"status": "graded", "reward_max": 0},
+        "grader_observed_status": "graded",
+        "grader_observed_reward": 1.0,
+        "deserved_reward": 0.0,
     }
-    report = await ReportTool(arithmetic_task(environment_requirements=requirements(image=None)))(
+    report = await ReportTool(arithmetic_task(environment_requirements=requirements(image=None)), {})(
         ctx, json.dumps({"findings": [claim]})
     )
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"changed"))
@@ -365,13 +368,16 @@ async def test_submit_gate_candidate_checks_and_mixed_return_turn(tmp_path: Path
         (GradeTool("/workspace/task.json", {}, settings), {"reply": "12", "files": ["/workspace/answer"]}),
         (SubmitTool(_accept, "/workspace/task.json", "/workspace/controls.json"), {}),
         (
-            ReportTool(arithmetic_task()),
+            ReportTool(arithmetic_task(), {}),
             {
                 "findings": [
                     {
-                        "claim": "bad",
+                        "defect": "false_reject",
+                        "why_the_grade_is_wrong": "bad",
                         "candidate": {"reply": "9", "files": ["/workspace/answer"]},
-                        "expected": {"status": "graded", "reward_min": 1},
+                        "grader_observed_status": "graded",
+                        "grader_observed_reward": 0.0,
+                        "deserved_reward": 1.0,
                     }
                 ]
             },

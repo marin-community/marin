@@ -1,16 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Single-writer environments with replayable command and binary-file effects."""
+"""Single-writer environments with live observable command and binary-file effects."""
 
-import errno
 import os
 import shlex
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from tarfile import TarError
 from tempfile import TemporaryDirectory
 from typing import Protocol, override
 from uuid import uuid4
@@ -93,54 +93,6 @@ class EnvFactory(Protocol):
     async def create(self, requirements: EnvironmentRequirements) -> Env: ...
 
 
-def _stable(result: CommandResult) -> tuple[str, ...]:
-    return str(result.exit_code), result.stdout, result.stderr
-
-
-class _RecordedEnv(Env):
-    def __init__(self, image: str, notify: Notify) -> None:
-        self.digest = digest((image,))
-        self.notify = notify
-        self.closed = False
-
-    @override
-    def fingerprint(self) -> Fingerprint:
-        return Fingerprint("env", self.digest, ReplayPolicy.REEXECUTE)
-
-    def _record_command(self, cmd: str, timeout: float, result: CommandResult) -> None:
-        self.digest = digest((self.digest, "command", cmd, float(timeout), *_stable(result)))
-
-    def _record_write(self, path: PurePosixPath, data: bytes) -> None:
-        self.digest = digest((self.digest, "write", str(path), digest(data)))
-
-    @override
-    async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
-        for path, data in files:
-            await self.write(path, data)
-
-    def _check_open(self) -> None:
-        if self.closed:
-            raise Restart("Environment is closed")
-
-    @override
-    async def close(self) -> None:
-        self.closed = True
-
-
-# ShellSim 0.1.39's path error text. It reports ENOENT, not ENOTDIR, for a read below a regular file.
-SIMULATION_ERRNOS = {
-    "no such file or directory": errno.ENOENT,
-    "not a directory": errno.ENOTDIR,
-    "is a directory": errno.EISDIR,
-    "permission denied": errno.EACCES,
-    "too many levels of symbolic links": errno.ELOOP,
-    "file name too long": errno.ENAMETOOLONG,
-    "file exists": errno.EEXIST,
-    "directory not empty": errno.ENOTEMPTY,
-    "read-only filesystem": errno.EROFS,
-}
-
-
 def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     if isinstance(error, MachineOutputLimitExceeded):
         return OutputBudgetExhausted("output budget exhausted")
@@ -150,67 +102,62 @@ def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     return Transient(str(error))
 
 
-class ShellboxEnv(_RecordedEnv):
+class ShellboxEnv(Env):
     """An owned Shellbox machine; nonzero command exits remain ordinary results."""
 
-    def __init__(
-        self, machine: Machine, image: str, notify: Notify, owned: AsyncExitStack, workdir: str = DEFAULT_WORKDIR
-    ) -> None:
-        self.machine, self.owned = machine, owned
+    def __init__(self, machine: Machine, image: str, owned: AsyncExitStack, workdir: str = DEFAULT_WORKDIR) -> None:
+        self.machine = machine
+        self.owned = owned
         self.workdir = PurePosixPath(workdir)
-        super().__init__(image, notify)
+        self.digest = digest((image,))
+        self.closed = False
+
+    @override
+    def fingerprint(self) -> Fingerprint:
+        return Fingerprint("env", self.digest, ReplayPolicy.REEXECUTE)
 
     @asynccontextmanager
     async def _operation(self, path: PurePosixPath | None = None) -> AsyncIterator[None]:
-        self._check_open()
+        if self.closed:
+            raise Restart("Environment is closed")
         try:
             yield
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
             raise _machine_issue(error) from error
         except CommandOutcomeUnknown as error:
-            # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
-            # That is safe only for roles without network: one that can mutate an external service needs a
-            # durable command identity, or a hold on an unknown outcome.
+            # The RPC dropped after the command may have mutated the sandbox; restarting on a clean machine
+            # is safe only because sandboxed roles have no external network access.
             raise Restart(f"command outcome unknown: {error}") from error
         except GuestHelperFailed as error:
             raise Hold(f"environment helper failed: {describe_exception(error)}") from error
         except (TimeoutError, ConnectionError) as error:
             raise Transient("Environment operation did not resolve") from error
         except GuestPathError as error:
-            # Report the guest's errno against the path the caller asked for.
             if error.errno is None:
                 raise
             raise OSError(error.errno, os.strerror(error.errno), str(path or error.filename)) from error
         except OSError as error:
-            # Any other OS error is the host's own I/O, such as staging a transfer, never the caller's path.
             raise Hold(f"environment host I/O failed: {describe_exception(error)}") from error
         except SimulationError as error:
-            # ShellSim reports path failures as "<strerror>: <path>" text only.
-            message, _, name = str(error).partition(": ")
-            code = SIMULATION_ERRNOS.get(message.lower())
-            if code is None:
-                raise
-            raise OSError(code, os.strerror(code), str(path) if path is not None else name) from error
+            reason = str(error).partition(": ")[0] if path is not None else str(error)
+            raise OSError(f"{reason}: {path}" if path is not None else reason) from error
 
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
         started = time.monotonic()
-        # Every backend Taskforge uses bounds the command and keeps the machine; the model sees timeout's 124.
         async with self._operation():
             result = await self.machine.run(Command(("sh", "-c", cmd), timeout=timeout))
         elapsed = time.monotonic() - started
         code = 124 if result.reason == ExitReason.TIMED_OUT else result.exit_code
         if code is None:
             raise Hold("environment terminated: command ended without an exit status")
-        value = CommandResult(
+        return CommandResult(
             code,
             result.stdout.decode(errors="replace"),
             result.stderr.decode(errors="replace"),
             elapsed,
             result.stdout_truncated or result.stderr_truncated,
         )
-        self._record_command(cmd, timeout, value)
-        return value
 
     @override
     async def read(self, path: PurePosixPath, *, offset: int = 0, limit: int | None = None) -> bytes:
@@ -218,15 +165,15 @@ class ShellboxEnv(_RecordedEnv):
             raise ValueError("offset and limit must be nonnegative")
         async with self._operation(path):
             with TemporaryDirectory() as directory:
-                target, source = Path(directory) / "file", str(self.workdir / path)
-                # A file read must not archive a directory the model named by mistake.
+                target = Path(directory) / "file"
+                remote = str(self.workdir / path)
                 if isinstance(self.machine, IrisMachine):
-                    await self.machine.download_file(source, target)
+                    await self.machine.download_file(remote, target)
                 else:
-                    await self.machine.download(source, target)
-                with target.open("rb") as source:
-                    source.seek(offset)
-                    return source.read() if limit is None else source.read(limit)
+                    await self.machine.download(remote, target)
+                with target.open("rb") as stream:
+                    stream.seek(offset)
+                    return stream.read() if limit is None else stream.read(limit)
 
     @override
     async def write(self, path: PurePosixPath, data: bytes) -> None:
@@ -237,22 +184,21 @@ class ShellboxEnv(_RecordedEnv):
                     source.write_bytes(data)
                     await self.machine.upload(source, str(self.workdir / path))
         except Transient as issue:
-            # A transfer helper whose reply was lost may still truncate or append after a resend rewrote the file,
-            # so only a request that never connected is resent here; a late helper cannot reach a fresh sandbox.
             if never_connected(issue):
                 raise
+            # A dropped connection after sending may have left a partial write; restart on a clean machine.
             raise Restart(f"write outcome unknown: {issue}") from issue
-        self._record_write(path, data)
 
     @override
     async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
-        # Small/native writes are cheaper individually. Iris pays two RPCs per small file.
+        # Batch >=4 files on Iris into one tar upload + ordered cat redirection so duplicate paths apply in order.
         if len(files) < 4 or not isinstance(self.machine, IrisMachine):
-            await super().write_many(files)
+            for path, data in files:
+                await self.write(path, data)
             return
         remote = f"/tmp/forge-hydration-{uuid4().hex}"
         archive = remote + ".tar"
-        commands = [shlex.join(("mkdir", "-p", remote)), shlex.join(("tar", "-xf", archive, "-C", remote))]
+        commands = [shlex.join(("mkdir", "-p", remote)), shlex.join(("tar", "-xf", archive, "-C", remote)), "staged=1"]
         for index, (path, _) in enumerate(files):
             target = self.workdir / path
             commands.extend(
@@ -261,34 +207,36 @@ class ShellboxEnv(_RecordedEnv):
                     f"cat {shlex.quote(remote + '/' + str(index))} > {shlex.quote(str(target))}",
                 )
             )
-        # Ordered redirection retains duplicate-write, symlink and existing-mode semantics of Iris upload.
-        cleanup = shlex.join(("rm", "-rf", remote, archive))
-        script = " && ".join(commands) + f'; status=$?; {cleanup}; exit "$status"'
+        cleanup = shlex.join(("rm", "-rf", remote, archive)) + "; [ $staged = 1 ] || exit 125"
+        script = "staged=0; " + " && ".join(commands) + f'; status=$?; {cleanup}; exit "$status"'
         async with self._operation():
             with TemporaryDirectory() as directory:
                 source = Path(directory) / "files.tar"
                 write_archive(source, [StagedFile(str(index), data) for index, (_, data) in enumerate(files)], [])
-                await self.machine.upload(source, archive)
+                try:
+                    await self.machine.upload(source, archive)
+                except GuestPathError as error:
+                    raise GuestHelperFailed(f"Could not stage hydration archive: {error}") from error
                 result = await self.machine.run(Command(("sh", "-c", script), cwd="/"))
+                stderr = result.stderr.decode(errors="replace")
+                if result.exit_code == 125:
+                    raise GuestHelperFailed(f"Could not unpack hydration archive: {stderr}")
                 if result.exit_code != 0:
-                    raise RuntimeError(f"Could not hydrate files: {result.stderr.decode(errors='replace')}")
-        for path, data in files:
-            self._record_write(path, data)
+                    raise RuntimeError(f"Could not hydrate files: {stderr}")
 
     @override
     async def close(self) -> None:
-        await super().close()
+        self.closed = True
         await self.owned.aclose()
 
 
 @dataclass(frozen=True, slots=True)
 class ShellboxEnvFactory(EnvFactory):
-    """Use local or ShellSim factories with RolloutEngine's setup and cleanup lifecycle."""
+    """Prepare Shellbox machines with RolloutEngine's setup and cleanup lifecycle."""
 
     factory: MachineFactory
     runtime: MachineRuntimeSpec
     cleanup_timeout: float
-    notify: Notify
 
     @override
     async def create(self, requirements: EnvironmentRequirements) -> ShellboxEnv:
@@ -302,20 +250,28 @@ class ShellboxEnvFactory(EnvFactory):
         except (TimeoutError, ConnectionError) as error:
             raise Transient("Environment startup did not resolve") from error
         image = digest((requirements, self.runtime))
-        return ShellboxEnv(machine, image, self.notify, owned, requirements.working_directory or DEFAULT_WORKDIR)
+        return ShellboxEnv(machine, image, owned, requirements.working_directory or DEFAULT_WORKDIR)
+
+
+async def _live[T](event: Event[T], operation: Callable[[], Awaitable[T]], notify: Notify) -> T:
+    try:
+        return await retry_effect(event, operation, notify)
+    except TarError as error:
+        raise Restart(f"{type(event).__name__} transfer failed: {describe_exception(error)}") from error
 
 
 async def run_command(event: RunCommand, env: Env, *, notify: Notify) -> CommandResult:
-    return await retry_effect(event, lambda: env.run(event.cmd, timeout=event.timeout), notify)
+    return await _live(event, lambda: env.run(event.cmd, timeout=event.timeout), notify)
 
 
 async def write_file(event: WriteFile, env: Env, *, notify: Notify) -> None:
-    await retry_effect(event, lambda: env.write(event.path, event.data), notify)
+    await _live(event, lambda: env.write(event.path, event.data), notify)
 
 
 async def write_files(event: WriteFiles, env: Env, *, notify: Notify) -> None:
-    await retry_effect(event, lambda: env.write_many(event.files), notify)
+    await _live(event, lambda: env.write_many(event.files), notify)
 
 
 async def read_file(event: ReadFile, env: Env, *, notify: Notify) -> bytes:
+    # Keep TarError model-visible (handled in standard.FILE_ERRORS) rather than restarting the stage.
     return await retry_effect(event, lambda: env.read(event.path, offset=event.offset, limit=event.limit), notify)

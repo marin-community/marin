@@ -99,4 +99,6 @@ class Harness(Protocol):
         session: Conversation,
         client: InferenceClient,
         tools: Mapping[str, Tool[object]],
+        *,
+        spill: bool = True,
     ) -> Exit: ...

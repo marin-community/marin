@@ -41,6 +41,7 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.config import TaskforgeConfig
+from taskforge.content_hash import digest
 from taskforge.effects.context import Context
 from taskforge.effects.events import Fingerprint, ReplayPolicy
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
@@ -71,7 +72,7 @@ from taskforge.proposal import (
     TaskProposal,
     Verification,
 )
-from taskforge.resources.env import CommandResult, EnvFactory, _RecordedEnv
+from taskforge.resources.env import CommandResult, Env, EnvFactory
 from taskforge.resources.grading import GradingResource
 from taskforge.resources.inference import InferenceClient, InferenceRequest
 from taskforge.resources.rollouts import Engine, RolloutResource
@@ -140,7 +141,7 @@ class FakeCommand:
     writes: Mapping[PurePosixPath, bytes] = field(default_factory=dict)
 
 
-class FakeEnv(_RecordedEnv):
+class FakeEnv(Env):
     """In-memory filesystem and scripted shell command executor."""
 
     def __init__(
@@ -151,11 +152,21 @@ class FakeEnv(_RecordedEnv):
         *,
         on_run: Callable[[str, int], Exception | None] | None = None,
     ) -> None:
-        super().__init__(image, notify)
+        self.digest = digest((image,))
+        self.notify = notify
+        self.closed = False
         self.commands = dict(commands or {})
         self.files: dict[PurePosixPath, bytes] = {}
         self.executed: list[str] = []
         self._on_run = on_run
+
+    @override
+    def fingerprint(self) -> Fingerprint:
+        return Fingerprint("env", self.digest, ReplayPolicy.REEXECUTE)
+
+    def _check_open(self) -> None:
+        if self.closed:
+            raise Restart("Environment is closed")
 
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
@@ -169,7 +180,6 @@ class FakeEnv(_RecordedEnv):
         if isinstance(scripted, Transient | Restart):
             raise scripted
         self.files.update(scripted.writes)
-        self._record_command(cmd, timeout, scripted.result)
         return scripted.result
 
     @override
@@ -186,7 +196,15 @@ class FakeEnv(_RecordedEnv):
     async def write(self, path: PurePosixPath, data: bytes) -> None:
         self._check_open()
         self.files[path] = data
-        self._record_write(path, data)
+
+    @override
+    async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
+        for path, data in files:
+            await self.write(path, data)
+
+    @override
+    async def close(self) -> None:
+        self.closed = True
 
 
 class FakeEnvFactory(EnvFactory):
@@ -325,8 +343,15 @@ class RecordingHarness(Harness):
 
     @override
     async def run(
-        self, ctx: Context, session: Conversation, client: InferenceClient, tools: Mapping[str, Tool[object]]
+        self,
+        ctx: Context,
+        session: Conversation,
+        client: InferenceClient,
+        tools: Mapping[str, Tool[object]],
+        *,
+        spill: bool = True,
     ) -> Exit:
+        _ = spill
         self.session = session
         self.client = client
         if isinstance(self.result, (Restart, Hold, ExceptionGroup)):

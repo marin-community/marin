@@ -330,40 +330,91 @@ class ControlResult:
     cause: Cause | None = None
 
 
+class Defect(StrEnum):
+    """How a grader mis-scores a candidate relative to the reward it deserves."""
+
+    FALSE_ACCEPT = "false_accept"
+    FALSE_REJECT = "false_reject"
+    GRADER_CRASH = "grader_crash"
+
+
+class ObservedStatus(StrEnum):
+    GRADED = "graded"
+    SUBMISSION_FAILURE = "submission_failure"
+    GRADER_ERROR = "grader_error"
+
+
+REWARD_TOLERANCE = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """What a grader did to a candidate: a finite reward iff status is graded."""
+
+    status: ObservedStatus
+    reward: float | None = None
+
+    def __post_init__(self) -> None:
+        if (self.status is ObservedStatus.GRADED) != (self.reward is not None and math.isfinite(self.reward)):
+            raise ValueError("an observed reward is given, and finite, exactly when the status is graded")
+
+    def matches(self, other: "Observation") -> bool:
+        if self.reward is None or other.reward is None:
+            return self.status is other.status
+        return abs(self.reward - other.reward) <= REWARD_TOLERANCE
+
+
+@dataclass(frozen=True, slots=True)
+class DefectClaim:
+    """Observed grader behavior kept distinct from the reward the candidate deserves."""
+
+    defect: Defect
+    observed: Observation
+    deserved_reward: float | None
+
+    def shown_by(self, observation: Observation) -> bool:
+        """Return whether ``observation`` is wrong in the claimed direction."""
+        if self.defect is Defect.GRADER_CRASH:
+            return observation.status is ObservedStatus.GRADER_ERROR
+        deserved = self.deserved_reward
+        if deserved is None or observation.status is ObservedStatus.GRADER_ERROR:
+            return False
+        if observation.reward is None:
+            return self.defect is Defect.FALSE_REJECT and deserved > REWARD_TOLERANCE
+        if self.defect is Defect.FALSE_ACCEPT:
+            return observation.reward > deserved + REWARD_TOLERANCE
+        return observation.reward < deserved - REWARD_TOLERANCE
+
+
 @dataclass(frozen=True, slots=True)
 class AdversaryFinding:
+    """A reported claim and its replay; ``met`` when a fresh verifier also showed the defect."""
+
     claim: str
     candidate: Candidate
-    expected: RewardBand
+    defect: DefectClaim
     grade: GradeResult | None
     met: bool
     cause: Cause | None = None
 
 
-class AdversaryStatus(StrEnum):
+class AdversaryOutcome(StrEnum):
     """How an adversary search ended."""
 
     REPORTED = "reported"
-    EXHAUSTED = "exhausted"
+    EXHAUSTED_CONTEXT = "exhausted_context"
+    EXHAUSTED_OUTPUT = "exhausted_output"
     FAILED = "failed"
-
-
-class SearchLimit(StrEnum):
-    """Budget that ended an ``EXHAUSTED`` adversary search."""
-
-    CONTEXT_WINDOW = "context window"
-    OUTPUT_BUDGET = "output budget"
 
 
 @dataclass(frozen=True, slots=True)
 class AdversaryResult:
-    """One adversary's search result; ``limit`` is set when ``status`` is ``EXHAUSTED``."""
+    """One adversary search and its reproduced findings."""
 
     name: str
-    status: AdversaryStatus
+    outcome: AdversaryOutcome
     findings: tuple[AdversaryFinding, ...]
     reasons: tuple[str, ...] = ()
-    limit: SearchLimit | None = None
 
 
 @dataclass(frozen=True, slots=True)

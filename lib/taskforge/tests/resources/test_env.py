@@ -109,14 +109,12 @@ async def create_env(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[
             machine = _MemoryMachine()
             owned = AsyncExitStack()
             owned.push_async_callback(machine.close)
-            env = ShellboxEnv(machine, "test-image", _noop, owned)
+            env = ShellboxEnv(machine, "test-image", owned)
         else:
             reqs = EnvironmentRequirements(
                 command_semantics=CommandSemantics.SHELL_SIMULATOR, package_spec=PackageSpec()
             )
-            env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, _noop).create(
-                reqs
-            )
+            env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5).create(reqs)
         envs.append(env)
         return env
 
@@ -126,30 +124,27 @@ async def create_env(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[
 
 
 def _iris_env(tmp_path: Path, controller: LocalController, workdir: str | None = None) -> ShellboxEnv:
-    return ShellboxEnv(
-        local_iris_machine(tmp_path, controller), "image", _noop, AsyncExitStack(), workdir or "/workspace"
-    )
+    return ShellboxEnv(local_iris_machine(tmp_path, controller), "image", AsyncExitStack(), workdir or "/workspace")
 
 
 def _injected(names: Sequence[str]) -> list[Injection]:
     return [(s, Fault(f), r == "ran") for s, f, r in (name.split(":") for name in names)]
 
 
-async def test_environment_writes_reads_ranges_and_fingerprints_history(
+async def test_environment_writes_reads_ranges_and_closes(
     create_env: Callable[[], Awaitable[Env]],
 ) -> None:
     env = await create_env()
     initial = env.fingerprint()
     path = PurePosixPath("/workspace/binary")
     await env.write(path, b"\x00\xff\nquoted ' bytes")
-    after_write = env.fingerprint()
-    assert after_write != initial and await env.read(path) == b"\x00\xff\nquoted ' bytes"
+    assert await env.read(path) == b"\x00\xff\nquoted ' bytes"
     await env.write(OUTPUT, b"0123456789")
     assert await read_file(ReadFile(OUTPUT, offset=3, limit=4), env, notify=_noop) == b"3456"
     assert await read_file(ReadFile(OUTPUT, limit=0), env, notify=_noop) == b""
     result = await env.run(COMMAND, timeout=5)
     assert (result.exit_code, result.stdout, result.stderr) == (7, "hello", "err")
-    assert await env.read(OUTPUT) == b"changed" and env.fingerprint() != after_write
+    assert await env.read(OUTPUT) == b"changed" and env.fingerprint() == initial
     await env.close()
     with pytest.raises(Restart):
         await env.run(COMMAND, timeout=5)
@@ -170,7 +165,7 @@ async def test_environment_writes_reads_ranges_and_fingerprints_history(
 async def test_shellbox_failure_classification(failure: RuntimeError | TimeoutError, decision: type[Exception]) -> None:
     machine = _MemoryMachine()
     machine.failure = failure
-    env = ShellboxEnv(machine, "image", _noop, AsyncExitStack())
+    env = ShellboxEnv(machine, "image", AsyncExitStack())
     before = env.fingerprint()
     with pytest.raises(decision):
         await env.run(COMMAND, timeout=5)
@@ -179,20 +174,18 @@ async def test_shellbox_failure_classification(failure: RuntimeError | TimeoutEr
 
 async def test_shellbox_path_normalization_relative_paths_and_host_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     machine = _MemoryMachine()
-    env = ShellboxEnv(machine, "image", _noop, AsyncExitStack(), "/custom/work")
+    env = ShellboxEnv(machine, "image", AsyncExitStack(), "/custom/work")
     await env.write(PurePosixPath("notes.py"), b"notes")
     assert machine.files == {"/custom/work/notes.py": b"notes"} and await env.read(PurePosixPath("notes.py")) == b"notes"
 
     for code in (errno.ENOENT, errno.EISDIR, errno.ELOOP):
-        for simulated in (False, True):
-            machine.failure = (
-                SimulationError(f"{os.strerror(code)}: /remote")
-                if simulated
-                else GuestPathError(code, os.strerror(code), "/remote")
-            )
-            with pytest.raises(type(OSError(code, os.strerror(code)))) as caught:
-                await read_file(ReadFile(OUTPUT), env, notify=_noop)
-            assert caught.value.filename == str(OUTPUT)
+        machine.failure = GuestPathError(code, os.strerror(code), "/remote")
+        with pytest.raises(type(OSError(code, os.strerror(code)))) as caught:
+            await read_file(ReadFile(OUTPUT), env, notify=_noop)
+        assert caught.value.filename == str(OUTPUT)
+        machine.failure = SimulationError(f"{os.strerror(code)}: /remote")
+        with pytest.raises(OSError, match=f"{os.strerror(code)}: {OUTPUT}"):
+            await read_file(ReadFile(OUTPUT), env, notify=_noop)
 
     machine.failure = ExecSetupFailed("handshake refused")
     machine.calls = 0
@@ -213,7 +206,7 @@ async def test_shellbox_path_normalization_relative_paths_and_host_disk(monkeypa
         yield _MemoryMachine()
 
     monkeypatch.setattr(env_module, "prepare_machine", failed_start)
-    factory = ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, _noop)
+    factory = ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5)
     with pytest.raises(Transient):
         await factory.create(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR))
 
