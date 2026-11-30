@@ -1302,9 +1302,7 @@ def test_snowball_paged_routes_match_full_forward():
 
     valid = np.asarray(routes.token_valid)
     np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
-    np.testing.assert_array_equal(
-        np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid]
-    )
+    np.testing.assert_array_equal(np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid])
     np.testing.assert_allclose(
         np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
     )
