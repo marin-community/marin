@@ -1036,6 +1036,8 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
             optimizer=AdamConfig(learning_rate=5e-5),
         )
         main(run_config)
+        metrics = json.loads((tmp_path / "eval_results.json").read_text())
+        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
     # main replaces run_config.model with the HF config, which carries neither flag; both must be restored.
     assert run_config.model.initializer_std == config.initializer_std
     assert run_config.model.router_dot_fp32
