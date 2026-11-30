@@ -15,7 +15,8 @@ import resource
 logger = logging.getLogger(__name__)
 
 REQUIRED_NCCL_PROTO = "Simple"
-COMMAND_BUFFERS_OFF = "--xla_gpu_enable_command_buffer="
+COMMAND_BUFFER_FLAG = "--xla_gpu_enable_command_buffer"
+COMMAND_BUFFERS_OFF = f"{COMMAND_BUFFER_FLAG}="
 LOGGED_VARIABLES = (
     "NCCL_PROTO",
     "XLA_FLAGS",
@@ -35,8 +36,13 @@ def check_launch_env(num_processes: int) -> None:
             f"NCCL_PROTO={env.get('NCCL_PROTO')!r}; multi-node runs need {REQUIRED_NCCL_PROTO!r} "
             "(source experiments/amd/june_67b_a2b/vultr/launch_env.sh)"
         )
-    if COMMAND_BUFFERS_OFF not in env.get("XLA_FLAGS", "").split():
-        raise ValueError(f"XLA_FLAGS must contain {COMMAND_BUFFERS_OFF} (XLA command buffers corrupt memory on ROCm)")
+    # XLA takes the last assignment of a flag.
+    command_buffer_flags = [f for f in env.get("XLA_FLAGS", "").split() if f.startswith(COMMAND_BUFFER_FLAG)]
+    if command_buffer_flags[-1:] != [COMMAND_BUFFERS_OFF]:
+        raise ValueError(
+            f"XLA_FLAGS must end its {COMMAND_BUFFER_FLAG} assignments with {COMMAND_BUFFERS_OFF} "
+            "(XLA command buffers corrupt memory on ROCm)"
+        )
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     settings = " ".join(f"{name}={env.get(name)!r}" for name in LOGGED_VARIABLES)
     logger.info("launch env: %s open-file limit %d (hard %d)", settings, soft, hard)

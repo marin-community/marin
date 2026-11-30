@@ -22,8 +22,9 @@ ulimit -n "$(ulimit -Hn)"
 # Checked. With Tree or LL, a cross-node all-reduce can read a peer's input before it is written, which doubles
 # the loss on some steps. Simple costs about 21% step time on the 67B step; NCCL_ALGO=Ring hangs at startup.
 export NCCL_PROTO=Simple
-# Checked. Command buffers (HIP graphs) corrupt device memory during training on this stack.
-export XLA_FLAGS="--xla_gpu_enable_command_buffer= ${XLA_FLAGS:-}"
+# Checked. Command buffers (HIP graphs) corrupt device memory during training on this stack. XLA takes the last
+# assignment of a flag, so this goes after any inherited one.
+export XLA_FLAGS="${XLA_FLAGS:-} --xla_gpu_enable_command_buffer="
 # RCCL warns that it runs slower without this.
 export HSA_NO_SCRATCH_RECLAIM=1
 # A preallocated pool is one fixed range that fragments into OOMs after a few steps; growing by region does not.
