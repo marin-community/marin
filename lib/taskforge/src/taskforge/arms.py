@@ -12,7 +12,7 @@ from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
 from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
-from taskforge.model.workpiece import Conversation, Generated, Terminal, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.summary import validation_path, validation_summary
@@ -67,14 +67,18 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             return wp.with_(terminal=Terminal.ABANDONED)
         case Modify(findings):
             previous = wp.session
+            match wp.origin:
+                case Generated():
+                    if previous is None:
+                        raise ValueError("Cannot revise without an author session")
+                    key = "author.revision"
+                case Repaired():
+                    key = "author.repair"
             if previous is None:
-                if isinstance(wp.origin, Generated):
-                    raise ValueError("Cannot revise without an author session")
                 # A task from another source has had no author yet; the author stage opens one from these findings.
                 session = None
             else:
                 system = tuple(message for message in previous.messages if message.role == "system")
-                key = "author.revision" if isinstance(wp.origin, Generated) else "author.repair"
                 prompt = policy.prompt(key).render(kind="review", detail="\n".join(findings))
                 session = Conversation((*system, Message(Role.USER, prompt)), previous.tool_schemas)
             return wp.with_(
