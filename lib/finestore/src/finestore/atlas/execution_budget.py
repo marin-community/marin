@@ -25,24 +25,12 @@ class CapacityExceeded(ExecutionConflict):
 
 
 def retry_exposure(connection: Connection, execution_id: UUID) -> int:
-    reserved = connection.execute(
-        text(
-            "SELECT COALESCE(sum(COALESCE(t.failure_attempts+t.preemption_attempts,"
-            "d.failure_retries+d.preemption_retries)),0) FROM atlas_ledger.dispatch_intent i "
-            "JOIN atlas_ledger.dispatch_descriptor d ON d.intent_id=i.id "
-            "LEFT JOIN LATERAL (SELECT x.failure_attempts,x.preemption_attempts "
-            "FROM atlas_ledger.dispatch_observation o "
-            "JOIN atlas_ledger.dispatch_terminal_result x ON x.observation_id=o.id "
-            "WHERE o.intent_id=i.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1) t ON TRUE "
-            "WHERE i.execution_id=:execution"
-        ),
-        {"execution": str(execution_id)},
-    ).scalar_one()
-    run_retries = connection.execute(
-        text("SELECT count(*) FROM atlas_ledger.run WHERE execution_id=:execution AND attempt>1"),
-        {"execution": str(execution_id)},
-    ).scalar_one()
-    return int(reserved) + run_retries
+    return int(
+        connection.execute(
+            text("SELECT atlas_ledger.dispatch_retry_exposure(:execution)"),
+            {"execution": str(execution_id)},
+        ).scalar_one()
+    )
 
 
 def check_retry_capacity(connection: Connection, execution_id: UUID, *, limit: int, additional: int) -> None:
@@ -58,14 +46,7 @@ def check_dispatch_capacity(connection: Connection, execution_id: UUID) -> None:
         {"id": str(execution_id)},
     ).one()
     committed = connection.execute(
-        text(
-            "SELECT COALESCE(sum(greatest(COALESCE(u.spent,0),CASE WHEN s.intent_id IS NULL "
-            "THEN COALESCE(b.maximum_cost_microunits,0) ELSE 0 END)),0) FROM atlas_ledger.run r "
-            "LEFT JOIN atlas_ledger.budget_reservation b ON b.run_id=r.id "
-            "LEFT JOIN atlas_ledger.budget_settlement s ON s.intent_id=b.intent_id "
-            "LEFT JOIN (SELECT run_id,sum(cost_microunits) AS spent FROM atlas_ledger.run_usage GROUP BY run_id) u "
-            "ON u.run_id=r.id WHERE r.execution_id=:id"
-        ),
+        text("SELECT atlas_ledger.dispatch_cost_exposure(:id)"),
         {"id": str(execution_id)},
     ).scalar_one()
     if committed > execution.cost_budget_microunits:

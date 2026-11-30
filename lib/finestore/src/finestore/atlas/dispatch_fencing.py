@@ -1,0 +1,36 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Short PostgreSQL write scopes validated again at transaction commit."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import UUID
+
+from sqlalchemy import Connection, Engine, text
+
+from finestore.atlas.types import DispatchFence
+
+
+def enter_dispatch_write(
+    connection: Connection, fence: DispatchFence, *, actor: str, command_request_id: UUID | None = None
+) -> None:
+    """Bind this transaction to the live claim, using the database clock."""
+    connection.execute(
+        text("SELECT atlas_ledger.enter_dispatch_write(:request,:epoch,:incarnation,:actor,:command)"),
+        {
+            "request": str(fence.request_id),
+            "epoch": fence.claim_epoch,
+            "incarnation": str(fence.incarnation_id),
+            "actor": actor,
+            "command": str(command_request_id) if command_request_id else None,
+        },
+    )
+
+
+@contextmanager
+def dispatch_write_scope(engine: Engine, fence: DispatchFence, *, actor: str) -> Iterator[Connection]:
+    """Roll back stale writes, including a lease that expires before commit."""
+    with engine.begin() as connection:
+        enter_dispatch_write(connection, fence, actor=actor)
+        yield connection

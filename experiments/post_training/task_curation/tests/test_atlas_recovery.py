@@ -10,6 +10,7 @@ from hashlib import sha256
 from threading import Barrier
 
 import pytest
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.execution_store import ExecutionConflict
 from finestore.atlas.submission import submit_once
@@ -78,7 +79,7 @@ def test_a_fresh_service_reconstructs_the_same_synthetic_request_and_original_re
     def fresh_service():
         return ExecutionService(
             engine,
-            FileScheduler(tmp_path / "provider-substitute"),
+            ProviderReconciliation(engine, FileScheduler(tmp_path / "provider-substitute"), ACTOR),
             LocalPayloadVerifier(tmp_path),
             GateIntake(engine, gate_manifest),
             ACTOR,
@@ -292,7 +293,7 @@ def test_registration_replay_and_competing_completions_preserve_one_original_res
     def fresh():
         return ExecutionService(
             engine,
-            scheduler,
+            ProviderReconciliation(engine, scheduler, ACTOR),
             AtlasPayloadVerifier(engine, manifest.payload_root, manifest.region),
             GateIntake(engine, manifest),
             ACTOR,

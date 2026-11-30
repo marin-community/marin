@@ -6,6 +6,7 @@ from threading import Barrier
 
 import pytest
 from finestore.atlas.execution_budget import CapacityExceeded
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.reconciliation import OpenDispatch, RootOutcome, TerminalDispatch
 from finestore.atlas.submission import submit_once
@@ -47,7 +48,11 @@ def test_pre_marker_budget_refusal_consumes_no_recovery_quota(recovery_engine, g
         )
     scheduler = FileScheduler(tmp_path / "provider-substitute")
     execution = ExecutionService(
-        engine, scheduler, LocalPayloadVerifier(tmp_path), GateIntake(engine, gate_manifest), ACTOR
+        engine,
+        ProviderReconciliation(engine, scheduler, ACTOR),
+        LocalPayloadVerifier(tmp_path),
+        GateIntake(engine, gate_manifest),
+        ACTOR,
     )
     request = start_request(
         gate_manifest, Case.INTENT_COMMITTED, manifest_uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/manifest"
@@ -88,7 +93,11 @@ def test_concurrent_dispatches_commit_marker_and_permit_only_for_the_last_availa
         )
     scheduler = FileScheduler(tmp_path / "provider-substitute")
     execution = ExecutionService(
-        engine, scheduler, LocalPayloadVerifier(tmp_path), GateIntake(engine, gate_manifest), ACTOR
+        engine,
+        ProviderReconciliation(engine, scheduler, ACTOR),
+        LocalPayloadVerifier(tmp_path),
+        GateIntake(engine, gate_manifest),
+        ACTOR,
     )
     requests = [
         start_request(gate_manifest, case, manifest_uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/manifest")
@@ -143,7 +152,11 @@ def test_application_failure_witness_requires_both_configured_attempts(
         )
     scheduler = FileScheduler(tmp_path / "provider-substitute")
     execution = ExecutionService(
-        engine, scheduler, LocalPayloadVerifier(tmp_path), GateIntake(engine, gate_manifest), ACTOR
+        engine,
+        ProviderReconciliation(engine, scheduler, ACTOR),
+        LocalPayloadVerifier(tmp_path),
+        GateIntake(engine, gate_manifest),
+        ACTOR,
     )
     request = start_request(
         gate_manifest, Case.APPLICATION_FAILURE, manifest_uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/manifest"
@@ -200,7 +213,11 @@ def test_fresh_attachment_witness_needs_reconciled_identity_before_worker_comple
         )
     scheduler = FileScheduler(tmp_path / "provider-substitute")
     execution = ExecutionService(
-        engine, scheduler, LocalPayloadVerifier(tmp_path), GateIntake(engine, gate_manifest), ACTOR
+        engine,
+        ProviderReconciliation(engine, scheduler, ACTOR),
+        LocalPayloadVerifier(tmp_path),
+        GateIntake(engine, gate_manifest),
+        ACTOR,
     )
     request = start_request(
         gate_manifest, Case.ACCEPTED_UNRECORDED, manifest_uri="s3://marin-us-east-02a/atlas-db-recovery/fixture/manifest"

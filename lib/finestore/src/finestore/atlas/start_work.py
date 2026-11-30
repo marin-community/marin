@@ -189,7 +189,10 @@ def _work(connection: Connection, command: StartWork) -> Head:
             "SELECT w.id FROM atlas_ledger.work_item w JOIN atlas_ledger.aggregate_head h "
             "ON h.aggregate_type='work_item' AND h.aggregate_id=w.id "
             "WHERE w.source_id=:source AND w.id<>:work AND h.owner IS NOT NULL "
-            "AND h.lease_expires_at>clock_timestamp() LIMIT 1"
+            "AND (h.lease_expires_at>clock_timestamp() OR EXISTS "
+            "(SELECT 1 FROM atlas_ledger.dispatch_claim d WHERE d.work_item_id=w.id AND "
+            "((d.state='RUNNING' AND d.lease_expires_at>atlas_ledger.dispatch_clock()) OR "
+            "(d.state='SUBMITTED' AND d.start_deadline_at>atlas_ledger.dispatch_clock())))) LIMIT 1"
         ),
         {"source": str(command.source_id) if command.source_id else None, "work": str(command.work_item_id)},
     ).first()

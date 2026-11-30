@@ -61,7 +61,8 @@ def execution_request(connection: Connection, case: AtlasFixture) -> StartWork:
     plan = seed_dispatch_plan(connection, case, str(uuid4()), maximum_cost_microunits=20)
     request = StartWork(
         context=CommandContext(
-            contract_version=1,
+            contract_version=2,
+            dispatch_fence=None,
             request_id=uuid4(),
             actor="service:execution",
             policy_id=UUID(case.policy),

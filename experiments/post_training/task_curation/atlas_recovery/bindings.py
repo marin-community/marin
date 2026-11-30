@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from urllib.parse import urlsplit
 
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from iris.client import IrisClient
 from iris.client.client import iris_ctx
@@ -136,7 +137,7 @@ def scratch_engine(manifest: GateManifest, *, role: str) -> Engine:
 def service(engine: Engine, manifest: GateManifest) -> ExecutionService:
     return ExecutionService(
         engine=engine,
-        scheduler=IrisDispatchScheduler(engine, iris_client),
+        reconciler=ProviderReconciliation(engine, IrisDispatchScheduler(engine, iris_client), ACTOR),
         verifier=AtlasPayloadVerifier(engine, manifest.payload_root, manifest.region),
         intake_authority=GateIntake(engine, manifest),
         authenticated_actor=ACTOR,

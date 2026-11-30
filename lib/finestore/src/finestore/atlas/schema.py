@@ -14,6 +14,7 @@ MIGRATIONS = (
     (MIGRATION_NAME, "sql"),
     ("0002_execution_contracts", "migrations/0002"),
     ("0003_dispatch_attempt", "migrations/0003"),
+    ("0004_dispatch_claims", "migrations/0004"),
 )
 
 
@@ -60,3 +61,4 @@ def install_schema(connection: Connection) -> None:
             text("INSERT INTO atlas_ledger.migration (name,sha256) VALUES (:name,:digest)"),
             {"name": name, "digest": digest},
         )
+    connection.exec_driver_sql("SELECT atlas_ledger.install_dispatch_write_guards()")

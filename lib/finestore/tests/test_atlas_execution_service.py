@@ -4,6 +4,7 @@
 from uuid import UUID, uuid4
 
 import pytest
+from finestore.atlas.execution_reconciliation import ProviderReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.execution_store import ExecutionConflict
 from finestore.atlas.inputs import RunBinding
@@ -33,7 +34,7 @@ class UnsubmittedScheduler:
 def execution_service(atlas_engine, tmp_path):
     return ExecutionService(
         atlas_engine,
-        UnsubmittedScheduler(),
+        ProviderReconciliation(atlas_engine, UnsubmittedScheduler(), "service:execution"),
         LocalPayloadVerifier(tmp_path),
         ScratchIntake(atlas_engine),
         "service:execution",
@@ -202,7 +203,11 @@ def test_expired_stage_owner_cannot_register_after_service_takes_over(
     output = output_request(request, expired, tmp_path)
     output = output.model_copy(update={"context": output.context.model_copy(update={"actor": old.owner})})
     original_service = ExecutionService(
-        atlas_engine, UnsubmittedScheduler(), LocalPayloadVerifier(tmp_path), ScratchIntake(atlas_engine), old.owner
+        atlas_engine,
+        ProviderReconciliation(atlas_engine, UnsubmittedScheduler(), old.owner),
+        LocalPayloadVerifier(tmp_path),
+        ScratchIntake(atlas_engine),
+        old.owner,
     )
     with pytest.raises(ExecutionConflict, match="lease is stale"):
         original_service.register_output(output)

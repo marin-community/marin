@@ -14,6 +14,7 @@ from rigging.telemetry.serialization import json_bytes
 from sqlalchemy import Connection, Engine, text
 
 from finestore.atlas.commands import Command
+from finestore.atlas.dispatch_fencing import enter_dispatch_write
 from finestore.atlas.types import CommandReceipt
 
 
@@ -85,6 +86,13 @@ def command_transaction(engine: Engine, command: Command, *, authenticated_actor
         if (row.command, row.request_sha256) != (command.command_name, digest):
             raise RequestConflict("request ID already records different command content")
         if inserted is not None:
+            if command.context.dispatch_fence is not None:
+                enter_dispatch_write(
+                    connection,
+                    command.context.dispatch_fence,
+                    actor=authenticated_actor,
+                    command_request_id=command.context.request_id,
+                )
             connection.exec_driver_sql(
                 "SELECT revision FROM atlas_ledger.authority_head WHERE singleton FOR UPDATE"
             ).one()
