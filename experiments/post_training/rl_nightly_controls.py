@@ -20,8 +20,6 @@ from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_presets import Preset
 from experiments.post_training.snowball_rl import SNOWBALL
 
-_NIGHTLY_MOCHI_PRESETS = ("speed-medium", "learning-medium")
-
 
 def select_presets(selection: str) -> list[tuple[str, Preset]]:
     gated = {
@@ -94,9 +92,10 @@ def main() -> int:
         selected = select_presets(args.presets)
     except ValueError as error:
         parser.error(str(error))
-    if args.scheduled_date is not None:
-        mochi_preset = _NIGHTLY_MOCHI_PRESETS[args.scheduled_date.toordinal() % len(_NIGHTLY_MOCHI_PRESETS)]
-        selected = [(model, preset) for model, preset in selected if model != MOCHI.model or preset.name == mochi_preset]
+    mochi_presets = [preset for model, preset in selected if model == MOCHI.model]
+    if args.scheduled_date is not None and mochi_presets:
+        mochi_preset = mochi_presets[args.scheduled_date.toordinal() % len(mochi_presets)]
+        selected = [(model, preset) for model, preset in selected if model != MOCHI.model or preset is mochi_preset]
     configure_coreweave_s3()
     records = rl_index.list_attempts()
     started = []

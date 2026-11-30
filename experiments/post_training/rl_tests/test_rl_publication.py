@@ -361,7 +361,7 @@ def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):
         ("2026-12-01", {"learning-medium": "1"}),
     ],
 )
-def test_nightly_fills_current_main_cohorts_and_waits_for_each_child(monkeypatch, scheduled_date, mochi_requests):
+def test_nightly_launches_expected_replica_counts(monkeypatch, scheduled_date, mochi_requests):
     monkeypatch.setattr(nightly, "configure_coreweave_s3", lambda: None)
     monkeypatch.setattr(gate, "compose_preset", lambda preset: preset.name)
     monkeypatch.setattr(gate, "config_version", lambda config: "current")
