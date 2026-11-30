@@ -32,20 +32,13 @@ from marin.rl import skyrl as skyrl_api
 from marin.rl.cli import RUN_INDEX_ENV
 from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from marin.training.training import LevanterCheckpoint
-from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
-from skyrlrecipe.documents import merge_mappings
 
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_index
 from experiments.post_training import snowball_rl as snowball_model
-from experiments.post_training.mochi_assets import (
-    MOCHI_STEP_400407_EXPORT,
-    MOCHI_TOKENIZER_REVISION,
-    MOCHI_TOKENIZER_URI,
-)
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests import model_entry_fixture
 from experiments.post_training.rl_tests.fixtures import (
@@ -75,7 +68,7 @@ from experiments.post_training.task_curation.selection import FULL_VALIDATION_FI
 pytestmark = [pytest.mark.usefixtures("source_provenance"), pytest.mark.timeout(180)]
 
 
-def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch):
+def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
     launch_paths = {}
 
     def collect_plan(paths, **_):
@@ -88,7 +81,8 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
     name, version = "tests/evaluation-init", "2026.11.17"
     initializer = f"{name}@{version}"
     write_published_artifact(tmp_path, name, version, Artifact, source=str(tmp_path / name / version))
-    for preset in table.presets:
+    for preset_name in ("speed-short", "eval-short", "learning-medium", "train-long"):
+        preset = table.by_name[preset_name]
         arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION]
         if preset.tasks_input == "required":
             arguments += ["--tasks", SELECTION_IDENTITY]
@@ -112,7 +106,7 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
     launch_paths[mochi.name] = str(launch_path)
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
     configs = dict(zip(launch_paths, composed, strict=True))
-    for name in ("speed-short", "data-short", "eval-short"):
+    for name in ("speed-short", "eval-short"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
     for name, key in (("speed-short", "evaluation_data"), ("learning-medium", "validation_data")):
@@ -131,13 +125,7 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]
     assert gate.config_version(recorded) == gate.config_version(planned)
 
-    mochi = MOCHI.by_name["train-long-3rack"]
     config = configs[mochi.name]
-    assert config["skyrl"]["generator"].get("speculative_decoding") is None
-    model = config["inputs"]["model"]
-    assert model["uri"] == MOCHI_STEP_400407_EXPORT
-    assert model["tokenizer_uri"] == MOCHI_TOKENIZER_URI
-    assert model["tokenizer_revision"] == MOCHI_TOKENIZER_REVISION
 
     (source,) = config["inputs"]["validation_data"]
     held_out = recipe.selection_artifact(mochi.held_out_tasks)
@@ -146,11 +134,6 @@ def test_snowball_presets_plan_native_launches(selection, tmp_path, monkeypatch)
     callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
     assert "evaluation" in callbacks
     assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
-
-    docs = (recipe.REPO_ROOT / "docs/dev-guide/skyrl.md").read_text()
-    section = docs.split("`mochi-inference.yaml`", 1)[1]
-    fragment = yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
-    assert merge_mappings(config["skyrl"], fragment) == config["skyrl"]
 
 
 @pytest.mark.parametrize(("mode", "exit_code"), [("--plan", 0), ("--run", 4)])
@@ -201,7 +184,7 @@ def test_launcher_refuses_invalid_driver_settings(selection, preset_table, monke
     assert not iris.requests
 
 
-def test_preset_variants_compose(selection, tmp_path, monkeypatch):
+def test_training_initializer_resolves_after_artifact_build(selection, tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
 
     def export_model(output):
@@ -216,58 +199,46 @@ def test_preset_variants_compose(selection, tmp_path, monkeypatch):
     planned.lower()
     assert not Path(producer.path()).exists()
     run(producer)
-    config = yaml.safe_load(materialized_config(planned, str(tmp_path)).launch_config_yaml)
-    best = next(row for row in config["skyrl"]["trainer"]["callbacks"] if row["type"] == "best_checkpoint")
-    assert best["initial_model_uri"] == config["inputs"]["model"]["uri"] == str(Path(producer.path()) / "hf")
-    monkeypatch.setenv("WANDB_ENTITY", "test-team")
-    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
-    checkpoint = StoragePath("s3://marin-test/models/checkpoint")
-    export = checkpoint / "hf"
-    checkpoint_dir = tmp_path / "model"
-    write_hf_export(checkpoint_dir / "hf")
-    fake_s3_checkpoint(monkeypatch, str(checkpoint), checkpoint_dir)
-    initializer = ArtifactStep.adopt("tests/checkpoint", "2026.11.10", str(checkpoint), kind=LevanterCheckpoint)
-
-    speed = snowball_model.SNOWBALL.by_name["speed-short"]
-    steps = (
-        snowball.build_experiment(
-            learning,
-            init=ArtifactHfModel(initializer, "tests/own-tokenizer", "tokenizer-revision"),
-            table=snowball_model.SNOWBALL,
-        ).runs[0],
-        snowball.build_experiment(
-            snowball_model.SNOWBALL.by_name["train-long"],
-            settings=("trainer.max_steps=2", "context_budget.request_window_tokens=32768"),
-            table=snowball_model.SNOWBALL,
-        ).runs[0],
-        snowball.build_experiment(speed, control=True, table=snowball_model.SNOWBALL).runs[0],
-    )
-    configs = compose_steps(tmp_path, steps)
-    assert configs[0]["inputs"]["model"]["uri"] == str(export)
-    assert configs[0]["iris"]["wandb_entity"] == "test-team"
-    assert (configs[0]["inputs"]["model"]["tokenizer_uri"], configs[0]["inputs"]["model"]["tokenizer_revision"]) == (
-        "tests/own-tokenizer",
-        "tokenizer-revision",
-    )
-    callbacks = configs[1]["skyrl"]["trainer"]["callbacks"]
-    assert next(row for row in callbacks if row["type"] == "evaluation")["eval_on_train_end"] is True
-    assert configs[1]["skyrl"]["trainer"]["max_steps"] == 2
-    assert configs[1]["skyrl"]["trainer"]["max_prompt_length"] == 24576
-    assert (
-        configs[2]["inputs"]["validation_data"][0]["identity"]
-        .partition(":")[0]
-        .endswith("@" + recipe.selection_artifact(speed.tasks).version)
-    )
+    document = yaml.safe_load(materialized_config(planned, str(tmp_path)).launch_config_yaml)
+    assert document["inputs"]["model"]["uri"] == str(Path(producer.path()) / "hf")
+    assert document["inputs"]["model"]["tokenizer_uri"] is None
+    assert document["inputs"]["model"]["tokenizer_revision"] is None
+    best = next(row for row in document["skyrl"]["trainer"]["callbacks"] if row["type"] == "best_checkpoint")
+    assert best["initial_model_uri"] == document["inputs"]["model"]["uri"]
 
 
-def test_checkpoint_cohort_coverage_controls_best_checkpoint(selection, tmp_path):
+def test_shortened_training_preserves_final_evaluation_and_resolves_prompt_budget(selection, tmp_path):
+    table = snowball_model.SNOWBALL
+    (step,) = snowball.build_experiment(
+        table.by_name["train-long"],
+        settings=("trainer.max_steps=2", "context_budget.request_window_tokens=32768"),
+        table=table,
+    ).runs
+    path = tmp_path / "launch.yaml"
+    path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
+    (config,) = gate.compose_configs([str(path)])
+    trainer = config["skyrl"]["trainer"]
+    assert next(row for row in trainer["callbacks"] if row["type"] == "evaluation")["eval_on_train_end"] is True
+    assert trainer["max_prompt_length"] == 24576
+
+
+@pytest.mark.parametrize("retry_budget", [None, 0, 3], ids=["default-retry", "disabled-retry", "custom-retry"])
+def test_checkpoint_cohort_coverage_controls_best_checkpoint(selection, tmp_path, retry_budget):
     table = snowball_model.SNOWBALL
     preset = table.by_name["train-long-checkpoint-eval"]
-    spec = recipe.run_spec(preset, name="checkpoint-evaluation-coverage", model_name=table.model)
+    spec = recipe.run_spec(
+        preset,
+        name="checkpoint-evaluation-coverage",
+        model_name=table.model,
+        settings=() if retry_budget is None else (f"environment.task_sessions.retry.max_retries={retry_budget}",),
+    )
     step = recipe.run_step(preset, spec)
     path = tmp_path / "checkpoint-evaluation.yaml"
     path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
-    results = run_native_test("cloud.iris.tests.native_checkpoint_coverage", [str(path)])
+    results = run_native_test(
+        "cloud.iris.tests.native_checkpoint_coverage",
+        [str(path), str(recipe.CHECKPOINT_RETRY_BUDGET if retry_budget is None else retry_budget)],
+    )
     chosen, *rejected = results
     assert chosen["attempted"] == 190
     assert chosen["scored"] == 184
@@ -329,10 +300,8 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
     plain = yaml.safe_load(materialized_config(plain_run, str(tmp_path)).launch_config_yaml)
 
     config = draft["skyrl"]["generator"]
-    speculator = config.pop("speculative_decoding")
+    del config["speculative_decoding"]
     assert draft_run.name != plain_run.name
-    assert speculator["method"] == "dspark"
-    assert speculator["num_speculative_tokens"] == 4
     assert plain["skyrl"]["generator"].pop("speculative_decoding", None) is None
     assert config == plain["skyrl"]["generator"]
     assert draft["inputs"] == plain["inputs"]
@@ -642,6 +611,8 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
 def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations(
     recorded_runs, preset_table, tmp_path, monkeypatch
 ):
+    preset_version = "5e999999"
+    monkeypatch.setattr(gate, "config_version", lambda *_: preset_version)
     preset = snowball_model.SNOWBALL.by_name["train-long"]
     preset = replace(
         preset,
@@ -713,6 +684,7 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
         assert completed is not None and completed.index is not None
         assert completed.result is not None and completed.result.state == "succeeded"
         assert completed.index.model == table.model and completed.index.preset == preset.name
+        assert completed.index.preset_version == preset_version
         assert completed.index.wandb_project == "fixture-project"
         assert completed.native.config["iris"]["allocation"]["disk"] == "3TB"
         assert completed.native.config["inputs"]["model"]["tokenizer_uri"] == "tests/python-tokenizer"

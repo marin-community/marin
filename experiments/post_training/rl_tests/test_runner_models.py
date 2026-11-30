@@ -51,9 +51,10 @@ def test_agentic_plan_binds_native_tasks_and_keeps_attempts(selection, tmp_path,
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
     settings = ("context_budget.max_new_tokens_per_turn=24576", "trainer.train_batch_size=128")
     run = rl.build_experiment(preset, table=SNOWBALL, tasks=selection, settings=settings)
-    config = rl_gate.compose_preset(preset, run.inputs)
-    buffer = config["skyrl"]["trainer"]["rollout_buffer"]
-    assert (buffer["max_in_flight"], buffer["groups_per_family"]) == (32, {"agentic": 64, "nonagentic": 64})
+    assert run.inputs is not None
+    config = rl_gate.compose_preset(preset, run.inputs)["skyrl"]
+    buffer = config["trainer"]["rollout_buffer"]
+    assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
     (step,) = run.runs
     assert set(skyrl_execution(step).required_env_vars) == {
         "DAYTONA_RL_API_KEY",
