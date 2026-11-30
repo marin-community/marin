@@ -50,6 +50,7 @@ class IngestConfig(BaseModel):
     converter_module: str
     cluster: str = Field(min_length=1)
     mode: IngestMode
+
     @field_validator("converter_module")
     @classmethod
     def maintained_converter(cls, value: str) -> str:
