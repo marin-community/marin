@@ -37,6 +37,47 @@ from skyrl_train.distributed.megatron.grug_muonh import MegatronGrugMuonH
 ALL_MODULE_WRAPPER_CLASSNAMES = (DDP, Float16Module)
 
 
+def pinned_host_allocator_stats() -> dict[str, int] | None:
+    """Return pinned-host allocator statistics, or None without a pinned allocator.
+
+    ``allocated_bytes.current`` counts blocks the allocator owns (active plus
+    cached); ``active_bytes.current`` counts blocks checked out to callers.
+    Their difference is the cached-but-unused pinned memory PyTorch retains.
+    """
+    try:
+        stats = torch.cuda.host_memory_stats()
+    except (AssertionError, RuntimeError):
+        # CPU-only torch builds have no pinned host allocator.
+        return None
+    # Some builds return an empty mapping instead of raising when the
+    # allocator is absent; treat that as unavailable too.
+    return stats or None
+
+
+def release_pinned_host_cache() -> tuple[int, int] | None:
+    """Release cached-but-unused pinned host blocks back to the CUDA driver.
+
+    PyTorch's caching host allocator keeps freed pinned blocks for reuse and
+    only returns them to the OS on an explicit cache release. Transient pins
+    whose sizes vary (CPU-offloaded checkpointed activations, per-offload
+    weight staging) therefore leave a reserved-minus-active gap that grows to
+    the peak transient usage and is never reclaimed. Safe to call at any time:
+    only blocks on the free list are released. Returns the (reserved, cached)
+    byte counts observed after the release, or None when this build has no
+    pinned host allocator (CPU-only torch).
+    """
+    host_empty_cache = getattr(torch._C, "_host_emptyCache", None)
+    if host_empty_cache is None or not (torch.cuda.is_available() and torch.cuda.is_initialized()):
+        return None
+    host_empty_cache()
+    stats = pinned_host_allocator_stats()
+    if stats is None:
+        return None
+    reserved = int(stats["allocated_bytes.current"])
+    active = int(stats["active_bytes.current"])
+    return reserved, reserved - active
+
+
 def materialize_megatron_params(model_chunks: list[nn.Module]) -> None:
     """Finish deferred parameter gathers before checkpointing or exporting."""
     for module in model_chunks:
@@ -205,6 +246,10 @@ def offload_megatron_model_to_cpu(models):
         # Non-distributed Megatron optimizers and reference modules own parameter storage directly.
         for param in model_chunk.parameters():
             param.data = param.data.to("cpu", non_blocking=True)
+    # The replaced cpu_data buffers and any residual transient pins (CPU-offloaded
+    # checkpointed activations) sit in the caching host allocator's free list;
+    # release them instead of letting the retained cache grow across steps.
+    release_pinned_host_cache()
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -226,7 +271,7 @@ def load_megatron_model_to_gpu(models):
             param.data = param.data.to(device_id, non_blocking=True)
     gc.collect()
     torch.cuda.synchronize()
-    torch.accelerator.memory.empty_host_cache()
+    release_pinned_host_cache()
     torch.cuda.empty_cache()
 
 

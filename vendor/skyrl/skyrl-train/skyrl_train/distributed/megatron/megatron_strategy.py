@@ -27,6 +27,7 @@ from skyrl_train.distributed.megatron.megatron_utils import (
     offload_megatron_grads_to_cpu,
     load_megatron_grads_to_gpu,
     materialize_megatron_params,
+    release_pinned_host_cache,
     restore_offloaded_optimizer_state,
 )
 from skyrl_train.distributed.megatron.direct_checkpoint import (
@@ -226,6 +227,10 @@ class MegatronStrategy(DistributedStrategy):
             offload_megatron_grads_to_cpu(model)
             offload_megatron_optimizer(optimizer)
         torch.cuda.synchronize()
+        # Optimizer offload alone leaves the previous step's cached pinned blocks
+        # (checkpointed activations, replaced weight staging) on the free list;
+        # release them so the rollout phase does not carry the training peak.
+        release_pinned_host_cache()
         torch.cuda.empty_cache()
 
     def backload_to_gpu(self, model, optimizer, non_blocking=True, backload_optimizer=True, backload_model=True):
@@ -532,7 +537,7 @@ class MegatronStrategy(DistributedStrategy):
             # Restoring a CPU-offloaded optimizer rebuilds its pinned host copies, and PyTorch keeps the
             # replaced blocks cached for reuse that never comes, so the next save would need that much more host memory.
             torch.cuda.synchronize()
-            torch.accelerator.memory.empty_host_cache()
+            release_pinned_host_cache()
             self.log("Loaded optimizer state dict.")
 
         if scheduler and load_training_state:

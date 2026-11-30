@@ -40,7 +40,9 @@ from skyrl_train.distributed.megatron.megatron_utils import (
     get_model_config,
     materialize_megatron_params,
     dp_weight_checksum_mismatch,
+    pinned_host_allocator_stats,
     print_model_size,
+    release_pinned_host_cache,
 )
 from skyrl_train.distributed.megatron.optimizer import (
     get_megatron_optimizer,
@@ -806,6 +808,9 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             self.optimizer.zero_grad()
             for chunk in self.actor_module:
                 chunk.zero_grad_buffer()
+        # Sizing runs the largest shapes through save_on_cpu(pin_memory=True);
+        # release the pinned cache it leaves behind before regular training.
+        release_pinned_host_cache()
         return publish()
 
     def _ppo_train_impl(self, train_data, timing: PhaseBreakdown) -> "TrainingOutputBatch":
@@ -944,6 +949,24 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
             # drop any trailing micros that don't fill a mini-batch (keep behavior consistent)
             micro_buffer = []
+
+        # CPU-offloaded checkpointed activations (save_on_cpu pin_memory=True)
+        # cycle through PyTorch's caching host allocator, which retains freed
+        # pinned blocks at their peak for reuse and never returns them to the
+        # OS. With varying micro-batch shapes the retained cache grows to the
+        # transient peak and carries the cgroup RSS with it. Every micro's
+        # backward has retired by now, so release the cache here.
+        pinned_before = pinned_host_allocator_stats()
+        released = release_pinned_host_cache()
+        if pinned_before is not None and released is not None:
+            logger.info(
+                "Pinned host cache released after policy update: reserved {:.2f} GiB -> {:.2f} GiB "
+                "(cached {} -> {} GiB)",
+                pinned_before["allocated_bytes.current"] / 2**30,
+                released[0] / 2**30,
+                (pinned_before["allocated_bytes.current"] - pinned_before["active_bytes.current"]) / 2**30,
+                released[1] / 2**30,
+            )
 
         with timing.span("megatron_final_barrier"):
             torch.distributed.barrier()
