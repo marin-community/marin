@@ -833,7 +833,6 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     if task_index == 0:
         coordinator.follower_stopped(1)
     elif not fail:
-        coordinator.mark_serving_ready()
         coordinator.request_shutdown()
 
     def acknowledge(index):
@@ -843,7 +842,6 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     rpc = SimpleNamespace(
         vllm_primary_address=coordinator.vllm_primary_address,
         state=coordinator.state,
-        serving_status=coordinator.serving_status,
         request_shutdown=coordinator.request_shutdown,
         followers_stopped=coordinator.followers_stopped,
         follower_stopped=acknowledge,

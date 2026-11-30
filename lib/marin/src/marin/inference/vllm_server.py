@@ -818,11 +818,6 @@ def _router_data_parallel_size(extra_cli_args: Sequence[str]) -> int:
     return topology.data_parallel_size
 
 
-class VllmCachePublication(StrEnum):
-    SYNCHRONOUS = "synchronous"
-    BACKGROUND = "background"
-
-
 class VllmEnvironment:
     """Manage native vLLM and an optional router.
 
@@ -843,7 +838,6 @@ class VllmEnvironment:
         extra_metric_families: frozenset[str] = frozenset(),
         router: VllmRouterConfig | None = None,
         router_port: int | None = None,
-        cache_publication: VllmCachePublication = VllmCachePublication.SYNCHRONOUS,
         wait_for_ready: bool = True,
     ) -> None:
         validate_vllm_mode_env()
@@ -863,8 +857,6 @@ class VllmEnvironment:
         self.router: RunningVllmRouter | None = None
         self._router_context = contextlib.ExitStack()
         self._ready_on_enter = wait_for_ready
-        self._cache_publication = cache_publication
-        self._cache_upload: threading.Thread | None = None
 
         self.vllm_server: VllmServerHandle | None = None
         self.model_id: str | None = None
@@ -897,9 +889,6 @@ class VllmEnvironment:
             self._router_context.close()
         finally:
             self.router = None
-            if self._cache_upload is not None:
-                self._cache_upload.join()
-                self._cache_upload = None
             if self.vllm_server is not None:
                 self.vllm_server.stop()
                 self.vllm_server = None
@@ -911,7 +900,7 @@ class VllmEnvironment:
         *,
         poll_interval_seconds: float = 5,
     ) -> None:
-        """Wait for vLLM and any configured router to accept requests."""
+        """Wait for native vLLM and the optional router to become HTTP-ready."""
         if self.model_id is not None:
             return
         if self.vllm_server is None:
@@ -927,7 +916,7 @@ class VllmEnvironment:
                 timeout_seconds=self.timeout_seconds,
                 poll_interval_seconds=poll_interval_seconds,
             )
-            self.publish_compilation_cache()
+            handle.compilation_cache.publish()
             self.vllm_server = _configure_vllm_telemetry(
                 handle,
                 host=self.host,
@@ -1045,26 +1034,9 @@ class VllmEnvironment:
         )
 
     def publish_compilation_cache(self) -> None:
-        """Save the managed cache when enabled.
-
-        Serving continues if the background upload cannot start or fails.
-        """
         if self.vllm_server is None:
             raise RuntimeError("vLLM server is not running in this environment.")
-        if self.compilation_cache_mode is VllmCompilationCacheMode.CALLER_MANAGED:
-            return
-
-        cache = self.vllm_server.compilation_cache
-        if self._cache_publication is VllmCachePublication.SYNCHRONOUS:
-            cache.publish()
-        elif self._cache_upload is None:
-            upload = threading.Thread(target=cache.publish, name="vllm-cache-upload")
-            try:
-                upload.start()
-            except RuntimeError:
-                logger.warning("Could not start vLLM compilation cache upload", exc_info=True)
-            else:
-                self._cache_upload = upload
+        self.vllm_server.compilation_cache.publish()
 
     def diagnostics(self, *, max_lines: int = _NATIVE_LOG_TAIL_LINES) -> dict[str, str]:
         if self.vllm_server is None:

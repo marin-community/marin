@@ -24,7 +24,6 @@ from marin.inference.vllm_server import (
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
-    VllmCachePublication,
     VllmEnvironment,
     VllmLauncher,
     VllmLauncherWithEnvironment,
@@ -129,7 +128,6 @@ class VllmBackend:
         *,
         extra_args: Sequence[str] = (),
         subprocess_env: Mapping[str, str] | None = None,
-        cache_publication: VllmCachePublication = VllmCachePublication.SYNCHRONOUS,
     ) -> Iterator[VllmEnvironment]:
         """Yield a VllmEnvironment; call ``wait_until_ready()`` before using its endpoint."""
         chat_template_content = _resolved_chat_template(spec)
@@ -152,7 +150,6 @@ class VllmBackend:
                 extra_metric_families=self.config.extra_metric_families,
                 router=self.config.router,
                 router_port=self.port,
-                cache_publication=cache_publication,
                 wait_for_ready=False,
             ) as environment:
                 yield environment

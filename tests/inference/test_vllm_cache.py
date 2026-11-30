@@ -46,7 +46,7 @@ def _prepare_cache(
 ) -> VllmCompilationCache:
     return VllmCompilationCache.prepare(
         launcher_identity=launcher_identity,
-        compile_identity=VllmCompileIdentity(
+        compile_identity=VllmCompileIdentity.from_vllm_args(
             model_name_or_path=model,
             extra_cli_args=extra_cli_args,
         ),
@@ -218,19 +218,8 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
 
 def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
     def prepare(rank: int, address_args: tuple[str, ...]) -> VllmCompilationCache:
-        return VllmCompilationCache.prepare(
-            launcher_identity="cuda-vllm",
-            compile_identity=VllmCompileIdentity.from_vllm_args(
-                model_name_or_path="test/model",
-                extra_cli_args=(
-                    *address_args,
-                    "--node-rank",
-                    str(rank),
-                    "--pipeline-parallel-size",
-                    "2",
-                ),
-            ),
-            environment={},
+        return _prepare_cache(
+            extra_cli_args=(*address_args, "--node-rank", str(rank), "--pipeline-parallel-size", "2"),
         )
 
     for rank in range(2):

@@ -659,7 +659,6 @@ def _run_tpu_service(service: IrisServiceConfig) -> None:
 
 def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     from marin.inference.vllm_backend import VllmBackend  # noqa: PLC0415
-    from marin.inference.vllm_server import VllmCachePublication  # noqa: PLC0415
 
     geometry = service.iris.serving_geometry
     assert geometry is not None
@@ -668,14 +667,8 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     spec = _vllm_model_spec(model, num_chips, None)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
     with iris_vllm_launch(geometry) as launch:
-        with backend.start(
-            spec,
-            extra_args=launch.extra_cli_args,
-            subprocess_env=launch.subprocess_env,
-            cache_publication=VllmCachePublication.BACKGROUND,
-        ) as environment:
+        with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
             if launch.is_leader:
-                assert launch.leader_coordinator is not None
                 with iris_vllm_followers(launch):
                     with _ready_vllm_dashboard(
                         service,
@@ -684,12 +677,10 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         tensor_parallel_size=geometry.tensor_parallel_size,
                         backend_name=backend.name,
                     ):
-                        launch.leader_coordinator.mark_serving_ready()
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
-                wait_for_iris_vllm_shutdown(
-                    launch, environment.check_alive, on_serving_ready=environment.publish_compilation_cache
-                )
+                wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 
