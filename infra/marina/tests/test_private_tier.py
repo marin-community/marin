@@ -82,6 +82,9 @@ from infra.marina.apps.rl_data_catalog.server.restrictions import (
     require_public_data,
     restriction_overrides,
 )
+from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle
+from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from infra.marina.apps.rl_data_catalog.tests.private_tier_fixtures import (
     FIXTURE_DATASET,
     FIXTURE_REVISION,
@@ -820,28 +823,47 @@ def test_license_ban_redacts_existing_content_and_invalidates_inventory_cache(
         monkeypatch.setattr(licensing, "LICENSE_BANS", json.dumps({"version": "license-ban-test-v1", "bans": [ban]}))
         licensing.license_bans.cache_clear()
         assert canary not in client.get("/source-fingerprint", params={"source_id": OPEN_SOURCE_ID}).text
-        load_tier_catalog(CurationCatalog(root), catalog_query)
-        with catalog_database.begin() as connection:
-            # Keep the same deliberately sensitive metadata in the new fixture
-            # load, so the test still exercises redaction after the writer records
-            # the ban instead of passing because the metadata disappeared.
-            connection.execute(
-                text(
-                    "UPDATE atlas_sources n SET source_fingerprint=o.source_fingerprint FROM atlas_sources o "
-                    "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
-                    "AND o.load_id=:old AND n.id=o.id"
-                ),
-                {"old": load_id},
-            )
-            connection.execute(
-                text(
-                    "UPDATE atlas_backend_sources n SET capabilities=o.capabilities FROM atlas_backend_sources o "
-                    "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
-                    "AND o.load_id=:old AND n.source_id=o.source_id"
-                ),
-                {"old": load_id},
-            )
         try:
+            # The ban pins the fixture dataset, so both synthetic sources project
+            # Excluded under it: the second load must stage that expected state
+            # explicitly, never deriving it from the loader under test.
+            catalog = CurationCatalog(root)
+            declarations = {
+                source.id: license_lifecycle(source.declaration.model_dump(mode="json"))
+                for source in catalog.sources(catalog.current().snapshot_id)
+            }
+            load_surveyed_catalog(
+                catalog,
+                catalog_query,
+                catalog_backend_map(catalog),
+                catalog_identity_map(catalog),
+                lifecycle=tuple(
+                    lifecycle_row({**declaration, **variant_projection(declaration, None)}).model_copy(
+                        update={"display_name": declaration["display_name"], "owner": "fixture-pending-owner"}
+                    )
+                    for declaration in declarations.values()
+                ),
+            )
+            with catalog_database.begin() as connection:
+                # Keep the same deliberately sensitive metadata in the new fixture
+                # load, so the test still exercises redaction after the writer records
+                # the ban instead of passing because the metadata disappeared.
+                connection.execute(
+                    text(
+                        "UPDATE atlas_sources n SET source_fingerprint=o.source_fingerprint FROM atlas_sources o "
+                        "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
+                        "AND o.load_id=:old AND n.id=o.id"
+                    ),
+                    {"old": load_id},
+                )
+                connection.execute(
+                    text(
+                        "UPDATE atlas_backend_sources n SET capabilities=o.capabilities FROM atlas_backend_sources o "
+                        "WHERE n.load_id=(SELECT load_id FROM atlas_current WHERE name='latest') "
+                        "AND o.load_id=:old AND n.source_id=o.source_id"
+                    ),
+                    {"old": load_id},
+                )
             for endpoint, parameters in [
                 ("/sources", {}),
                 ("/source-statuses", {}),
