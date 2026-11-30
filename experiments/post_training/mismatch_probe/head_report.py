@@ -189,11 +189,13 @@ def arm_metrics(archive: ArchiveData) -> dict:
 
 
 def summarize(archives: dict[str, ArchiveData]) -> dict:
-    """Score all arms against the BF16 baseline and bootstrap gap reductions.
+    """Score each arm's serve-vs-trainer gap and bootstrap the reductions.
 
-    Every arm must have reused the BF16 collector archive, scored update 0
-    only, and replayed the same captured routes on the same tokens with the
-    head precision flags its arm name claims.
+    Each arm is checked for reuse of the BF16 collector archive, update-0-only
+    scoring, identical tokens and captured routes, and the head precision
+    flags its arm name claims. The paired reductions compare each arm's gap
+    against the BF16 baseline, with the BF16 repeat and both FP32 controls as
+    repeat references.
     """
     baseline = archives[BF16_BASELINE_ARM]
     result = {"probe_hash": baseline.manifest.probe_hash, "route_hash": route_hash(baseline), "arms": {}}

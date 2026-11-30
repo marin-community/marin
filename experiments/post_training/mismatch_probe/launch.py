@@ -31,8 +31,9 @@ from skyrlrecipe import RecipePatch, RLEntrypoint, SkyRLRecipe, sections
 
 from experiments.post_training.iceball_micro import ICEBALL_RL_RECIPE, iceball_rl_execution, iceball_rl_spec
 
-REPLAY_MODES = ("router_replay", "router_replay_filtered")
 ROUTER_REPLAY_MODE = "router_replay"
+ROUTER_REPLAY_FILTERED_MODE = "router_replay_filtered"
+REPLAY_MODES = (ROUTER_REPLAY_MODE, ROUTER_REPLAY_FILTERED_MODE)
 
 BF16_BASELINE_ARM = "bf16"
 BF16_REPEAT_ARM = "bf16-repeat"
@@ -111,10 +112,11 @@ def head_probe_step(
     dataset: ArtifactDataSource,
     seed: int,
 ) -> ArtifactStep[SkyRLRun]:
-    """Assemble the scoring-only SkyRL step for one head-precision arm.
+    """Assemble the SkyRL step for one head-precision arm.
 
-    The step binds the model, dataset and topology derived from ``plan`` and
-    always runs scoring-only (no checkpoints exported).
+    The step binds the model, dataset and topology derived from ``plan``;
+    scoring-only behavior comes from the probe settings in the recipe the
+    caller passes, and no checkpoints are exported.
     """
     document = recipe.to_skyrl()
     declared_entrypoint = RLEntrypoint(document.pop("entrypoint"))
@@ -151,7 +153,7 @@ class ProbeSettings:
     cache_mode: Literal["off", "on", "both"]
     reuse_probe: str | None
     resume_path: str | None
-    extra_trainer_modes: tuple[Literal["router_replay", "router_replay_filtered"], ...] = ()
+    extra_trainer_modes: tuple[Literal[ROUTER_REPLAY_MODE, ROUTER_REPLAY_FILTERED_MODE], ...] = ()
 
 
 def probe_patch(settings: ProbeSettings) -> RecipePatch:
@@ -249,7 +251,7 @@ def main(
     updates: int,
     keep_fraction: float,
     cache_mode: Literal["off", "on", "both"],
-    extra_trainer_modes: tuple[Literal["router_replay", "router_replay_filtered"], ...],
+    extra_trainer_modes: tuple[Literal[ROUTER_REPLAY_MODE, ROUTER_REPLAY_FILTERED_MODE], ...],
 ) -> ArtifactStep[SkyRLRun]:
     model = ArtifactStep.adopt(
         user_owned_name("checkpoints/iceball-micro-sft"), input_version, model_uri, kind=LevanterCheckpoint
