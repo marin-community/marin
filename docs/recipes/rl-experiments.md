@@ -416,8 +416,9 @@ The dashboards are available through the [RL Grafana dashboard](https://grafana.
 `train-long-checkpoint-eval` uses the pinned
 [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts).
 Set `DAYTONA_EVAL_API_KEY` before submitting. The cohorts share SkyRL's
-evaluation pool with EvalLite. Daytona builds their task environments in
-declarative mode, and Terminus-2 evaluates the same frozen policy as EvalLite.
+evaluation pool with EvalLite. Each pinned task environment is built once as a
+Daytona image and shared by its sandboxes, and Terminus-2 evaluates the same
+frozen policy as EvalLite.
 
 A checkpoint is eligible when it attempts every task and scores at least 99% of the EvalLite
 active set and 90% of each agentic cohort. `eval/all` weights verifier scores by the number

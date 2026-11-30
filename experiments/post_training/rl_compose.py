@@ -511,7 +511,6 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
     daytona = {
         "eval_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
         "eval_ttl_minutes": CHECKPOINT_DAYTONA_TTL,
-        "eval_image_build": "declarative",
     }
     if get_path(config.to_skyrl(), "environment.task_sessions.daytona.api_key_env") is MISSING:
         daytona.update(api_key_env=DAYTONA_EVAL_API_KEY_ENV, ttl_minutes=CHECKPOINT_DAYTONA_TTL)

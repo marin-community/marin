@@ -56,7 +56,7 @@ Run, with a known difference:
 | OlympiadBench | no output cap | protocol cap 32,768 tokens |
 | FinanceBench, OlympiadBench judge | `MiniMaxAI/MiniMax-M3-MXFP8` (`c5454eb`) on 8×H100 with a 262,144-token window, in offline regrades of the sealed replies | Together `openai/gpt-oss-120b`, during the run |
 | Agentic benchmarks | external Harbor fork | curated TaskSpec corpora, with prebuilt and Dockerfile base images pinned by digest, run by Marin's rollout engine ([#11664](https://github.com/marin-community/marin/pull/11664)) |
-| TB2, OT-TBLite, SWE-bench Verified | Daytona snapshots | declarative Daytona image builds, which create no snapshots |
+| Agentic task machines | Daytona v0 snapshots | Daytona v2 images built from each task's image source |
 
 The same as October: the 20 single-turn selections (thinking mode, repeats, few-shot count,
 MRCR and MMLU-Pro windows) and seed 42 on AIME24 and OlympiadBench. Agent input and reply

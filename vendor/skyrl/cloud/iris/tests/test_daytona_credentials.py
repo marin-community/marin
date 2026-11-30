@@ -4,7 +4,7 @@ import pytest
 from marinskyrl.task_machine_factories import task_machine_factories
 from omegaconf import OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
+from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.machine import Backend
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 
@@ -19,8 +19,7 @@ def test_evaluation_provisioning_can_share_training_credentials(monkeypatch):
             "daytona": {
                 "api_key_env": "DAYTONA_RL_API_KEY",
                 "ttl_minutes": 360,
-                "image_build": "snapshot",
-                "eval_image_build": "declarative",
+                "eval_ttl_minutes": 60,
             }
         }
     )
@@ -29,7 +28,7 @@ def test_evaluation_provisioning_can_share_training_credentials(monkeypatch):
 
     training, evaluation = factories[Backend.DAYTONA], factories[DAYTONA_EVAL_BACKEND]
     assert isinstance(training, DaytonaMachineFactory) and isinstance(evaluation, DaytonaMachineFactory)
-    assert (training.image_build, evaluation.image_build) == (DaytonaImageBuild.SNAPSHOT, DaytonaImageBuild.DECLARATIVE)
+    assert (training.ttl_minutes, evaluation.ttl_minutes) == (360, 60)
     assert evaluation.client_factory().api_key == "shared-test-key"
 
 

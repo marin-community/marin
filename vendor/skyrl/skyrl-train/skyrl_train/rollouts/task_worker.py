@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from jinja2 import TemplateError
-from daytona import DaytonaError
+from daytona.v2 import DaytonaError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf

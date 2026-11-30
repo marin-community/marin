@@ -53,7 +53,9 @@ JUDGE_ENDPOINT = "EVALUATION_JUDGE_ENDPOINT"
 JUDGE_API_KEY = "EVALUATION_JUDGE_API_KEY"
 DAYTONA_API_KEY = "DAYTONA_API_KEY"
 """The worker secret holding the Daytona eval-org key; launchers resolve it from ``DAYTONA_EVAL_API_KEY``."""
-DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
+# Daytona v2: the API and its event websocket, the regional sandbox proxies
+# (proxy.<zone>.<region>.daytona.app), and the bucket Dockerfile build contexts upload to.
+DAYTONA_EGRESS = ("api.daytona.com", "*.*.*.daytona.app", "prod-rlp-contexts.s3.us-east-1.amazonaws.com")
 MACHINE_BACKENDS = frozenset({Backend.LOCAL, Backend.DOCKER, Backend.DAYTONA})
 MODEL_REQUEST_RETRIES = 8
 """Retries of a model request that fails with a rate limit, server error or lost connection.
@@ -198,17 +200,17 @@ def machine_factories(config: EvaluationRunConfig, daytona: DaytonaConnection | 
             case Backend.DAYTONA:
                 if daytona is None:
                     raise ValueError("Daytona machines require an explicit Daytona connection")
-                builders[backend] = functools.partial(daytona_machine_factory, config, daytona.client_factory())
+                builders[backend] = functools.partial(daytona_machine_factory, daytona.client_factory())
             case _:
                 raise ValueError(f"Evaluation workers have no factory for {backend!r}")
     return LazyMachineFactories(builders)
 
 
-def daytona_machine_factory(config: EvaluationRunConfig, client_factory: Callable[[], Any]) -> MachineFactory:
+def daytona_machine_factory(client_factory: Callable[[], Any]) -> MachineFactory:
     # The Daytona SDK is optional; marin-core's daytona extra installs it.
-    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
-    return DaytonaMachineFactory(client_factory=client_factory, image_build=DaytonaImageBuild(config.image_build))
+    return DaytonaMachineFactory(client_factory=client_factory)
 
 
 def model_client(endpoint: str, api_key: str, timeout: float | None) -> AsyncOpenAI:

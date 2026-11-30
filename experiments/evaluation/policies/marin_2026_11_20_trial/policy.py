@@ -13,8 +13,6 @@ from evalrecords.records import (
     EvaluationOverrides,
     EvaluationSelection,
     PromptFormat,
-    TaskImageBuild,
-    TaskMachineSettings,
 )
 
 from experiments.evaluation.benchmarks.agentic import (
@@ -33,9 +31,6 @@ VERSION = "marin-2026-11-20-trial"
 SERVED_CONTEXT = 73_728
 # October's seed for the sampled benchmarks it seeded.
 OCTOBER_SEED = 42
-# Daytona machines that build each task image without creating a snapshot, for the benchmarks whose
-# images would together exceed the account's snapshot quota.
-DECLARATIVE_BUILDS = TaskMachineSettings(image_build=TaskImageBuild.DECLARATIVE)
 
 _CATALOG = models()
 GLIMMER = PolicyCandidate(model=_CATALOG["muse-glimmer-30b"], max_context=131_072)
@@ -71,7 +66,6 @@ def _agent(
     protocol: str,
     context: int,
     concurrency: int,
-    task_machine: TaskMachineSettings | None = None,
 ) -> PolicyEvaluation:
     """An agent benchmark as October's campaign ran it.
 
@@ -81,7 +75,7 @@ def _agent(
         benchmark=benchmark,
         label=label,
         protocol=protocol,
-        run=EvaluationOverrides(concurrency=concurrency, task_machine=task_machine),
+        run=EvaluationOverrides(concurrency=concurrency),
     )
     return PolicyEvaluation(definition=selection, context=context, max_output=None, seed=None)
 
@@ -116,7 +110,6 @@ EVALUATIONS: tuple[PolicyEvaluation, ...] = (
         protocol=CAMPAIGN_PROTOCOL,
         context=LONG_MAX_INPUT_TOKENS,
         concurrency=16,
-        task_machine=DECLARATIVE_BUILDS,
     ),
     _agent(
         "ot-tblite",
@@ -124,7 +117,6 @@ EVALUATIONS: tuple[PolicyEvaluation, ...] = (
         protocol=CAMPAIGN_PROTOCOL,
         context=CAMPAIGN_MAX_INPUT_TOKENS,
         concurrency=16,
-        task_machine=DECLARATIVE_BUILDS,
     ),
     _agent(
         "swebench-verified",
@@ -132,7 +124,6 @@ EVALUATIONS: tuple[PolicyEvaluation, ...] = (
         protocol="mini-swe-agent",
         context=CAMPAIGN_MAX_INPUT_TOKENS,
         concurrency=16,
-        task_machine=DECLARATIVE_BUILDS,
     ),
     _agent("ds-1000", label="ds-1000-local", protocol="terminus-2", context=CAMPAIGN_MAX_INPUT_TOKENS, concurrency=32),
     _agent("bfcl-parity", label="bfclparity-pi", protocol="pi", context=CAMPAIGN_MAX_INPUT_TOKENS, concurrency=32),

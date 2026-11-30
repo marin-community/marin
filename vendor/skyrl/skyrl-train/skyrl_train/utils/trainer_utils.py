@@ -39,7 +39,8 @@ EVAL_DIAGNOSTIC_FIELDS = frozenset(
         TIMED_OUT_DIAGNOSTIC,
         "machine_operation",
         "provider_sdk_call",
-        "provider_rate_limits",
+        "provider_retry_after_seconds",
+        "provider_error_code",
     }
 )
 
