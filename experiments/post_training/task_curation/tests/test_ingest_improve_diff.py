@@ -11,12 +11,16 @@ from uuid import uuid4
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from rigging.secrets import resolve_secret_spec
 from taskcompendium.identity import canonical_sha256
 
 import experiments.post_training.task_curation.datasets.rst as rst_module
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
     CandidatePlatformRefused,
+    _manifest_platforms,
+    _pull_token,
+    registry_auth_from_docker_config,
     verify_candidate_platform,
 )
 from experiments.post_training.task_curation.ingest_stages.conversion import (
@@ -688,3 +692,21 @@ def test_candidate_platform_gate_accepts_a_multi_arch_manifest(monkeypatch) -> N
         docker_config=docker_config,
     )
     assert next(iter(platforms.values())) == ["linux/amd64", "linux/arm64"]
+
+
+def test_v5_merged_digests_probe_with_the_sha256_prefix() -> None:
+    """The GHCR digest-form quirk (measured 2026-11-30): ghcr.io's manifest GET resolves
+    the digest WITH its sha256: prefix and 404s on the bare hex — the v5 candidate's
+    merged digests verify through the colon-bearing form."""
+    with open("/Users/benfeuer/Documents/experiments/active/atlas-improve-design/v5-merged-digests.json") as stream:
+        merged = json.load(stream)
+    identity = sorted(merged)[0]
+    full_digest = merged[identity]["manifest_list_digest"]
+    docker_config = resolve_secret_spec(
+        "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
+    ).value.encode()
+    token = _pull_token(
+        "ghcr.io", "marin-community/rl-data-rst-rts-1k", registry_auth_from_docker_config(docker_config, "ghcr.io")
+    )
+    platforms = _manifest_platforms("ghcr.io", "marin-community/rl-data-rst-rts-1k", full_digest, token)
+    assert platforms == ["linux/arm64", "linux/amd64"]

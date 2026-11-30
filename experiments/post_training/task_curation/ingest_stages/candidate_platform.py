@@ -8,6 +8,11 @@ arm64-only (the repair campaign's builds) while the consumers run them on Dayton
 x86_64 pool — the task machines entered BUILD_FAILED and the prepare died at
 backend-oracle. The gate refuses any claimed row's pinned image whose manifest lacks the
 consumer platform, at the host capture, before a queue claim or any payload transfer.
+
+GHCR digest-form quirk (measured 2026-11-30): ghcr.io's manifest GET requires the digest
+WITH its ``sha256:`` prefix — the bare hex 404s even for an existing digest, while the
+colon-bearing form (raw or URL-encoded) resolves. The callers pass the digest as the
+reference carries it (with the prefix); keep that form when probing ghcr endpoints.
 """
 
 import json
