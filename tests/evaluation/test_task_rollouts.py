@@ -39,7 +39,7 @@ from marin.rollouts.evaluation import (
 )
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
-from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
+from rolloutengine.agents.terminus.tmux_session import TmuxCommandError, TmuxStartError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.external import AgentHarness
@@ -1547,8 +1547,9 @@ async def test_agents_that_send_their_own_request_options_reach_the_model_withou
     [
         AgentKilledBySignalError("pi was killed", signal_number=9, result=ExecResult("", "", 137)),
         TmuxCommandError("tmux capture failed: return_code=1, stderr='server exited unexpectedly'"),
+        TmuxStartError("Failed to start tmux session. Error: /bin/bash: line 1: tmux: command not found"),
     ],
-    ids=["pi-signal", "tmux-server-exit"],
+    ids=["pi-signal", "tmux-server-exit", "tmux-not-installed"],
 )
 async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_stopping_the_run(
     tmp_path, run_config, failure

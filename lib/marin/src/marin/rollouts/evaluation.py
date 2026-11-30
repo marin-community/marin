@@ -43,7 +43,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
-from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
+from rolloutengine.agents.terminus.tmux_session import (
+    TmuxBatchProtocolError,
+    TmuxCommandError,
+    TmuxSessionEndedError,
+    TmuxStartError,
+)
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
@@ -155,6 +160,7 @@ RETRYABLE_ERRORS = (
     TmuxBatchProtocolError,
     TmuxCommandError,
     TmuxSessionEndedError,
+    TmuxStartError,
     ModelAuthenticationError,
 )
 

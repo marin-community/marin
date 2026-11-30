@@ -39,6 +39,10 @@ class TmuxCommandError(RuntimeError):
     """A tmux command failed while its target session remained alive."""
 
 
+class TmuxStartError(RuntimeError):
+    """The tmux session did not start, as when the task machine could not install tmux."""
+
+
 class TmuxBatchProtocolError(RuntimeError):
     """A batched tmux call returned without its response markers."""
 
@@ -488,7 +492,7 @@ class TmuxSession:
         await self._attempt_tmux_installation()
         start_session_result = await self.environment.exec(command=self._tmux_start_session, user=self._user)
         if start_session_result.return_code != 0:
-            raise RuntimeError(f"Failed to start tmux session. Error: {start_session_result.stderr}")
+            raise TmuxStartError(f"Failed to start tmux session. Error: {start_session_result.stderr}")
 
     def _is_enter_key(self, key: str) -> bool:
         return key in _ENTER_KEYS
