@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pynvml
 import ray
+from cloud.iris.task_runtime import bind_policy_tokenizer_metadata, prepare_policy_model, prepare_policy_tokenizer
 from omegaconf import OmegaConf, open_dict
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from rigging.filesystem.buckets import filesystem_for
@@ -116,6 +117,29 @@ def expanded_batch(batch, factor):
     return result
 
 
+def stage_rollout_model(cfg):
+    """Stage and bind the declared checkpoint/tokenizer with the production runtime."""
+    model = cfg.trainer.policy.model
+    args = SimpleNamespace(
+        model_source_uri=model.source_uri,
+        model_source_identity=model.source_identity,
+        runtime_profile="megatron",
+        rollout_model_loading=cfg.generator.model_loading,
+        policy_tokenizer=model.tokenizer_path,
+        policy_tokenizer_revision=model.tokenizer_revision,
+    )
+    prepared = prepare_policy_model(args)
+    tokenizer = prepare_policy_tokenizer(args)
+    assert prepared is not None and tokenizer is not None
+    bound = bind_policy_tokenizer_metadata(
+        prepared,
+        tokenizer,
+        tokenizer_source=args.policy_tokenizer,
+        tokenizer_revision=args.policy_tokenizer_revision,
+    )
+    return bound.local_path, tokenizer.local_path
+
+
 def trainer(args, cases, samplers):
     # Optional CUDA/Megatron extensions are imported only inside the GPU driver.
     from experiments.post_training.long_loop.sampling_scale_probe_worker import ScaleWorker  # noqa: PLC0415
@@ -203,11 +227,26 @@ async def rollout(args, cases, samplers):
             return None
 
     cfg = case_config(cases["1"], args.output_prefix)
+    staged = ray.get(
+        [
+            ray.remote(num_cpus=1)(stage_rollout_model)
+            .options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=node["NodeID"], soft=False))
+            .remote(cfg)
+            for node in ray.nodes()
+            if node["Alive"]
+        ]
+    )
+    if len(set(staged)) != 1:
+        raise ValueError("Rollout nodes disagree on staged checkpoint/tokenizer paths")
+    with open_dict(cfg):
+        cfg.trainer.policy.model.path, cfg.trainer.policy.model.tokenizer_path = staged[0]
+        cfg.trainer.policy.model.tokenizer_revision = None
     experiment = RolloutExperiment(cfg)
     engines = experiment.create_inference_engine_client()
     reports = []
     for scale in (1, 2, 4):
         current = case_config(cases[str(scale)], prefix_join(args.output_prefix, f"scale{scale}"))
+        current.trainer.policy.model = copy.deepcopy(cfg.trainer.policy.model)
         workers = experiment.get_trajectory_runner(current, experiment.tokenizer, engines)
         context = TrainingContext.from_config(current, experiment.train_dataset, workers)
         await workers.startup()
