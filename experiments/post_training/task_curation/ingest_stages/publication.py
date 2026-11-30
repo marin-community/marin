@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
+from typing import Any
 from uuid import uuid4
 
 import pyarrow as pa
@@ -124,7 +125,7 @@ def shared_source_gap_note(notes: str, group_ids: Iterable[str | None]) -> str:
 def declaration_notes(
     starting_notes: str | None,
     group_ids: Iterable[str | None],
-    substitution: Mapping[str, object] | None,
+    substitution: Mapping[str, Any] | None,
 ) -> str:
     """The published declaration's notes: the starting notes, the shared-source
     residual-risk note, and the judge-substitution protocol difference when the
