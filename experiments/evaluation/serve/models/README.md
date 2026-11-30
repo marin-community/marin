@@ -187,7 +187,8 @@ Multi-host TPU serving does not support `--data-parallel-size > 1`.
 On pinned `tpu-inference` (`2f327d385a90`), `tpu_worker.py` sizes chips per rank using
 `get_num_cores_per_chip()` (`2` on `v5p`/`v4`), even though JAX runs `v5p`/`v4` in Megacore mode
 (one JAX device per chip); this breaks `TP > 1` with `DP > 1` on `v5p`/`v4` while single-core-per-chip
-slices (`v6e`, `v5litepod`) and `DP=1` work. `LMCache` is unsupported on TPU because `tpu-inference`
+slices (`v6e`, `v5litepod`) and `DP=1` work, so `marin-serve iris` rejects that combination before
+submission. `LMCache` is unsupported on TPU because `tpu-inference`
 only accepts `TPUConnector`, `TPUConnectorHMA`, `TPUOffloadConnector`, and `RaidenOffloadConnector`;
 use `TPUOffloadConnector` for TPU-native host-RAM prefix caching.
 
@@ -200,8 +201,9 @@ with `--data-parallel-size > 1`, multiple vLLM `ApiServer` processes can race wh
 weights stream from the GCS cache while the tokenizer loads from the locked HF cache) or pass
 `--vllm-arg=--tokenizer=<HF repo>` (with `--vllm-arg=--tokenizer-revision=<sha>`). Minted capability
 URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) forward `X-Session-ID` from
-off-cluster clients including CoreWeave pods; on allowlist-enforced CoreWeave clusters, pass
-`--egress-allow iris.oa.dev:443`.
+off-cluster clients including CoreWeave pods. On allowlist-enforced CoreWeave clusters, submit the
+client job that calls the URL with `iris job run --egress-allow iris.oa.dev:443`; `marin-serve iris`
+has no such option.
 
 `--vllm-release` reads `marin-vllm-gpu-manifest.json` from a [published release](https://github.com/marin-community/vllm/releases).
 Omitting it uses the normal runtime.

@@ -353,7 +353,8 @@ class VllmRouterConfig:
 class VllmEngineConfig:
     """vLLM runtime and native arguments.
 
-    Iris geometry owns topology in multi-task and routed deployments.
+    Iris geometry owns topology in multi-task and routed GPU deployments. Routed single-host TPU
+    deployments carry data parallelism in ``extra_args`` with no geometry.
     Single-task serving without a router allows native overrides.
     vLLM YAML ``--config`` is unsupported.
     """
