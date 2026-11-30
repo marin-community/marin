@@ -50,6 +50,7 @@ class Arm(StrEnum):
     LR10 = "lr-1e-4"
     LR3_RATIO = "lr-3e-5-ratio"
     LR10_RATIO = "lr-1e-4-ratio"
+    LR10_RATIO_STALE1 = "lr-1e-4-ratio-stale1"
 
 
 def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
@@ -66,18 +67,23 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         Arm.LR10: 1e-4,
         Arm.LR3_RATIO: 3e-5,
         Arm.LR10_RATIO: 1e-4,
+        Arm.LR10_RATIO_STALE1: 1e-4,
     }[arm]
-    if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO):
+    if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         optimizer["optimizer_kwargs"]["adam_lr"] = {
             Arm.LR3_RATIO: 6.923076923076923e-6,
             Arm.LR10_RATIO: 2.307692307692308e-5,
+            Arm.LR10_RATIO_STALE1: 2.307692307692308e-5,
         }[arm]
-    if arm is Arm.LR10_RATIO:
+    if arm in (Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         trainer["policy"]["megatron_config"]["transformer_config_kwargs"] = {
             "grug_checkpoint_cpu_offload": True,
         }
     max_steps = {Arm.STEPS: 150, Arm.LR3_RATIO: 250}.get(arm, 50)
-    evaluation_interval = 25 if arm is Arm.LR3_RATIO else 50
+    evaluation_interval = 25 if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO_STALE1) else 50
+    if arm is Arm.LR10_RATIO_STALE1:
+        trainer["rollout_buffer"]["max_staleness_steps"] = 1
+        trainer["report_prompt_exposure"] = True
     trainer["callbacks"] = [
         {**callback, "save_steps": 50} if callback["type"] == "hf_model_save" else callback
         for callback in trainer["callbacks"]

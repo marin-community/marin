@@ -22,6 +22,17 @@ launcher. No current catalog reload chooses new training rows for these arms.
 | `lr-1e-4` | 1e-4 | 2.307692307692308e-6 | 50 |
 | `lr-3e-5-ratio` (L3r-250) | 3e-5 | 6.923076923076923e-6 | 250 |
 | `lr-1e-4-ratio` (L10r) | 1e-4 | 2.307692307692308e-5 | 50 |
+| `lr-1e-4-ratio-stale1` | 1e-4 | 2.307692307692308e-5 | 50 |
+
+The staleness-1 arm repeats L10r's learning rates and frozen training inputs
+with a maximum rollout staleness of one completed policy update. It validates
+every 25 updates, retaining L10r's EMA1 selection and no step-0 evaluation;
+prompt-exposure history is recorded for subsequent paired analysis. These
+evaluation differences are explicit protocol changes. It uses the qualified
+PP24/CP4 layout and enabled legal-max sizing guard below. The arm tests whether
+reducing off-policy lag avoids the mismatch-KL surge and reward collapse seen
+in L10r. Clear policy degradation permits early termination, followed by the
+best available committed export and full Micro210; no training resume.
 
 The native optimizer routes `output_layer`/`output_proj`/`lm_head` to AdamH,
 which uses the MuonH base rate. Embeddings, routers, short convolutions,
