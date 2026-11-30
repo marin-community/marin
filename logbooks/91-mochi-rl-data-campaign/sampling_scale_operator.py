@@ -149,6 +149,17 @@ if a.phase == "plan":
     raise SystemExit(0)
 assert json.loads((out / "plan.json").read_text()) == plan
 assert not (out / "attempt.json").exists(), "Prior attempt: reconcile, do not retry"
+if a.kind == "rollout":
+    snapshot_spec = importlib.util.spec_from_file_location(
+        "campaign_eval_ops", HERE.parent / "failover-evals/submit-eval.py"
+    )
+    snapshot_ops = importlib.util.module_from_spec(snapshot_spec)
+    snapshot_spec.loader.exec_module(snapshot_ops)
+    snapshot_ops.HERE = HERE / "sampling-scale-snapshot-protections"
+    snapshot_ops.REGIONAL_BASE = BASE + "/snapshot-protections"
+    registry = snapshot_ops.protections("rollout", "2026.11.30.0", ops, snapshot_ops.snapshot_cover())
+    snapshot_ops.purge("rollout", "2026.11.30.0", registry)
+    (out / "snapshot-registry.txt").write_text(registry)
 r = subprocess.run(
     ["uv", "run", "--no-sync", "iris", "--cluster=cw-us-east-08a", "job", "list", "--prefix", root],
     capture_output=True,
