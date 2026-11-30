@@ -4,6 +4,8 @@
 """The eval statistics engine: intervals under attrition, panel aggregates, and result selection."""
 
 import math
+import random
+import statistics
 from dataclasses import replace
 
 import pytest
@@ -19,6 +21,7 @@ from evalrecords.eval_stats import (
     Completeness,
     Coverage,
     IntervalKind,
+    ItemAttempts,
     Measurement,
     MissingPolicy,
     ResultFlag,
@@ -27,6 +30,7 @@ from evalrecords.eval_stats import (
     imbens_manski_critical,
     measurement_interval,
     normal_cdf,
+    paired_difference_interval,
     panel_aggregate,
     select,
     wilson_interval,
@@ -258,6 +262,127 @@ def test_difference_accepts_legacy_filters_and_interval_kinds_for_one_metric():
 
     assert interval.low == pytest.approx(-0.409513)
     assert interval.high == pytest.approx(0.608142)
+
+
+def _single_attempts(scores: list[float]) -> dict[str, ItemAttempts]:
+    return {f"item-{index}": ItemAttempts((score,), 1) for index, score in enumerate(scores)}
+
+
+def test_paired_difference_interval_matches_the_hand_computation():
+    """Differences 0.4, 0.2, 0.0, 0.2, 0.2: mean 0.2, sample variance 0.08 / 4 = 0.02, standard error
+    sqrt(0.02 / 5) = 0.063246, half-width 1.959964 * 0.063246 = 0.123959."""
+    a = {"mmlu-pro": _single_attempts([0.9, 0.7, 0.5, 0.6, 0.4])}
+    b = {"mmlu-pro": _single_attempts([0.5, 0.5, 0.5, 0.4, 0.2])}
+
+    interval = paired_difference_interval(a, b)
+
+    assert interval.low == pytest.approx(0.076041, abs=1e-6)
+    assert interval.high == pytest.approx(0.323959, abs=1e-6)
+
+
+def test_paired_difference_resolves_an_offset_that_the_unpaired_interval_cannot():
+    """Item difficulty dominates both runs' variance and cancels in the per-item differences. The
+    differences alternate 0.12 and 0.08: mean 0.1, sample variance 8 * 0.02^2 / 7 = 0.000457, standard
+    error sqrt(0.000457 / 8) = 0.007559, half-width 1.959964 * 0.007559 = 0.014816."""
+    scores_b = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+    scores_a = [score + (0.12 if index % 2 == 0 else 0.08) for index, score in enumerate(scores_b)]
+
+    paired = paired_difference_interval({"mrcr": _single_attempts(scores_a)}, {"mrcr": _single_attempts(scores_b)})
+    unpaired = difference_interval(
+        *(
+            Measurement(
+                benchmark="mrcr",
+                metric="reward",
+                kind=MetricKind.CONTINUOUS,
+                value=statistics.fmean(scores),
+                coverage=Coverage(n_scored=len(scores), n_attempted=len(scores)),
+                recorded_stderr=statistics.stdev(scores) / math.sqrt(len(scores)),
+            )
+            for scores in (scores_a, scores_b)
+        )
+    )
+
+    assert paired.low == pytest.approx(0.085184, abs=1e-6)
+    assert paired.high == pytest.approx(0.114816, abs=1e-6)
+    assert unpaired.low < 0.0 < unpaired.high
+
+
+def test_paired_difference_counts_repeated_attempts_of_one_task_as_one_item():
+    """Ten attempts of one task enter as their mean, 0.7 against 0.3, so the differences are 0.4, -0.1,
+    0.1, -0.1 with mean 0.075; pooling the attempts as items would give 3.9 / 13 = 0.3."""
+    repeated_a = ItemAttempts((1.0,) * 7 + (0.0,) * 3, 10)
+    repeated_b = ItemAttempts((1.0,) * 3 + (0.0,) * 7, 10)
+    singles_a = _single_attempts([0.5, 0.6, 0.2])
+    singles_b = _single_attempts([0.6, 0.5, 0.3])
+
+    clustered = paired_difference_interval(
+        {"aime24": {"aime/1": repeated_a, **singles_a}}, {"aime24": {"aime/1": repeated_b, **singles_b}}
+    )
+    means = paired_difference_interval(
+        {"aime24": {"aime/1": ItemAttempts((0.7,), 1), **singles_a}},
+        {"aime24": {"aime/1": ItemAttempts((0.3,), 1), **singles_b}},
+    )
+
+    assert (clustered.low + clustered.high) / 2 == pytest.approx(0.075)
+    assert (clustered.low, clustered.high) == pytest.approx((means.low, means.high))
+
+
+def test_paired_difference_bounds_an_item_one_run_did_not_grade():
+    """Four items differ by 0.2; b did not grade the fifth, which a scored 0.6, so its difference lies
+    in [-0.4, 0.6]. The bounds' means are 0.08 and 0.28 with standard errors 0.12 and 0.08, and the
+    critical value is Imbens-Manski for the unidentified width 1/5."""
+    a = {"gpqa": _single_attempts([0.6, 0.7, 0.5, 0.4, 0.6])}
+    b = {"gpqa": {**_single_attempts([0.4, 0.5, 0.3, 0.2]), "item-4": ItemAttempts((), 1)}}
+
+    interval = paired_difference_interval(a, b)
+    critical = imbens_manski_critical(0.2, 0.12)
+
+    assert 1.645 < critical < 1.96
+    assert interval.low == pytest.approx(0.08 - critical * 0.12)
+    assert interval.high == pytest.approx(0.28 + critical * 0.08)
+    partial = ItemAttempts((1.0, 0.0), 3).bounds
+    assert (partial.low, partial.high) == pytest.approx((1 / 3, 2 / 3))
+
+
+def test_paired_difference_weights_benchmarks_equally_and_stratifies_the_variance():
+    """Four aime24 items differ by 0.2 and ten gsm8k items by 0.0. The equal-weight difference is 0.1;
+    pooling the 14 items would give 0.8 / 14. Neither benchmark varies within itself."""
+    a = {"aime24": _single_attempts([0.5] * 4), "gsm8k": _single_attempts([0.9] * 10)}
+    b = {"aime24": _single_attempts([0.3] * 4), "gsm8k": _single_attempts([0.9] * 10)}
+
+    interval = paired_difference_interval(a, b)
+
+    assert interval.low == pytest.approx(0.1)
+    assert interval.high == pytest.approx(0.1)
+
+
+def test_paired_difference_refuses_runs_of_different_items():
+    with pytest.raises(ValueError, match="different items"):
+        paired_difference_interval({"gsm8k": _single_attempts([0.5, 0.6])}, {"gsm8k": _single_attempts([0.5, 0.6, 0.7])})
+
+
+def test_paired_difference_covers_the_true_difference_at_the_nominal_rate():
+    """Four benchmarks of ten items with ten attempts each. An item's pass rate is uniform on
+    [0.05, 0.9] in b and 0.05 higher in a, so the runs share item difficulty and differ by exactly 0.05.
+    Over 400 seeded panels the coverage standard error is sqrt(0.95 * 0.05 / 400) = 0.011; treating the
+    runs as independent covers every panel here."""
+    generator = random.Random(0)
+    covered = 0
+    for _ in range(400):
+        a, b = {}, {}
+        for benchmark in ("aime24", "gpqa", "gsm8k", "mmlu-pro"):
+            rates = [generator.uniform(0.05, 0.9) for _ in range(10)]
+            a[benchmark], b[benchmark] = (
+                {
+                    f"item-{index}": ItemAttempts(tuple(float(generator.random() < rate + shift) for _ in range(10)), 10)
+                    for index, rate in enumerate(rates)
+                }
+                for shift in (0.05, 0.0)
+            )
+        interval = paired_difference_interval(a, b)
+        covered += interval.low <= 0.05 <= interval.high
+
+    assert covered / 400 == pytest.approx(0.95, abs=0.03)
 
 
 # --------------------------------------------------------------------------------------------------

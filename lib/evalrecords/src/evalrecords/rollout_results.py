@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read logical evaluation trials, coverage and benchmark scores from a single archive snapshot."""
+"""Read logical evaluation trials, coverage, benchmark scores and item attempts from a single archive snapshot."""
 
 import json
 import math
@@ -15,6 +15,7 @@ from taskcompendium.evaluation.selection import SELECTIONS_TABLE
 from taskcompendium.evaluation.spec import EvaluationProtocol, SummaryKind
 from taskcompendium.identity import canonical_sha256
 
+from evalrecords.eval_stats import ItemAttempts
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -264,17 +265,22 @@ class BenchmarkScores:
     coverage: TaskCoverage
 
 
+def _dataset_protocols(reader: ReadView) -> dict[str, EvaluationProtocol]:
+    """Each dataset's protocol from the archive's run descriptor, which the archive must hold."""
+    payload = reader.read_blob(RUN_OBJECT)
+    assert payload is not None
+    return {
+        entry["dataset"]: EvaluationProtocol.model_validate(entry["protocol"])
+        for entry in json.loads(payload)["datasets"]
+    }
+
+
 def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
     """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
 
     Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
     """
-    payload = reader.read_blob(RUN_OBJECT)
-    assert payload is not None
-    protocols = {
-        entry["dataset"]: EvaluationProtocol.model_validate(entry["protocol"])
-        for entry in json.loads(payload)["datasets"]
-    }
+    protocols = _dataset_protocols(reader)
     attempts = terminal_attempts(reader)
     samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
     coverage = evaluation_coverage(reader)
@@ -295,6 +301,53 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
             coverage[name],
         )
     return scores
+
+
+def item_attempts(reader: ReadView) -> dict[str, dict[str, ItemAttempts]]:
+    """Each benchmark's selected source rows with the primary scores of their latest finished attempts.
+
+    This is the input of :func:`evalrecords.eval_stats.paired_difference_interval`. An item is a
+    selected source row that sets out to grade the protocol's trial count. A trial is graded when its
+    latest finished attempt scored a primary value, as in :func:`benchmark_scores`; every other trial is
+    ungraded. Items are keyed by source row without the dataset snapshot, so two archives pair across
+    physical copies of one curated corpus. A source row is a position in the corpus's staged files, so
+    pair two archives only when the benchmark identities of their scored records agree; one archive
+    cannot show that. The archive must hold a run descriptor.
+
+    Raises:
+        ValueError: if a benchmark's weighted-mean summary gives its attempts unequal weights, so that
+            equally weighted items do not reproduce its score, or if two datasets of one benchmark select
+            the same source row.
+    """
+    protocols = _dataset_protocols(reader)
+    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    graded = defaultdict(list)
+    weights = defaultdict(set)
+    for attempt in terminal_attempts(reader).values():
+        if attempt["outcome"] not in SCORED_OUTCOMES:
+            continue
+        sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
+        protocol = protocols[attempt["dataset"]]
+        value = dict(sample["metrics"] or {}).get(protocol.primary_metric, (sample["grading"] or {}).get("score"))
+        if value is None:
+            continue
+        if protocol.summary is SummaryKind.WEIGHTED_MEAN:
+            grade = json.loads(sample["grading"]["detail"])
+            weights[protocol.benchmark].add(grade["detail"].get("metric_weights", {}).get(protocol.primary_metric, 1))
+        graded[(attempt["dataset"], attempt["source_row"])].append((attempt["trial"], value))
+    unequal = sorted(benchmark for benchmark, seen in weights.items() if len(seen) > 1)
+    if unequal:
+        raise ValueError(f"equally weighted items do not reproduce the weighted mean of {unequal}")
+    items = defaultdict(dict)
+    for row in reader.iter_rows(SELECTIONS_TABLE):
+        if row["status"] != "selected":
+            continue
+        protocol = protocols[row["dataset"]]
+        if row["source_row"] in items[protocol.benchmark]:
+            raise ValueError(f"{protocol.benchmark} selects source row {row['source_row']} in two datasets")
+        scores = tuple(value for _, value in sorted(graded[(row["dataset"], row["source_row"])]))
+        items[protocol.benchmark][row["source_row"]] = ItemAttempts(scores, protocol.trials.count)
+    return dict(items)
 
 
 def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:

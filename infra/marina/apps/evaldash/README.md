@@ -268,7 +268,10 @@ highest interval lower bound leads, and every other model gets an interval for i
 folding in both runs' sampling error and both runs' ungraded items (asymmetrically -- the opposing
 run's missing items are what can move your bound). A gap interval that spans zero means these runs
 cannot resolve the ordering, which is weaker than the models being equal. Its single ranking number is
-the aggregate over the shared benchmarks only, under `require_complete`.
+the aggregate over the shared benchmarks only, under `require_complete`. The gap interval treats the
+two runs as independent, because records carry only per-benchmark aggregates;
+`evalrecords.eval_stats.paired_difference_interval` pairs two runs item by item from the per-item
+attempts that `evalrecords.rollout_results.item_attempts` reads from each run's curated archive.
 
 `/meta` echoes the caller the kernel authenticated as `current_user`, groups the eval columns into
 suites for the column tree, lists every variant each benchmark family has been run under, and lists

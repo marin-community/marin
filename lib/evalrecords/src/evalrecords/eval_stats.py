@@ -29,6 +29,7 @@ archive contracts, with no training, Levanter, or Iris imports.
 from __future__ import annotations
 
 import math
+import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -351,6 +352,78 @@ def difference_interval(a: Measurement, b: Measurement, alpha: float = ALPHA) ->
     below = math.hypot(rate_a * (a.value - interval_a.low), rate_b * (interval_b.high - b.value))
     above = math.hypot(rate_a * (interval_a.high - a.value), rate_b * (b.value - interval_b.low))
     return Interval(center - (1.0 - rate_b) - below, center + (1.0 - rate_a) + above)
+
+
+@dataclass(frozen=True)
+class ItemAttempts:
+    """One item's attempts in one run: the scores of the graded ones and how many the run set out to grade.
+
+    An ungraded attempt is bounded in [0, 1] rather than imputed, as in :func:`measurement_interval`,
+    so the item's mean score is known to within ``(attempts - len(graded)) / attempts``.
+    """
+
+    graded: tuple[float, ...]
+    attempts: int
+
+    def __post_init__(self) -> None:
+        if self.attempts < max(1, len(self.graded)):
+            raise ValueError(f"{len(self.graded)} graded attempts of {self.attempts}")
+        if any(not 0.0 <= score <= 1.0 for score in self.graded):
+            raise ValueError(f"attempt scores must lie in [0, 1]: {self.graded}")
+
+    @property
+    def bounds(self) -> Interval:
+        """The item's mean score over its attempts, with each ungraded attempt anywhere in [0, 1]."""
+        low = math.fsum(self.graded) / self.attempts
+        return Interval(low, low + (self.attempts - len(self.graded)) / self.attempts)
+
+
+def paired_difference_interval(
+    a: Mapping[str, Mapping[str, ItemAttempts]],
+    b: Mapping[str, Mapping[str, ItemAttempts]],
+    alpha: float = ALPHA,
+) -> Interval:
+    """The interval for ``theta_a - theta_b`` from item-by-item differences between two runs of one panel.
+
+    ``a`` and ``b`` map each benchmark to its items and each item to that run's attempts; both runs
+    must have set out to grade the same items. An item's score is its mean over attempts, so repeated
+    attempts of one task count as one item. theta is the equal-weight mean over benchmarks of the
+    mean item score, as in :func:`panel_aggregate`; pass one benchmark for that benchmark's difference.
+
+    Pairing removes the item difficulty that both runs share, which :func:`difference_interval`
+    treats as independent noise in each run: the variance is that of the per-item differences within
+    each benchmark, combined as ``sum(w^2 var / n)``. An ungraded attempt may score anything in
+    [0, 1], so each item's difference is bounded rather than imputed, and the critical value is
+    Imbens-Manski for the unidentified width, as in :func:`difference_interval`.
+
+    The interval covers item sampling and attrition only. It does not cover run-to-run or
+    training-seed reproducibility. A benchmark whose item differences are all equal contributes no
+    sampling error, and with ten items the normal quantile covers a single benchmark at about 92%
+    against the nominal 95%.
+
+    Raises:
+        ValueError: if the runs set out to grade different benchmarks or items, or a benchmark has
+            fewer than two items.
+    """
+    if not a or a.keys() != b.keys():
+        raise ValueError(f"runs set out to grade different benchmarks: {sorted(a)} and {sorted(b)}")
+    weight = 1.0 / len(a)
+    low = high = variance_low = variance_high = 0.0
+    for benchmark, items_a in a.items():
+        items_b = b[benchmark]
+        if items_a.keys() != items_b.keys():
+            raise ValueError(f"runs set out to grade different items of {benchmark}")
+        if len(items_a) < 2:
+            raise ValueError(f"a paired variance needs at least two items; {benchmark} has {len(items_a)}")
+        lows = [items_a[item].bounds.low - items_b[item].bounds.high for item in items_a]
+        highs = [items_a[item].bounds.high - items_b[item].bounds.low for item in items_a]
+        low += weight * statistics.fmean(lows)
+        high += weight * statistics.fmean(highs)
+        variance_low += weight**2 * statistics.variance(lows) / len(lows)
+        variance_high += weight**2 * statistics.variance(highs) / len(highs)
+    sigma_low, sigma_high = math.sqrt(variance_low), math.sqrt(variance_high)
+    z = imbens_manski_critical(high - low, max(sigma_low, sigma_high), alpha)
+    return Interval(low - z * sigma_low, high + z * sigma_high)
 
 
 # --------------------------------------------------------------------------------------------------

@@ -55,6 +55,9 @@ from a single committed snapshot; Evaldash ingestion and the evaluation CLI's
 `scores` command share it. It chooses the latest finished attempt per dataset,
 source row and trial, so retries do not inflate scores or sample counts. Unfinished attempts and infrastructure failures contribute
 to missing coverage rather than incorrect answers.
+`item_attempts` in the same module reads each selected source row's latest finished
+trials, so that `evalrecords.eval_stats.paired_difference_interval` can compare two
+runs of one panel item by item.
 
 Policy answer-equivalence runs also use these coverage counts at finalization.
 They fail with `artifact_failed` when fewer than 90% of selected trials have valid
