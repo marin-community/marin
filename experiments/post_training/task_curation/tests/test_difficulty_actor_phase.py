@@ -19,6 +19,7 @@ from experiments.post_training.task_curation.difficulty import run_action
 from experiments.post_training.task_curation.difficulty.importer import receipt_row
 from experiments.post_training.task_curation.difficulty.planner import AttemptBatch, SourceAttempts
 from experiments.post_training.task_curation.difficulty.run_action import REGISTRY_AUTH_SECRET, attempt_command
+from experiments.post_training.task_curation.tests.test_difficulty_runtime_protocols import candidate
 from experiments.post_training.task_curation.difficulty.state import GapReason, Outcome
 from experiments.post_training.task_curation.difficulty_preparation import grader_tier_backend
 from experiments.post_training.task_curation.difficulty_prepared import (
@@ -29,7 +30,9 @@ from experiments.post_training.task_curation.difficulty_prepared import (
 from experiments.post_training.task_curation.difficulty_trials import (
     DEFECTIVE_ACTOR_IMAGES,
     actor_phase_gap_reason,
+    missing_machine_image_artifact_uri,
     pinned_registry_reference,
+    run_task,
 )
 
 FULL_INDEX_PIN = (
@@ -308,3 +311,85 @@ def test_grader_tier_backend_routes_a_privilege_dropping_grader_to_daytona():
     assert grader_tier_backend("local", native=False, requires_multi_uid=False) == "local"
     assert grader_tier_backend("daytona", native=False, requires_multi_uid=True) == "daytona"
     assert grader_tier_backend("local", native=True, requires_multi_uid=True) == "local"
+
+
+
+def test_missing_machine_image_hold_types_the_artifact_gap(monkeypatch, tmp_path):
+    """A manifest-unknown grader machine tag holds the task, never crash-loops the batch."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    directory = tmp_path / "task"
+    directory.mkdir()
+    (directory / "task-spec.json").write_text(
+        json.dumps({"grader": {"environment": {"packages_lock": "memory://declared/requirements.lock"}}})
+    )
+    task = PreparedTask(
+        task_id="lean-task",
+        runtime_sha256="a" * 64,
+        path=str(directory),
+        workload="task_spec",
+        backend="local",
+        reason=None,
+        judge_model=None,
+    )
+    config = candidate().model_copy(update={"environment_options": {}})
+
+    import experiments.post_training.task_curation.difficulty_trials as trials
+
+    monkeypatch.setattr(trials, "task_spec_grader_machine_image", lambda prepared: tag)
+    monkeypatch.setattr(trials, "declared_grader_machine_image", lambda lock_url: tag)
+    pinned_registry_reference.cache_clear()
+
+    def fake_run(command, check, capture_output, text, timeout):
+        return SimpleNamespace(
+            stdout="",
+            returncode=1,
+            stderr='time="..." level=fatal msg="reading manifest: manifest unknown"',
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    from harbor.host_capabilities import HostCapabilities
+
+    outcome = run_task(
+        task,
+        config,
+        "http://model.invalid/v1",
+        tmp_path / "local",
+        str(tmp_path / "run/trials"),
+        None,
+        0,
+        host_capabilities=HostCapabilities(),
+    )
+    (attempt,) = outcome.attempts
+    assert attempt.status == "pending"
+    assert attempt.reward is None
+    uri = "s3://marin-us-east-02a/marin/images/env-4cdb3e1082f1d475/2026.10.08/requirements.lock"
+    assert attempt.reason == f"environment_artifact_missing:{uri}"
+    assert outcome.pending_reason == attempt.reason
+    evidence = tmp_path / "run/trials" / hashlib.sha256(b"lean-task").hexdigest() / "00" / "construction-error.json"
+    written = json.loads(evidence.read_text())
+    assert written["reason"] == attempt.reason
+    assert written["exception_type"] == "ValueError"
+
+
+def test_missing_machine_image_maps_to_regional_artifact_uri():
+    """A manifest-unknown failure for a composed task-curation environment tag maps to the
+    environment's regional requirements.lock artifact, which the planner holds and rebuilds."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    error = (
+        "ValueError: Registry digest lookup failed for "
+        "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475 (rc=2): "
+        'level=fatal msg="Error parsing image name \"docker://ghcr.io/marin-community/rollout-images:'
+        'task-curation-env-4cdb3e1082f1d475\": reading manifest: manifest unknown"'
+    )
+    uri = missing_machine_image_artifact_uri(tag, error)
+    assert uri == (
+        "s3://marin-us-east-02a/marin/images/env-4cdb3e1082f1d475/2026.10.08/requirements.lock"
+    )
+    assert missing_machine_image_artifact_uri(tag, error) == uri
+
+
+def test_missing_machine_image_ignores_other_failures():
+    """Transport errors and other images must stay loud, not become artifact gaps."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    assert missing_machine_image_artifact_uri(tag, "Connection reset by peer") is None
+    assert missing_machine_image_artifact_uri("ghcr.io/marin-community/other:latest", "manifest unknown") is None

@@ -310,6 +310,29 @@ def _declared_lock(environment: Environment) -> str | None:
         return None
 
 
+def missing_machine_image_artifact_uri(machine_image: str, error: str) -> str | None:
+    """The regional artifact URI for a grader machine image missing from the registry.
+
+    A `manifest unknown` failure for a composed task-curation environment tag means the
+    environment identity was never built — an artifact gap the planner holds and rebuilds,
+    not a batch crash. Returns None when the failure is not a missing composed
+    environment tag (transport errors, other images), leaving those to propagate.
+    """
+    if "manifest unknown" not in error:
+        return None
+    match = re.search(r"task-curation-env-([0-9a-f]{16})(?:[0-9a-f]*)", machine_image)
+    if match is None:
+        return None
+    from experiments.post_training.task_curation.difficulty_artifacts import (  # noqa: PLC0415
+        REGIONAL_ENVIRONMENT_ROOT,
+    )
+    from experiments.post_training.task_curation.images.build import (  # noqa: PLC0415
+        ENVIRONMENT_ARTIFACT_VERSION,
+    )
+
+    return f"{REGIONAL_ENVIRONMENT_ROOT}/env-{match.group(1)}/{ENVIRONMENT_ARTIFACT_VERSION}/requirements.lock"
+
+
 @cache
 def declared_grader_machine_image(lock_url: str) -> str | None:
     """The composed toolchain image for a frozen lock-only grader environment, when one is declared.
@@ -817,7 +840,36 @@ def run_task(
         # the task's packages lock and, for the Lean graders, the Lean toolchain the grader
         # probes for. The harness marks the machine lock-satisfied, so both backends run the
         # grader from the digest-pinned image instead of mounting a lock runtime.
-        machine_image = pinned_registry_reference(machine_image, config.environment_options.get("registry_authfile"))
+        try:
+            machine_image = pinned_registry_reference(machine_image, config.environment_options.get("registry_authfile"))
+        except ValueError as error:
+            # A missing environment tag is an artifact gap, not a batch crash: type the
+            # attempt as ENVIRONMENT_ARTIFACT_MISSING with the environment's regional
+            # artifact URI so the planner holds the cell and plans the rebuild (the same
+            # machinery as relocated lock artifacts) instead of crash-looping the batch.
+            artifact_uri = missing_machine_image_artifact_uri(machine_image, str(error))
+            if artifact_uri is None:
+                raise
+            LOGGER.warning(
+                "Grader machine image %s is missing from the registry; typing task %s ENVIRONMENT_ARTIFACT_MISSING (%s)",
+                machine_image, task.task_id, artifact_uri,
+            )
+            construction_reason = difficulty_gap_reason(DifficultyGap.ENVIRONMENT_ARTIFACT_MISSING, artifact_uri)
+            write_json_evidence(
+                destination / "00" / "construction-error.json",
+                {
+                    "task_id": task.task_id,
+                    "runtime_sha256": task.runtime_sha256,
+                    "backend": task.backend,
+                    "exception_type": type(error).__name__,
+                    "reason": construction_reason,
+                    "message": str(error)[:400],
+                },
+            )
+            return TaskOutcome(
+                [DifficultyAttempt(task_id=task.task_id, status="pending", reward=None, reason=construction_reason)],
+                construction_reason,
+            )
         LOGGER.info("Grader machine for %s runs from the composed toolchain image %s", task.task_id, machine_image)
     if (
         task.backend == "local"
