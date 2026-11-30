@@ -164,10 +164,10 @@ async def run_adversary(
     )
     files = (*spec.task.resources.all, *spec.task.resources.worker)
     match workpiece.origin:
-        case Generated():
-            proposal = render(workpiece.origin.proposal)
+        case Generated(proposal):
+            rendered = render(proposal)
         case Repaired():
-            proposal = NO_PROPOSAL
+            rendered = NO_PROPOSAL
     env = await resources.envs.create(host_requirements(requested))
     try:
         async with ctx.scope(f"adversary:{name}"):
@@ -192,7 +192,7 @@ async def run_adversary(
                         Role.USER,
                         config.policy.prompt("adversary.user").render(
                             task=task_manifest(spec.task),
-                            proposal=proposal,
+                            proposal=rendered,
                             name=name,
                             workdir=config.policy.setting("author.workdir", str),
                         ),

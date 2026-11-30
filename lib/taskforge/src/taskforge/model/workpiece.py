@@ -114,7 +114,11 @@ class Workpiece:
         A source task's first modify only opens its first author session, after review measured the task as
         its source wrote it, so it is not charged: a source task gets as many author sessions as a proposal.
         """
-        return self.round - 1 if isinstance(self.origin, Repaired) and self.round > 0 else self.round
+        match self.origin:
+            case Generated():
+                return self.round
+            case Repaired():
+                return max(self.round - 1, 0)
 
     def with_(self, **changes: Unpack[WorkpieceChanges]) -> "Workpiece":
         return replace(self, **changes)
