@@ -514,7 +514,7 @@ def test_snowball_paged_generation_matches_full_forward(
                 for name, value in model.to_state_dict().items():
                     np.testing.assert_array_equal(value, state[name])
             if selected_decode:
-                model = model.with_selected_ep_decode()
+                model = model.with_packed_experts().with_selected_ep_decode()
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
