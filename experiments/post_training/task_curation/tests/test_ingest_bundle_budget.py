@@ -67,6 +67,7 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
     for carried in relatives:
         assert (
             carried.startswith(BUNDLE_SOURCE_ROOTS)
-            or carried in {"pyproject.toml", "uv.lock", "atlas-ingest-request.json", "atlas-ingest-landings.jsonl"}
+            or carried
+            in {"pyproject.toml", "uv.lock", "LICENSE", "atlas-ingest-request.json", "atlas-ingest-landings.jsonl"}
             or carried.startswith("vendor/")
         ), f"bundle carries out-of-root file {carried}"

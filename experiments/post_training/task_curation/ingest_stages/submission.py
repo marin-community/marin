@@ -71,7 +71,7 @@ BUNDLE_SOURCE_ROOTS = (
     "infra/",
 )
 BUNDLE_EXCLUDE_PATTERN = (
-    "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|pyproject\\.toml$|uv\\.lock$))"
+    "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|pyproject\\.toml$|uv\\.lock$|LICENSE$))"
 )
 WORKER_SECRETS = (
     "HF_TOKEN",
