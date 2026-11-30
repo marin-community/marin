@@ -724,18 +724,6 @@
         "reason": "no-supported-backend"
       }
     ],
-    "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "note",
-          "message": "The repaired variant stages at its sealed intake pin until its release adopts it: the registry receipts bind without entering the served declarations, and the measurement chain for the adopted release has not sealed. Clears when the release adopts the variant and the chain seals (R41); repair-census owns.",
-          "sha256": null,
-          "uri": null
-        },
-        "reason": "measurement-receipts-incomplete"
-      }
-    ],
     "TaskTrove:laion__nemotron-gym-instruction-following-adversarial-v5": [
       {
         "evidence": {
