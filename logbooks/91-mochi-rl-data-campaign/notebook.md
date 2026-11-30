@@ -927,3 +927,31 @@ The first regional CPU shape-inspection attempt failed during unpickling before 
 The corrected r2 CPU analysis is registered separately. The coordinator additionally approves at most256 MiB of router-only stress fixtures in campaign S3: no prompts, input token IDs, model weights or checkpoints. The driver extracts the longest and largest per-expert-load microbatch rows from failed updates17/33, removes native all-top-k-zero sentinel positions, and publishes compressed route arrays with SHA256 and shape/source metadata. Genuine expert zero remains in histograms when selected alongside other experts; counting all-zero sentinels as expert0 would create a false imbalance signal. A focused CPU self-check verifies this distinction and the microbatch histograms. The regional analysis precedes the INTERACTIVE64-GPU baseline/chunked probes.128-GPU PP/CP variants remain conditional on whether chunking alone passes10% headroom at acceptable cost. Future recipes must explicitly enable the sizing guard.
 
 L3r has reached full53 at21:43:50 EST; latest44–53 train mean0.5565528812666145. Validation50 is raw0.5300546448087432 (183/194 scored), selected adjusted EMA5 **0.5103825136612022**, best50. Unseen-so-far:0.5287356321839081 (174/185); already-trained:0.5555555555555556 (9/9). The latest mismatchKLk3 stays around0.00055 rather than rising; the improving validation does not meet the clear-degradation early-termination rule. .737's regional preflight succeeded and its144-GPU training child was submitted21:22:25.923; no full step is recorded in the latest snapshot. Both continue unchanged.
+
+
+### 2026-11-29 22:30 EST — legal maximum batch qualification
+
+The in-region read-only OOM-shapes r2 job succeeded. Both response length and replayed expert concentration rise before the failures; these CPU histograms cannot isolate their individual GPU allocation costs. PP15 covers layers45–47 of48. Expert loads below count valid response replay rows, exclude native-fallback sentinel rows, and are not rank/SP2 runtime allocator measurements.
+
+| Arm/update | Response max | CP4 packed local max | PP15 max expert/mean | Largest microbatch expert tokens |
+|---|---:|---:|---:|---:|
+| L10r13 | 55,525 | 13,904 | 22.285 | 46,477 |
+| L10r14 | 60,380 | 15,496 | 22.338 | 43,949 |
+| L10r15 | 95,718 | 23,964 | 31.803 | 94,039 |
+| L10r16 | 71,331 | 18,628 | 43.029 | 67,757 |
+| L10r17 (failed) | 98,304 | 29,366 | 43.680 | 97,982 |
+| L10 13 | 86,617 | 21,668 | 17.695 | 78,101 |
+| L10 28 | 57,018 | 14,322 | 18.331 | 53,311 |
+| L10 29 | 70,970 | 18,466 | 13.695 | 53,703 |
+| L10 30 | 91,076 | 23,128 | 27.085 | 89,450 |
+| L10 31 | 96,936 | 24,290 | 34.848 | 94,889 |
+| L10 32 | 98,304 | 24,766 | 41.002 | 98,294 |
+| L10 33 (failed) | 98,304 | 25,406 | 38.064 | 98,287 |
+
+Source: stored regional training-input TensorBatch payloads, decoded by archived `oom_shapes.py` at0050fd77455325a58d1677f26f37a89560643e97. Four router-only NPZ fixtures total97.96MiB; no prompts, token IDs, weights or checkpoints. Qualified manifest: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-oom-shapes-r2/router-stress-manifest.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-rl-data-campaign%2Flr-step-results%2F20261129-oom-shapes-r2%2Frouter-stress-manifest.json)), SHA256 `aa6b902f8b5ae11749a630d69120ab4ed4bd2d3f1d4d8896a13e6f8249cbd76a`.
+
+Audit: the actual L10/L10r resolved configurations did not enable `memory_profile`, so the documented guard did not run. Existing guard filled real pipeline slots and included backward/optimizer state but used balanced routes. The enhanced guard exercises98304 response tokens within131072 context with balanced and each hash-pinned captured route pattern, restoring model/optimizer/RNG independently. Probe source [351ad912329d7529843b5117fee7af521b63299a](https://github.com/marin-community/marin/commit/351ad912329d7529843b5117fee7af521b63299a) passes required lint and18 focused tests. It reads native .736 step15 through the maintained load API and writes only diagnostic results. TP1/BF16 remains unchanged.
+
+Registered 64-GPU PP16/CP4 baseline and output-projection-chunk1024 probes run first at INTERACTIVE, each16tasks×4GB200,120CPU/813GiB/2TB and2h. They compare legal-maximum routing cases and matched update timing. A10% GPU headroom gate is required. PP24/CP4 (96GPU, replaces invalidPP32 because48layers) and PP16/CP8 (128GPU) remain held until these results are reported. Every future qualified recipe must enable the sizing guard; .737 has explicit permission to continue the existing matched layout. A max-length legal batch OOM is a layout bug; the independently measured .736 reward/KL deterioration remains its early-termination result.
+
+Hub22:25: .735 full58 at22:23:59 EST, train49–58 mean0.5673359647990929, mismatchKLk3 .0006276701, best50. .737 first full22:11:26.690 EST, full4 at22:24:15.644, partial1–4 mean0.5186119246281278, KL .0004169768. No clear degradation signal; continue. Task0 host current/peak at22:28: .735540.70/555.72GiB; .737382.35/382.35GiB, below750GiB alert. Both early exports and .728 Micro210 remain running; no sealed scores or duplicate submissions.
