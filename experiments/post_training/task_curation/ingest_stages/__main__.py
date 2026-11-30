@@ -21,6 +21,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.guard import (
     SourceWitness,
@@ -92,6 +93,16 @@ def execute(args: argparse.Namespace) -> dict:
         output = Path(temporary)
         references = metadata_inputs(policy, REPO_ROOT, args.queue, output)
         execution = derive_execution(args.config, REPO_ROOT, worker_argv(policy.mode), references)
+        # EVERY entry path refuses a non-Excluded source: the resume's sealed
+        # starting snapshot predates the served state (the rspec resume ran
+        # repair stages on an Available source whose admission landed after the
+        # original submission), so the eligibility check runs against the
+        # CURRENT served declarations before any resume freezes the execution
+        # to its sealed artifacts.
+        require_starting_state(
+            policy,
+            json.loads(StoragePath(execution.initial_artifacts["starting-declarations"].uri).read_text()),
+        )
         if args.execution_revision:
             execution = frozen_execution(execution, args.execution_revision, REPO_ROOT)
         if args.publish_from_execution:
