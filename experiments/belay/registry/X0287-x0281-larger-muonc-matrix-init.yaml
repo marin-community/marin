@@ -31,3 +31,22 @@ trials:
   commit: 2c82d5258c
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t002
+  variant: X0281 d768 + muonc_init_mult start, muonc_init_mult=2.828
+  rung: competitive-d768
+  protocol: equal_steps
+  batch: X0287
+  date: '2026-11-30'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0287
+  wandb: []
+  settings:
+    muonc_anneal_decay: '0.2'
+    muonc_anneal_adamc: '12.5'
+    adamc_adam_decay: '0.3'
+    muonc_anneal_decay_floor_frac: '0.05'
+    muonc_anneal_air: 'true'
+    muonc_anneal_decay_lr_steps: '145.16257629560624'
+    muonc_init_mult: '2.828'
+  commit: 301a200b31
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
