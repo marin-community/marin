@@ -118,6 +118,10 @@ class CountedFactory(MachineFactory):
         self.machines.append(machine)
         return machine
 
+    @override
+    async def close(self) -> None:
+        pass
+
 
 def setup(factory: CountedFactory) -> tuple[RoundVerifier, GradingResource]:
     engine = rollout_engine({"shellsim": factory}, command_timeout=1)

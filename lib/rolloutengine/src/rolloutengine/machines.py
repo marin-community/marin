@@ -18,6 +18,7 @@ from shellbox.machine import (
     Command,
     ExecutionRequirements,
     ExitReason,
+    FactoryLifecycle,
     HostImage,
     Machine,
     MachineFactory,
@@ -239,8 +240,12 @@ class _OwnedMachine:
 
 
 @dataclass(frozen=True)
-class _AttemptMachineFactory:
-    """Create grading machines under the attempt's startup deadline, user, and cleanup."""
+class _AttemptMachineFactory(FactoryLifecycle):
+    """Create grading machines under the attempt's startup deadline, user, and cleanup.
+
+    The created machines stay owned by the caller's cleanup stack; the factory itself holds
+    nothing, so its close is the default no-op the lifecycle protocol provides.
+    """
 
     runtime: MachineRuntimeSpec
     factories: Mapping[str, MachineFactory]
