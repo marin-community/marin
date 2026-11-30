@@ -14,9 +14,10 @@ from taskcompendium.models import DockerBuildContext, DockerBuildExecution
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.backend_capabilities import production_matrix, source_map
-from experiments.post_training.task_curation.release_stages import census
+from experiments.post_training.task_curation.release_stages import census, policy_recut
 from experiments.post_training.task_curation.release_stages import census_route_correction as correction
 from experiments.post_training.task_curation.release_stages.census_route_correction import control_build_route
+from experiments.post_training.task_curation.release_stages.manifest import seal_json
 from experiments.post_training.task_curation.release_stages.reverification import compare_definitions
 from experiments.post_training.task_curation.static_retention import NO_ORACLE_POLICY
 from experiments.post_training.task_curation.tests.test_backend_capabilities import (
@@ -244,8 +245,6 @@ def test_control_route_requires_a_conclusive_exact_input_and_each_recorded_arm(t
 
 
 def test_identity_graph_verifies_its_nested_receipt_without_confusing_metadata(tmp_path):
-    from experiments.post_training.task_curation.release_stages import policy_recut
-    from experiments.post_training.task_curation.release_stages.manifest import seal_json
 
     identity = seal_json(str(tmp_path / "identity.json"), {"fingerprints": {}})
     receipt = seal_json(
