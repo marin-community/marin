@@ -93,8 +93,8 @@ def install_fp32_output_projection(model_chunks) -> None:
     # megatron.core is optional in CPU test environments: tests stub these
     # modules in sys.modules before calling this function, so the imports
     # must stay local to keep this module importable without megatron.
-    from megatron.core.tensor_parallel.layers import ColumnParallelLinear
-    from megatron.core.utils import get_attr_wrapped_model
+    from megatron.core.tensor_parallel.layers import ColumnParallelLinear  # noqa: PLC0415
+    from megatron.core.utils import get_attr_wrapped_model  # noqa: PLC0415
 
     for chunk in model_chunks:
         if not get_attr_wrapped_model(chunk, "post_process"):

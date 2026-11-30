@@ -54,6 +54,8 @@ CLUSTER = "cw-us-east-08a"
 LOGPROB_CHUNK_SIZE = 1024
 TOKENIZER = "marin-community/marin-tokenizer-tools"
 TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
+DAYTONA_RL_API_KEY_ENV = "DAYTONA_RL_API_KEY"
+DAYTONA_EVAL_API_KEY_ENV = "DAYTONA_EVAL_API_KEY"
 
 
 def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
@@ -84,9 +86,9 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
             task_sessions={
                 "local": {},
                 "daytona": {
-                    "api_key_env": "DAYTONA_RL_API_KEY",
+                    "api_key_env": DAYTONA_RL_API_KEY_ENV,
                     "ttl_minutes": 60,
-                    "eval_api_key_env": "DAYTONA_EVAL_API_KEY",
+                    "eval_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
                 },
                 "task_spec": {
                     "harness_by_dataset": {"long-loop-smartie-swesmith": "harbor_trial"},
@@ -209,8 +211,8 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                 "environment_type": "daytona",
                 "daytona_image_build": "snapshot",
                 "eval_daytona_image_build": "declarative",
-                "daytona_api_key_env": "DAYTONA_RL_API_KEY",
-                "eval_daytona_api_key_env": "DAYTONA_EVAL_API_KEY",
+                "daytona_api_key_env": DAYTONA_RL_API_KEY_ENV,
+                "eval_daytona_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
                 "override_timeout_sec": 1800,
                 "trial_attempt_timeout_sec": 2280,
                 "n_concurrent_trials": 384,
@@ -315,8 +317,8 @@ def main(
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             role_topology=RoleTopologyMode.NVLINK_DOMAIN_SLICED,
             required_env_vars=(
-                "DAYTONA_RL_API_KEY",
-                "DAYTONA_EVAL_API_KEY",
+                DAYTONA_RL_API_KEY_ENV,
+                DAYTONA_EVAL_API_KEY_ENV,
                 "DAYTONA_TARGET",
                 "TOGETHER_API_KEY",
                 "MARIN_PREFIX",

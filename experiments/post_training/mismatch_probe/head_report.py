@@ -26,6 +26,7 @@ from experiments.post_training.mismatch_probe.launch import (
     FP32_HEAD_DTYPE,
     HEAD_PRECISION,
     MEGATRON_FP32_ARM,
+    ROUTER_REPLAY_MODE,
     VLLM_FP32_ARM,
 )
 from experiments.post_training.mismatch_probe.metrics import comparison_metrics, prompt_cluster_bootstrap
@@ -39,7 +40,6 @@ from experiments.post_training.mismatch_probe.report import (
     load_archive,
 )
 
-ROUTER_REPLAY_MODE = "router_replay"
 REPLAY = _trainer_scoring(0, ROUTER_REPLAY_MODE)
 SERVING = _rescore_scoring(0)
 METRICS = (

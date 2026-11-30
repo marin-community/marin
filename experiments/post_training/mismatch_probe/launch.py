@@ -32,6 +32,7 @@ from skyrlrecipe import RecipePatch, RLEntrypoint, SkyRLRecipe, sections
 from experiments.post_training.iceball_micro import ICEBALL_RL_RECIPE, iceball_rl_execution, iceball_rl_spec
 
 REPLAY_MODES = ("router_replay", "router_replay_filtered")
+ROUTER_REPLAY_MODE = "router_replay"
 
 BF16_BASELINE_ARM = "bf16"
 BF16_REPEAT_ARM = "bf16-repeat"
@@ -86,7 +87,7 @@ def scoring_probe_settings(
         cache_mode="off",
         reuse_probe=reuse_probe,
         resume_path=None,
-        extra_trainer_modes=("router_replay",),
+        extra_trainer_modes=(ROUTER_REPLAY_MODE,),
     )
 
 
