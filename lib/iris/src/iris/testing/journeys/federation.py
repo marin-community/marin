@@ -11,7 +11,7 @@ from rigging.timing import Duration
 from iris.cluster.config import PeerConfig
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY
 from iris.cluster.controller.controller import Controller
-from iris.cluster.federation.peer import FederationPeer, deliver_handoff
+from iris.cluster.federation.peer import FederationPeer
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.testing.journeys.world import JobRef, JourneyWorld, TaskRef
@@ -46,9 +46,14 @@ class InProcessPeerConnection:
     ) -> controller_pb2.Controller.LaunchJobResponse:
         self._require_reachable()
         with identity_scope(_PEER_IDENTITY):
-            return deliver_handoff(
-                request, launch_job=self._controller.launch_job, submit_job=self._controller.submit_job
-            )
+            return self._controller.launch_job(request)
+
+    def submit_job(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        self._require_reachable()
+        with identity_scope(_PEER_IDENTITY):
+            return self._controller.submit_job(request)
 
     def federation_sync(
         self, request: controller_pb2.Controller.FederationSyncRequest

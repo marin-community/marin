@@ -39,7 +39,7 @@ Not copied, all from `job_config`:
 | `entrypoint_json`, `submit_argv_json` | Command lines and setup commands the user wrote |
 | `bundle_id`, `ports_json`, `egress_allow_json` | User-written ids, ports and hosts |
 | `name` | Same as `iris.controller_db__jobs.name` |
-| `submission_id`, `submission_scope`, `admission_id` | Durable admission coordination; retained in the controller DB and exposed through its admission/status RPCs |
+| `submission_id`, `submission_scope`, `admission_id` | Admission identifiers and caller scope used for retry and handoff coordination |
 
 Not copied from `tasks`: `priority_neg_depth` and `priority_insertion`, the
 scheduler's queue order, which no question about past work needs; and

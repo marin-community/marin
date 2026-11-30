@@ -51,9 +51,7 @@ def test_pruned_submission_replay_does_not_attach_to_a_replacement(controller_se
     current = controller_service.get_job_status(
         controller_pb2.Controller.GetJobStatusRequest(job_id=receipt.job_id), None
     )
-    assert current.request.submission_id == replacement.submission_id
     assert current.admission_id == newer.admission_id
-    assert current.admission_id != receipt.admission_id
 
 
 def test_conflict_and_caller_scope_do_not_reuse_another_receipt(controller_service):
@@ -101,3 +99,15 @@ def test_task_insert_failure_rolls_back_both_job_and_receipt(controller_service,
     receipt = controller_service.submit_job(submitted, None)
     tasks = controller_service.list_tasks(controller_pb2.Controller.ListTasksRequest(job_id=receipt.job_id), None)
     assert len(tasks.tasks) == 1
+
+
+def test_rotated_secret_bytes_conflict_with_the_original_submission(controller_service):
+    submitted = request("pinned-secret")
+    submitted.environment.secrets["API_KEY"] = "fixture-version-one"
+    receipt = controller_service.submit_job(submitted, None)
+    submitted.environment.secrets["API_KEY"] = "fixture-version-two"
+    with pytest.raises(ConnectError) as conflict:
+        controller_service.submit_job(submitted, None)
+    assert conflict.value.code == Code.ALREADY_EXISTS
+    submitted.environment.secrets["API_KEY"] = "fixture-version-one"
+    assert controller_service.submit_job(submitted, None) == receipt

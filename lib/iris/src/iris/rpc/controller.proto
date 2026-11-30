@@ -172,6 +172,8 @@ message Controller {
 
   message SubmissionReceipt {
     string request_id = 1;
+    // Opaque server-computed digest of the admitted request. Serialization may
+    // differ across protobuf schema versions; clients must not recompute it.
     string request_sha256 = 2;
     string admission_id = 3;
     string job_id = 4;

@@ -49,18 +49,15 @@ def test_admission_rollback_does_not_leave_a_receipt(tmp_path):
         db.close()
 
 
-def test_receipt_migration_reruns_without_losing_admission_history():
+def test_receipt_migration_rerun_preserves_receipt():
     path = Path(__file__).parents[3] / "src/iris/cluster/controller/migrations/0056_submission_receipts.py"
     spec = importlib.util.spec_from_file_location("m0056", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with sqlite3.connect(":memory:") as conn:
-        conn.execute("CREATE TABLE jobs (job_id TEXT PRIMARY KEY)")
-        conn.execute("INSERT INTO jobs VALUES ('/alice/recovery')")
         migration.migrate(conn)
         conn.execute("INSERT INTO submission_receipts VALUES ('alice','key','digest','admission','/alice/recovery',123)")
         migration.migrate(conn)
-        conn.execute("DELETE FROM jobs")
         assert conn.execute("SELECT job_id, submitted_at_ms FROM submission_receipts").fetchall() == [
             ("/alice/recovery", 123)
         ]

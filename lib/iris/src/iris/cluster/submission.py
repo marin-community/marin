@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass
 
 from iris.cluster.bundle import content_id
+from iris.cluster.types import JobName
 from iris.rpc import controller_pb2
 
 
@@ -41,8 +42,8 @@ def validate_receipt(
     receipt: controller_pb2.Controller.SubmissionReceipt,
 ) -> None:
     """Reject a response that does not acknowledge this exact submission."""
-    if receipt.request_id != uuid.UUID(request.submission_id).hex or receipt.request_sha256 != request_sha256(request):
+    if receipt.request_id != uuid.UUID(request.submission_id).hex:
         raise ValueError("Submission receipt does not match the request")
     uuid.UUID(receipt.admission_id)
-    if not receipt.job_id or receipt.submitted_at_ms <= 0:
+    if JobName.from_wire(receipt.job_id) != JobName.from_wire(request.name) or receipt.submitted_at_ms <= 0:
         raise ValueError("Submission receipt is missing its admitted job identity")
