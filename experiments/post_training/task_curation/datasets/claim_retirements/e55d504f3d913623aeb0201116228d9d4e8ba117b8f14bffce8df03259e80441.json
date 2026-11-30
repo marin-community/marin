@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "9f856959643b34fce4d00cc5e8a67562",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/9f856959643b34fce4d00cc5e8a67562e22d62f2c30164abfb582ed143e750bb.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "fddee5ff342edc1c896cb2bf3c68a039601c37ff",
+    "sha256": "9f856959643b34fce4d00cc5e8a67562e22d62f2c30164abfb582ed143e750bb"
+  },
+  "retired": [
+    {
+      "evidence_sha256": null,
+      "reason": "no-supported-backend"
+    }
+  ],
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4"
+}
