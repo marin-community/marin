@@ -1725,7 +1725,16 @@ def test_concurrent_local_image_guests_share_disk_without_sharing_writes(executa
                 machines.append(await factory.create(MachineSpec(executable_oci_image, network=NetworkPolicy.DENY)))
             bundles = [cast(LocalMachine, machine).root.parent for machine in machines]
             for index, machine in enumerate(machines):
-                result = await machine.run(Command(("sh", "-c", f"printf {index} > /app/private")))
+                result = await machine.run(
+                    Command(
+                        (
+                            "sh",
+                            "-c",
+                            'for proof in /.shellbox-root-*; do test ! -e "$proof" || exit 42; done; '
+                            f"printf {index} > /app/private",
+                        )
+                    )
+                )
                 assert result.exit_code == 0, result.stderr
             for index, machine in enumerate(machines):
                 result = await machine.run(Command(("cat", "/app/private")))

@@ -250,27 +250,6 @@ def _submounts(mountinfo: str, directories: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(dict.fromkeys(points), key=lambda point: (point.count("/"), point)))
 
 
-def _image_overlay_root_ready(mountinfo: str, lower: Path, overlay: Path) -> bool:
-    for line in mountinfo.splitlines():
-        mount, filesystem = line.split(" - ", 1)
-        if mount.split()[4] != "/":
-            continue
-        fields = filesystem.split()
-        if fields[0] != "overlay":
-            return False
-        options = dict(
-            (name, re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value))
-            for option in fields[2].split(",")
-            for name, separator, value in [option.partition("=")]
-            if separator
-        )
-        return all(
-            options.get(name) == str(path)
-            for name, path in (("lowerdir", lower), ("upperdir", overlay / "upper"), ("workdir", overlay / "work"))
-        )
-    return False
-
-
 def read_only_system_mounts() -> tuple[str, ...]:
     """The paths the host mounts inside overlaid directories; copy-on-write machines keep them read-only."""
     return _submounts(MOUNTINFO.read_text(), _overlaid_directories())
@@ -544,6 +523,10 @@ class LocalMachine:
         self.image = image
         self._bundle = bundle
         self._image_overlay = image_overlay
+        self._image_root_proof = None
+        if image_overlay is not None:
+            self._image_root_proof = ".shellbox-root-" + os.urandom(16).hex()
+            (image_overlay / "upper" / self._image_root_proof).write_text(self._image_root_proof)
         self._disk = disk
         self._cgroup_parent = cgroup_parent
         self._cgroup = cgroup
@@ -731,10 +714,18 @@ class LocalMachine:
                                 actual = os.stat(f"/proc/{pid}/root")
                                 final_root = (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino)
                             else:
-                                assert self.image is not None
-                                final_root = _image_overlay_root_ready(
-                                    Path(f"/proc/{pid}/mountinfo").read_text(), self.image.root, self._image_overlay
+                                assert self._image_root_proof is not None
+                                # OverlayFS synthesizes inode and mount-option identities.
+                                # Only this guest's private upper contains the unpredictable
+                                # proof, and guest code is still blocked at this boundary.
+                                proof = os.open(
+                                    f"/proc/{pid}/root/{self._image_root_proof}", os.O_RDONLY | os.O_NOFOLLOW
                                 )
+                                try:
+                                    token = self._image_root_proof.encode()
+                                    final_root = os.read(proof, len(token) + 1) == token
+                                finally:
+                                    os.close(proof)
                             expected_uid = 0 if self.image is not None else os.geteuid()
                             mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
                             final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
@@ -770,6 +761,10 @@ class LocalMachine:
             # Join mount/network owners first, then that restricted namespace.
             self._namespaces = (*prefix, owner, *descriptors[1:], descriptors[0])
             self._network_namespaces = (*prefix, owner, descriptors[1])
+            if self._image_root_proof is not None:
+                # Remove through the pinned overlay, never by changing a mounted
+                # upper directory behind OverlayFS. No proof reaches guest code.
+                os.unlink(self._image_root_proof, dir_fd=self._root_fd)
             os.write(block_write, b"1")
             assert self._keeper.stdin is not None
             self._keeper.stdin.write(b"shellbox-ready\n")

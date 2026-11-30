@@ -25,17 +25,6 @@ os.setns = denied_setns
 """
 
 
-def test_image_overlay_identity_rejects_host_and_another_guests_root():
-    lower, overlay = Path("/cache/image"), Path("/tmp/guest")
-    root = "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/cache/image,upperdir=/tmp/guest/upper,workdir=/tmp/guest/work"
-    assert local._image_overlay_root_ready(root, lower, overlay)
-    assert not local._image_overlay_root_ready(root.replace("/tmp/guest", "/tmp/other"), lower, overlay)
-    assert not local._image_overlay_root_ready(root.replace("/cache/image", "/cache/other"), lower, overlay)
-    # An overlay mounted below the host root does not prove that pivot_root finished.
-    host = "1 0 8:1 / / rw - ext4 /dev/root rw\n" + root.replace(" / / rw", " / /nested rw")
-    assert not local._image_overlay_root_ready(host, lower, overlay)
-
-
 @pytest.fixture
 def factory() -> local.LocalMachineFactory:
     try:
