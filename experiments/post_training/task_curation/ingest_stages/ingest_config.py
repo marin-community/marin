@@ -186,6 +186,16 @@ class IngestConfig(BaseModel):
             raise ValueError("the improve workflow requires a typed improvement block")
         if self.mode is not IngestMode.IMPROVE and self.improvement is not None:
             raise ValueError("only the improve workflow carries an improvement block")
+        if (
+            self.mode is IngestMode.IMPROVE
+            and self.carry_forward is not None
+            and IngestStage.LICENSE in self.carry_forward.receipts
+        ):
+            raise ValueError(
+                "the improve license gate re-measures from the registered receipt: its stage "
+                "receipt cannot carry across executions (the acquisition's permitted assessment "
+                "binds the current stage inputs)"
+            )
         return self
 
     @model_validator(mode="after")

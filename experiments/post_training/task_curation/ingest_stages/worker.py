@@ -131,6 +131,11 @@ def execution_handlers(
     for stage in IngestStage:
         if stage in covered:
             handlers[stage] = carry_forward_stage
+        elif policy.mode is IngestMode.IMPROVE and stage is IngestStage.LICENSE:
+            # The license gate re-measures from the registered receipt: the receipt carries
+            # through the license context, and the acquisition's permitted assessment binds
+            # the current stage inputs (a carried stage receipt cannot).
+            handlers[stage] = generic[stage]
         elif (
             policy.mode is IngestMode.IMPROVE
             and plan is not None

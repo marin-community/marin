@@ -89,22 +89,22 @@ def test_re_measures_boundaries() -> None:
 
 
 def test_execution_handlers_refuse_pre_reentry_and_declare() -> None:
-    policy = IngestConfig.model_validate(config(("environment-rebuild",)))
+    """A census-re-entry class refuses its uncovered pre-re-entry stages; the license gate
+    always re-measures from the registered receipt."""
+    policy = IngestConfig.model_validate(config(("ruled-row-exclusion",)))
     plan = improve_plan(policy)
     generic = {stage: lambda job: {"out": None} for stage in IngestStage}
     handlers = execution_handlers(policy, plan, generic)
-    with pytest.raises(ValueError, match="carries license forward"):
-        handlers[IngestStage.LICENSE](None)
-    # A version-creating execution re-measures from STAGE_UPSTREAM: the guarded stages
-    # before its re-entry point are LICENSE alone.
-    assert handlers[IngestStage.STAGE_UPSTREAM] is generic[IngestStage.STAGE_UPSTREAM]
+    assert handlers[IngestStage.LICENSE] is generic[IngestStage.LICENSE]
+    with pytest.raises(ValueError, match="carries stage-upstream forward"):
+        handlers[IngestStage.STAGE_UPSTREAM](None)
     # DECLARE runs the generic qualification publication plus the conservation record.
     assert handlers[IngestStage.DECLARE] is generic[IngestStage.DECLARE]
     # The claim stage behaves generically for improve (the synthetic work claim).
     assert handlers[IngestStage.CLAIM] is generic[IngestStage.CLAIM]
     # Re-measured stages pass through to the generic handlers.
     assert handlers[IngestStage.CONVERT] is generic[IngestStage.CONVERT]
-    assert handlers[IngestStage.BACKEND_ORACLE] is generic[IngestStage.BACKEND_ORACLE]
+    assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
     assert isinstance(plan, ImprovementPlan)
 
 
@@ -136,8 +136,29 @@ def test_execution_handlers_select_the_carry_verifier_in_every_mode() -> None:
         handlers = execution_handlers(covered, None, generic)
         assert handlers[IngestStage.LICENSE] is carry_forward_stage
         assert handlers[IngestStage.CENSUS] is generic[IngestStage.CENSUS]
-    policy = IngestConfig.model_validate(config(("environment-rebuild",), carry=carry))
+    policy = IngestConfig.model_validate(config(("environment-rebuild",)))
     handlers = execution_handlers(policy, improve_plan(policy), generic)
-    assert handlers[IngestStage.LICENSE] is carry_forward_stage
-    # The version-creating re-entry point re-measures the staged candidate bytes.
+    # The improve license gate always re-measures from the registered receipt: carrying a
+    # license stage receipt is a config error (validated), and the guard never refuses it.
+    assert handlers[IngestStage.LICENSE] is generic[IngestStage.LICENSE]
     assert handlers[IngestStage.STAGE_UPSTREAM] is generic[IngestStage.STAGE_UPSTREAM]
+
+
+def test_improve_license_carry_refuses() -> None:
+    """The license gate re-measures from the registered receipt: a carried license stage
+    receipt cannot bind the acquisition's current-inputs assessment (the RST prepare's
+    measured failure)."""
+    carry = {"license": [{"uri": "s3://bucket/receipt.json", "sha256": SHA}]}
+    with pytest.raises(ValueError, match="the improve license gate re-measures"):
+        IngestConfig.model_validate(config(("environment-rebuild",), carry=carry))
+
+
+def test_improve_license_never_carries_and_never_refuses(monkeypatch) -> None:
+    """The improve guard sends LICENSE to the generic handler: the registered receipt
+    carries the determination through the license context."""
+    policy = IngestConfig.model_validate(config(("environment-rebuild",)))
+    plan = improve_plan(policy)
+    generic = {stage: lambda job: {"out": None} for stage in IngestStage}
+    generic[IngestStage.LICENSE] = lambda job: {"assessment": None}
+    handlers = execution_handlers(policy, plan, generic)
+    assert handlers[IngestStage.LICENSE] is generic[IngestStage.LICENSE]
