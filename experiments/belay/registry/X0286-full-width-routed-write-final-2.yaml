@@ -4,7 +4,7 @@ name: Full-width routed write, final 2 layers
 category: MoE and routing
 summary: 🤖
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7265635909
@@ -48,6 +48,13 @@ trials:
     latent_out_full_final_layers: '2'
   commit: 92c962297e
   priority: interactive
+  loss:
+  - 3.0364
+  delta:
+  - -0.0092
+  steps: 2861
+  baseline: belay-X0286-control 3.0456 (same commit, seed 0)
+  step_time_change: 0%
 potential:
   score: 7
   rationale: −0.0192 at equal data (+6% s/step); equal-time run pending, ladder and MFU not run → 7
