@@ -947,9 +947,12 @@ def wait_for_checkpoints(checkpoint_ids: list[str], budget_seconds: int) -> None
 def _checkpoint_exists(uri: str) -> bool:
     # A wait-poll treats absent-and-transient-errors alike: the next 30 s poll
     # retries, and the budget timeout fails loudly if the checkpoint never lands.
-    fs, _ = fsspec.url_to_fs(uri)
+    # A Megatron policy dir can exist while its DCP save is still being written,
+    # so existence requires the .metadata file, which DCP writes last.
+    marker = f"{uri}/.metadata" if uri.rstrip("/").endswith("/policy") else uri
+    fs, _ = fsspec.url_to_fs(marker)
     try:
-        fs.ls(uri, detail=False)
+        fs.exists(marker)
         return True
     except (FileNotFoundError, OSError, ClientError, BotoCoreError):
         return False
