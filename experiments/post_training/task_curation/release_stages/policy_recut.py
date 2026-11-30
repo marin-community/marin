@@ -88,7 +88,15 @@ def graph_proof(reference: ArtifactRef, node: str, release_id: str) -> dict:
     if document["node"] != node or document["release_id"] != release_id:
         raise ValueError("Reused graph evidence names another node or release")
     sealed = read_ref(ArtifactRef.model_validate(document["receipt"]))
-    if any(document["proof"][key] != value for key, value in sealed.items() if key in document["proof"]):
+    proof = document["proof"]
+    if node == "identity_backend_compose":
+        documents = proof["documents"]
+        if document["receipt"] != documents["identity_receipt"] or sealed["identity"] != documents["identity_survey"]:
+            raise ValueError("Reused identity graph differs from its sealed identity receipt")
+        compared = {**proof, **proof["identity"], "identity": documents["identity_survey"]}
+    else:
+        compared = proof
+    if any(compared[key] != value for key, value in sealed.items() if key in compared):
         raise ValueError("Reused graph proof contradicts its sealed stage receipt")
     return document
 

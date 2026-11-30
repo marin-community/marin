@@ -241,3 +241,34 @@ def test_control_route_requires_a_conclusive_exact_input_and_each_recorded_arm(t
     else:
         with pytest.raises(ValueError):
             control_build_route(declaration, reference)
+
+
+def test_identity_graph_verifies_its_nested_receipt_without_confusing_metadata(tmp_path):
+    from experiments.post_training.task_curation.release_stages import policy_recut
+    from experiments.post_training.task_curation.release_stages.manifest import seal_json
+
+    identity = seal_json(str(tmp_path / "identity.json"), {"fingerprints": {}})
+    receipt = seal_json(
+        str(tmp_path / "receipt.json"),
+        {"kind": "identity-composition", "identity": identity.model_dump(mode="json"), "fingerprint_count": 2},
+    )
+    proof = {
+        "kind": "identity-backend-compose",
+        "identity": {"kind": "identity-composition", "fingerprint_count": 2},
+        "documents": {
+            "identity_receipt": receipt.model_dump(mode="json"),
+            "identity_survey": identity.model_dump(mode="json"),
+        },
+    }
+    document = {
+        "node": "identity_backend_compose",
+        "release_id": "fixture",
+        "receipt": receipt.model_dump(mode="json"),
+        "proof": proof,
+    }
+    reference = seal_json(str(tmp_path / "graph.json"), document)
+    assert policy_recut.graph_proof(reference, "identity_backend_compose", "fixture") == document
+    proof["identity"]["fingerprint_count"] = 3
+    invalid = seal_json(str(tmp_path / "bad.json"), document)
+    with pytest.raises(ValueError, match="contradicts"):
+        policy_recut.graph_proof(invalid, "identity_backend_compose", "fixture")
