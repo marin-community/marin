@@ -20,6 +20,7 @@ from experiments.post_training.task_curation.ingest_stages.conversion import (
     improve_conversion_diff,
 )
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob
+from experiments.post_training.task_curation.ingest_stages.host_inputs import served_release_document
 from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     ROW_LOCATOR_COLUMN,
     TASK_COLUMN,
@@ -30,7 +31,7 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     improve_declare_record,
     partition,
     release_rows,
-    rows_from_parquet,
+    served_rows,
     task_digest,
 )
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
@@ -149,26 +150,6 @@ def test_task_digest_is_canonical_over_bytes_not_key_order() -> None:
     assert task_digest(left) == task_digest(right)
 
 
-def test_rows_from_parquet_keys_by_the_task_identity_and_fails_closed(tmp_path) -> None:
-    served_rows = {
-        locator("0"): task("rst-validated-a", env_image="img@1"),
-        locator("1"): task("rst-validated-b", env_image="img@1"),
-    }
-    served = parquet_shard(tmp_path, "served.parquet", served_rows)
-    shard = rows_from_parquet(served.uri)
-    assert set(shard.by_identity) == {"rst-validated-a", "rst-validated-b"}
-    assert shard.locator_identities == {locator("0"): "rst-validated-a", locator("1"): "rst-validated-b"}
-    duplicated = {
-        locator("0"): task("rst-validated-a", env_image="img@1"),
-        locator("1"): task("rst-validated-a", env_image="img@2"),
-    }
-    with pytest.raises(ValueError, match="ROW_IDENTITY_DUPLICATE"):
-        rows_from_parquet(parquet_shard(tmp_path, "duplicate.parquet", duplicated).uri)
-    anonymous = {locator("0"): {**task("rst-validated-a"), "id": None}}
-    with pytest.raises(ValueError, match="ROW_IDENTITY_MISSING"):
-        rows_from_parquet(parquet_shard(tmp_path, "anonymous.parquet", anonymous).uri)
-
-
 def test_assert_allowed_fields_per_class() -> None:
     environment = ("environment_requirements.docker_image", "labels")
     assert assert_allowed_fields(ImprovementChange.ENVIRONMENT_REBUILD, environment) is None
@@ -221,11 +202,11 @@ def staged_upstream(root: Path, path: str, release: ArtifactRef) -> ArtifactRef:
 
 
 def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> ConvertedPopulation:
-    shard = parquet_shard(root, "candidate.parquet", candidate_rows)
+    manifest = seal_manifest({"converted_rows": len(candidate_rows), "rejections": {}}, str(root / "manifest.json"))
     return ConvertedPopulation(
         input_sha256=SHA,
-        manifest=ArtifactRef(uri=str(root / "manifest.json"), sha256=SHA),
-        normalized={"normalized/candidate.parquet": shard},
+        manifest=manifest,
+        normalized={"normalized/candidate.parquet": manifest},
         drops={},
         grader={},
     )
@@ -584,3 +565,95 @@ def test_improve_declare_requires_the_diff_and_the_starting_pin(tmp_path) -> Non
     )
     with pytest.raises(ValueError, match="starting declaration"):
         improve_declare_record(bare)
+
+
+def test_conversion_parity_reads_the_real_shard_schema(tmp_path) -> None:
+    """Regression (the RST prepare's measured convert failure): the converted population's
+    shards carry the conversion pipeline's own columns — task_id, source_row, task_json,
+    tags, labels, normalization_* — not the diff's locator/normalized pair. The parity
+    check binds the conversion manifest's post-dedupulation converted count and never
+    reads the shard columns."""
+    served = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@1"),
+    }
+    candidate = {
+        "rst-validated-a": task("rst-validated-a", env_image="img@1"),
+        "rst-validated-b": task("rst-validated-b", env_image="img@2"),
+    }
+    # The real converted-shard schema, as the QUICK pipeline writes it.
+    shard_rows = [
+        {
+            "task_id": f"RST:laion/rts-1k-rootless-apptainer-{identity}",
+            "source_dataset": "fixture",
+            "source_revision": REVISION,
+            "source_row": f"tasks.parquet:{index}",
+            "task_json": json.dumps(document),
+            "tags": [],
+            "labels": {"x": "1"},
+            "normalization_kind": None,
+            "normalization_reason": None,
+            "normalization_detail": None,
+            "normalization_changes": [],
+            "grading_environment": None,
+            "source_locator": f"tasks.parquet:{index}",
+            "raw_input_sha256": None,
+            "raw_sha256": None,
+            "detected_task_format": "taskspec",
+        }
+        for index, (identity, document) in enumerate([(key, candidate[key]) for key in sorted(candidate)])
+    ]
+    table = pa.table({key: [row[key] for row in shard_rows] for key in shard_rows[0]})
+    shard_path = tmp_path / "normalize" / "part-000000.parquet"
+    shard_path.parent.mkdir()
+    pq.write_table(table, str(shard_path))
+    manifest = seal_manifest({"converted_rows": len(candidate), "rejections": {}}, str(tmp_path / "manifest.json"))
+    converted = ConvertedPopulation(
+        input_sha256=SHA,
+        manifest=manifest,
+        normalized={
+            "normalized/part-000000.parquet": ArtifactRef(
+                uri=str(shard_path), sha256=hashlib.sha256(shard_path.read_bytes()).hexdigest()
+            )
+        },
+        drops={},
+        grader={},
+    )
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(
+            rst_module,
+            "IMPROVE_ROW_CLAIMS",
+            {"environment-rebuild": ["rst-validated-b"], "ruled-row-exclusion": []},
+            raising=False,
+        )
+        job = improve_job(tmp_path, served, candidate, changes=("environment-rebuild",))
+        outputs = improve_conversion_diff(job, converted)
+    finally:
+        monkey.undo()
+    diff = json.loads(Path(outputs["improve-diff"].uri).read_text())
+    assert diff["candidate_count"] == 2
+    assert diff["improved_count"] == 1
+    # The diff's identity keys are the stable TaskSpec ids, not the shard's task_id column.
+    assert [row["row_locator"] for row in diff["rows"] if row["change"] == "improved"] == ["rst-validated-b"]
+
+
+def test_served_release_document_builds_from_the_real_served_pin() -> None:
+    """The host's served-release staging against the real served RST pin: 623 rows keyed by
+    the release's stable ids, with the positional locators the ruled document binds."""
+    declaration = {
+        "dataset_id": "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1",
+        "dataset_revision": "3fe05149a182c3d9ab141ccc7ef2b8fb27b44d00",
+    }
+    document = served_release_document(declaration)
+    reference = seal_manifest(document, "/tmp/rst-served-release-regression.json")
+    shard = served_rows(reference)
+    assert len(shard.by_identity) == 623
+    assert (
+        shard.locator_identities["tasks.parquet:18"]
+        == "rst-validated-0e00a6e483fc283adc79051ba3842301812ebd91833c0d77ede0bc2b92ff2fb2"
+    )
+    assert (
+        shard.locator_identities["tasks.parquet:89"]
+        == "rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd"
+    )

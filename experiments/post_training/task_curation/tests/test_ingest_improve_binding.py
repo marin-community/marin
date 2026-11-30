@@ -163,19 +163,11 @@ def release_parquet(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef
 
 
 def conversion_population(root: Path, candidate_rows: dict[str, dict]) -> ConvertedPopulation:
-    table = pa.table(
-        {
-            ROW_LOCATOR_COLUMN: [locator(str(index)) for index, identity in enumerate(sorted(candidate_rows))],
-            TASK_COLUMN: [json.dumps(document) for _, document in sorted(candidate_rows.items())],
-        }
-    )
-    path = root / "candidate.parquet"
-    pq.write_table(table, str(path))
-    shard = ArtifactRef(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    manifest = seal_manifest({"converted_rows": len(candidate_rows), "rejections": {}}, str(root / "manifest.json"))
     return ConvertedPopulation(
         input_sha256=SHA,
-        manifest=ArtifactRef(uri=str(root / "manifest.json"), sha256=SHA),
-        normalized={"normalized/candidate.parquet": shard},
+        manifest=manifest,
+        normalized={"normalized/candidate.parquet": manifest},
         drops={},
         grader={},
     )

@@ -44,7 +44,6 @@ from experiments.post_training.task_curation.ingest_stages.improve_diff import (
     assert_allowed_fields,
     partition,
     release_rows,
-    rows_from_parquet,
     ruled_survivors,
     served_rows,
 )
@@ -246,9 +245,11 @@ def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> di
             "the ruling does not apply at this pin"
         )
     manifest = partition(served.by_identity, candidate, ruled)
-    converted_count = sum(
-        len(rows_from_parquet(shard.uri).by_identity) for _, shard in sorted(converted.normalized.items())
-    )
+    # The conversion must reproduce every candidate row: the conversion manifest's
+    # post-dedupulation converted count binds the candidate release's row count (the
+    # converted shards carry the pipeline's own task_json/source_row columns, not the
+    # diff's identity keys, so the count parity is the conversion-side check).
+    converted_count = read_ref(converted.manifest)["converted_rows"]
     if converted_count != manifest.candidate_count:
         raise ValueError(
             f"CONSERVATION_VIOLATION: the conversion produced {converted_count} rows, not the "

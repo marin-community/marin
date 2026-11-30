@@ -207,31 +207,6 @@ def _stable_identity(document: Mapping, positional: str, source: str) -> str:
     return identity
 
 
-def rows_from_parquet(uri: str) -> ShardRows:
-    """One normalized population shard's rows, keyed by stable TaskSpec identity; fail closed.
-
-    A row whose document carries no id, or two rows carrying the same id, refuses — the
-    conservation partition cannot account for rows it cannot name.
-    """
-    by_identity: dict[str, dict] = {}
-    locator_identities: dict[str, str] = {}
-    first_positions: dict[str, str] = {}
-    for row in load_parquet(uri):
-        positional = row[ROW_LOCATOR_COLUMN]
-        task = row[TASK_COLUMN]
-        document = task if isinstance(task, dict) else json.loads(task)
-        identity = _stable_identity(document, str(positional), uri)
-        if identity in by_identity:
-            raise ValueError(
-                f"ROW_IDENTITY_DUPLICATE: {identity} appears at {first_positions[identity]} "
-                f"and {positional} in {uri}"
-            )
-        by_identity[identity] = document
-        locator_identities[str(positional)] = identity
-        first_positions[identity] = str(positional)
-    return ShardRows(by_identity, locator_identities)
-
-
 def release_rows(uri: str) -> dict[str, dict]:
     """One staged candidate release parquet's rows, keyed by stable TaskSpec identity.
 
