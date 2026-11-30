@@ -9,8 +9,9 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cluster.client.remote_client import RemoteClusterClient
+from iris.cluster.config import PeerConfig
 from iris.cluster.controller import writes
-from iris.cluster.federation.peer import _PeerRpcConnection
+from iris.cluster.federation.peer import FederationPeer, _PeerRpcConnection
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.controller_connect import ControllerServiceWSGIApplication
@@ -19,6 +20,10 @@ from iris.version import client_revision_date
 from rigging.server_auth import VerifiedIdentity, identity_scope
 
 SUBMIT_ENDPOINT = "/iris.cluster.ControllerService/SubmitJob"
+
+
+def rpc_peer(address):
+    return FederationPeer("peer", PeerConfig(controller_address=address), _PeerRpcConnection(address, []))
 
 
 @pytest.mark.parametrize("binding", ["client", "federation"])
@@ -56,19 +61,19 @@ def test_lost_admission_reply_retries_the_durable_rpc(controller_service, bindin
             finally:
                 client.shutdown()
         else:
-            peer = _PeerRpcConnection(address, [])
+            peer = rpc_peer(address)
             try:
                 with pytest.raises(ConnectError) as lost:
                     peer.launch_job(submitted)
                 assert lost.value.code == Code.UNAVAILABLE
             finally:
-                peer.shutdown()
+                peer.close()
             # A fresh connection retries after the parent's ambiguous result.
-            peer = _PeerRpcConnection(address, [])
+            peer = rpc_peer(address)
             try:
                 job_id = peer.launch_job(submitted).job_id
             finally:
-                peer.shutdown()
+                peer.close()
         tasks = controller_service.list_tasks(controller_pb2.Controller.ListTasksRequest(job_id=job_id), None)
         assert len(tasks.tasks) == 1
         assert paths == [SUBMIT_ENDPOINT] * 2
@@ -91,7 +96,7 @@ def test_old_controller_refusal_never_falls_back_to_launch(binding):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     address = f"http://127.0.0.1:{server.server_port}"
-    client = RemoteClusterClient(address) if binding == "client" else _PeerRpcConnection(address, [])
+    client = RemoteClusterClient(address) if binding == "client" else rpc_peer(address)
     submitted = make_direct_job_request("old-controller", replicas=1)
     submitted.submission_id = uuid.uuid4().hex
     submitted.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_ERROR
@@ -104,7 +109,10 @@ def test_old_controller_refusal_never_falls_back_to_launch(binding):
         assert refused.value.code == Code.UNIMPLEMENTED
         assert paths == [SUBMIT_ENDPOINT]
     finally:
-        client.shutdown()
+        if binding == "client":
+            client.shutdown()
+        else:
+            client.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
