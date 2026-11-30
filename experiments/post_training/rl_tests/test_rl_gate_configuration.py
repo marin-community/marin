@@ -2,30 +2,35 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import shutil
-import subprocess
 import sys
 from dataclasses import replace
 
 import pytest
 from finestore.rl.run_records import (
     read_attempt,
+    read_evaluations,
+    write_evaluations,
 )
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl import skyrl as skyrl_api
 from marin.rl.skyrl import ArtifactHfModel, SkyRLPolicyModel, SkyRLRun
-from rigging.provenance import Provenance
-from skyrlrecipe.documents import get_path, set_path
+from marin.rl.skyrl_records import read_stored_skyrl_attempts
+from skyrlrecipe.documents import set_path
 
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import snowball_rl as snowball_model
-from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, RunOptions, read_run_inputs
+from experiments.post_training.rl_measurements import (
+    RUN_INPUTS_FILENAME,
+    RunOptions,
+    read_run_inputs,
+    run_inputs,
+)
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,
     SELECTION_IDENTITY,
-    cache_native_compositions,
     compare,
     comparisons,
     controls,
@@ -46,42 +51,26 @@ pytestmark = RL_TEST_MARKS
         "initializer",
         "initializer-hf",
         "priority",
-        "stale-default",
-        "control-commit",
         "unbound-data",
         "allocation",
         "cached-default",
         "zero-spread",
         "missing-guard",
-        "omitted-default",
-        "omitted-current-nondefault",
-        "omitted-schema-nondefault",
         "omitted-candidate-default",
-        "schema-timeout",
         "protocol-temperature",
+        "family-assignment",
+        "initial-family-assignment",
         "evaluation-cadence",
         "malformed-seed",
     ],
 )
-def test_gate_compares_recorded_configuration_and_defaults(preset_table, recorded_runs, tmp_path, monkeypatch, case):
+def test_gate_compares_recorded_configuration_and_defaults(
+    preset_table, recorded_runs, tmp_path, monkeypatch, cache_native_compositions, case
+):
     preset = snowball_model.SNOWBALL.by_name["speed-medium" if case == "missing-guard" else "learning-medium"]
     setting = "trainer.policy.optimizer_config.lr=2e-6"
-    settings = (
-        ()
-        if case
-        in (
-            "stale-default",
-            "cached-default",
-            "zero-spread",
-            "omitted-default",
-            "omitted-current-nondefault",
-            "omitted-schema-nondefault",
-            "omitted-candidate-default",
-            "schema-timeout",
-        )
-        else (setting,)
-    )
-    inputs = RunInputs(preset_name=preset.name, settings=settings)
+    settings = () if case in {"cached-default", "zero-spread", "omitted-candidate-default"} else (setting,)
+    inputs = run_inputs(preset.name, settings=settings, preset=preset)
     if case.startswith("initializer"):
         name, version = "tests/custom-init", "2026.11.07"
         root = tmp_path / name / version
@@ -106,26 +95,14 @@ def test_gate_compares_recorded_configuration_and_defaults(preset_table, recorde
             )
             initializer = SkyRLPolicyModel(ArtifactStep.adopt(name, version, str(root), kind=SkyRLRun))
         inputs = inputs.model_copy(update={"init": recipe.stored_initializer(initializer, preset=preset)})
-    control_roots = controls(recorded_runs, preset.name)
-    if case == "zero-spread":
-        pin = gate.control_pin(preset, table=snowball_model.SNOWBALL)
-        control_roots = [
-            recorded_runs(
-                preset.name, gate.control_name(pin.preset, pin.commit, index, table=snowball_model.SNOWBALL), score=0.5
-            )
-            for index in range(pin.replicates)
-        ]
-    if case in ("stale-default", "omitted-current-nondefault"):
-        changed = setting if case == "stale-default" else 'generator.chat_template_kwargs={"enable_thinking":false}'
-        preset = replace(preset, recipe=replace(preset.recipe, config=preset.recipe.config.with_settings((changed,))))
-        preset_table(preset)
+    controls(recorded_runs, preset.name, score=0.5 if case == "zero-spread" else None)
     name = "users/test/config-" + case
     if case == "initializer-hf":
         with monkeypatch.context() as planning:
             planning.setattr(
                 skyrl_api, "discover_hf_checkpoints", lambda *_: pytest.fail("gate planning read the initializer export")
             )
-            planned = gate.validate_candidate(preset, inputs, table=snowball_model.SNOWBALL)
+            planned = gate.compose_preset(preset, inputs)
             assert planned["inputs"]["model"]["uri"].endswith("/<terminal-hf-export>")
         return
     if case == "priority":
@@ -134,68 +111,24 @@ def test_gate_compares_recorded_configuration_and_defaults(preset_table, recorde
             recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority="production")),
         )
         inputs = inputs.model_copy(update={"options": RunOptions.from_preset(override)})
-        gate.validate_candidate(override, inputs, table=snowball_model.SNOWBALL)
+        gate.compose_preset(override, inputs)
         table = snowball_model.SNOWBALL
         with monkeypatch.context() as altered:
-            altered.setattr(snowball_model, "SNOWBALL", replace(table, presets=(override,)))
+            single = replace(table, presets=(override,))
+            altered.setattr(snowball_model, "SNOWBALL", single)
             candidate = recorded_runs(preset.name, name, inputs=inputs)
         assert json.loads((candidate / "terminal.json").read_text())["config"]["iris"]["priority"] == "production"
     else:
         candidate = recorded_runs(preset.name, name, inputs=inputs)
-    omissions = {
-        "omitted-default": {
-            "config.skyrl.generator.chat_template_kwargs": {},
-            "config.inputs.starting_checkpoint": None,
-            "config.iris.role_topology": None,
-        },
-        "omitted-current-nondefault": {"config.skyrl.generator.chat_template_kwargs": {}},
-        "omitted-schema-nondefault": {"config.skyrl.trainer.policy.optimizer_config.weight_decay": 0.0},
-        "omitted-candidate-default": {"config.skyrl.generator.chat_template_kwargs": {}},
-        "schema-timeout": {"config.skyrl.generator.chat_template_kwargs": {}},
-    }.get(case, {})
-    if omissions:
-        omitted = [candidate] if case == "omitted-candidate-default" else control_roots
-        for old in omitted:
-            with edit_receipt(old) as receipt:
-                for path, original in omissions.items():
-                    parent, key = path.rsplit(".", 1)
-                    assert get_path(receipt, parent).pop(key) == original
-    if case == "schema-timeout":
-        cache_native_compositions(monkeypatch)
-        original_subprocess = subprocess.run
-        for diagnostic in ("timeout", "empty", "whitespace", "oserror"):
-            with monkeypatch.context() as unavailable:
-                unavailable.setattr(
-                    Provenance,
-                    "capture",
-                    lambda *_, tag=diagnostic: Provenance(tag, "commit-one", False, "branch", "test"),
-                )
-
-                def unavailable_defaults(command, *args, diagnostic=diagnostic, **kwargs):
-                    if any("OmegaConf.structured(launch_config.SkyRLLaunchConfig)" in str(value) for value in command):
-                        if diagnostic == "timeout":
-                            raise subprocess.TimeoutExpired(command, 120)
-                        if diagnostic == "oserror":
-                            raise FileNotFoundError("native composer executable missing")
-                        return subprocess.CompletedProcess(command, 1 if diagnostic == "whitespace" else 0, "", "\n")
-                    return original_subprocess(command, *args, **kwargs)
-
-                unavailable.setattr(subprocess, "run", unavailable_defaults)
-                report = compare(preset.name, "--candidate", name)
-                assert (
-                    report["verdict"] == "invalid" and "native configuration cannot be composed" in report["reason"]
-                ), report
-        return
+    if case == "omitted-candidate-default":
+        with edit_receipt(candidate) as receipt:
+            assert receipt["config"]["skyrl"]["generator"].pop("chat_template_kwargs") == {}
     reasons = {
-        "stale-default": ("control config differs",),
         "zero-spread": ("variation is zero",),
         "missing-guard": ("missing or non-finite guard metric",),
-        "omitted-current-nondefault": ("control config differs",),
-        "omitted-schema-nondefault": ("control config differs",),
         "omitted-candidate-default": ("skyrl.generator.chat_template_kwargs",),
     }.get(case, ())
     mutation = {
-        "control-commit": (control_roots[0], "result.provenance.base_commit", "wrong-commit", "does not match its pin"),
         "unbound-data": (candidate, "config.skyrl.data.train_data", ["/unbound/train.parquet"], "skyrl.data.train_data"),
         "allocation": (
             candidate,
@@ -217,6 +150,19 @@ def test_gate_compares_recorded_configuration_and_defaults(preset_table, recorde
             set_path(receipt, path, value)
     if case == "missing-guard":
         edit_metrics(candidate, lambda row: row.update({"policy/mismatch/staleness0/selected_tokens": 0}))
+    if case in {"family-assignment", "initial-family-assignment"}:
+        current = read_stored_skyrl_attempts(str(candidate))[0]
+        export_root = str(candidate / "exports")
+        rows = read_evaluations(export_root, attempt_id=current, evaluation="eval/")
+        task = next(row.task_id for row in rows if row.step == preset.updates)
+        reassigned = [
+            row.model_copy(update={"strata": row.strata.model_copy(update={"family": "alternate"})})
+            for row in rows
+            if row.task_id == task and (case == "family-assignment" or row.step == 0)
+        ]
+        assert {row.step for row in reassigned} == ({0, preset.updates} if case == "family-assignment" else {0})
+        write_evaluations(export_root, reassigned)
+        reasons = ("scoring groups differ",)
     if case == "evaluation-cadence":
         with edit_receipt(candidate) as receipt:
             evaluation = next(
@@ -267,7 +213,8 @@ def test_python_run_saves_typed_inputs_for_comparison(
             kind=preset.model.step.artifact_type,
         ),
     )
-    preset = replace(preset, model=local)
+    guards = snowball_model.SNOWBALL.by_name["learning-medium"].guards
+    preset = replace(preset, model=local, guards=guards)
     preset_table(preset)
     controls(recorded_runs, preset_name)
     tasks = selection if preset_name == "data-medium" else None
@@ -318,6 +265,8 @@ def test_python_run_saves_typed_inputs_for_comparison(
         fingerprint=built.runs[0].fingerprint(),
         inputs=built.inputs,
     )
+    with edit_receipt(source) as receipt:
+        receipt["result"]["started_at"] = "2026-11-06T17:40:00+00:00"
     staged = source.with_name("native-staging")
     source.rename(staged)
     (staged / RUN_INPUTS_FILENAME).unlink()

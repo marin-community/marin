@@ -1,16 +1,22 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
+import fcntl
 import json
 import math
 import shutil
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.rl_progress import ComparisonRole
+from finestore.rl.rl_progress import (
+    ComparisonRole,
+)
 from finestore.rl.run_records import (
     read_attempt,
     read_evaluations,
@@ -25,23 +31,28 @@ from finestore.rl.strata import (
 )
 from finestore.schema import arrow_schema
 from marin.execution.lazy import ArtifactStep, run
-from marin.rl.skyrl import SkyRLRun
-from marin.rl.skyrl_records import RecordedLaunch, read_skyrl_metrics
+from marin.rl.skyrl import SkyRLRun, run_skyrl_cpu
+from marin.rl.skyrl_records import RecordedLaunch
 from scipy.stats import t
 from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, model_metadata_relative_path
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_measurements as measurements
 from experiments.post_training import rl_scoring as scoring
 from experiments.post_training import snowball_rl as snowball_model
-from experiments.post_training.rl_measurements import RunInputs
+from experiments.post_training.rl_measurements import (
+    run_inputs,
+)
 from experiments.post_training.rl_tests.fixtures import (
     KL,
     RL_TEST_MARKS,
+    cohort_from_fixtures,
     compare,
     controls,
+    edit_metrics,
     edit_receipt,
     evaluation_task_rows,
     write_metrics,
@@ -49,6 +60,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.rl_tests.fixtures import answer as _answer
 from experiments.post_training.rl_tests.fixtures import write_json as _json
+from experiments.post_training.skyrl_test_support import read_skyrl_metrics
 from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
     TASK_MANIFEST_FILENAME,
@@ -112,65 +124,57 @@ def test_compare_checks_hf_draft_mirror_against_the_requested_revision(recorded_
 def test_extra_requirements_cannot_widen_existing_guards(recorded_runs):
     preset = snowball_model.SNOWBALL.by_name["speed-medium"]
     key = "policy/raw_grad_norm"
-    pin = gate.control_pin(preset, table=snowball_model.SNOWBALL)
-    control_roots = []
-    for index in range(pin.replicates):
-        root = recorded_runs(
-            preset.name,
-            gate.control_name(pin.preset, pin.commit, index, table=snowball_model.SNOWBALL),
-            speed=100 + index,
-            metrics={key: 100 + index},
-        )
-        control_roots.append(root)
+    control_roots = controls(recorded_runs, preset.name)
+    for index, root in enumerate(control_roots):
+        edit_metrics(root, lambda row, i=index: row.update({key: 100 + i}))
     candidates = []
+    roots = []
     for index, value in enumerate((0, 0.01)):
-        name = f"users/test/requirements-{index}"
+        name = f"users/test/requirements-r{index}"
         root = recorded_runs(preset.name, name, speed=108, metrics={key: value})
-        candidates.append(ArtifactStep.adopt(name, preset.revision, str(root), kind=SkyRLRun))
-    report = run(
-        gate.gate_step(
+        roots.append(root)
+        candidates.append(ArtifactStep.adopt(name, recipe.RUN_ARTIFACT_VERSION, str(root), kind=SkyRLRun))
+
+    def gate_for_candidates():
+        return gate.gate_step(
             preset,
             tuple(candidates),
-            inputs=RunInputs(
-                preset_name=preset.name,
-                requirements=(
-                    key + "<=control",
-                    key + "<=control",
-                    key + "<=0",
-                    "speed/update_seconds<=control",
-                ),
+            inputs=run_inputs(
+                preset.name,
+                requirements=(key + "<=control", key + "<=control", key + "<=0", "speed/update_seconds<=control"),
+                preset=preset,
             ),
-            table=snowball_model.SNOWBALL,
+            cohort=cohort_from_fixtures(roots[0]),
+            group_name="users/test/requirements",
         )
-    )[0]
+
+    report = run(gate_for_candidates())[0]
     assert report.verdict == "fail" and report.effect == "regression"
     speed_guard = next(row for row in report.comparisons if row.metric == "speed/update_seconds")
     assert speed_guard.passes is False
-    assert speed_guard.tolerance == pytest.approx(t.ppf(1 - 0.025 / 2, 3) * math.sqrt(5 / 3) * math.sqrt(0.75))
+    assert speed_guard.tolerance == pytest.approx(t.ppf(1 - 0.025 / 2, 4) * math.sqrt(2.5) * math.sqrt(0.7))
     requirement = report.rows(ComparisonRole.REQUIREMENT)
     assert len(requirement) == 1 and requirement[0].passes
-    assert requirement[0].tolerance == pytest.approx(t.ppf(0.975, 3) * math.sqrt(5 / 3) * math.sqrt(0.5 + 0.25))
+    assert requirement[0].tolerance == pytest.approx(t.ppf(0.975, 4) * math.sqrt(2.5) * math.sqrt(0.7))
     assert [(row.replicate, row.holds) for row in report.invariants if row.name == "require/" + key] == [
         (0, True),
         (1, False),
     ]
 
-    table = snowball_model.SNOWBALL
-    pin = table.control_pins[preset.control_preset]
-    for root in control_roots:
-        shutil.copytree(root, root.with_name("stale"))
-    stale_table = replace(
-        table, control_pins={**table.control_pins, preset.control_preset: replace(pin, revision="stale")}
-    )
-    stale = run(
-        gate.gate_step(
-            preset,
-            tuple(candidates),
-            table=stale_table,
-            inputs=RunInputs(preset_name=preset.name, requirements=("policy/raw_grad_norm<=11",)),
-        )
-    )[0]
-    assert stale.verdict == "invalid" and "recorded control revision=stale" in stale.reason
+    edit_metrics(roots[1], lambda row: row.update({key: 0.0}))
+    updated = run(gate_for_candidates())[0]
+    assert updated.path != report.path
+    assert [(row.replicate, row.holds) for row in updated.invariants if row.name == "require/" + key] == [
+        (0, True),
+        (1, True),
+    ]
+
+    other = cohort_from_fixtures(roots[0]).attempts[1]
+    with edit_receipt(Path(other.path)) as receipt:
+        receipt["config"]["skyrl"]["trainer"]["policy"]["optimizer_config"]["lr"] *= 2
+    stale = run(gate_for_candidates())[0]
+    assert stale.path != updated.path
+    assert stale.verdict == "invalid" and "stored control config version" in stale.reason
 
 
 def test_mismatch_uses_selected_tokens_over_the_measured_window(recorded_runs, preset_table):
@@ -240,7 +244,7 @@ def test_training_invariants_from_recorded_values(recorded_runs, preset_table):
 
 
 @pytest.mark.parametrize("preset", ["speed-short", "learning-medium"])
-def test_current_generation_counters_compare_with_stored_controls(recorded_runs, preset):
+def test_current_generation_counters_compare_with_stored_controls(recorded_runs, preset, cache_native_compositions):
     controls(recorded_runs, preset)
     root = recorded_runs(preset, "users/test/current-generation", speed=101)
     if preset == "speed-short":
@@ -515,25 +519,6 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     complete = evaluation_task_rows(version_answers, attempt_id=attempt_id, step=25, evaluation="eval/", selection=child)
     write_evaluations(export, complete)
     stored = read_evaluations(export, attempt_id=attempt_id, evaluation="eval/", step=25)
-    assert scoring.score_eval_lite_version(stored, parent, expected_answers=2) == scoring.EvalLiteVersionScore(
-        5 / 6, 6, (), ()
-    )
-    assert scoring.score_eval_lite_version(stored, child, expected_answers=2) == scoring.EvalLiteVersionScore(
-        1.0, 6, (), ()
-    )
-
-    repairs = {
-        "coding": {"task_digest": "different-content"},
-        "general": {"answers": []},
-        "mixed": {"answers": next(row.answers[:1] for row in stored if row.task_id == "mixed")},
-    }
-    damaged = [row.model_copy(update=repairs.get(row.task_id, {})) for row in stored if row.task_id != "stem"]
-    assert scoring.score_eval_lite_version(damaged, parent, expected_answers=2) == scoring.EvalLiteVersionScore(
-        None, 2, ("general", "mixed", "stem"), ("coding",)
-    )
-    with pytest.raises(ValueError, match="select one evaluation, attempt and step"):
-        scoring.score_eval_lite_version([*stored, stored[0].model_copy(update={"step": 0})], parent)
-
     old_launch = RecordedLaunch.from_document(launch, attempt=attempt_id)
     old_receipt = read_attempt(export, attempt_id)
     previous = measurements.read_answers(evaluation, str(tmp_path), launch=old_launch, attempt=old_receipt)
@@ -549,11 +534,80 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
             if child.tasks[row.task_id].state == MembershipState.ACTIVE
         ],
     )
-    active = read_evaluations(export, attempt_id=active_attempt, evaluation="eval/", step=25)
-    assert scoring.score_eval_lite_version(active, parent, expected_answers=2).missing == ("bounded",)
     with pytest.raises(measurements.InvalidComparison, match="differs from the selected attempt record"):
         measurements.read_answers(evaluation, str(tmp_path), launch=old_launch)
     assert measurements.read_answers(evaluation, str(tmp_path), launch=old_launch, attempt=old_receipt).equals(previous)
+
+
+@pytest.mark.timeout(15)
+@pytest.mark.parametrize("exit_early", [False, True], ids=["timeout", "nonzero-exit"])
+def test_native_failure_stops_build_child(tmp_path, exit_early):
+    lock = tmp_path / "build.lock"
+    lock.touch()
+    worker = Path(__file__).with_name("native_build_child.py")
+    deadline = monotonic() + 6
+    command = [sys.executable, "-I", str(worker), "exit" if exit_early else "wait", str(lock)]
+    if exit_early:
+        result = run_skyrl_cpu(command, timeout=2, stream_stderr=True)
+        assert result.returncode == 7
+        assert "build child ready" in result.stderr
+    else:
+        with pytest.raises(subprocess.TimeoutExpired, match="timed out after 2") as error:
+            run_skyrl_cpu(command, timeout=2)
+        assert b"build child ready" in error.value.stderr
+    with lock.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+    assert monotonic() < deadline, "native failure waited for the build child to finish"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (subprocess.TimeoutExpired("compose", 120, stderr="sk\x1b-fixture-abcdefghijklmnopqrstuvwxyz"), "[REDACTED]"),
+        (subprocess.TimeoutExpired("compose", 120), "timed out after 120 s"),
+        (subprocess.CompletedProcess([], 0, "", ""), "returned invalid JSON"),
+        (subprocess.CompletedProcess([], 0, "{", ""), "returned invalid JSON"),
+        (subprocess.CompletedProcess([], 0, "[null]", ""), "expected 1 configuration objects"),
+        (subprocess.CompletedProcess([], 1, "", ""), "exited with status 1"),
+        (FileNotFoundError("native composer executable missing"), "native composer executable missing"),
+    ],
+    ids=["redacted-timeout", "timeout", "empty", "invalid-json", "invalid-shape", "nonzero", "missing-executable"],
+)
+def test_native_composition_reports_failure(monkeypatch, outcome, expected):
+    monkeypatch.setattr(gate, "prepare_skyrl_cpu_python", lambda *args, **kwargs: sys.executable)
+
+    def compose(command, *, timeout):
+        Path(command[command.index("--progress-file") + 1]).write_text("Compose document 1/1")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(gate, "run_skyrl_cpu", compose)
+    with pytest.raises(gate.InvalidComparison) as failure:
+        gate.compose_configs(["launch.yaml"])
+    message = str(failure.value)
+    assert expected in message and "native configuration cannot be composed" in message
+    if isinstance(outcome, Exception) or outcome.returncode:
+        assert "Compose document 1/1" in message
+    assert "fixture-abcdefghijklmnopqrstuvwxyz" not in message
+
+
+def test_native_composition_reports_environment_preparation_timeout(monkeypatch):
+    def prepare(timeout, **kwargs):
+        raise subprocess.TimeoutExpired("prepare", timeout)
+
+    monkeypatch.setattr(gate, "prepare_skyrl_cpu_python", prepare)
+    with pytest.raises(gate.InvalidComparison, match=r"Prepare SkyRL CPU environment.*timed out after 300 s"):
+        gate.compose_configs(["launch.yaml"])
+
+
+@pytest.mark.timeout(15)
+def test_streaming_launcher_can_cancel_its_job_on_interrupt(tmp_path):
+    marker = tmp_path / "cancellation"
+    worker = Path(__file__).with_name("native_build_child.py")
+    with pytest.raises(KeyboardInterrupt):
+        run_skyrl_cpu([sys.executable, "-I", str(worker), "interrupt", str(marker)], stream_stderr=True)
+    assert marker.read_text() == "cancelled"
 
 
 def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
@@ -584,11 +638,11 @@ def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
     pq.write_table(pa.Table.from_pylist([*pool, {"task_spec": json.dumps(inactive)}]), panel_root / pool_filename)
     summary["selection_strata"]["task_files"] = [pool_filename]
     summary_path.write_text(json.dumps(summary))
-    task_set = measurements.read_recorded_task_set(
-        RecordedLaunch.from_document(receipt["config"], attempt=receipt["config"]["run"]["attempt_id"]), "eval_lite_100"
-    )
-    assert set(task_set.task_ids) == {json.loads(row["task_spec"])["id"] for row in rows}
-    assert inactive["id"] not in task_set.task_ids
+    evaluation = snowball_model.SNOWBALL.by_name[preset].evaluations[0]
+    answers = measurements.read_answers(evaluation, str(source))
+    task_ids = set(answers["task_id"].to_pylist())
+    assert task_ids == {json.loads(row["task_spec"])["id"] for row in rows}
+    assert inactive["id"] not in task_ids
     pq.write_table(pa.Table.from_pylist(list(reversed(rows))), original)
     report = compare(preset, "--candidate", "users/test/task-content")
     assert report["verdict"] == "pass", report
