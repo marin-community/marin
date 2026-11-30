@@ -28,8 +28,8 @@ from taskcompendium.convert.answers import (
     json_schema_task,
     numeric_answer_task,
 )
-from taskcompendium.harbor.oracle import OracleCommandBinding, write_oracle_command
 from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.harbor.oracle import OracleCommandBinding, write_oracle_command
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
@@ -438,9 +438,7 @@ JUDGE_CONNECTION = JudgeConnection("https://judge.invalid/v1", "credential")
 def patch_judged_grade(monkeypatch, result: GradeResult) -> None:
     """Grade every control locally with ``result`` on a task the gate treats as judge-graded."""
     monkeypatch.setattr(controls_module, "grades_with_judge", lambda grader: True)
-    monkeypatch.setattr(
-        controls_module, "grade_task", lambda task, attempt, judge_connection=None: result
-    )
+    monkeypatch.setattr(controls_module, "grade_task", lambda task, attempt, judge_connection=None: result)
 
 
 def judged_checks(task: TaskSpec, controls: Controls, monkeypatch, result: GradeResult) -> list:
