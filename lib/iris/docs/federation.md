@@ -10,27 +10,33 @@ This page is the job model. For the auth, networking, and DNS that carry a hando
 
 ## Durable submissions
 
-`IrisClient.submit_durable(request)` accepts a prepared `LaunchJobRequest` and
-returns an admission receipt. Set `request.submission_id` to a caller-selected
-UUID and `request.existing_job_policy` to `EXISTING_JOB_POLICY_ERROR`. Record the
-UUID and immutable execution inputs before dispatch; retry the same prepared
-request after a lost response or caller restart under the same authenticated
-principal and native owning job. A differently named root has a different caller
-scope and cannot recover the original admission. For secrets, persist a
-secret-free request template and exact version-pinned secret references. Resolve
-the same versions in memory and rehydrate only the template's secret fields.
-Preserve all other fields. Changed secret bytes under the same UUID return
-`ALREADY_EXISTS`; never select the latest version or mint a new UUID to recover
-an ambiguous admission. Keep secret values out of caller ledgers and receipts.
+Use `IrisClient.prepare_job(...)` to build a `LaunchJobRequest` with the same
+hierarchy, environment, topology and workspace preparation as `submit`. Its
+name policy defaults to `EXISTING_JOB_POLICY_ERROR`. Assign a caller-persisted
+UUID to `request.submission_id`, then call `IrisClient.submit_durable(request)`
+to receive an admission receipt. Preparation sends no admission RPC.
 
-The client refreshes hop freshness but does not build a workspace, inherit an
-environment, or resolve execution defaults. The fingerprint covers the submitted
-protobuf spec, normalizing inline workspace/workdir bytes to content digests and
-excluding the submission UUID and client revision date. The receipt digest is
-server-authoritative and opaque to clients, since protobuf schema versions can
-serialize fields in different orders. Changing execution inputs
-under an existing UUID returns `ALREADY_EXISTS`. Do not reconstruct a retry from
-job status: admission may have resolved defaults in the stored request.
+Record the UUID and immutable execution inputs before dispatch. Retry the same
+prepared request after a lost response or caller restart under the same
+authenticated principal and native owning job. A differently named root has a
+different caller scope and cannot recover the original admission. For secrets, store a
+secret-free request template and exact version-pinned secret references. Resolve
+the same pinned versions in memory and rehydrate only the template's secret
+fields; preserve every other field. Never persist secret values in the caller's
+ledger or receipts. Selecting the latest secret version after a restart can
+change the execution input: changed secret bytes under the same UUID return
+`ALREADY_EXISTS`, even if every other input is identical. An ambiguous admission
+must not be retried under a new UUID.
+
+`submit_durable` refreshes hop freshness and sends the prepared request without
+rebuilding workspaces or inheriting environment values again. The server hashes
+the submitted protobuf spec, normalizing inline workspace/workdir bytes to content
+digests and excluding the submission UUID and client revision date. The receipt's
+`request_sha256` is server-authoritative and opaque to clients; protobuf schema
+versions can serialize fields in different orders. Clients validate the request
+UUID, admission UUID and job identity. Changing execution inputs under an existing
+UUID returns `ALREADY_EXISTS`. Do not reconstruct a retry from job status:
+admission may have resolved defaults in the stored request.
 
 The receipt and job admission commit in one SQLite transaction. Identical retries
 return the original request digest, admission UUID, canonical job ID and submission

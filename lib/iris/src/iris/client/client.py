@@ -954,7 +954,67 @@ class IrisClient:
         egress_allow: Sequence[str] = (),
         submit_argv: list[str] | None = None,
     ) -> Job:
-        """Submit a job with automatic job_id hierarchy.
+        """Prepare and submit a job using the legacy name-based admission policy."""
+        request = self.prepare_job(
+            entrypoint=entrypoint,
+            name=name,
+            resources=resources,
+            environment=environment,
+            ports=ports,
+            scheduling_timeout=scheduling_timeout,
+            constraints=constraints,
+            coscheduling=coscheduling,
+            replicas=replicas,
+            max_retries_failure=max_retries_failure,
+            max_retries_preemption=max_retries_preemption,
+            max_task_failures=max_task_failures,
+            timeout=timeout,
+            termination_grace=termination_grace,
+            user=user,
+            preemption_policy=preemption_policy,
+            existing_job_policy=existing_job_policy,
+            task_image=task_image,
+            priority_band=priority_band,
+            container_profile=container_profile,
+            egress_policy=egress_policy,
+            egress_allow=egress_allow,
+            submit_argv=submit_argv,
+        )
+        try:
+            canonical_id = self._cluster_client.launch_prepared(request)
+        except ConnectError as exc:
+            if exc.code == Code.ALREADY_EXISTS:
+                raise JobAlreadyExists(str(exc)) from exc
+            raise
+        return Job(self, canonical_id)
+
+    def prepare_job(
+        self,
+        entrypoint: Entrypoint,
+        name: str,
+        resources: ResourceSpec,
+        environment: EnvironmentSpec | None = None,
+        ports: list[str] | None = None,
+        scheduling_timeout: Duration | None = None,
+        constraints: list[Constraint] | None = None,
+        coscheduling: CoschedulingConfig | None = None,
+        replicas: int = 1,
+        max_retries_failure: int = 0,
+        max_retries_preemption: int = 1000,
+        max_task_failures: int = 0,
+        timeout: Duration | None = None,
+        termination_grace: Duration | None = None,
+        user: str | None = None,
+        preemption_policy: job_pb2.JobPreemptionPolicy = job_pb2.JOB_PREEMPTION_POLICY_UNSPECIFIED,
+        existing_job_policy: job_pb2.ExistingJobPolicy = job_pb2.EXISTING_JOB_POLICY_ERROR,
+        task_image: str | None = None,
+        priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
+        container_profile: job_pb2.ContainerProfile = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
+        egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
+        egress_allow: Sequence[str] = (),
+        submit_argv: list[str] | None = None,
+    ) -> controller_pb2.Controller.LaunchJobRequest:
+        """Freeze a job request with resolved hierarchy, environment and workspace.
 
         Args:
             entrypoint: Job entrypoint (callable + args/kwargs)
@@ -1001,11 +1061,10 @@ class IrisClient:
                 cluster. An explicit ``egress_policy`` must be ALLOWLIST.
 
         Returns:
-            Job handle for the submitted job
+            Prepared request. Assign a persisted submission_id before submit_durable.
 
         Raises:
             ValueError: If the name is invalid or replicas < 1.
-            JobAlreadyExists: If a job with the same name already exists
         """
         if "/" in name:
             raise ValueError("Job name cannot contain '/'")
@@ -1099,37 +1158,30 @@ class IrisClient:
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 
-        try:
-            canonical_id = self._cluster_client.submit_job(
-                job_id=job_id,
-                entrypoint=entrypoint,
-                resources=resources_proto,
-                environment=environment_proto,
-                ports=ports,
-                scheduling_timeout=scheduling_timeout,
-                constraints=constraints_proto,
-                coscheduling=coscheduling_proto,
-                replicas=replicas,
-                max_retries_failure=max_retries_failure,
-                max_retries_preemption=max_retries_preemption,
-                max_task_failures=max_task_failures,
-                timeout=timeout,
-                termination_grace=termination_grace,
-                preemption_policy=preemption_policy,
-                existing_job_policy=existing_job_policy,
-                task_image=task_image,
-                priority_band=priority_band,
-                container_profile=container_profile,
-                egress_policy=egress_policy,
-                egress_allow=parse_egress_rules(egress_allow),
-                submit_argv=submit_argv,
-            )
-        except ConnectError as e:
-            if e.code == Code.ALREADY_EXISTS:
-                raise JobAlreadyExists(str(e)) from e
-            raise
-
-        return Job(self, canonical_id)
+        return self._cluster_client.prepare_job(
+            job_id=job_id,
+            entrypoint=entrypoint,
+            resources=resources_proto,
+            environment=environment_proto,
+            ports=ports,
+            scheduling_timeout=scheduling_timeout,
+            constraints=constraints_proto,
+            coscheduling=coscheduling_proto,
+            replicas=replicas,
+            max_retries_failure=max_retries_failure,
+            max_retries_preemption=max_retries_preemption,
+            max_task_failures=max_task_failures,
+            timeout=timeout,
+            termination_grace=termination_grace,
+            preemption_policy=preemption_policy,
+            existing_job_policy=existing_job_policy,
+            task_image=task_image,
+            priority_band=priority_band,
+            container_profile=container_profile,
+            egress_policy=egress_policy,
+            egress_allow=parse_egress_rules(egress_allow),
+            submit_argv=submit_argv,
+        )
 
     def job_status(self, job_id: JobName) -> JobStatus:
         """Return the current snapshot for a logical Job name."""

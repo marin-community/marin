@@ -52,6 +52,34 @@ class ClusterClient(Protocol):
         submit_argv: list[str] | None = None,
     ) -> JobName: ...
 
+    def prepare_job(
+        self,
+        job_id: JobName,
+        entrypoint: Entrypoint,
+        resources: job_pb2.ResourceSpecProto,
+        environment: job_pb2.EnvironmentConfig | None = None,
+        ports: list[str] | None = None,
+        scheduling_timeout: Duration | None = None,
+        constraints: list[job_pb2.Constraint] | None = None,
+        coscheduling: job_pb2.CoschedulingConfig | None = None,
+        replicas: int = 1,
+        max_retries_failure: int = 0,
+        max_retries_preemption: int = 1000,
+        max_task_failures: int = 0,
+        timeout: Duration | None = None,
+        termination_grace: Duration | None = None,
+        preemption_policy: job_pb2.JobPreemptionPolicy = job_pb2.JOB_PREEMPTION_POLICY_UNSPECIFIED,
+        existing_job_policy: job_pb2.ExistingJobPolicy = job_pb2.EXISTING_JOB_POLICY_UNSPECIFIED,
+        task_image: str | None = None,
+        priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
+        container_profile: job_pb2.ContainerProfile = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
+        egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
+        egress_allow: Sequence[job_pb2.EgressRule] = (),
+        submit_argv: list[str] | None = None,
+    ) -> controller_pb2.Controller.LaunchJobRequest: ...
+
+    def launch_prepared(self, request: controller_pb2.Controller.LaunchJobRequest) -> JobName: ...
+
     def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus: ...
 
     def get_job_states(self, job_ids: list[JobName]) -> dict[str, int]:

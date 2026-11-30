@@ -19,7 +19,7 @@ from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, any_region_constraint
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.preemption import TERMINATION_GRACE_ENV
-from iris.rpc import job_pb2
+from iris.rpc import controller_pb2, job_pb2
 from rigging.secrets import SecretBehavior
 
 
@@ -29,21 +29,24 @@ def dummy_entrypoint():
 
 @dataclass
 class _RecordingClusterClient:
-    """Records submit_job kwargs without running anything."""
+    """Records the prepared environment without running anything."""
 
     captured_env: dict = field(default_factory=dict)
     captured_secrets: dict = field(default_factory=dict)
     captured_constraints: list = field(default_factory=list)
     captured_setup_scripts: list = field(default_factory=list)
 
-    def submit_job(self, *, job_id=None, environment=None, constraints=None, **kwargs) -> JobName:
-        if environment:
-            self.captured_env = dict(environment.env_vars)
-            self.captured_secrets = dict(environment.secrets)
-            self.captured_setup_scripts = list(environment.setup_scripts)
-        if constraints:
-            self.captured_constraints = list(constraints)
-        return job_id or JobName.root("test", "dummy")
+    def prepare_job(self, *, job_id, environment, constraints, **kwargs):
+        return controller_pb2.Controller.LaunchJobRequest(
+            name=job_id.to_wire(), environment=environment, constraints=constraints or []
+        )
+
+    def launch_prepared(self, request):
+        self.captured_env = dict(request.environment.env_vars)
+        self.captured_secrets = dict(request.environment.secrets)
+        self.captured_setup_scripts = list(request.environment.setup_scripts)
+        self.captured_constraints = list(request.constraints)
+        return JobName.from_wire(request.name)
 
     def shutdown(self, wait: bool = True) -> None:
         pass
