@@ -474,11 +474,11 @@ def moe_mlp(
     This helper handles dispatch/permute/unpermute (+EP collectives) from
     precomputed token-to-expert assignments. Routing logits/top-k selection
     stays in the caller (e.g. model MLP block). Pass packed gate/up weights or
-    the two matrices separately to defer packing until dispatch.
+    the separate `(gate, up)` matrices to defer packing until dispatch.
 
     `implementation="selected_ep_decode"` slices resident expert matrices for
-    one token row per shard on an EP-only mesh. Other layouts and precision
-    modes use grouped ring dispatch.
+    one token row per shard on an EP-only mesh. The fallback uses grouped
+    ring dispatch with expert parallelism and scatter on local experts.
 
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.
