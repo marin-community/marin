@@ -18,6 +18,26 @@ _HARRIER_LOAD_LOCK = Lock()
 
 
 @dataclass(frozen=True)
+class CudaNumerics:
+    attention_backend: Literal["math"]
+    bf16_reduced_precision_reduction: bool
+    allow_tf32: bool
+
+
+CUDA_NUMERICS = CudaNumerics("math", False, False)
+
+
+def cuda_numerics() -> CudaNumerics:
+    """Apply and report the CUDA arithmetic policy qualified against CPU vectors."""
+    import torch  # noqa: PLC0415 - optional GPU inference dependency
+
+    torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
+    return CudaNumerics(
+        "math", torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction, torch.backends.cuda.matmul.allow_tf32
+    )
+
+
+@dataclass(frozen=True)
 class HarrierConfig:
     model: str
     revision: str
@@ -53,6 +73,8 @@ class HarrierEmbedder:
         import torch  # noqa: PLC0415 - optional CPU/GPU inference dependency
 
         config = self.config
+        if config.device == "cuda":
+            cuda_numerics()
         if not texts:
             return np.empty((0, config.dimensions), dtype=np.float32)
         encoded = self.tokenizer(texts, padding=False, truncation=False)
@@ -77,11 +99,13 @@ class HarrierEmbedder:
             lengths = inputs["attention_mask"].sum(dim=1)
             inputs = inputs.to(config.device)
             positions = (lengths - 1).to(config.device)
-            # cuDNN SDPA rejects some padded GB200 batches without trying another backend.
+            # CUDA uses the math attention policy qualified against the frozen CPU vectors.
             with (
                 torch.inference_mode(),
                 torch.nn.attention.sdpa_kernel(
-                    [
+                    [torch.nn.attention.SDPBackend.MATH]
+                    if config.device == "cuda"
+                    else [
                         torch.nn.attention.SDPBackend.FLASH_ATTENTION,
                         torch.nn.attention.SDPBackend.EFFICIENT_ATTENTION,
                         torch.nn.attention.SDPBackend.MATH,

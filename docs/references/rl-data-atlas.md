@@ -301,11 +301,16 @@ accelerator acceptance remains blocked.
 When accelerator execution is authorized, use `--action submit-parity` with that
 input reference and the registered GPU job name. Acceptance still requires minimum
 vector cosine 0.999 and curriculum-area agreement 0.995. A failed check selects no
-accelerator. After acceptance, submit the normal release graph with `--stage embed`
+accelerator. The CUDA numerical policy is math-SDPA with reduced-precision BF16
+matmul reductions disabled. The receipt records that policy and embedding requires
+an exact policy match. A numerical-driver continuation reuses the same sealed
+inventory panel, independently attests its producer, and verifies unchanged
+cache-key, text-rendering and routing code; it does not resample.
+After acceptance, submit the normal release graph with `--stage embed`
 and its registered job name. The graph consumes the sealed runtime selection as a
 dependency, checks the actual GPU/Torch/CUDA runtime against the receipt, and keeps
 the original data plan unchanged. The isolated embed root has a six-hour deadline,
-which also bounds its child; the H100 child uses four local workers and at most
+which also bounds its child; the H100 child uses one local worker and at most
 16 CPU cores and 128 GiB RAM. A CPU selection can instead be sealed with
 `--action select-cpu` after inspecting the inventory.
 

@@ -12,7 +12,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.curriculum.alignment import CurriculumAnchor, CurriculumVectors
 from taskcompendium.pipeline.curriculum.models import EmbeddingSpec
 
-from experiments.post_training.task_curation.harrier_parity import accepted_cuda_parity, measure_parity
+from experiments.post_training.task_curation.harrier_parity import accepted_cuda_parity, area_flips, measure_parity
 
 
 def curriculum() -> CurriculumVectors:
@@ -69,7 +69,7 @@ def test_area_agreement_acceptance_boundary_for_2048_keys(flipped, accepted):
             measured.require_accepted()
 
 
-@pytest.mark.parametrize("changed", [None, "accepted", "embedding_spec_sha256", "gpu", "torch", "cuda"])
+@pytest.mark.parametrize("changed", [None, "accepted", "embedding_spec_sha256", "gpu", "torch", "cuda", "numerics"])
 def test_cuda_acceptance_requires_the_measured_specification_and_runtime(tmp_path, monkeypatch, changed):
     spec = EmbeddingSpec(
         model="fixture", revision="1", tokenizer_revision="1", dimensions=2, max_tokens=16, compute_dtype="bfloat16"
@@ -86,6 +86,7 @@ def test_cuda_acceptance_requires_the_measured_specification_and_runtime(tmp_pat
             "area_agreement": 1.0,
             "facet_agreement": {"subject_domain": 1.0},
         },
+        "numerics": {"attention_backend": "math", "bf16_reduced_precision_reduction": False, "allow_tf32": False},
         "gpu": "accepted GPU",
         "torch": "accepted Torch",
         "cuda": "accepted CUDA",
@@ -94,13 +95,22 @@ def test_cuda_acceptance_requires_the_measured_specification_and_runtime(tmp_pat
         sys.modules,
         "torch",
         SimpleNamespace(
+            backends=SimpleNamespace(
+                cuda=SimpleNamespace(
+                    matmul=SimpleNamespace(allow_bf16_reduced_precision_reduction=True, allow_tf32=False)
+                )
+            ),
             __version__="accepted Torch",
             version=SimpleNamespace(cuda="accepted CUDA"),
             cuda=SimpleNamespace(get_device_name=lambda: "accepted GPU"),
         ),
     )
     if changed is not None:
-        receipt[changed] = False if changed == "accepted" else "different"
+        receipt[changed] = (
+            {"attention_backend": "math", "bf16_reduced_precision_reduction": True, "allow_tf32": False}
+            if changed == "numerics"
+            else False if changed == "accepted" else "different"
+        )
     path = tmp_path / "parity.json"
     path.write_text(json.dumps(receipt))
     if changed is not None:
@@ -110,3 +120,13 @@ def test_cuda_acceptance_requires_the_measured_specification_and_runtime(tmp_pat
     accepted = accepted_cuda_parity(str(path), spec)
     assert accepted.uri == str(path)
     assert accepted.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_flip_diagnostics_preserve_the_strict_assignment_failure():
+    reference = np.asarray([[1, 0.999]], dtype=np.float32)
+    candidate = np.asarray([[0.999, 1]], dtype=np.float32)
+    details = area_flips(reference, candidate, curriculum())
+    assert len(details) == 1 and details[0]["row"] == 0
+    assert details[0]["reference"][0]["subject_id"] == "a"
+    assert details[0]["candidate"][0]["subject_id"] == "b"
+    assert details[0]["reference"][0]["similarity"] - details[0]["reference"][1]["similarity"] < 0.001

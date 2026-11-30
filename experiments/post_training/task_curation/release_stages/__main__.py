@@ -534,11 +534,17 @@ def mode_embedding_execution(args) -> int:
         raise ValueError("Embedding CLI selection differs from its frozen plan")
     if args.action in ("inventory", "parity"):
         logging.basicConfig(level=logging.INFO, force=True)
-        worker = embedding_execution.run_inventory if args.action == "inventory" else embedding_execution.run_parity
-        result = worker(reference, repo_root=REPO_ROOT)
+        if args.action == "inventory":
+            result = embedding_execution.run_inventory(reference, repo_root=REPO_ROOT)
+        else:
+            if args.parity_driver is None:
+                raise ValueError("Parity execution requires its separately attested driver")
+            driver_ref = ArtifactRef.model_validate_json(args.parity_driver.read_text())
+            result = embedding_execution.run_parity(reference, driver_ref, repo_root=REPO_ROOT)
         print("MEASURED_EMBEDDING_EXECUTION " + result.model_dump_json(), flush=True)
         return 0
-    if require_clean_landed_checkout() != inputs.producer_revision:
+    revision = require_clean_landed_checkout()
+    if args.action != "submit-parity" and revision != inputs.producer_revision:
         raise ValueError("Embedding executable differs from its sealed producer")
     if args.action == "select-cpu":
         print("SELECTED_CPU " + embedding_execution.select_cpu(reference).model_dump_json())
@@ -546,8 +552,12 @@ def mode_embedding_execution(args) -> int:
     if not args.job_name or args.cluster != inputs.cluster:
         raise ValueError("Embedding submission requires the registered name and exact cluster")
     parity = args.action == "submit-parity"
+    references = {"embedding-execution.ref.json": reference}
+    driver_args = ()
     if parity:
-        embedding_execution.verified_inventory(inputs)
+        driver_ref = embedding_execution.prepare_parity_driver(reference, REPO_ROOT)
+        references["embedding-parity-driver.ref.json"] = driver_ref
+        driver_args = ("--parity-driver", "embedding-parity-driver.ref.json")
     resources = ResourceSpec(
         cpu=8,
         memory="64GiB" if parity else "32GiB",
@@ -560,7 +570,7 @@ def mode_embedding_execution(args) -> int:
         timeout=Duration.from_hours(1 if parity else 2),
         secrets=(),
         extras=("gpu",) if parity else (),
-        references={"embedding-execution.ref.json": reference},
+        references=references,
         command=(
             "uv",
             "run",
@@ -576,6 +586,7 @@ def mode_embedding_execution(args) -> int:
             "parity" if parity else "inventory",
             "--inputs",
             "embedding-execution.ref.json",
+            *driver_args,
         ),
     )
     print("SUBMITTED_EMBEDDING_EXECUTION " + submit_worker(inputs, specification))
@@ -1045,6 +1056,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="prepare",
     )
     embedding_parser.add_argument("--inputs", type=Path)
+    embedding_parser.add_argument("--parity-driver", type=Path)
     embedding_parser.add_argument("--prior-plan")
     embedding_parser.add_argument("--output-ref", type=Path)
     embedding_parser.add_argument("--cluster")

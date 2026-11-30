@@ -8,6 +8,7 @@ import heapq
 import json
 import logging
 import sqlite3
+import subprocess
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.reader import ReadView
 from marin.execution.artifact import read_record
+from marin.processing.embeddings.harrier import CUDA_NUMERICS, CudaNumerics
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -147,6 +149,75 @@ class EmbeddingCacheInventory(BaseModel):
     completed_at: str
 
 
+CACHE_KEY_CODE = (
+    "lib/taskcompendium/src/taskcompendium/pipeline/curriculum/embedding.py",
+    "lib/taskcompendium/src/taskcompendium/pipeline/curriculum/models.py",
+    "lib/taskcompendium/src/taskcompendium/identity.py",
+    "lib/zephyr/src/zephyr/shard_keys.py",
+)
+
+
+class ParityDriver(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["atlas-embedding-parity-driver-v1"] = "atlas-embedding-parity-driver-v1"
+    inputs: ArtifactRef
+    inventory: ArtifactRef
+    producer_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    producer_tree_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    cache_key_code: dict[str, str]
+    numerics: CudaNumerics
+
+
+def prepare_parity_driver(reference: ArtifactRef, repo_root: Path) -> ArtifactRef:
+    """Reuse the exact measured panel while separately attesting a new numerical driver."""
+    inputs = EmbeddingExecutionInputs.model_validate(read_ref(reference))
+    verify_inputs(inputs)
+    inventory = verified_inventory(inputs)
+    original_tree = subprocess.check_output(
+        ["git", "rev-parse", f"{inputs.producer_revision}^{{tree}}"], cwd=repo_root, text=True
+    ).strip()
+    if original_tree != inputs.producer_tree_sha:
+        raise ValueError("Original inventory producer tree differs from its sealed attestation")
+    code = {}
+    for relative in CACHE_KEY_CODE:
+        original = subprocess.check_output(["git", "show", f"{inputs.producer_revision}:{relative}"], cwd=repo_root)
+        current = (repo_root / relative).read_bytes()
+        if original != current:
+            raise ValueError("Parity continuation changed cache-key, rendering or routing code")
+        code[relative] = hashlib.sha256(current).hexdigest()
+    producer = guard.repo_head(repo_root)
+    tree = subprocess.check_output(["git", "rev-parse", f"{producer}^{{tree}}"], cwd=repo_root, text=True).strip()
+    driver = ParityDriver(
+        inputs=reference,
+        inventory=inventory.reference,
+        producer_revision=producer,
+        producer_tree_sha=tree,
+        cache_key_code=code,
+        numerics=CUDA_NUMERICS,
+    )
+    document = driver.model_dump(mode="json")
+    return seal_json(
+        str(StoragePath(inputs.artifact_root) / "parity-drivers" / f"{canonical_sha256(document)}.json"), document
+    )
+
+
+def verify_parity_driver(reference: ArtifactRef, inputs_ref: ArtifactRef, repo_root: Path) -> ParityDriver:
+    driver = ParityDriver.model_validate(read_ref(reference))
+    inputs = EmbeddingExecutionInputs.model_validate(read_ref(inputs_ref))
+    if (
+        driver.inputs != inputs_ref
+        or driver.inventory != verified_inventory(inputs).reference
+        or driver.numerics != CUDA_NUMERICS
+    ):
+        raise ValueError("Parity driver changed the frozen inventory or panel")
+    if set(driver.cache_key_code) != set(CACHE_KEY_CODE) or any(
+        hashlib.sha256((repo_root / path).read_bytes()).hexdigest() != digest
+        for path, digest in driver.cache_key_code.items()
+    ):
+        raise ValueError("Parity driver changed cache-key, rendering or routing code")
+    return driver
+
+
 class EmbeddingSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -154,11 +225,14 @@ class EmbeddingSelection(BaseModel):
     inputs: ArtifactRef
     inventory: ArtifactRef
     parity_receipt: ArtifactRef | None = None
+    parity_driver: ArtifactRef | None = None
     gpu_runtime: Literal["H100"] | None = None
 
     @model_validator(mode="after")
     def paired_accelerator(self) -> Self:
-        if (self.parity_receipt is None) != (self.gpu_runtime is None):
+        if (self.parity_receipt is None) != (self.gpu_runtime is None) or (self.parity_driver is None) != (
+            self.gpu_runtime is None
+        ):
             raise ValueError("Accelerator selection requires both strict parity and its runtime")
         return self
 
@@ -371,8 +445,8 @@ def prepare_inputs(
     return inputs
 
 
-def _worker(inputs: EmbeddingExecutionInputs, repo_root: Path) -> dict:
-    if guard.attested_revision() != inputs.producer_revision:
+def _worker(inputs: EmbeddingExecutionInputs, repo_root: Path, producer_revision: str) -> dict:
+    if guard.attested_revision() != producer_revision:
         raise ValueError("Embedding worker differs from its sealed executable revision")
     guard.assert_submission_allowed(repo_root)
     regional_worker(inputs.cluster, inputs.artifact_root, inputs.artifact_root)
@@ -520,7 +594,7 @@ def _parity_bundle(inputs: EmbeddingExecutionInputs, tasks: list[dict], root: st
 def run_inventory(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     """Measure exact reusable keys without inference or modifying any vector cache."""
     inputs = EmbeddingExecutionInputs.model_validate(read_ref(reference))
-    _worker(inputs, repo_root)
+    _worker(inputs, repo_root, inputs.producer_revision)
     started = time.monotonic()
     root = str(StoragePath(inputs.artifact_root) / "inventory-attempts" / uuid4().hex)
     with TemporaryDirectory(prefix="atlas-embedding-keys-") as temporary:
@@ -561,10 +635,11 @@ def verified_inventory(inputs: EmbeddingExecutionInputs) -> VerifiedInventory:
     return VerifiedInventory(reference, inventory)
 
 
-def run_parity(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
+def run_parity(reference: ArtifactRef, driver_ref: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     """Use the existing strict CUDA acceptance contract before selecting GPU execution."""
     inputs = EmbeddingExecutionInputs.model_validate(read_ref(reference))
-    _worker(inputs, repo_root)
+    driver = verify_parity_driver(driver_ref, reference, repo_root)
+    _worker(inputs, repo_root, driver.producer_revision)
     if (StoragePath(inputs.artifact_root) / "binding.json").exists():
         raise ValueError("Embedding runtime is already selected; preserve its immutable binding")
     verified = verified_inventory(inputs)
@@ -573,8 +648,14 @@ def run_parity(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     validate_bundle(verified.inventory.parity_bundle.uri, uri)
     acceptance = accepted_parity(uri, inputs.spec)
     parity_ref = ArtifactRef(uri=uri, sha256=acceptance.sha256)
+    if read_ref(parity_ref)["bundle_sha256"] != verified.inventory.parity_bundle.sha256:
+        raise ValueError("Parity receipt differs from the frozen inventory bundle")
     selection = EmbeddingSelection(
-        inputs=reference, inventory=verified.reference, parity_receipt=parity_ref, gpu_runtime="H100"
+        inputs=reference,
+        inventory=verified.reference,
+        parity_receipt=parity_ref,
+        parity_driver=driver_ref,
+        gpu_runtime="H100",
     )
     result = seal_json(str(StoragePath(root) / "selection.json"), selection.model_dump(mode="json"))
     seal_json(str(StoragePath(inputs.artifact_root) / SELECTION_REFERENCE), result.model_dump(mode="json"))
@@ -630,7 +711,14 @@ def execution_binding(config: ExecutionBindingInputs, *, dry_run: bool = False) 
     ):
         raise ValueError("Embedding runtime selection belongs to another frozen plan or inventory")
     if selected.parity_receipt is not None:
-        accepted_parity(selected.parity_receipt.uri, inputs.spec)
+        if selected.parity_driver is None:
+            raise ValueError("GPU selection lacks its attested numerical driver")
+        driver = verify_parity_driver(selected.parity_driver, selected.inputs, Path(__file__).resolve().parents[4])
+        acceptance = accepted_parity(selected.parity_receipt.uri, inputs.spec)
+        if read_ref(selected.parity_receipt)["bundle_sha256"] != verified.inventory.parity_bundle.sha256:
+            raise ValueError("GPU receipt differs from the frozen inventory bundle")
+        if driver.numerics != acceptance.runtime.numerics or driver.numerics != CUDA_NUMERICS:
+            raise ValueError("GPU numerical policy differs from its qualified driver")
         if (
             hashlib.sha256(StoragePath(selected.parity_receipt.uri).read_bytes()).hexdigest()
             != selected.parity_receipt.sha256

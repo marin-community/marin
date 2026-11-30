@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import marin.execution.lazy as lazy
@@ -172,8 +172,28 @@ def frozen_inputs(tmp_path, monkeypatch):
     inputs = execution.prepare_inputs(binding, prior, revision="b" * 40, tree_sha="c" * 40, cluster="fixture")
     assert inputs.descriptions == description_ref
     reference = seal_json(str(tmp_path / "execution-inputs.json"), inputs.model_dump(mode="json"))
-    monkeypatch.setattr(execution, "_worker", lambda inputs, repo_root: execution.verify_inputs(inputs))
+    monkeypatch.setattr(
+        execution, "_worker", lambda inputs, repo_root, producer_revision: execution.verify_inputs(inputs)
+    )
     return inputs, reference, binding
+
+
+def parity_driver(reference, inputs, repo_root):
+    code = {}
+    for relative in execution.CACHE_KEY_CODE:
+        path = repo_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((Path(execution.__file__).resolve().parents[4] / relative).read_bytes())
+        code[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    driver = execution.ParityDriver(
+        inputs=reference,
+        inventory=execution.verified_inventory(inputs).reference,
+        producer_revision="d" * 40,
+        producer_tree_sha="e" * 40,
+        cache_key_code=code,
+        numerics=execution.CUDA_NUMERICS,
+    )
+    return seal_json(str(repo_root / "driver.json"), driver.model_dump(mode="json"))
 
 
 def test_inventory_counts_exact_reuse_and_binds_a_complete_cpu_panel(tmp_path, frozen_inputs):
@@ -211,7 +231,7 @@ def test_failed_strict_parity_cannot_select_an_accelerator(tmp_path, frozen_inpu
 
     monkeypatch.setattr(execution, "validate_bundle", reject)
     with pytest.raises(ValueError, match="parity failed"):
-        execution.run_parity(reference, repo_root=tmp_path)
+        execution.run_parity(reference, parity_driver(reference, inputs, tmp_path), repo_root=tmp_path)
     assert not (Path(inputs.artifact_root) / execution.SELECTION_REFERENCE).exists()
 
 
@@ -272,3 +292,74 @@ def test_regional_validation_reads_pinned_producers_without_constructing_a_runti
     monkeypatch.setattr(execution, "run_stage", construct_runtime)
     monkeypatch.setattr(lazy, "marin_prefix", construct_runtime)
     assert execution.verify_inputs(inputs) == corpus
+
+
+def test_parity_continuation_reuses_the_exact_panel_but_rejects_changed_key_code(frozen_inputs, tmp_path):
+    inputs, reference, _ = frozen_inputs
+    execution.run_inventory(reference, repo_root=tmp_path)
+    driver_ref = parity_driver(reference, inputs, tmp_path)
+    driver = execution.verify_parity_driver(driver_ref, reference, tmp_path)
+    assert driver.inputs == reference and driver.producer_revision != inputs.producer_revision
+    before = read_ref(execution.verified_inventory(inputs).inventory.parity_bundle)
+    (tmp_path / execution.CACHE_KEY_CODE[0]).write_text("# changed rendering\n")
+    with pytest.raises(ValueError, match="cache-key, rendering or routing"):
+        execution.verify_parity_driver(driver_ref, reference, tmp_path)
+    assert read_ref(execution.verified_inventory(inputs).inventory.parity_bundle) == before
+
+
+@pytest.mark.parametrize("field", ["inputs", "inventory"])
+def test_parity_continuation_rejects_foreign_panel_bindings(frozen_inputs, tmp_path, field):
+    inputs, reference, _ = frozen_inputs
+    execution.run_inventory(reference, repo_root=tmp_path)
+    driver = read_ref(parity_driver(reference, inputs, tmp_path))
+    driver[field] = inputs.prior_plan.model_dump(mode="json")
+    foreign = seal_json(str(tmp_path / "foreign-driver.json"), driver)
+    with pytest.raises(ValueError, match="frozen inventory or panel"):
+        execution.verify_parity_driver(foreign, reference, tmp_path)
+
+
+@pytest.mark.parametrize("wrong_bundle", [False, True])
+def test_successful_policy_receipt_selects_only_its_frozen_panel_and_driver(
+    frozen_inputs, tmp_path, monkeypatch, wrong_bundle
+):
+    inputs, reference, binding = frozen_inputs
+    execution.run_inventory(reference, repo_root=tmp_path)
+    driver_ref = parity_driver(reference, inputs, tmp_path)
+
+    def qualified_cuda(bundle_uri, receipt_uri):
+        seal_json(
+            receipt_uri,
+            {
+                "accepted": True,
+                "bundle_sha256": "f" * 64 if wrong_bundle else hashlib.sha256(Path(bundle_uri).read_bytes()).hexdigest(),
+                "embedding_spec_sha256": execution.canonical_sha256(inputs.spec.model_dump(mode="json")),
+                "thresholds": {"min_vector_cosine": 0.999, "min_area_agreement": 0.995},
+                "numerics": asdict(execution.CUDA_NUMERICS),
+                "torch": "qualified-torch",
+                "cuda": "qualified-cuda",
+                "gpu": "H100",
+                "measurement": {
+                    "rows": 2048,
+                    "min_cosine": 1.0,
+                    "p01_cosine": 1.0,
+                    "mean_cosine": 1.0,
+                    "area_agreement": 1.0,
+                    "facet_agreement": {"subject_domain": 1.0},
+                },
+            },
+        )
+
+    monkeypatch.setattr(execution, "validate_bundle", qualified_cuda)
+    if wrong_bundle:
+        with pytest.raises(ValueError, match="frozen inventory bundle"):
+            execution.run_parity(reference, driver_ref, repo_root=tmp_path)
+        assert not (Path(inputs.artifact_root) / execution.SELECTION_REFERENCE).exists()
+        return
+    selection_ref = execution.run_parity(reference, driver_ref, repo_root=tmp_path)
+    selection = execution.EmbeddingSelection.model_validate(read_ref(selection_ref))
+    assert selection.inputs == reference and selection.parity_driver == driver_ref
+    assert selection.parity_receipt is not None
+    actual = execution.execution_binding(binding)
+    assert actual["gpu_runtime"] == "H100" and actual["parity_receipt"] == selection.parity_receipt.model_dump(
+        mode="json"
+    )
