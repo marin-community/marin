@@ -1,0 +1,1721 @@
+{
+ "agenttrove": {
+  "class": "transform_mapper_needed",
+  "repo": "open-thoughts/AgentTrove",
+  "revision": "b395a4307a2bc9950a90dc899438f149e115fc60",
+  "tokens": 5239734272,
+  "transform": "agenttrove_row_to_chat_doc"
+ },
+ "agenttrove-glm53-compactions": {
+  "class": "owned_derivative",
+  "repo": "open-athena/agenttrove-glm53-compactions",
+  "revision": "6daf898de0743872e972c2bfb7c399bd052bd31f",
+  "tokens": 198967296,
+  "upstream_id_field": "trace_id"
+ },
+ "glm-5.2-kernelgym-rollouts": {
+  "class": "transform_mapper_needed",
+  "repo": "marin-community/glm-5.2-kernelgym-rollouts",
+  "revision": "6dbe98d",
+  "tokens": 16777216,
+  "transform": "glm_kernelgym_chat_conversation_messages"
+ },
+ "identity-data": {
+  "class": "owned_derivative",
+  "repo": "marin-community/identity-data",
+  "revision": "665ac6e",
+  "tokens": 79429632,
+  "upstream_id_field": "seed_id"
+ },
+ "nemotron_sft_v3/agentic_v1/interactive_agent": {
+  "class": "direct",
+  "files_glob": "data/interactive_agent.jsonl",
+  "repo": "nvidia/Nemotron-Agentic-v1",
+  "revision": "650d590978ca35c8f1ecea2faf136e5fac421b62",
+  "tokens": 91750400,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/agentic_v1/tool_calling": {
+  "class": "direct",
+  "files_glob": "data/tool_calling.jsonl",
+  "repo": "nvidia/Nemotron-Agentic-v1",
+  "revision": "650d590978ca35c8f1ecea2faf136e5fac421b62",
+  "tokens": 745537536,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/agentic_v2/interactive_agent": {
+  "class": "direct",
+  "files_glob": "data/interactive_agent.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Agentic-v2",
+  "revision": "49e79a3be5ab8cf7511a12958b95cfd6408cd8db",
+  "tokens": 1367867392,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/agentic_v2/search": {
+  "class": "direct",
+  "files_glob": "data/search.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Agentic-v2",
+  "revision": "49e79a3be5ab8cf7511a12958b95cfd6408cd8db",
+  "tokens": 151781376,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/agentic_v2/tool_calling": {
+  "class": "direct",
+  "files_glob": "data/tool_calling.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Agentic-v2",
+  "revision": "49e79a3be5ab8cf7511a12958b95cfd6408cd8db",
+  "tokens": 42467328,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/arc_agi_v1/large_reasoning_and_tools": {
+  "class": "direct",
+  "files_glob": "data/large_reasoning_and_tools/*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-ARC-AGI-v1",
+  "revision": "92837449e198007b76830b75508cc6946795cd11",
+  "tokens": 1908146176,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/arc_agi_v1/large_tools_no_reasoning": {
+  "class": "direct",
+  "files_glob": "data/large_tools_no_reasoning/*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-ARC-AGI-v1",
+  "revision": "92837449e198007b76830b75508cc6946795cd11",
+  "tokens": 20709376,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/arc_agi_v1/small_reasoning_and_tools": {
+  "class": "direct",
+  "files_glob": "data/small_reasoning_and_tools/*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-ARC-AGI-v1",
+  "revision": "92837449e198007b76830b75508cc6946795cd11",
+  "tokens": 848560128,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/arc_agi_v1/small_tools_no_reasoning": {
+  "class": "direct",
+  "files_glob": "data/small_tools_no_reasoning/*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-ARC-AGI-v1",
+  "revision": "92837449e198007b76830b75508cc6946795cd11",
+  "tokens": 2097152,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/competitive_programming_v2/competitive_coding_cpp": {
+  "class": "direct",
+  "files_glob": "data/competitive_programming_cpp_*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Competitive-Programming-v2",
+  "revision": "778afc98a9e027e10b3cd78020c120e93e142ef2",
+  "tokens": 14784921600,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/competitive_programming_v2/competitive_coding_python": {
+  "class": "direct",
+  "files_glob": "data/competitive_programming_python_*.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Competitive-Programming-v2",
+  "revision": "778afc98a9e027e10b3cd78020c120e93e142ef2",
+  "tokens": 14872215552,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/competitive_programming_v2/exercism": {
+  "class": "direct",
+  "files_glob": "data/exercism.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Competitive-Programming-v2",
+  "revision": "778afc98a9e027e10b3cd78020c120e93e142ef2",
+  "tokens": 156762112,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/competitive_programming_v2/text_to_sql": {
+  "class": "direct",
+  "files_glob": "data/text_to_sql.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Competitive-Programming-v2",
+  "revision": "778afc98a9e027e10b3cd78020c120e93e142ef2",
+  "tokens": 336592896,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/cuda_v1/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SFT-CUDA-v1",
+  "revision": "1a06167a6e1e90d928094184173898cbb9bf42de",
+  "tokens": 22020096,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/finance_v1/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SpecializedDomains-Finance-v1",
+  "revision": "5a21b106168facb96ced11b883c2a9b4788ee939",
+  "tokens": 9998958592,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off": {
+  "class": "direct",
+  "files_glob": "data/reasoning_off.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Instruction-Following-Chat-v2",
+  "revision": "1a9454ed054b8544503ab8d8c0a519d141a44c5b",
+  "tokens": 1378877440,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/instruction_following_chat_v2/reasoning_on": {
+  "class": "direct",
+  "files_glob": "data/reasoning_on.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Instruction-Following-Chat-v2",
+  "revision": "1a9454ed054b8544503ab8d8c0a519d141a44c5b",
+  "tokens": 2381578240,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/instruction_following_chat_v3/chat": {
+  "class": "direct",
+  "files_glob": "data/chat.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Instruction-Following-Chat-v3",
+  "revision": "be3b3e04ef605ac9d3f8f35b9d5a632f4a3a3402",
+  "tokens": 3632005120,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/instruction_following_chat_v3/instruction_following": {
+  "class": "direct",
+  "files_glob": "data/instruction_following.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Instruction-Following-Chat-v3",
+  "revision": "be3b3e04ef605ac9d3f8f35b9d5a632f4a3a3402",
+  "tokens": 729022464,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_proofs_v1/lean": {
+  "class": "direct",
+  "files_glob": "data/lean.jsonl",
+  "repo": "nvidia/Nemotron-Math-Proofs-v1",
+  "revision": "97229c590831adfe96202f5cd071d444d535bf91",
+  "tokens": 10232266752,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_proofs_v2/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-Math-Proofs-v2",
+  "revision": "7665d7f1d006fd89aa852a9dab8060c60b63f814",
+  "tokens": 6210191360,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_v2/high": {
+  "class": "direct",
+  "files_glob": "data/high_part*.parquet",
+  "repo": "nvidia/Nemotron-Math-v2",
+  "revision": "8e793210e175b6406c752a870f585f62de98c0d3",
+  "tokens": 17588027392,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_v2/low": {
+  "class": "direct",
+  "files_glob": "data/low.parquet",
+  "repo": "nvidia/Nemotron-Math-v2",
+  "revision": "8e793210e175b6406c752a870f585f62de98c0d3",
+  "tokens": 2400190464,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_v2/medium": {
+  "class": "direct",
+  "files_glob": "data/medium.parquet",
+  "repo": "nvidia/Nemotron-Math-v2",
+  "revision": "8e793210e175b6406c752a870f585f62de98c0d3",
+  "tokens": 7042760704,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_v3/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Math-v3",
+  "revision": "ff4439c1073c87e006ab7ee5f1e5e28c4790dab3",
+  "tokens": 51703709696,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/math_v4/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Math-v4",
+  "revision": "a94e56aeddcf6e75d28c8bd210f40fa62309288d",
+  "tokens": 7062421504,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_de": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_de_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1768161280,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_es": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_es_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1735131136,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_fr": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_fr_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1805385728,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_it": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_it_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1887698944,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_ja": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_ja_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1654915072,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/code_zh": {
+  "class": "direct",
+  "files_glob": "data/super-v3_code_zh_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 2004877312,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/math_de": {
+  "class": "direct",
+  "files_glob": "data/super-v3_math_de_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 2618032128,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/math_es": {
+  "class": "direct",
+  "files_glob": "data/super-v3_math_es_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 2065170432,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/math_fr": {
+  "class": "direct",
+  "files_glob": "data/super-v3_math_fr_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 2337013760,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/math_ja": {
+  "class": "direct",
+  "files_glob": "data/super-v3_math_ja_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1972895744,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/math_zh": {
+  "class": "direct",
+  "files_glob": "data/super-v3_math_zh_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 1775501312,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_de": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_de_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 742129664,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_es": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_es_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 744751104,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_fr": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_fr_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 751828992,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_it": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_it_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 757071872,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_ja": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_ja_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 725876736,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v1/stem_zh": {
+  "class": "direct",
+  "files_glob": "data/super-v3_stem_zh_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v1",
+  "revision": "22c86505762a7c595abee309d720084351c9f4ba",
+  "tokens": 717488128,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/math_hi": {
+  "class": "direct",
+  "files_glob": "ultra-v3_math_hi_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 302514176,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/math_ja": {
+  "class": "direct",
+  "files_glob": "ultra-v3_math_ja_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 589561856,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/math_ko": {
+  "class": "direct",
+  "files_glob": "ultra-v3_math_ko_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 436994048,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/math_pt": {
+  "class": "direct",
+  "files_glob": "ultra-v3_math_pt_translated_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 359137280,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/stem_hi": {
+  "class": "direct",
+  "files_glob": "ultra-v3_stem_hi_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 63963136,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/stem_ja": {
+  "class": "direct",
+  "files_glob": "ultra-v3_stem_ja_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 15990784,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/stem_ko": {
+  "class": "direct",
+  "files_glob": "ultra-v3_stem_ko_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 42205184,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/multilingual_v2/stem_pt": {
+  "class": "direct",
+  "files_glob": "ultra-v3_stem_pt_translated_postedit_final.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Multilingual-v2",
+  "revision": "971a252224b75414b1b67c55dbe0446d8b6606a0",
+  "tokens": 288882688,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/opencode_v1/agent_skills": {
+  "class": "direct",
+  "files_glob": "agent_skills/data.jsonl",
+  "repo": "nvidia/Nemotron-SFT-OpenCode-v1",
+  "revision": "556d5237acff203f3e1a0be49428634c3606cda2",
+  "tokens": 1217134592,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/opencode_v1/bash_only_tool": {
+  "class": "direct",
+  "files_glob": "bash_only_tool/data.jsonl",
+  "repo": "nvidia/Nemotron-SFT-OpenCode-v1",
+  "revision": "556d5237acff203f3e1a0be49428634c3606cda2",
+  "tokens": 1413742592,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/opencode_v1/bash_only_tool_skills": {
+  "class": "direct",
+  "files_glob": "bash_only_tool_skills/data.jsonl",
+  "repo": "nvidia/Nemotron-SFT-OpenCode-v1",
+  "revision": "556d5237acff203f3e1a0be49428634c3606cda2",
+  "tokens": 1290534912,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/opencode_v1/general": {
+  "class": "direct",
+  "files_glob": "general/data.jsonl",
+  "repo": "nvidia/Nemotron-SFT-OpenCode-v1",
+  "revision": "556d5237acff203f3e1a0be49428634c3606cda2",
+  "tokens": 1181220864,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/opencode_v1/question_tool": {
+  "class": "direct",
+  "files_glob": "question_tool/data.jsonl",
+  "repo": "nvidia/Nemotron-SFT-OpenCode-v1",
+  "revision": "556d5237acff203f3e1a0be49428634c3606cda2",
+  "tokens": 1196687360,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/safety_v1/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Safety-v1",
+  "revision": "913fd7c803a9378dab0ce4fef80297ce115781f6",
+  "tokens": 29622272,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/safety_v2/train": {
+  "class": "direct",
+  "files_glob": "data/train.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Safety-v2",
+  "revision": "8a40a63c9a1a340874b874f980953be53bff0a07",
+  "tokens": 105381888,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/science_v2/rqa": {
+  "class": "direct",
+  "files_glob": "rqa.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Science-v2",
+  "revision": "6536a5021222a94126968e8c92f29ee47fc8a7df",
+  "tokens": 100401152,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/science_v2/so": {
+  "class": "direct",
+  "files_glob": "so.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Science-v2",
+  "revision": "6536a5021222a94126968e8c92f29ee47fc8a7df",
+  "tokens": 66060288,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/science_v2/syn_mcq": {
+  "class": "direct",
+  "files_glob": "syn_mcq.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Science-v2",
+  "revision": "6536a5021222a94126968e8c92f29ee47fc8a7df",
+  "tokens": 2883584,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/science_v2/vendor": {
+  "class": "direct",
+  "files_glob": "vendor.jsonl",
+  "repo": "nvidia/Nemotron-SFT-Science-v2",
+  "revision": "6536a5021222a94126968e8c92f29ee47fc8a7df",
+  "tokens": 9338617856,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/swe_v1/r2e_gym": {
+  "class": "direct",
+  "files_glob": "data/r2e_gym.jsonl",
+  "repo": "nvidia/Nemotron-SWE-v1",
+  "revision": "0fe17a965b297a9c943a59050a14c42d5f0083ce",
+  "tokens": 2601517056,
+  "upstream_id_field": "uuid"
+ },
+ "nemotron_sft_v3/swe_v2/openhands_swe": {
+  "class": "direct",
+  "files_glob": "data/swe.jsonl",
+  "repo": "nvidia/Nemotron-SFT-SWE-v2",
+  "revision": "bd151f3f2d89c4804dda0083d912bd9f6a0a9fb7",
+  "tokens": 2341208064,
+  "upstream_id_field": "uuid"
+ },
+ "open_swe_traces/v1_0/openhands/minimax_m25/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/openhands/minimax_m25/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 2754871296,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_0/openhands/qwen35_122b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/openhands/qwen35_122b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 3047424000,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_0/sweagent/minimax_m25/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/sweagent/minimax_m25/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 3254517760,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_0/sweagent/qwen35_122b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/sweagent/qwen35_122b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 1952448512,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/minisweagent/qwen36_27b/scale_swe": {
+  "class": "direct",
+  "files_glob": "data/minisweagent/qwen36_27b/scale-swe/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 1497104384,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/minisweagent/qwen36_27b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/minisweagent/qwen36_27b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 1898708992,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/openhands/deepseek_v4_flash/scale_swe": {
+  "class": "direct",
+  "files_glob": "data/openhands/deepseek_v4_flash/scale-swe/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 1527775232,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/openhands/qwen36_27b/scale_swe": {
+  "class": "direct",
+  "files_glob": "data/openhands/qwen36_27b/scale-swe/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 2269904896,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/openhands/qwen36_27b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/openhands/qwen36_27b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 2131492864,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/sweagent/qwen36_27b/scale_swe": {
+  "class": "direct",
+  "files_glob": "data/sweagent/qwen36_27b/scale-swe/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 2801532928,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_1/sweagent/qwen36_27b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/sweagent/qwen36_27b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 2870476800,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_2/minisweagent/qwen38_27b/scale_swe": {
+  "class": "direct",
+  "files_glob": "data/minisweagent/qwen38_27b/scale-swe/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 3951558656,
+  "upstream_id_field": "trajectory_id"
+ },
+ "open_swe_traces/v1_2/minisweagent/qwen38_27b/swe_rebench_v2": {
+  "class": "direct",
+  "files_glob": "data/minisweagent/qwen38_27b/swe-rebench-v2/*.parquet",
+  "repo": "nvidia/Open-SWE-Traces",
+  "revision": "f967cba3312573981a47fd7a7b80029b53909b5f",
+  "tokens": 4577296384,
+  "upstream_id_field": "trajectory_id"
+ },
+ "openthoughts4-code-glm-5.2-n4": {
+  "class": "owned_derivative",
+  "repo": "marin-community/openthoughts4-code-9168-prompts-glm-5.2-n4",
+  "revision": "91f275562e041d798254122a7d50632e9d27badb",
+  "tokens": 4401922048,
+  "upstream_id_field": "source_id"
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_crosscodeeval-csharp-v4": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-18-crosscodeeval-csharp-traces",
+  "revision": "e9a20ea",
+  "tokens": 8126464,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_curriculum-easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-08-curriculum-easy-traces",
+  "revision": "20f5f65",
+  "tokens": 2883584,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_curriculum-medium": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-35-curriculum-medium-traces",
+  "revision": "19f2e1d",
+  "tokens": 3670016,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_e2egit-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-10-e2egit-large-traces",
+  "revision": "3dc4fd2",
+  "tokens": 12320768,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_e2egit-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-09-e2egit-traces",
+  "revision": "2c51fab",
+  "tokens": 2097152,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_nemotron-cpp-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-36-nemotron-cpp-traces",
+  "revision": "2c05b57",
+  "tokens": 6029312,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-large-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-38-stack-pytest-large-v2-traces",
+  "revision": "d485d89",
+  "tokens": 14680064,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-39-stack-pytest-v2-traces",
+  "revision": "d241909",
+  "tokens": 3407872,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/exp_rpt_unitsyn-python-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-13-unitsyn-traces",
+  "revision": "00faddb",
+  "tokens": 1572864,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/nemotron-gym-agent-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-17-agent-calendar-traces",
+  "revision": "f75ec2a",
+  "tokens": 10485760,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/nemotron-gym-instruction-following-structured": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-16-nemotron-instruction-traces",
+  "revision": "b33e975",
+  "tokens": 45088768,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/nemotron-gym-knowledge-web-search-mcqa": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-19-knowledge-web-search-mcqa-traces",
+  "revision": "d2eb25c",
+  "tokens": 3145728,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/glm52-terminus2/nl2bash-tasks-cleaned-oracle": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/glm52-datagen-r11-07-nl2bash-traces",
+  "revision": "602c6ec",
+  "tokens": 5505024,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/code-contests-noblock": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/code-contests-noblock-minimax-m27-131k-traces",
+  "revision": "375639a",
+  "tokens": 39321600,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rle_minimal_instructions-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rle_minimal_instructions-v3-minimax-m27-131k-traces",
+  "revision": "289b0cc",
+  "tokens": 3670016,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_codenet-python-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_codenet-python-v2-minimax-m27-131k-traces",
+  "revision": "8ce1c78",
+  "tokens": 49807360,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_crosscodeeval-csharp-v4": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_crosscodeeval-csharp-v4-minimax-m27-131k-traces",
+  "revision": "092d1aa",
+  "tokens": 6291456,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_curriculum-easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_curriculum-easy-minimax-m27-131k-traces",
+  "revision": "92957da",
+  "tokens": 4980736,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_curriculum-medium": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_curriculum-medium-minimax-m27-131k-traces",
+  "revision": "38a5cc5",
+  "tokens": 6553600,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_e2egit-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_e2egit-large-minimax-m27-131k-traces",
+  "revision": "a7f3b86",
+  "tokens": 19922944,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_e2egit-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_e2egit-v2-minimax-m27-131k-traces",
+  "revision": "af182d6",
+  "tokens": 2883584,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_ghactions-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_ghactions-v3-minimax-m27-131k-traces",
+  "revision": "cb935e9",
+  "tokens": 63963136,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_methods2test-large-v2-minimax-m27-131k-traces",
+  "revision": "e7760f2",
+  "tokens": 111149056,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_methods2test-large-v3-minimax-m27-131k-traces",
+  "revision": "7d1d3c8",
+  "tokens": 110624768,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_nemotron-cpp": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_nemotron-cpp-minimax-m27-131k-traces",
+  "revision": "57234a0",
+  "tokens": 72613888,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_nemotron-junit": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_nemotron-junit-minimax-m27-131k-traces",
+  "revision": "58bc65f",
+  "tokens": 56360960,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_pr": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pr-minimax-m27-131k-traces",
+  "revision": "339038c",
+  "tokens": 74448896,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pymethods2test-large-minimax-m27-131k-traces",
+  "revision": "265256e",
+  "tokens": 35389440,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pymethods2test-v3-minimax-m27-131k-traces",
+  "revision": "7c657fc",
+  "tokens": 2883584,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_stack-bash-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-bash-v3-minimax-m27-131k-traces",
+  "revision": "43cf228",
+  "tokens": 115605504,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_stack-junit-v6": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-junit-v6-minimax-m27-131k-traces",
+  "revision": "93ef44a",
+  "tokens": 13107200,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-pytest-large-minimax-m27-131k-traces",
+  "revision": "dc6dd41",
+  "tokens": 62390272,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-pytest-v2-minimax-m27-131k-traces",
+  "revision": "615dc24",
+  "tokens": 6553600,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_unitsyn-python-large-minimax-m27-131k-traces",
+  "revision": "8715b38",
+  "tokens": 34865152,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_unitsyn-python-v3-minimax-m27-131k-traces",
+  "revision": "8813f1d",
+  "tokens": 3670016,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/inferredbugs-sandboxes-verifier": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/inferredbugs-sandboxes-verifier-minimax-m27-131k-traces",
+  "revision": "d1e3350",
+  "tokens": 66584576,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h10_reward_binary-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h10_reward_binary-v2-minimax-m27-131k-traces",
+  "revision": "03c9d7f",
+  "tokens": 27787264,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h10_reward_proportional-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h10_reward_proportional-v2-minimax-m27-131k-traces",
+  "revision": "78883c8",
+  "tokens": 27787264,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h10_reward_staged-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h10_reward_staged-v2-minimax-m27-131k-traces",
+  "revision": "4b89950",
+  "tokens": 32243712,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h11_single_skill_only-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h11_single_skill_only-v2-minimax-m27-131k-traces",
+  "revision": "5a3775b",
+  "tokens": 28049408,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h1_struggle_zone-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h1_struggle_zone-v2-minimax-m27-131k-traces",
+  "revision": "ad756f3",
+  "tokens": 32243712,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h2_language_balanced-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h2_language_balanced-v2-minimax-m27-131k-traces",
+  "revision": "8839260",
+  "tokens": 70516736,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h2_language_proportional": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h2_language_proportional-minimax-m27-131k-traces",
+  "revision": "1d03a7c",
+  "tokens": 65273856,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h4_binary_easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h4_binary_easy-minimax-m27-131k-traces",
+  "revision": "2578eed",
+  "tokens": 21495808,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/mix_h8_original_tests-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h8_original_tests-v2-minimax-m27-131k-traces",
+  "revision": "f3f1dbf",
+  "tokens": 27525120,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-code-oracle-filtered": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-code-oracle-filtered-minimax-m27-131k-traces",
+  "revision": "1825365",
+  "tokens": 63176704,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-agent-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-agent-calendar-minimax-m27-131k-traces",
+  "revision": "f654032",
+  "tokens": 25690112,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-agent-workplace-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-agent-workplace-v2-minimax-m27-131k-traces",
+  "revision": "455ca74",
+  "tokens": 1835008,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-competitive-coding": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-competitive-coding-minimax-m27-131k-traces",
+  "revision": "d896167",
+  "tokens": 45088768,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-instruction-following-calendar-minimax-m27-131k-traces",
+  "revision": "2ea6c45",
+  "tokens": 79691776,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-structured": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-instruction-following-structured-minimax-m27-131k-traces",
+  "revision": "a749979",
+  "tokens": 79429632,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-knowledge-web-search-mcqa": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-knowledge-web-search-mcqa-minimax-m27-131k-traces",
+  "revision": "8d4d22d",
+  "tokens": 7864320,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nemotron-gym-math-advanced-calculations-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-math-advanced-calculations-v3-minimax-m27-131k-traces",
+  "revision": "35343a8",
+  "tokens": 21495808,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/nl2bash-tasks-cleaned-oracle": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nl2bash-tasks-cleaned-oracle-minimax-m27-131k-traces",
+  "revision": "85ce2ff",
+  "tokens": 6815744,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/selfinstruct-naive-sandboxes-2-verified": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/selfinstruct-naive-sandboxes-2-verified-minimax-m27-131k-traces",
+  "revision": "64ca0a3",
+  "tokens": 70778880,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/minimax-m27-131k/swegym-tasks-patched-validated-v5": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/swegym-tasks-patched-validated-v5-minimax-m27-131k-traces",
+  "revision": "7693606",
+  "tokens": 51118080,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/code-contests-noblock": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/code-contests-noblock-qwen3.5-122b-131k-opencode-traces",
+  "revision": "42a75fe",
+  "tokens": 45875200,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-csharp-v4": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_crosscodeeval-csharp-v4-qwen3.5-122b-131k-opencode-traces",
+  "revision": "3337d73",
+  "tokens": 14680064,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-java": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_crosscodeeval-java-qwen3.5-122b-131k-opencode-traces",
+  "revision": "353bba9",
+  "tokens": 1835008,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_curriculum-easy-qwen3.5-122b-131k-opencode-traces",
+  "revision": "9038e1c",
+  "tokens": 2621440,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-hard": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_curriculum-hard-qwen3.5-122b-131k-opencode-traces",
+  "revision": "404f3fc",
+  "tokens": 262144,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-medium": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_curriculum-medium-qwen3.5-122b-131k-opencode-traces",
+  "revision": "d298515",
+  "tokens": 3407872,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_e2egit-large-qwen3.5-122b-131k-opencode-traces",
+  "revision": "3a72d7f",
+  "tokens": 17563648,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_e2egit-v2-qwen3.5-122b-131k-opencode-traces",
+  "revision": "8d6994e",
+  "tokens": 1835008,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_ghactions-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_ghactions-v3-qwen3.5-122b-131k-opencode-traces",
+  "revision": "9693178",
+  "tokens": 63438848,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_issue": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_issue-qwen3.5-122b-131k-opencode-traces",
+  "revision": "2feab9d",
+  "tokens": 1310720,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_multifile-qwen3.5-122b-131k-opencode-traces",
+  "revision": "5573626",
+  "tokens": 1048576,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_nemotron-junit": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_nemotron-junit-qwen3.5-122b-131k-opencode-traces",
+  "revision": "9825ba3",
+  "tokens": 1048576,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pr": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pr-qwen3.5-122b-131k-opencode-traces",
+  "revision": "8c2dec6",
+  "tokens": 19398656,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pymethods2test-large-qwen3.5-122b-131k-opencode-traces",
+  "revision": "6884b45",
+  "tokens": 41418752,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_pymethods2test-v3-qwen3.5-122b-131k-opencode-traces",
+  "revision": "b3e7eaa",
+  "tokens": 3932160,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-pytest-large-qwen3.5-122b-131k-opencode-traces",
+  "revision": "6a55d43",
+  "tokens": 4980736,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_stack-pytest-v2-qwen3.5-122b-131k-opencode-traces",
+  "revision": "6272346",
+  "tokens": 1835008,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_unitsyn-python-large-qwen3.5-122b-131k-opencode-traces",
+  "revision": "ca48ec8",
+  "tokens": 17825792,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp_rpt_unitsyn-python-v3-qwen3.5-122b-131k-opencode-traces",
+  "revision": "1f7fbc7",
+  "tokens": 1310720,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/inferredbugs-sandboxes-verifier": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/inferredbugs-sandboxes-verifier-qwen3.5-122b-131k-opencode-traces",
+  "revision": "682909a",
+  "tokens": 9437184,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/mix_h4_binary_easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix_h4_binary_easy-qwen3.5-122b-131k-opencode-traces",
+  "revision": "13e4577",
+  "tokens": 8126464,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nemotron-code-oracle-filtered": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-code-oracle-filtered-qwen3.5-122b-131k-opencode-traces",
+  "revision": "6cc0c0b",
+  "tokens": 54788096,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-agent-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-agent-calendar-qwen3.5-122b-131k-opencode-traces",
+  "revision": "c02c70f",
+  "tokens": 34340864,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-instruction-following-structured": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-instruction-following-structured-qwen3.5-122b-131k-opencode-traces",
+  "revision": "283fcd5",
+  "tokens": 90963968,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-knowledge-web-search-mcqa": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-knowledge-web-search-mcqa-qwen3.5-122b-131k-opencode-traces",
+  "revision": "50ac63c",
+  "tokens": 23330816,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-math-advanced-calculations-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-math-advanced-calculations-v3-qwen3.5-122b-131k-opencode-traces",
+  "revision": "9c52619",
+  "tokens": 42991616,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-131k-opencode/nl2bash-tasks-cleaned-oracle": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nl2bash-tasks-cleaned-oracle-qwen3.5-122b-131k-opencode-traces",
+  "revision": "863e49b",
+  "tokens": 4456448,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/code-contests-noblock": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/code-contests-noblock-qwen3.5-122b-32k-traces",
+  "revision": "7d80f16",
+  "tokens": 54788096,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rle_minimal_instructions-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp-rle-minimal-instructions-v3-qwen3.5-122b-32k-traces",
+  "revision": "69f7ed2",
+  "tokens": 3670016,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_codenet-python-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/codenet-python-v2-qwen3.5-122b-32k-traces",
+  "revision": "c35ad19",
+  "tokens": 59244544,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_crosscodeeval-csharp-v4": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/crosscodeeval-csharp-v4-qwen3.5-122b-32k-traces",
+  "revision": "bac9785",
+  "tokens": 7077888,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/curriculum-easy-qwen3.5-122b-32k-traces",
+  "revision": "d017422",
+  "tokens": 4718592,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-medium": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/curriculum-medium-qwen3.5-122b-32k-traces",
+  "revision": "afcdfa8",
+  "tokens": 6553600,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/e2egit-large-qwen3.5-122b-32k-traces",
+  "revision": "239a1a0",
+  "tokens": 21233664,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/e2egit-v2-qwen3.5-122b-32k-traces",
+  "revision": "59c08fc",
+  "tokens": 3145728,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_ghactions-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/ghactions-v3-qwen3.5-122b-32k-traces",
+  "revision": "bfe8956",
+  "tokens": 74711040,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/methods2test-large-v2-qwen3.5-122b-32k-traces",
+  "revision": "14bab0e",
+  "tokens": 94633984,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/methods2test-large-v3-qwen3.5-122b-32k-traces",
+  "revision": "45108b6",
+  "tokens": 54263808,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_nemotron-junit": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-junit-qwen3.5-122b-32k-traces",
+  "revision": "8ed80b3",
+  "tokens": 60293120,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_pr": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/exp-rpt-pr-qwen3.5-122b-32k-traces",
+  "revision": "9673c67",
+  "tokens": 99876864,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/pymethods2test-large-qwen3.5-122b-32k-traces",
+  "revision": "1d110ac",
+  "tokens": 38535168,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/pymethods2test-v3-qwen3.5-122b-32k-traces",
+  "revision": "223fe71",
+  "tokens": 3932160,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_stack-bash-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/stack-bash-v3-qwen3.5-122b-32k-traces",
+  "revision": "aaff562",
+  "tokens": 126615552,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_stack-junit-v6": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/stack-junit-v6-qwen3.5-122b-32k-traces",
+  "revision": "1f86e0f",
+  "tokens": 4456448,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/stack-pytest-large-qwen3.5-122b-32k-traces",
+  "revision": "2bdaaf5",
+  "tokens": 64749568,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/stack-pytest-v2-qwen3.5-122b-32k-traces",
+  "revision": "b51fd1a",
+  "tokens": 7077888,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-large": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/unitsyn-python-large-qwen3.5-122b-32k-traces",
+  "revision": "a98a9ec",
+  "tokens": 38797312,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/unitsyn-python-v3-qwen3.5-122b-32k-traces",
+  "revision": "6dd375a",
+  "tokens": 4194304,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/inferredbugs-sandboxes-verifier": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/inferredbugs-sandboxes-verifier-qwen3.5-122b-32k-traces",
+  "revision": "dc2fb11",
+  "tokens": 89391104,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/llm-verifier-freelancer": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
+  "revision": "d78bdd3",
+  "tokens": 29097984,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h10_reward_binary-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h10-reward-binary-v2-qwen3.5-122b-32k-traces",
+  "revision": "e2f0f94",
+  "tokens": 16252928,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h10_reward_proportional-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h10-reward-proportional-v2-qwen3.5-122b-32k-traces",
+  "revision": "4329b37",
+  "tokens": 26476544,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h10_reward_staged-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h10-reward-staged-v2-qwen3.5-122b-32k-traces",
+  "revision": "fb05ae8",
+  "tokens": 30408704,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h11_single_skill_only-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h11-single-skill-only-v2-qwen3.5-122b-32k-traces",
+  "revision": "2353a61",
+  "tokens": 25165824,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h1_struggle_zone-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h1-struggle-zone-v2-qwen3.5-122b-32k-traces",
+  "revision": "d464a97",
+  "tokens": 31457280,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h2_language_balanced-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h2-language-balanced-v2-qwen3.5-122b-32k-traces",
+  "revision": "575d473",
+  "tokens": 71041024,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h2_language_proportional": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h2-language-proportional-qwen3.5-122b-32k-traces",
+  "revision": "1130f75",
+  "tokens": 65798144,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h4_binary_easy": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h4-binary-easy-qwen3.5-122b-32k-traces",
+  "revision": "17c5080",
+  "tokens": 19660800,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/mix_h8_original_tests-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/mix-h8-original-tests-v2-qwen3.5-122b-32k-traces",
+  "revision": "109359a",
+  "tokens": 26214400,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-code-oracle-filtered": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-code-qwen3.5-122b-32k-traces",
+  "revision": "6c98f84",
+  "tokens": 79167488,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-agent-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-agent-calendar-qwen3.5-122b-32k-traces",
+  "revision": "4803103",
+  "tokens": 24903680,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-agent-workplace-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-agent-workplace-v2-qwen3.5-122b-32k-traces",
+  "revision": "665c852",
+  "tokens": 1835008,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-competitive-coding": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-competitive-coding-qwen3.5-122b-32k-traces",
+  "revision": "1328098",
+  "tokens": 44302336,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-calendar": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-if-calendar-qwen3.5-122b-32k-traces",
+  "revision": "3325e0b",
+  "tokens": 76021760,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-structured": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-if-structured-qwen3.5-122b-32k-traces",
+  "revision": "29ad1f4",
+  "tokens": 69468160,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-if-v2-qwen3.5-122b-32k-traces",
+  "revision": "50b7f77",
+  "tokens": 129761280,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-mcqa": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-knowledge-mcqa-qwen3.5-122b-32k-traces",
+  "revision": "2b7d29c",
+  "tokens": 27000832,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-openqa-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-knowledge-openqa-v2-qwen3.5-122b-32k-traces",
+  "revision": "193d379",
+  "tokens": 22282240,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-web-search-mcqa": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-knowledge-web-search-mcqa-qwen3.5-122b-32k-traces",
+  "revision": "c68f454",
+  "tokens": 9175040,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-math-advanced-calculations-v3": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-math-advanced-calculations-v3-qwen3.5-122b-32k-traces",
+  "revision": "59f67dc",
+  "tokens": 16515072,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-gym-safety-v2": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-gym-safety-v2-qwen3.5-122b-32k-traces",
+  "revision": "21ee501",
+  "tokens": 59768832,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nemotron-math-oracle-filtered": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nemotron-math-oracle-filtered-qwen3.5-122b-32k-traces",
+  "revision": "17906c9",
+  "tokens": 98304000,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/nl2bash-tasks-cleaned-oracle": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/nl2bash-tasks-cleaned-oracle-qwen3.5-122b-32k-traces",
+  "revision": "3c5283c",
+  "tokens": 7077888,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "penfever-traces/qwen35-122b-32k/selfinstruct-naive-sandboxes-2-verified": {
+  "class": "transform_mapper_needed",
+  "repo": "penfever/selfinstruct-naive-sandboxes-2-verified-qwen3.5-122b-32k-traces",
+  "revision": "721ec85",
+  "tokens": 9437184,
+  "transform": "penfever_row_to_chat_doc",
+  "upstream_id_field": null
+ },
+ "science-tool-use-conversations": {
+  "class": "owned_derivative",
+  "repo": "open-athena/science-tool-use-conversations",
+  "revision": "332a9f0779717fcc07707ec42d0fc8cfb41fa64b",
+  "tokens": 20971520,
+  "upstream_id_field": "idx"
+ },
+ "synthetic-misconceptions-conversations": {
+  "class": "owned_derivative",
+  "repo": "open-athena/synthetic-misconceptions-conversations",
+  "revision": "aac8a4cb74bd999ffce39944058a136c27460cbb",
+  "tokens": 1835008,
+  "upstream_id_field": "id:opener_index"
+ },
+ "ultrachat-persona-conversations": {
+  "class": "owned_derivative",
+  "repo": "open-athena/ultrachat-persona-conversations",
+  "revision": "576ad1516d49b9837605a70908367aa076c5874a",
+  "tokens": 326369280,
+  "upstream_id_field": "prompt_id:persona_uuid"
+ },
+ "wildchat-glm53-format-completions": {
+  "class": "owned_derivative",
+  "repo": "open-athena/wildchat-glm53-format-completions",
+  "revision": "e042ff3eed9c6f5fd0d2b4773c1a35fe49619769",
+  "tokens": 9699328,
+  "upstream_id_field": "pair_id"
+ }
+}
