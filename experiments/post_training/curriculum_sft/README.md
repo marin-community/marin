@@ -79,6 +79,10 @@ packed-document attention masks. To enable packing, set `SFTSpec.pack=True` and 
 the launcher selects a separate packed preprocessing cache. The launcher saves a sharded bfloat16
 Hugging Face checkpoint at the final training step under the training artifact's `hf/` directory.
 
+These trials use Snowball's default forward and BF16 checkpoint conversion. To opt in to vLLM parity,
+follow the converted-checkpoint instructions in
+[Serving Numerical Parity](../../../docs/references/serving-parity.md#levanter-snowball-sft-and-distillation).
+
 `math_trial.py` declares a bounded loop: deterministic OlympiadBench and Math500 on the pinned
 September 20 HF model, three algebra capabilities, four Snowball updates, and the same evaluations
 after training. The deterministic OlympiadBench variant uses Minerva/SymPy equivalence without an

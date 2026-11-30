@@ -2,28 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from collections.abc import Mapping
-from dataclasses import replace
-from pathlib import Path
+from collections.abc import Mapping, Sequence
 
-import pytest
-from marin.execution.fingerprint import fingerprint_hash
-from marin.execution.lazy import materialized_config
-from rigging.config_discovery import find_project_root
+import pyarrow as pa
+import pyarrow.parquet as pq
+from finestore.rl.run_records import read_attempt_metrics
+from marin.rl.skyrl import prepare_skyrl_cpu_python, run_skyrl_cpu, skyrl_project_root
+from marin.rl.skyrl_records import read_skyrl_launch_config
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training import rl_compose as recipe
-from experiments.post_training import rl_gate as gate
-from experiments.post_training.rl_presets import ModelPresets
-
-
-def with_current_control_revisions(table: ModelPresets) -> ModelPresets:
-    return replace(
-        table,
-        control_pins={
-            name: replace(pin, revision=table.by_name[name].revision) for name, pin in table.control_pins.items()
-        },
-    )
+from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 
 
 def selection_summary(full_rows: int) -> dict:
@@ -36,43 +24,22 @@ def selection_summary(full_rows: int) -> dict:
     }
 
 
-def native_json():
-    def execute(script, paths):
-        source = str(find_project_root(Path(__file__)) / "vendor/skyrl")
-        program = gate._native_program(source, ("cloud.iris.launch_config", "skyrl_train"), script)
-        return gate._native_json(program, *paths, timeout=170)
-
-    return execute
+def write_training_families(root: StoragePath, counts: Mapping[str, int]) -> None:
+    families = [family for family, count in counts.items() for _ in range(count)]
+    with (root / TRAIN_FILENAME).open("wb") as stream:
+        pq.write_table(pa.table({"family": families}), stream)
 
 
-def assert_revisioned_native_configs(
-    table: ModelPresets, revisions: Mapping[str, Mapping[str, str]], *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> list[dict]:
-    monkeypatch.delenv("WANDB_ENTITY", raising=False)
-    bindings = {binding for preset in table.presets for binding in (preset.tasks, preset.held_out_tasks) if binding}
-    summaries = {
-        binding: (Path(recipe.selection_artifact(binding).path()) / recipe.SUMMARY_FILENAME).read_text()
-        for binding in bindings
-    }
-    namespace = table.namespace.removesuffix("-rl")
-    monkeypatch.setattr(recipe, "SELECTION_ROOT", f"memory://{namespace}-calibration")
-    for binding, summary in summaries.items():
-        (StoragePath(recipe.selection_artifact(binding).path()) / recipe.SUMMARY_FILENAME).write_text(summary)
-    paths = []
-    for name in revisions:
-        preset = table.by_name[name]
-        step = recipe.run_step(preset, recipe.run_spec(preset, name="fixture-default-" + name, model_name=table.model))
-        path = tmp_path / f"{name}.yaml"
-        path.write_text(materialized_config(step, f"/{namespace}-pin-prefix").launch_config_yaml)
-        paths.append(str(path))
-    configs = gate.compose_configs(paths)
-    actual = {
-        name: fingerprint_hash(json.dumps(gate.comparison_config(config), sort_keys=True))
-        for name, config in zip(revisions, configs, strict=True)
-    }
-    assert actual == {name: values.get(table.by_name[name].revision) for name, values in revisions.items()}
-    for preset, config in zip((table.by_name[name] for name in revisions), configs, strict=True):
-        staleness = preset.recipe.config.trainer.rollout_buffer.max_staleness_steps
-        if staleness is not None:
-            assert config["skyrl"]["trainer"]["rollout_buffer"]["max_staleness_steps"] == staleness
-    return configs
+def run_native_test(module: str, args: Sequence[str]):
+    """Run a checked-in test module in the isolated SkyRL runtime."""
+    checkout = skyrl_project_root()
+    interpreter = prepare_skyrl_cpu_python(170, project_root=checkout)
+    result = run_skyrl_cpu([str(interpreter), "-I", "-m", module, str(checkout), *args], timeout=170)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def read_skyrl_metrics(run_output: str, attempt_id: str | None = None) -> dict[int, dict]:
+    """Read one native attempt's metrics and bounded checkpoint ancestors."""
+    config = read_skyrl_launch_config(run_output)
+    return read_attempt_metrics(config["artifacts"]["export_root"], attempt_id or config["run"]["attempt_id"])

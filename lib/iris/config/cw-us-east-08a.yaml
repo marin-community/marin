@@ -1,15 +1,14 @@
 # CoreWeave US-EAST-08A cluster (cluster name: cw-us-east-08a) — GB200 delivery.
 #
-# Reserved GB200 NVL72 fleet: 12 racks (216x gb200-4x nodes, 4 GB200 GPUs each =
-# 864 Blackwell GPUs) plus 4x cd-gp-i64-erapids CPU nodes (controller + CPU tasks).
+# GB200 NVL72 fleet target: 13 racks (234x gb200-4x nodes, 4 GB200 GPUs each =
+# 936 Blackwell GPUs) plus 4x cd-gp-i64-erapids CPU nodes (controller + CPU tasks).
+# The reservation covers 12 racks and CoreWeave quota allows one more as buffer.
 # Same KubernetesProvider model as cw-us-east-02a: task Pods dispatch directly to
 # the k8s API (Pod-per-task), Kueue gang-admits coscheduled groups, and CoreWeave's
 # cluster autoscaler provisions nodes. See lib/iris/docs/coreweave.md.
 #
-# Both pools are pinned ALWAYS WARM (buffer_slices == max_slices) rather than
-# autoscaled: the fleet is prepaid/reserved, so there is nothing to save by scaling
-# down. GB200 NVL72 instances deploy in whole racks of 18 nodes — a NodePool's node
-# count must be a multiple of 18 (216 = 12 racks), or CoreWeave marks it invalid.
+# Both pools stay warm at their configured size (buffer_slices == max_slices).
+# GB200 NVL72 instances deploy in whole racks of 18 nodes.
 #
 # One CKS cluster / one Iris cluster / one Pulumi stack holds the full delivery
 # (confirmed one cluster), mirroring how cw-us-east-02a and cw-rno2a each hold a whole
@@ -18,11 +17,7 @@
 # NodePools (cpu-erapids, gb200) match this file's scale_groups exactly.
 #
 # Workflow:
-#   1. Set CoreWeave AI Object Storage credentials (console -> Object Storage ->
-#      Access Keys). `iris cluster start` turns them into the iris-storage-secrets
-#      Secret (addressing style is derived from the endpoint domain):
-#        export CW_KEY_ID=<coreweave-access-key-id>
-#        export CW_KEY_SECRET=<coreweave-access-key-secret>
+#   1. Authenticate to Google Cloud Secret Manager with Application Default Credentials.
 #   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
@@ -54,6 +49,8 @@ provisioning:
   provider: coreweave
   coreweave:
     cluster: { name: marin-us-east-08a, zone: US-EAST-08A }
+    node_configuration_update_strategies:
+      gb200: Manual  # Keep the active NCore and driver profile when resizing.
     kueue:
       cpu_scale_group: cpu-erapids
       flavor_topology: multinode-nvlink-ib  # GB200 NVL72: bind the flavor to the nvlink.domain topology
@@ -153,10 +150,11 @@ controller:
   image: ghcr.io/marin-community/iris-controller:latest
   checkpoint_interval_seconds: 600
   coreweave:
+    storage_credentials_ref: gcp-secret://projects/748532799086/secrets/iris-coreweave-storage-credentials/versions/1
     port: 10000
     service_name: iris-controller-svc
     scale_group: cpu-erapids
-    hostname: g8fc280
+    hostname: g8feb7e
     # Off-cluster reach is the operator-managed, IP-locked federation ingress
     # (docs/coreweave.md, scripts/install_cw_network.py).
 
@@ -225,10 +223,8 @@ scale_groups:
     worker:
       attributes:
         pool: gb200
-    # Pinned full reserved fleet: 12 racks x 18 nodes. GB200 NVL72 deploys in whole
-    # racks, so this MUST stay a multiple of 18 (see header).
-    buffer_slices: 216
-    max_slices: 216
+    buffer_slices: 234
+    max_slices: 234
     priority: 100
     slice_template:
       num_vms: 1

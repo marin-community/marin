@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import posixpath
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Mapping
 
+from finestore.rl.rl_progress import GRADER_REPORTS_DIR
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
+from pyarrow import parquet
 
 from skyrl_train.evaluation_profiles import (
     record_evaluation_profiles,
@@ -26,7 +29,13 @@ from skyrl_train.config.utils import normalize_logging_backends
 from skyrl_train.config.mismatch_probe import validate_mismatch_probe_config
 from skyrl_train.config.callbacks import validate_hf_export_config
 from skyrl_train.config.objective_spec import validate_objective
-from skyrl_train.config.rollout_validation import EntrypointOperation
+from skyrl_train.config.rollout_validation import (
+    FAMILY_COLUMN,
+    GROUPS_PER_FAMILY_KEY,
+    EntrypointOperation,
+    validate_family_pools,
+    validate_groups_per_family,
+)
 from skyrlrecipe import RLEntrypoint
 
 from cloud.iris.ray_storage import RaySpillBackend, resolve_ray_spill_target
@@ -51,10 +60,12 @@ from marinskyrl.distillation import (
     validate_generation_logprobs,
 )
 from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
-from marinskyrl.hf_model import HuggingFaceModelCache
+from skyrlrecipe.model_staging import HuggingFaceModelCache
+from marinskyrl.remote_io import filesystem_and_path
 from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, join_resource_path
 from marinskyrl.runtime_options import WeightSyncTransport
-from marinskyrl.task_sources import data_source
+from marinskyrl.task_sources import DirectoryDataSource, data_source
+from marinskyrl.agent_harnesses import AgentHarnessSettings
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
 
@@ -77,6 +88,7 @@ class RunConfig:
     id: str = MISSING
     attempt_id: str = MISSING
     coordinator_iris_job_id: str | None = None
+    index: dict[str, Any] | None = None
     seed: int = 42
     mode: str = RunMode.TRAIN.value
     submission: str = SubmissionMode.WAIT.value
@@ -262,6 +274,9 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
             "val_data": list(config.inputs.validation_data),
             "checkpoint_root": str(config.artifacts.checkpoint_root),
             "export_root": str(config.artifacts.export_root),
+            "grader_report_dir": join_resource_path(
+                str(config.artifacts.export_root), GRADER_REPORTS_DIR, str(config.run.attempt_id)
+            ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
             "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
             "export_hf_artifact": bool(config.run.export_hf),
@@ -289,7 +304,8 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
 def load_launch_config(path: Path) -> DictConfig:
     """Load and validate one complete SkyRL launch document."""
     config = compose_launch_config(OmegaConf.load(path))
-    if _is_source_recipe(config):
+    is_source_recipe = _is_source_recipe(config)
+    if is_source_recipe:
         validate_evaluation_data(config, source_recipe=True)
         if config.run.mode != RunMode.TRAIN:
             raise ValueError("checkpoint_export launch configs must already contain a composed SkyRL subtree")
@@ -300,6 +316,11 @@ def load_launch_config(path: Path) -> DictConfig:
         probe.archive_uri = join_resource_path(artifact_root, "mismatch_probe")
     normalize_logging_backends(config.skyrl)
     validate_launch_config(config)
+    if is_source_recipe:
+        buffer = config.skyrl.trainer.rollout_buffer
+        if groups_per_family := buffer.get("groups_per_family"):
+            inputs = OmegaConf.to_container(config.inputs, resolve=True)
+            _validate_launch_family_pools(inputs, dict(groups_per_family), buffer.max_staleness_steps)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -331,12 +352,7 @@ def validate_launch_driver_config(config: DictConfig) -> None:
     if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]:
         validate_generation_driver_config(config.skyrl, check_runtime_resources=False)
     else:
-        operation = (
-            EntrypointOperation.GENERATE
-            if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH_GENERATE]
-            else EntrypointOperation.TRAIN
-        )
-        validate_driver_config(config.skyrl, operation, check_runtime_resources=False)
+        validate_driver_config(config.skyrl, EntrypointOperation.TRAIN, check_runtime_resources=False)
 
 
 def hugging_face_models(config: DictConfig) -> tuple[TeacherModelSpec, ...]:
@@ -378,6 +394,25 @@ def _validate_inputs(inputs: dict[str, Any]) -> None:
             if not isinstance(value, dict):
                 raise TypeError(f"inputs.{name}[{index}] must be a mapping")
             data_source(value)
+
+
+def _validate_launch_family_pools(
+    inputs: dict[str, Any], groups_per_family: dict[str, int], max_staleness_steps: int
+) -> None:
+    sources = [data_source(entry) for entry in inputs["train_data"]]
+    if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
+        raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires parquet training rows with a {FAMILY_COLUMN} column")
+    counts: Counter[str | None] = Counter()
+    for source in sources:
+        uri = join_resource_path(source.uri, source.relative_path)
+        filesystem, path = filesystem_and_path(uri)
+        with filesystem.open(path, "rb") as stream:
+            rows = parquet.ParquetFile(stream)
+            if FAMILY_COLUMN not in rows.schema_arrow.names:
+                raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in {uri}")
+            for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
+                counts.update(batch.column(0).to_pylist())
+    validate_family_pools(groups_per_family, counts, max_staleness_steps)
 
 
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
@@ -455,12 +490,15 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
     if run["mode"] == RunMode.TRAIN:
         validate_objective(config.skyrl)
         validate_hf_export_config(config.skyrl)
+        validate_groups_per_family(config.skyrl)
+        task_sessions = skyrl.get("environment", {}).get("task_sessions", {})
+        AgentHarnessSettings.model_validate(task_sessions.get("agent_harnesses", {}))
     runtime = raw["runtime"]
     entrypoint = runtime["entrypoint"]
     registered_rl_entrypoint_module(entrypoint)
     checkpoint = raw["inputs"]["starting_checkpoint"]
     if checkpoint is not None:
-        if entrypoint in (RL_ENTRYPOINTS[RLEntrypoint.GENERATE], RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH_GENERATE]):
+        if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]:
             raise ValueError(
                 "Generation cannot restore inputs.starting_checkpoint; inputs.model requires a Hugging Face model."
             )
