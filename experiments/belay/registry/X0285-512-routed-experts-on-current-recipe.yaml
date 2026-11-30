@@ -4,7 +4,7 @@ name: 512 routed experts on current recipe
 category: MoE and routing
 summary: 🤖 Drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7249742254
@@ -45,6 +45,13 @@ trials:
   commit: a36a903fbd
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.8535
+  delta:
+  - -0.0146
+  steps: 10767
+  baseline: s7n-d512 2.8681 (same commit, seed 0)
+  step_time_change: +6%
 - id: t003
   variant: num_experts 384 -> 512 (top-8 kept), every rung
   rung: competitive-d768
