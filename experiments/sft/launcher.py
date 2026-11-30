@@ -680,12 +680,14 @@ class SFTPreset[RecipeT: SFTRecipe]:
     An RL coordinator on one of these clusters trains that binding, so ``--sft`` follows the RL layout.
     """
 
+    def on_cluster(self, cluster: str | None) -> SFTPreset:
+        """The binding an RL coordinator on ``cluster`` trains: its regional copy, or this preset."""
+        return self.regional.get(cluster, self) if cluster is not None else self
+
     def model(self, *, coordinator_cluster: str | None = None, coordinator_prefix: str | None = None) -> ArtifactHfModel:
         """Build the model export on the coordinator's cluster binding, or the preset's own allocation."""
-        if coordinator_cluster in self.regional:
-            return self.regional[coordinator_cluster].model(
-                coordinator_cluster=coordinator_cluster, coordinator_prefix=coordinator_prefix
-            )
+        if (bound := self.on_cluster(coordinator_cluster)) is not self:
+            return bound.model(coordinator_cluster=coordinator_cluster, coordinator_prefix=coordinator_prefix)
         return self.recipe.trained(
             self.resources, coordinator_cluster=coordinator_cluster, coordinator_prefix=coordinator_prefix
         )

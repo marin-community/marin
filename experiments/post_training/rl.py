@@ -1060,7 +1060,8 @@ def command(
                 )
             from experiments.sft.launcher import HFModel, SFTSpec  # noqa: PLC0415 - load only for --sft
 
-            sft = by_name[sft_name]
+            # The regional binding supplies both the export and its timeout.
+            sft = by_name[sft_name].on_cluster(preset.recipe.layout.cluster)
             try:
                 initializer = sft.model(
                     coordinator_cluster=preset.recipe.layout.cluster,
