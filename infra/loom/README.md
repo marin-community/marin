@@ -113,9 +113,8 @@ Repository-owned task procedures live in `procedures/`:
   execution requires a Loom watch that names the procedure path. They retain
   the harness result footer but register no schedule.
 
-The `pr-review` and `pr-holistic-review` profiles both use `review-pr`, selecting
-its correctness and holistic reporting contracts respectively. Profile
-permissions and automation behavior remain specific to each pass.
+The `pr-holistic-review` profile uses the holistic reporting contract of
+`review-pr`. The `agentic-lint` profile applies Marin's lint catalog.
 
 Runtime profiles and workload federation mappings live in
 `Pulumi.marin-loom.yaml` and are applied through Loom's deployment API during
@@ -159,15 +158,13 @@ and pull-request write access. The App key remains in `LOOM_DOTENV`; the profile
 does not store a GitHub token or grant Actions access. The GitHub Pulumi stack
 reads the mapping's profile from this stack's `githubFederationProfiles` output
 and publishes it as the workflow's `LOOM_FORK_FERRY_PROFILE` repository variable.
-The `agentic-lint` mapping authorizes the dedicated PR lint profile, and the
-`agent-prose-cleanup` mapping authorizes the low-effort `prose-cleanup` profile
+The `agent-prose-cleanup` mapping authorizes the low-effort `prose-cleanup` profile
 with a 16-session concurrency cap and a 40-turn budget, so description rewrites never
 consume the shared automation pool. The remaining GitHub agent workflows have
 individual federation mappings to the `github-automation` profile. Each mapping binds an exact workflow path on
 `main`; the shared profile does not make other workflows eligible. Deploy the
 Loom stack before the GitHub Pulumi stack so the latter can publish
-`LOOM_AGENTIC_LINT_PROFILE`, `LOOM_GITHUB_AUTOMATION_PROFILE`,
-`LOOM_PR_HOLISTIC_REVIEW_PROFILE`, and `LOOM_PROSE_CLEANUP_PROFILE`. Apply the
+`LOOM_GITHUB_AUTOMATION_PROFILE` and `LOOM_PROSE_CLEANUP_PROFILE`. Apply the
 Loom stack before the GitHub Pulumi stack whenever these federations or profile
 variables change.
 
@@ -180,12 +177,6 @@ runtime, and the effective text remains inspectable in Settings. The production
 ordinary sessions use the deployment-managed `default` profile, while workload
 and future GitHub Actions callers select the automation profile authorized by
 their federation mapping.
-
-The PR review workflow launches on open, ready-for-review, and reopen events.
-Reopen a PR to retry its latest head if a push invalidates an in-progress review.
-The `pr-holistic-review` mapping authorizes the whole-change review profile,
-which runs the `claude` agent with the `fable` model and also launches on
-pushes; its session skips small deltas since the last reviewed head.
 
 The `remoteMcps` declaration registers Marina's authenticated Streamable HTTP
 endpoints as the full `/marina/api` capability and the read-only
@@ -214,9 +205,9 @@ is missing, and removing the last reference leaves the secret in place. The VM
 account's project-level `roles/secretmanager.secretAccessor` grant in
 `infra/pulumi/src/iac/gcp/loom.py` covers every reference. Profile
 environment is applied after `envClear`, so strict automation profiles receive
-it too. All profiles set `IRIS_USER=loom`, which makes Iris jobs submitted from
-a session land under `/loom/<job>` instead of inheriting the session container's
-`app` OS account.
+it too. Profiles that submit Iris jobs set `IRIS_USER=loom` so those jobs land
+under `/loom/<job>` instead of inheriting the session container's `app` OS
+account.
 
 The `belay` profile runs approved Marin Belay ideas through
 `experiments/belay/RUNBOOK.md` on the `marin_belay_v1_recipe` branch, one
@@ -298,6 +289,32 @@ account already exists in the production Grafana stack. In a new environment,
 deploy Grafana once with `marin-grafana:loom_alerts` set to `false`, deploy Loom
 to bind the new service account, then enable Loom alerts and redeploy Grafana.
 
+## Pull request webhook rules
+
+`githubPullRequestRules` in [Pulumi.marin-loom.yaml](Pulumi.marin-loom.yaml)
+declares which GitHub pull request events start Loom runs. A rollout reconciles
+these rules with the launch profiles and federations. Each rule lists its
+repository ID, actions, optional label filters, bot allowlist, and launch
+templates. A new rule can target a Loom profile directly. Loom checks that
+the current PR is open, ready for review, and from the same repository.
+Human authors need write access. The two review rules reuse the identities
+of the retired workflows so earlier runs and the holistic review conversation
+remain addressable.
+
+The GitHub App must subscribe to **Pull request** events. After a
+[rollout](#deploy), check the App's recent deliveries for an eligible event
+with HTTP 202 and verify that Loom links the run to the PR at its current
+head. Each holistic review follows the PR's stable channel. Removing the
+lint label can request lint at a head that has no existing lint run.
+
+Review profiles expose the Loom channel MCP group for reporting results.
+`github.pull_request_token_profiles` limits their GitHub App tokens to
+repository contents read and pull request write permissions in Marin.
+
+When retiring an automation profile, stop its launchers and let active
+sessions finish before rolling out the removal. Update any consuming stack
+before its referenced federation disappears from Loom's outputs.
+
 ## VM permissions
 
 The Loom VM service account runs interactive agent sessions. Its project, secret, and KMS
@@ -366,14 +383,17 @@ runbook session that drains the queue only when events wait. Turning dispatch of
 Belay app's admin page pauses it without a Loom deploy.
 
 The [PR review reminder watch](watches/pr-review-reminders.md) runs at 10:00
-Pacific each weekday. Loom posts a digest to `#marin-eng`. Each entry links the PR, gives its title,
-and shows how long since its last update and how long each reviewer has been
-waiting. Ages show elapsed calendar time. A request is due
-when it predates the same time on the previous weekday and the reviewer has
-had no activity since then. A new request, discussion or inline comment,
-review, or commit by that reviewer restarts the clock. Weekends are excluded
-and holidays count as weekdays. Drafts, PRs last updated over seven days ago,
-and PRs by bots or people without repository write access are skipped.
+Pacific each weekday. The digest in `#marin-eng` links the review applet and
+shows one line per PR with its title, last-update age, and each overdue
+reviewer's wait. Ages show elapsed calendar time. A request is due when it
+predates the same time on the previous weekday and the reviewer has had no
+activity since then. A new request or human comment, review, or commit by
+that reviewer restarts the clock. The digest skips a PR when its latest human
+comment, review, or commit came from a requested or previous reviewer.
+Commits without a linked GitHub identity count as updates from the PR author.
+Weekends are excluded and holidays count as weekdays. The digest also skips
+drafts, PRs last updated over seven days ago, and PRs by bots or people without
+repository write access.
 
 Preview the messages locally with an authenticated `gh` CLI:
 

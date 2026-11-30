@@ -176,6 +176,7 @@ def test_math_unparsable_expected_is_an_invalid_task(tmp_path, expected):
         (r"\{x \mid 2 < x < 3\}", MathType.SET),
         (r"32 \text{ white}, 16 \text{ black}", MathType.SCALAR),
         (r"32 \text{white}, 16 \text{black}", MathType.SCALAR),
+        (r"30 \text{m}/\text{s}+5", MathType.SCALAR),
         (r"\mathrm{x}+32 \text{ white}, 16 \text{ black}", MathType.SCALAR),
         (r"[1, 67.\overline{3}]", MathType.LIST),
         (r"x = \frac\pi 2 = 2", MathType.EQUATION),
@@ -239,6 +240,91 @@ def test_math_text_connector_does_not_invalidate_comma_separated_reference(conne
 def test_math_terminal_unit_power_stays_parseable(reference, candidate, math_type):
     spec = MathSpec(expected=reference, math_type=math_type)
     assert grade_math.grade_math_candidate(spec, candidate).reward == 1.0
+
+
+@pytest.mark.parametrize(
+    "reference, candidate, wrong_candidate",
+    [
+        (r"\frac{4}{3} \mathrm{~m} / \mathrm{s}", "4/3", "7/3"),
+        (r"215 \, \text{kJ}/\text{mol}", "215", "216"),
+        (r"30 \mathrm{m}/\mathrm{s}", "30", "31"),
+        (r"1.8^{\circ} \mathrm{C} / \mathrm{h}", "1.8", "2.8"),
+        (r"1000 \, \text{kg} \cdot \text{m}^2/\text{s}", "1000", "1001"),
+        (r"11^{\text{th}}", "11", "12"),
+        (r"25^{\text{th}}", "25", "26"),
+        (r"4^{\text{th}} \text{ minute}", "4", "5"),
+        (r"9.9 \, \text{s}^{-1}", "9.9", "10.9"),
+        (r"15\mbox{ cm}^{ 2 }", "15", "16"),
+        (r"0.33 \, \text{m/s}^2", "0.33", "1.33"),
+        (r"1200 \, \text{kg/m}^3", "1200", "1201"),
+        (r"\frac{39}{5}\mathrm{~}^{2}", "39/5", "40/5"),
+    ],
+)
+def test_math_reference_unit_chains_ordinals_and_powers_grade_numeric_value(reference, candidate, wrong_candidate):
+    spec = MathSpec(expected=reference)
+    assert grade_math.grade_math_candidate(spec, candidate).reward == 1.0
+    assert grade_math.grade_math_candidate(spec, wrong_candidate).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "reference, text, reward",
+    [
+        (r"\textbf{(D)}\ 7", "D", 1.0),
+        (r"\textbf{(D)}\ 7", "(D)", 1.0),
+        (r"\textbf{(D)}\ 7", "7", 1.0),
+        (r"\textbf{(D)}\ 7", "The answer is D.", 1.0),
+        (r"\textbf{(D)}\ 7", "The answer is 7.", 1.0),
+        (r"\textbf{(D)}\ 7", "(D) 7", 1.0),
+        (r"\textbf{(D)}\ 7", r"\boxed{\textbf{(D)}\ 7}", 1.0),
+        (r"\textbf{(D)}\ 7", "C", 0.0),
+        (r"\textbf{(D)}\ 7", "8", 0.0),
+        (r"\textbf{(D)}\ 7", "(D) 8", 0.0),
+        (r"\textbf{(D)}\ 7", r"\boxed{7D}", 0.0),
+        (r"\textbf{(A)}\ 0", r"\boxed{\textbf{(B)}\ 0}", 0.0),
+        (r"\textbf{(A)}\ 0", "(B) 0", 0.0),
+        (r"\textbf{(A)}\ 0", "B 0", 0.0),
+        (r"\textbf{(A)}\ 0", r"\boxed{0}", 1.0),
+        (r"\textbf{(C)}\ \frac{1}{2}", r"\boxed{0.5}", 1.0),
+        (r"\textbf{(D)}\ \text{Friday}", "Friday", 1.0),
+        (r"\textbf{(D)}\ \text{Friday}", r"\boxed{\text{Monday}}", 0.0),
+        (r"\textbf{(C)}\ 11^{\text{th}}", r"\boxed{\textbf{(C)}\ 11^{\text{th}}}", 1.0),
+        (r"\textbf{(C)}\ 11^{\text{th}}", "11", 1.0),
+        (r"\textbf{(C)}\ 11^{\text{th}}", "(C) 12", 0.0),
+        (r"\text{(B) }\, \frac{2}{3}", "B", 1.0),
+        ("C) 315", r"\boxed{315}", 1.0),
+        ("(D) 7", r"\boxed{7}", 1.0),
+        (r"\textbf{(D)}\ -7", r"\boxed{-7}", 1.0),
+        ("(A) -3", r"\boxed{A}", 1.0),
+        ("(A) -3", r"\boxed{-3}", 1.0),
+        ("(A) -3", r"\boxed{A - 3}", 0.0),
+        ("(A)-3", r"\boxed{(A) -3}", 1.0),
+        ("(A) + 2", "A+2", 1.0),
+        ("(A) + 2", "A", 0.0),
+        (r"\textrm{(A)}\ 7", r"\boxed{A}", 1.0),
+        (r"\textbf {(A) } 7", r"\boxed{7}", 1.0),
+        (r"\mathbf{(A)}\ 0", r"\boxed{0}", 1.0),
+        (r"\mathbf{(A)}\ 0", r"\boxed{\textrm{(B)} 0}", 0.0),
+        ("(C)10", r"\boxed{C}", 1.0),
+        (r"(\textbf{C}) 10", r"\boxed{10}", 1.0),
+        (r"\textbf{(C)}\ \text{I, II, and IV only}", r"\boxed{C}", 1.0),
+        (
+            r"\textbf{(C)}\ \text{I, II, and IV only}",
+            r"\boxed{(C) \text{I, II, and IV only}}",
+            1.0,
+        ),
+        (
+            r"\textbf{(C)}\ \text{I, II, and IV only}",
+            r"\boxed{(C) \text{I, II, and III only}}",
+            0.0,
+        ),
+        (r"\textbf{(A)} \text{ and } \textbf{(C)}", r"\boxed{\textbf{(A)} \text{ and } \textbf{(C)}}", 1.0),
+        (r"\textbf{(A)} \text{ and } \textbf{(C)}", r"\boxed{A}", 0.0),
+        (r"B) \( \frac{24}{\sqrt{5}} \).", r"\boxed{B) \( \frac{24}{\sqrt{5}} \).}", 1.0),
+        (r"B) \( \frac{24}{\sqrt{5}} \).", r"\boxed{\frac{24}{\sqrt{5}}}", 1.0),
+    ],
+)
+def test_math_labelled_choice_answers(reference, text, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=reference), text).reward == reward
 
 
 @pytest.mark.parametrize(

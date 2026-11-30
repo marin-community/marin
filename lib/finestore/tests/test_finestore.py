@@ -12,12 +12,14 @@ import json
 import random
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from botocore.exceptions import ClientError
+from finestore import reader as reader_module
 from finestore import shard_writer
 from finestore import store as store_module
 from finestore.admin import drop_table
@@ -562,6 +564,67 @@ def test_row_groups_use_arrow_buffer_bytes(monkeypatch, explicit_schema, archive
     assert metadata.num_row_groups == 2
 
 
+def test_full_read_of_overlapping_shards_holds_a_few_row_groups_per_shard(monkeypatch, archive_root):
+    # Every shard spans the whole key range, so the ordered read keeps all of them open together.
+    # Shrink the row groups, read-ahead and merge slices so each shard has about 30 groups.
+    monkeypatch.setattr(shard_writer, "ROW_GROUP_TARGET_BYTES", 64 * 1024)
+    monkeypatch.setattr(reader_module, "_ROW_GROUP_PREFETCH_BYTES", 64 * 1024)
+    monkeypatch.setattr(reader_module, "_MERGE_BATCH_BYTES", 16 * 1024)
+    shards, rows_per_shard, payload_bytes = 8, 2_000, 1_000
+    rng = random.Random(0)
+    with DataStore.open(archive_root, writer_id="w", flush_interval=3600) as store:
+        table = store.table("samples", primary_key=("id",), on_conflict=OnConflict.SUPERSEDE)
+        for shard in range(shards):
+            table.extend(
+                {"id": index * shards + shard, "payload": rng.randbytes(payload_bytes)}
+                for index in range(rows_per_shard)
+            )
+            store.flush()
+
+    baseline = pa.total_allocated_bytes()
+    peak = rows = 0
+    for _ in ReadView(archive_root).iter_rows("samples"):
+        rows += 1
+        if rows % 50 == 0:
+            peak = max(peak, pa.total_allocated_bytes() - baseline)
+
+    assert rows == shards * rows_per_shard
+    # A shard decodes to about 2 MB; holding each one whole would take about 16 MB.
+    assert peak < 4 * 1024 * 1024
+
+
+class _CountingExecutor(ThreadPoolExecutor):
+    def __init__(self) -> None:
+        super().__init__(max_workers=2)
+        self.submitted = 0
+
+    def submit(self, fn, /, *args, **kwargs):
+        self.submitted += 1
+        return super().submit(fn, *args, **kwargs)
+
+
+@pytest.mark.parametrize(("budget", "reads_before_first_group"), [(64 * 1024, 2), (16 * 1024, 1)])
+def test_row_groups_far_above_the_read_ahead_budget_get_no_read_ahead(
+    monkeypatch, archive_root, budget, reads_before_first_group
+):
+    # Groups of about 60 KB: one budget's worth reads one group ahead, a quarter of it reads none,
+    # so a shard written with large row groups holds one decoded group, not two.
+    monkeypatch.setattr(shard_writer, "ROW_GROUP_TARGET_BYTES", 64 * 1024)
+    monkeypatch.setattr(reader_module, "_ROW_GROUP_PREFETCH_BYTES", budget)
+    with DataStore.open(archive_root, writer_id="w", flush_interval=3600) as store:
+        table = store.table("samples", primary_key=("id",), on_conflict=OnConflict.SUPERSEDE)
+        table.extend({"id": index, "payload": bytes(1_000)} for index in range(500))
+        store.flush()
+    view = ReadView(archive_root)
+    plan = view._read_plan("samples", None, None)
+    assert plan is not None
+    with _CountingExecutor() as executor:
+        groups = reader_module.iter_shard_row_groups(plan.shards[0], plan.schema, plan.filesystem, executor)
+        with closing(groups):
+            next(groups)
+            assert executor.submitted == reads_before_first_group
+
+
 def test_schema_evolution_null_promotes_missing_column(archive_root):
     root = archive_root
     # An "old" writer without the difficulty column.
@@ -843,6 +906,23 @@ def test_read_view_remains_valid_after_compaction(archive_root):
     assert {s.generation for s in pinned.list_shards("samples")} == {0}
     assert {s.generation for s in ReadView(root).list_shards("samples")} == {1}
     assert {row["doc_id"] for row in _rows(pinned, "samples")} == {"0", "1", "2", "3"}
+
+
+def test_read_view_at_a_past_commit_ignores_later_commits_and_compaction(archive_root):
+    with DataStore.open(archive_root, writer_id="w1") as store:
+        store.table("tasks", primary_key=("task_id",), on_conflict=OnConflict.SUPERSEDE)
+        with store.transaction(author="alice", message="add a and b") as transaction:
+            transaction.table("tasks").extend([{"task_id": "a", "rev": 1}, {"task_id": "b", "rev": 1}])
+        first = transaction.token
+        with store.transaction(author="alice", message="fix a, add c") as transaction:
+            transaction.table("tasks").extend([{"task_id": "a", "rev": 2}, {"task_id": "c", "rev": 1}])
+    compact_table(archive_root, "tasks")
+
+    assert first is not None
+    past = ReadView.at(archive_root, first.commit_id)
+    assert past.commit_info is not None and past.commit_info.message == "add a and b"
+    assert {row["task_id"]: row["rev"] for row in _rows(past, "tasks")} == {"a": 1, "b": 1}
+    assert {row["task_id"]: row["rev"] for row in _rows(ReadView(archive_root), "tasks")} == {"a": 2, "b": 1, "c": 1}
 
 
 def test_recompaction_merges_all_generations(archive_root):

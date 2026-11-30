@@ -550,6 +550,30 @@ def test_configured_judge_labels_on_real_http_boundary(tmp_path, fake_judge, rep
     ]
 
 
+@pytest.mark.parametrize(("api", "parse_attempts"), [("chat_completions", 2), ("responses", 1)])
+@pytest.mark.parametrize(
+    ("retry_reply", "expected_status"),
+    [("[[A=B]]", Status.SCORED), ("[[A!=B]]\n[[A=B]]", Status.INFRA_ERROR)],
+)
+def test_malformed_label_judge_gets_one_corrective_request(
+    tmp_path, fake_judge, api, parse_attempts, retry_reply, expected_status
+):
+    fake_judge.replies = ["The answers look equivalent."] * parse_attempts + [retry_reply]
+    spec = _label_spec(api=api, parse_attempts=parse_attempts, system_prompt="")
+    path = tmp_path / "verifier.toml"
+    path.write_text(render_spec(spec))
+    result = run(path, _workspace(tmp_path, "candidate"))
+
+    prompt = "A: reference answer\nB: candidate"
+    assert fake_judge.prompts[:-1] == [prompt] * parse_attempts
+    assert fake_judge.prompts[-1].startswith(prompt)
+    correction = fake_judge.prompts[-1][len(prompt) :]
+    assert "[[A=B]]" in correction and "[[A!=B]]" in correction
+    assert result.status is expected_status
+    assert result.reward == (1.0 if expected_status is Status.SCORED else 0.0)
+    assert result.detail["strict_format_retry"] is True
+
+
 @pytest.mark.parametrize("finish_reason", ["stop", "length"])
 def test_label_parse_retry_preserves_context_and_attempt_diagnostics(fake_judge, finish_reason):
     fake_judge.replies = ["unclear", "[[A=B]]"]
@@ -607,16 +631,24 @@ def test_configured_judge_incomplete_score_cannot_pass(tmp_path, fake_judge, rea
     assert result.reward == 0.0
 
 
-def test_configured_judge_only_retries_incomplete_completion_budget(tmp_path, fake_judge):
-    fake_judge.replies = ["[[A=B]]", "[[A!=B]]"]
-    fake_judge.finish_reasons = ["length", "stop"]
+@pytest.mark.parametrize(
+    ("completed_reply", "expected_budgets"),
+    [
+        ("[[A!=B]]", [8192, 16384]),
+        ("The answers look different.", [8192, 16384, 16384]),
+    ],
+)
+def test_label_judge_reuses_completed_reply_budget_on_format_retry(
+    tmp_path, fake_judge, completed_reply, expected_budgets
+):
+    fake_judge.replies = ["[[A=B]]", completed_reply, "[[A!=B]]"]
+    fake_judge.finish_reasons = ["length", "stop", "stop"]
     _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(_label_spec(incomplete_retry_tokens=16384)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.SCORED
-    assert result.reward == 0.0
-    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [8192, 16384]
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == expected_budgets
 
 
 @pytest.mark.parametrize(
@@ -915,14 +947,12 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
     path.write_text(render_spec(spec))
     result = run(path, _workspace(tmp_path, "candidate text"))
     assert (result.reward, result.status) == (reward, status)
-    assert fake_judge.requests == [
-        {
-            "model": "fake/judge-9b",
-            "input": "A: reference answer\nB: candidate text",
-            "max_output_tokens": 1024,
-            "reasoning": {"effort": "low"},
-        }
-    ]
+    assert fake_judge.requests[0] == {
+        "model": "fake/judge-9b",
+        "input": "A: reference answer\nB: candidate text",
+        "max_output_tokens": 1024,
+        "reasoning": {"effort": "low"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -1362,26 +1392,21 @@ def test_pairwise_judges_both_orders_and_weights_decisive_verdicts(fake_judge):
 
 
 @pytest.mark.parametrize(
-    "reply,reward",
+    "reply,verdict",
     [
-        # The same verdict in both positions means the judge preferred position A each time.
-        ("[[a>b]]", 0.5),
-        ("mentions [[B>A]] early but concludes [[A>B]]", 0.5),
-        ("[B>A] then the official [[A=B]]", 0.5),
-        ("[[B>>A]]", 0.5),
+        ("[[a>b]]", "A>B"),
+        ("mentions [[B>A]] early but concludes [[A>B]]", "A>B"),
+        ("[B>A] then the official [[A=B]]", "A=B"),
+        # A stray single-bracket "[B>A]" after the double-bracket verdict does not win.
+        ("[[A=B]] footnote [B>A]", "A=B"),
+        ("[[B>>A]]", "B>>A"),
     ],
 )
-def test_pairwise_verdict_takes_last_match_of_first_matching_pattern(fake_judge, reply, reward):
+def test_pairwise_verdict_takes_last_match_of_first_matching_pattern(fake_judge, reply, verdict):
+    # fake_judge reuses the single reply for both games.
     fake_judge.replies = [reply]
     result = grade_judge.grade_judge_candidate(_pairwise_spec(), "candidate")
-    assert (result.status, result.reward) == (Status.SCORED, reward)
-
-
-def test_pairwise_verdict_patterns_prefer_double_brackets(fake_judge):
-    # "[[A=B]]" also contains the single-bracket match "A=B"; a stray "[B>A]" must not win.
-    fake_judge.replies = ["[[A=B]] footnote [B>A]", "[[A=B]]"]
-    result = grade_judge.grade_judge_candidate(_pairwise_spec(), "candidate")
-    assert [game["verdict"] for game in result.detail["games"]] == ["A=B", "A=B"]
+    assert [game["verdict"] for game in result.detail["games"]] == [verdict, verdict]
 
 
 @pytest.mark.parametrize("reply", ["no verdict at all", "[[A>>>B]]"])
@@ -1418,10 +1443,39 @@ def test_pairwise_rejects_invalid_contracts_before_calling_the_judge(unconfigure
         grade_judge.grade_judge_candidate(replace(_pairwise_spec(), **change), "candidate")
 
 
-@pytest.mark.parametrize("change", [{"label_weights": {"PASS": 3.0}}, {"verdict_patterns": (r"\[\[(\w+)\]\]",)}])
-def test_pairwise_only_fields_are_rejected_on_label_judges(unconfigured_judge, change):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"label_weights": {"PASS": 3.0}},
+        {"verdict_patterns": (r"VERDICT: (PASS)",)},
+        {"label_scan": "pattern"},
+        {"label_scan": "pattern", "verdict_patterns": (r"\[\[A=B\]\]",)},
+        {"label_scan": "pattern", "verdict_patterns": ("(",)},
+    ],
+)
+def test_label_judges_reject_weights_and_mismatched_verdict_patterns(unconfigured_judge, change):
     with pytest.raises(InvalidTask):
         grade_judge.grade_judge_candidate(_label_spec(**change), "candidate")
+
+
+@pytest.mark.parametrize(
+    "reply,reward,status",
+    [
+        ("[[A!=B]] at first, but on reflection VERDICT: [[A=B]]", 1.0, Status.SCORED),
+        ("VERDICT: [[A=B]]\nVERDICT: [[A!=B]]", 0.0, Status.SCORED),
+        ("[[A=B]] with no verdict line", 0.0, Status.INFRA_ERROR),
+        ("VERDICT: [[A?B]]", 0.0, Status.INFRA_ERROR),
+    ],
+)
+def test_label_verdict_patterns_read_the_last_match(fake_judge, reply, reward, status):
+    fake_judge.replies = [reply]
+    spec = _label_spec(label_scan="pattern", verdict_patterns=(r"VERDICT: (\[\[[^\]]*\]\])",))
+    if status is Status.INFRA_ERROR:
+        with pytest.raises(GradingInfraError):
+            grade_judge.grade_judge_candidate(spec, "candidate")
+        return
+    verdict = grade_judge.grade_judge_candidate(spec, "candidate")
+    assert (verdict.status, verdict.reward) == (status, reward)
 
 
 def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_judge, monkeypatch):
