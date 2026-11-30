@@ -1086,13 +1086,25 @@ class AppletStore:
             content_encoding=content_encoding,
         )
 
-    def query(self, applet_id: uuid.UUID, sql: str, parameters: dict[str, object]) -> dict[str, object]:
+    def query(
+        self,
+        applet_id: uuid.UUID,
+        sql: str,
+        parameters: dict[str, object],
+        *,
+        read_only: bool = False,
+    ) -> dict[str, object]:
         self.current_version(applet_id)
-        command = validate_query(sql)
-        with self._query_engines.engine(self.schema(applet_id), applet_role(applet_id)) as engine:
+        if read_only:
+            command = validate_read_query(sql)
+            engine_lease = self._query_engines.engine(self.schema(applet_id), APPLET_READER_ROLE, read_only=True)
+        else:
+            command = validate_query(sql)
+            engine_lease = self._query_engines.engine(self.schema(applet_id), applet_role(applet_id))
+        with engine_lease as engine:
             with engine.begin() as connection:
                 connection.execute(text(f"SET LOCAL statement_timeout = '{QUERY_TIMEOUT_MS}ms'"))
-                if command in {"SELECT", "WITH"}:
+                if command == "SELECT" or (command == "WITH" and read_only):
                     statement = sql.strip().removesuffix(";").rstrip()
                     bounded = text(
                         "SELECT CASE WHEN pg_column_size(payload) <= "
@@ -1115,7 +1127,13 @@ class AppletStore:
                     response: dict[str, object] = {"columns": columns, "rows": rows, "row_count": row_count}
                     if len(json.dumps(response).encode()) > MAX_QUERY_RESPONSE_BYTES:
                         raise QueryLimitExceeded(f"query response exceeds {MAX_QUERY_RESPONSE_BYTES} bytes")
+                    if read_only:
+                        # Clients verify the server honored the read-only request; an
+                        # older server that ignored the flag stays detectable.
+                        response["read_only"] = True
                     return response
+                if read_only:
+                    raise InvalidQuery("read-only queries accept only SELECT or WITH")
                 result = connection.execute(text(sql), parameters)
                 if result.returns_rows:
                     raise InvalidQuery(f"{command} statements may not return rows")
@@ -1137,11 +1155,16 @@ class AppletServices:
         return engine_for_role(self.database, self.schema, applet_role(self.applet_id))
 
 
-def validate_query(sql: str) -> str:
-    """Accept one data or schema statement while blocking transaction and role control."""
+def _single_statement(sql: str) -> str:
     statement = sql.strip()
     if not statement or ";" in statement.rstrip(";"):
         raise InvalidQuery("query must contain exactly one statement")
+    return statement
+
+
+def validate_query(sql: str) -> str:
+    """Accept one data or schema statement while blocking transaction and role control."""
+    statement = _single_statement(sql)
     command = re.match(r"[A-Za-z]+", statement)
     if command is None or command.group(0).upper() not in {
         "ALTER",
@@ -1161,6 +1184,23 @@ def validate_query(sql: str) -> str:
         raise InvalidQuery("data-modifying WITH statements are not allowed")
     if normalized not in {"SELECT", "WITH"} and re.search(r"\bRETURNING\b", statement, re.IGNORECASE):
         raise InvalidQuery(f"{normalized} statements may not return rows")
+    return normalized
+
+
+def validate_read_query(sql: str) -> str:
+    """Accept exactly one plain SELECT or WITH query and reject everything else.
+
+    The textual check is the transport's shape contract, not its security boundary:
+    read-only execution runs on a reader-role connection whose transactions Postgres
+    itself keeps read-only, so a statement this check misses still cannot write.
+    """
+    statement = _single_statement(sql)
+    command = re.match(r"[A-Za-z]+", statement)
+    if command is None or command.group(0).upper() not in {"SELECT", "WITH"}:
+        raise InvalidQuery("read-only queries accept only SELECT or WITH")
+    normalized = command.group(0).upper()
+    if normalized == "WITH" and re.search(r"\b(INSERT|UPDATE|DELETE)\b", statement, re.IGNORECASE):
+        raise InvalidQuery("data-modifying WITH statements are not allowed")
     return normalized
 
 

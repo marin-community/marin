@@ -105,8 +105,14 @@ def applet_query(
     *,
     session: requests.Session | None = None,
     token_provider: TokenProvider | None = None,
+    read_only: bool = False,
 ) -> AppletQuery:
-    """Return a SQL client for an applet, sharing caller-owned transport and refreshing tokens."""
+    """Return a SQL client for an applet, sharing caller-owned transport and refreshing tokens.
+
+    With ``read_only``, every query posts the read-only mode and refuses responses the
+    server did not execute read-only: an older server that ignored the flag would
+    otherwise downgrade the transport to its writable path silently.
+    """
     details = marina_request(
         service_url,
         "GET",
@@ -119,15 +125,20 @@ def applet_query(
     origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else service_url.rstrip("/")
 
     def query(sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        body: dict[str, Any] = {"sql": sql, "parameters": parameters}
+        if read_only:
+            body["read_only"] = True
         result = marina_request(
             origin,
             "POST",
             f"/a/{applet_id}/query",
-            json_body={"sql": sql, "parameters": parameters},
+            json_body=body,
             session=session,
             token_provider=token_provider,
         )
         assert isinstance(result, dict)
+        if read_only and result.get("read_only") is not True:
+            raise ValueError(f"server did not execute the query read-only: {result.get('read_only')!r}")
         return result
 
     return query

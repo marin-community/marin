@@ -1106,8 +1106,11 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         parameters = body.get("parameters", {})
         if not isinstance(parameters, dict):
             raise HTTPException(status_code=400, detail="parameters must be an object")
+        read_only = body.get("read_only", False)
+        if not isinstance(read_only, bool):
+            raise HTTPException(status_code=400, detail="read_only must be a boolean")
         try:
-            result = await run_in_threadpool(applet_store.query, applet_id, body["sql"], parameters)
+            result = await run_in_threadpool(applet_store.query, applet_id, body["sql"], parameters, read_only=read_only)
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
         except QueryLimitExceeded as error:
