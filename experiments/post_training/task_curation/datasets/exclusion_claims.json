@@ -598,18 +598,6 @@
         "reason": "no-supported-backend"
       }
     ],
-    "TaskTrove:laion__magicoder-v4": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "note",
-          "message": "BackendSurvey (v21 preview catalog): every surveyed backend reports unsupported with per-task validation errors 'agent: Unresolved Docker build context must be built and pinned before execution'; DifficultyGap.TOOL_PROVIDER_REQUIRED (2026-11-16 exclude ruling).",
-          "sha256": null,
-          "uri": null
-        },
-        "reason": "no-supported-backend"
-      }
-    ],
     "TaskTrove:laion__mix_h10_reward_proportional-v2": [
       {
         "evidence": {
