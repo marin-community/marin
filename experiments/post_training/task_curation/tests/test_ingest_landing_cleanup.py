@@ -227,3 +227,25 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
     document = json.loads(claims_path.read_text())
     assert source_id not in document["claims"], "the retirement must be re-derived after the rebase"
     assert len(pushes) == 1, "the corrective re-derivation landing ran through atlas-push"
+
+
+def test_a_discarded_staging_attempt_leaves_no_untracked_registration(
+    checkout: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """A staging race discards the attempt by resetting the landing worktree, but the
+    discarded staging wrote UNTRACKED artifacts (the registration document above all):
+    ``git reset --hard`` keeps them, and the resurvey's catalog snapshot then projects
+    the QUALIFIED declaration through ``all_sources``, failing its own staleness gate
+    (``fingerprint task input is stale`` — the calendar-v3 landing died this way).
+    The discard must clean the worktree's untracked files."""
+    worktree = tmp_path / "landing-worktree"
+    git(checkout, "worktree", "add", str(worktree), "-b", "landing-branch")
+    # The staging attempt writes the registration the way stage_qualification does:
+    # an untracked file inside the registration directory.
+    registration = worktree / "experiments/post_training/task_curation/datasets/ingest_admissions/deadbeef.json"
+    registration.parent.mkdir(parents=True)
+    registration.write_text("{}\n")
+
+    landing._discard_landing_commit(worktree, execution(checkout, tmp_path))
+
+    assert not registration.exists(), "the discarded attempt's registration must not survive the reset"

@@ -391,8 +391,20 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
 
 
 def _discard_landing_commit(checkout: Path, execution: IngestExecution) -> None:
-    """Reset the landing worktree to its base revision and rebase onto the moved tip."""
+    """Reset the landing worktree to its base revision and rebase onto the moved tip.
+
+    ``git reset --hard`` leaves UNTRACKED files alone, and a discarded staging
+    attempt writes untracked artifacts — the source registration, the license
+    receipt, the retirement record, the supersession record, the dedup pointer.
+    A later catalog snapshot inside this worktree (the resurvey request) reads
+    the registration through ``all_sources`` and projects the QUALIFIED
+    declaration, whose fingerprint input differs from the registry map's
+    pre-qualification row: the resurvey then fails its own staleness gate
+    (``fingerprint task input is stale``). Clean the worktree's untracked files
+    so a discarded attempt leaves no trace a later attempt can read.
+    """
     subprocess.run(["git", "reset", "--hard", execution.source_revision], cwd=checkout, check=True)
+    subprocess.run(["git", "clean", "-fdq"], cwd=checkout, check=True)
     subprocess.run(["git", "rebase", "origin/atlas-env-audit"], cwd=checkout, check=True)
 
 
