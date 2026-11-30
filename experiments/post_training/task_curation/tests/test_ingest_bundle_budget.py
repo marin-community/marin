@@ -76,18 +76,13 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
     for root in BUNDLE_SOURCE_ROOTS:
         assert any(relative.startswith(root) for relative in relatives), f"bundle lacks {root}"
     # Everything outside the kept roots is gone: the bundle no longer tracks
-    # total repository growth.
+    # total repository growth. Every root-level file rides with the machinery —
+    # hatchling reads the root LICENSE and member READMEs, the pyrefly baseline
+    # and the submission documents are root-level — so "no slash in the path"
+    # carries the next root file without another landing.
     for carried in relatives:
         assert (
-            carried.startswith(BUNDLE_SOURCE_ROOTS)
-            or carried
-            in {
-                "pyproject.toml",
-                "uv.lock",
-                "LICENSE",
-                ".python-version",
-            }
-            or carried.startswith("vendor/")
+            carried.startswith(BUNDLE_SOURCE_ROOTS) or "/" not in carried or carried.startswith("vendor/")
         ), f"bundle carries out-of-root file {carried}"
 
 

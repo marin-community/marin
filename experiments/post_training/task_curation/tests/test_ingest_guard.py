@@ -237,7 +237,10 @@ def test_the_worker_bundle_keeps_the_root_config_dir(checkout):
     assert "config/" in BUNDLE_SOURCE_ROOTS
     for path in ("config/marin.yaml", "config/other-cluster.yaml"):
         assert re.search(BUNDLE_EXCLUDE_PATTERN, path) is None, f"the bundle excludes {path}"
-    assert re.search(BUNDLE_EXCLUDE_PATTERN, "README.md") is not None
+    # Root-level files ride with the machinery: hatchling reads the root LICENSE
+    # and member READMEs, and the workspace's root metadata (the pyrefly
+    # baseline) joined them as build-reader failures.
+    assert re.search(BUNDLE_EXCLUDE_PATTERN, "README.md") is None
 
 
 def test_the_witness_stays_inside_the_worker_bundle(checkout):

@@ -50,12 +50,12 @@ BUNDLE_SOURCE_ROOTS = (
     "infra/",
     "config/",
 )
-BUNDLE_EXCLUDE_PATTERN = (
-    "^(?!("
-    + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS)
-    + "|pyproject\\.toml$|uv\\.lock$|LICENSE$|.python-version$"
-    + "|atlas-ingest-request\\.json$|atlas-ingest-landings\\.jsonl$|atlas-resurvey-request\\.json$))"
-)
+# Every root-level file rides with the machinery: hatchling reads the root
+# LICENSE and each member's README, the sync reads pyproject.toml/uv.lock and
+# the pyrefly baseline, and the submission writes its request/landing/resurvey
+# documents at the root — "no slash in the path" carries the whole root file
+# set, so the next root file the witness attests lands without another fix.
+BUNDLE_EXCLUDE_PATTERN = "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|[^/]+$))"
 PIN_LITERAL = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
 LOCATION_LITERAL = re.compile(r"(?:s3|gs|hf|file|https?)://[^\s/]+|/(?:Users|home|workspace|tmp)/\S+")
 MEASURED_FIELDS = frozenset(
