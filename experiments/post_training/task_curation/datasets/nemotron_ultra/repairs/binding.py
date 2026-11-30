@@ -69,7 +69,7 @@ def preference_repair(component, convert, controls) -> RowConverterBinding:
     return RowConverterBinding(
         convert=convert,
         source_format=SourceFormat.JSONL,
-        task_format=TaskFormat.TASKSPEC,
+        task_format=TaskFormat.MARINSKYRL,
         grader=GRADER_PACKAGES,
         controls=controls,
         select=ComponentSelect(component),
@@ -81,7 +81,7 @@ def swe_repair(component, split, convert, controls) -> RowConverterBinding:
     return RowConverterBinding(
         convert=convert,
         source_format=SourceFormat.JSONL,
-        task_format=TaskFormat.TASKSPEC,
+        task_format=TaskFormat.MARINSKYRL,
         grader=GRADER_PACKAGES,
         controls=controls,
         select=SweSplitSelect(component, split),
