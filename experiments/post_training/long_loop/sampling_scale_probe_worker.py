@@ -54,6 +54,13 @@ class ScaleWorker(MegatronPolicyWorkerBase):
                     int((sample.path / "memory.peak").read_text()) if sample is not None else None
                 ),
             }
+            io.write_bytes_atomic(
+                prefix_join(
+                    self.cfg.trainer.export_path,
+                    f"update{batch.metadata['global_step']}-rank{self._rank}.json",
+                ),
+                json.dumps(result.metadata["scale_measurement"]).encode(),
+            )
             return result
         except Exception:
             self._failure("real-batch")

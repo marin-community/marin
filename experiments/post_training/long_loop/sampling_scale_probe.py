@@ -144,9 +144,13 @@ def trainer(args, cases, samplers):
     for scale in (1, 2, 4):
         current = case_config(cases[str(scale)], prefix_join(args.output_prefix, f"scale{scale}"))
         ray.get(actors.async_run_ray_method("pass_through", "configure_scale", scale, current.trainer.export_path))
+        ray.get([sampler.reset.remote() for sampler in samplers])
+        preparation = time.monotonic()
         batch = expanded_batch(original, scale)
+        preparation_seconds = time.monotonic() - preparation
         for iteration in range(2):
-            ray.get([sampler.reset.remote() for sampler in samplers])
+            if iteration:
+                ray.get([sampler.reset.remote() for sampler in samplers])
             batch.metadata["global_step"] = iteration + 1
             started = time.monotonic()
             outputs = ray.get(actors.async_run_ray_method("mesh", "ppo_train", batch))
@@ -157,6 +161,7 @@ def trainer(args, cases, samplers):
                     "trajectories": batch.batch_size,
                     "iteration": iteration,
                     "optimizer_previously_warmed": scale > 1 or iteration > 0,
+                    "batch_expansion_seconds": preparation_seconds,
                     "seconds": time.monotonic() - started,
                     "rank_measurements": measurements,
                     "native_updates": applied_update_metrics(outputs),
@@ -224,6 +229,10 @@ async def rollout(args, cases, samplers):
                     "scale": scale,
                     "prompts": len(groups),
                     "trajectories": trajectories,
+                    "memory_scope": "one admitted batch, not a full steady-state prefetch census",
+                    "configured_prefetch_capacity_trajectories": (
+                        context.config.max_untrained_groups * current.generator.n_samples_per_prompt
+                    ),
                     "seconds": time.monotonic() - started,
                     "metrics": metadata.metrics,
                     "nodes": ray.get([sampler.result.remote() for sampler in samplers]),
