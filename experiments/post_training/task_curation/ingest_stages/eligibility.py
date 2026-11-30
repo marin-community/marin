@@ -11,6 +11,7 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     GIT_REVISION,
+    ExpectedSelection,
     ImprovementChange,
     IngestConfig,
     IngestMode,
@@ -72,7 +73,9 @@ class ImprovedSource(BaseModel):
     declaration_sha256: str
 
 
-def eligible_improve(policy: IngestConfig, declarations: Mapping[str, dict]) -> ImprovedSource:
+def eligible_improve(
+    policy: IngestConfig, declarations: Mapping[str, dict], served_receipt: ExpectedSelection | None = None
+) -> ImprovedSource:
     """Reject unknown, unpinned, non-Available or evidence-less improve inputs.
 
     An improvement modifies an admitted (Available) source without violating its
@@ -83,6 +86,10 @@ def eligible_improve(policy: IngestConfig, declarations: Mapping[str, dict]) -> 
     served pin itself for a binding reconciliation. The declaration's served pin stays
     untouched; it moves only when the improved evidence lands. The config cannot create a
     declaration or supply its own status.
+
+    A served census receipt binding that does not reconcile with the served declaration
+    pin refuses the execution (``SERVED_RECEIPT_MISMATCH``) — except a binding
+    reconciliation, which is the class that repairs it.
     """
     if policy.improvement is None:
         raise ValueError("atlas-improve requires a typed improvement block")
@@ -104,10 +111,32 @@ def eligible_improve(policy: IngestConfig, declarations: Mapping[str, dict]) -> 
             "a Pending source belongs to atlas-ingest and an Excluded source to atlas-repair"
         )
     evidence = improvement.evidence
-    if policy.upstream.repository not in evidence or policy.upstream.revision not in evidence:
+    if ImprovementChange.BINDING_RECONCILIATION not in improvement.changes:
+        # A candidate-release class's evidence names the release it answers to; a
+        # reconciliation cites the gap record instead (its upstream re-states the served pin).
+        if policy.upstream.repository not in evidence or policy.upstream.revision not in evidence:
+            raise ValueError(
+                "the improvement's evidence pin does not name the config's upstream release "
+                f"({policy.upstream.repository}@{policy.upstream.revision})"
+            )
+    if ImprovementChange.BINDING_RECONCILIATION in improvement.changes:
+        # A reconciliation has no candidate release: its upstream pin re-states the served
+        # declaration pin byte-for-byte (DESIGN section 1); anything else manufactures a version.
+        served_pin = (declaration["dataset_id"], declaration["dataset_revision"])
+        if (policy.upstream.repository, policy.upstream.revision) != served_pin:
+            raise ValueError(
+                "binding-reconciliation re-states the served pin: its upstream pin must equal the "
+                f"served declaration pin ({served_pin[0]}@{served_pin[1]}), with no candidate release"
+            )
+    elif served_receipt is not None:
+        # The preflight producer measured the mismatch: the receipt family's binding does
+        # not reconcile with the census binding the served declaration selects. Every class
+        # except the reconciliation itself is refused until the binding reconciles.
         raise ValueError(
-            "the improvement's evidence pin does not name the config's upstream release "
-            f"({policy.upstream.repository}@{policy.upstream.revision})"
+            f"SERVED_RECEIPT_MISMATCH: the served census receipt binds {served_receipt.dataset_id}@"
+            f"{served_receipt.dataset_revision}, which does not reconcile with the census binding the served "
+            "declaration selects; the execution is refused until the binding reconciles — a typed "
+            "binding-reconciliation work item opens for the gap"
         )
     return ImprovedSource(
         source_id=source_id,

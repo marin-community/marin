@@ -145,6 +145,15 @@ class UpstreamPin(BaseModel):
         return str(path)
 
 
+class ExpectedSelection(BaseModel):
+    """The served selection a workflow answers to (the declaration's dataset pin)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    dataset_id: str = Field(min_length=1)
+    dataset_revision: str = Field(pattern=GIT_REVISION)
+
+
 class IngestConfig(BaseModel):
     """Policy choices for one source; supplying measured state is a schema error."""
 

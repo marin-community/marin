@@ -224,6 +224,19 @@ def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> di
     survivors = ruled_survivors(manifest, ruled)
     if survivors:
         raise ValueError(f"CONSERVATION_VIOLATION: ruled rows survive in the candidate: {survivors}")
+    if policy.improvement.changes == (ImprovementChange.BINDING_RECONCILIATION,):
+        # The reconciliation class changes zero TaskSpec bytes (DESIGN section 2.5): any
+        # measured byte difference leaves the class — the gap re-routes to the class
+        # matching the measured change, or to exclusion. No converter claims apply.
+        if manifest.improved_count or manifest.dropped_count:
+            raise ValueError(
+                f"CHANGE_CLASS_REFUSED: binding-reconciliation changes no TaskSpec bytes, but the "
+                f"measured partition shows {manifest.improved_count} improved and "
+                f"{manifest.dropped_count} dropped rows — the gap re-routes to the class matching "
+                "the measured change, or to exclusion"
+            )
+        reference = seal_manifest(manifest.model_dump(mode="json"), prefix_join(job.output_root, "improve-diff.json"))
+        return {"improve-diff": reference}
     module = importlib.import_module(policy.converter_module)
     claims = getattr(module, "IMPROVE_ROW_CLAIMS", None)
     if not isinstance(claims, Mapping):
