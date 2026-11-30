@@ -253,6 +253,18 @@ def prepared_curriculum(root: str, spec: EmbeddingSpec) -> ArtifactStep[Semantic
     return prepared_semantics(root, "regional-anchors")
 
 
+def harrier_embedding_spec() -> EmbeddingSpec:
+    """The exact model, tokenizer, rendering limit and numerical format used by Atlas."""
+    return EmbeddingSpec(
+        model=HARRIER_REPO,
+        revision=HARRIER_REVISION,
+        tokenizer_revision=HARRIER_REVISION,
+        dimensions=HARRIER_DIM,
+        max_tokens=16384,
+        compute_dtype="bfloat16",
+    )
+
+
 def run_stage(
     corpus_uri: str,
     artifact_root: str,
@@ -264,7 +276,8 @@ def run_stage(
     run_graph: bool,
     *,
     parity_receipt_uri: str | None = None,
-) -> None:
+    cache_read_roots: tuple[str, ...] = (),
+) -> dict[str, str]:
     if device == "cuda" and parity_receipt_uri is None:
         raise ValueError("CUDA embedding requires an accepted --parity-receipt")
     corpus = json.loads(StoragePath(corpus_uri).read_text())
@@ -275,14 +288,7 @@ def run_stage(
         curated[row["source_id"]] = ArtifactStep.adopt(
             f"rl-semantics/source-{canonical_sha256(manifest)[:16]}", INPUTS_VERSION, source=row["root"]
         )
-    spec = EmbeddingSpec(
-        model=HARRIER_REPO,
-        revision=HARRIER_REVISION,
-        tokenizer_revision=HARRIER_REVISION,
-        dimensions=HARRIER_DIM,
-        max_tokens=16384,
-        compute_dtype="bfloat16",
-    )
+    spec = harrier_embedding_spec()
     parity = None
     if parity_receipt_uri is not None:
         parity = (
@@ -315,6 +321,7 @@ def run_stage(
             sample_size=None,
             seed=0,
             inventory=inventory,
+            cache_read_roots=cache_read_roots,
             prepared_inputs=ArtifactStep.adopt(
                 f"rl-semantics/frozen-public-inputs-{corpus['selection_key'][:16]}",
                 INPUTS_VERSION,
@@ -335,7 +342,7 @@ def run_stage(
         paths = {name: getattr(stages, name).path() for name in ("inputs", *STAGES, "assignments", "publication")}
         LOGGER.info("Stage plan: %s", json.dumps(paths, sort_keys=True))
         if not run_graph:
-            return
+            return paths
         with (
             local_client() as client,
             ZephyrContext(
@@ -382,6 +389,7 @@ def run_stage(
                     "parity_receipt": asdict(parity) if parity is not None else None,
                 }
                 (StoragePath(result.path) / "retained-coverage-receipt.json").write_text(json.dumps(receipt, indent=2))
+        return paths
 
 
 def main() -> None:

@@ -273,6 +273,34 @@ revision. Identity composition consumes the complete digest-bound receipt;
 partial or foreign evidence cannot satisfy it. This refresh does not republish
 data, run QC or oracle controls, or re-embed the corpus.
 
+Embedding vectors use a shared regional cache namespace for the complete embedding
+specification. Each key binds that specification and the exact instruction-prefixed
+text. Changed model, tokenizer revision or text produces another key. Explicit
+legacy cache locations come from the frozen current and prior plans and the
+published vector producer's pinned configuration; matching
+vectors retain their original bytes when promoted into the shared cache.
+
+Use `atlas-release ... embedding-execution --action prepare --prior-plan <prior-plan>
+--cluster <cluster> --output-ref <reference-file>` to bind a cache inventory to the
+frozen corpus. Submit its registered CPU job with `--action submit-inventory
+--inputs <reference-file> --cluster <cluster> --job-name <registered-name>`.
+The receipt reports unique text keys, cache hits by location and the uncached
+remainder; it changes no vector cache. It also exports a deterministic panel of
+2,048 exact cached CPU vectors for the existing accelerator acceptance check.
+If exact caches cannot supply the complete panel, the inventory fails and
+accelerator acceptance remains blocked.
+
+When accelerator execution is authorized, use `--action submit-parity` with that
+input reference and the registered GPU job name. Acceptance still requires minimum
+vector cosine 0.999 and curriculum-area agreement 0.995. A failed check selects no
+accelerator. After acceptance, submit the normal release graph with `--stage embed`
+and its registered job name. The graph consumes the sealed runtime selection as a
+dependency, checks the actual GPU/Torch/CUDA runtime against the receipt, and keeps
+the original data plan unchanged. The isolated embed root has a six-hour deadline,
+which also bounds its child; the H100 child uses four local workers and at most
+16 CPU cores and 128 GiB RAM. A CPU selection can instead be sealed with
+`--action select-cpu` after inspecting the inventory.
+
 
 Expand a group to inspect matching members, or enable **Show QUICK-quality,
 BAD-result, Pending and Excluded sources**. Search and filters apply before grouping; a hidden canonical

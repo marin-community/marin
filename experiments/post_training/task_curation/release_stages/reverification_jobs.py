@@ -80,6 +80,7 @@ class WorkerSubmission:
     command: tuple[str, ...]
     references: dict[str, ArtifactRef]
     secrets: tuple[str, ...]
+    extras: tuple[str, ...] = ()
 
 
 class RegionalWorkerTarget(Protocol):
@@ -125,7 +126,7 @@ def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -
                     entrypoint=Entrypoint.from_command(*specification.command),
                     name=specification.name,
                     resources=specification.resources,
-                    environment=EnvironmentSpec(env_vars=environment, secrets=secrets),
+                    environment=EnvironmentSpec(env_vars=environment, secrets=secrets, extras=specification.extras),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
                     timeout=specification.timeout,

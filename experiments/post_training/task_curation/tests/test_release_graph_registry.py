@@ -47,6 +47,7 @@ from experiments.post_training.task_curation.tests.release_graph_fixtures import
 from infra.marina.apps.rl_data_catalog.server.publication_scope import PUBLICATION_DECISIONS
 
 EXPECTED_NODES = (
+    "embedding_execution",
     "declarations",
     "main_source_sync",
     "main_grader_drift",
@@ -964,7 +965,18 @@ def test_cpu_embed_dispatch_installs_the_torch_cpu_extra(tmp_path, monkeypatch):
         lambda _config: {"release_id": plan.release_id, "receipt": receipt_ref},
     )
     monkeypatch.setattr(release_graph_module, "remote", fake_remote)
-    release_graph(plan).stages["embed"].run({"graph_receipt_root": f"{release_root}/graph"})
+    release_graph(plan).stages["embed"].run(
+        {
+            "graph_receipt_root": f"{release_root}/graph",
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "corpus": receipt_ref,
+            "artifact_root": f"{release_root}/embed",
+            "cache_root": plan.embed_cache_root,
+            "expected_source_count": 1,
+            "expected_task_count": 3,
+        }
+    )
     assert captured["pip_dependency_groups"] == [release_graph_module.EMBED_CPU_DEPENDENCY_GROUP]
 
 

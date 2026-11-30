@@ -72,6 +72,7 @@ from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
 from experiments.post_training.task_curation.release_stages import (
+    embedding_execution,
     guard,
     identity_backend_compose,
     identity_overlap_refresh,
@@ -117,6 +118,7 @@ from experiments.post_training.task_curation.release_stages.preflight_slices imp
 )
 from experiments.post_training.task_curation.release_stages.refresh_inclusions import standing_refresh_rules
 from experiments.post_training.task_curation.release_stages.release_config import load_release_config
+from experiments.post_training.task_curation.release_stages.sizing import gpu_embedding_sizing
 from experiments.post_training.task_curation.source_status import metadata_rows, pending_rows
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -403,7 +405,7 @@ def mode_identity_overlap_refresh(args) -> int:
     if args.action == "prepare":
         plan = _plan_document(args)
         revision = require_clean_landed_checkout()
-        config = preflight_slices.identity_graph_config(plan, "identity_review_binding")
+        config = preflight_slices.graph_stage_config(plan, "identity_review_binding")
         inputs = typed_inputs(identity_backend_compose.IdentityBackendComposeInputs, config)
         scope = identity_backend_compose.required_overlap_scope(inputs)
         if args.pair_count is None or len(scope.pairs) != args.pair_count or not scope.pairs:
@@ -478,6 +480,96 @@ def mode_identity_overlap_refresh(args) -> int:
         ),
     )
     print("SUBMITTED_IDENTITY_PAIRS " + job)
+    return 0
+
+
+def _prepare_embedding_execution(args, revision: str) -> int:
+    plan = _plan_document(args)
+    if args.prior_plan is None or args.output_ref is None or not args.cluster:
+        raise ValueError("Embedding preparation requires --prior-plan, --output-ref and --cluster")
+    raw = StoragePath(args.prior_plan).read_bytes()
+    prior = ArtifactRef(uri=args.prior_plan, sha256=hashlib.sha256(raw).hexdigest())
+    config = preflight_slices.graph_stage_config(plan, "embedding_execution")
+    tree = subprocess.check_output(["git", "rev-parse", f"{revision}^{{tree}}"], cwd=REPO_ROOT, text=True).strip()
+    inputs = embedding_execution.prepare_inputs(
+        typed_inputs(embedding_execution.ExecutionBindingInputs, config),
+        prior,
+        revision=revision,
+        tree_sha=tree,
+        cluster=args.cluster,
+    )
+    document = inputs.model_dump(mode="json")
+    digest = hashlib.sha256((json.dumps(document, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+    reference = seal_json(str(StoragePath(inputs.artifact_root) / "inputs" / f"{digest}.json"), document)
+    args.output_ref.write_text(reference.model_dump_json() + "\n")
+    print("PREPARED_EMBEDDING_EXECUTION " + reference.model_dump_json())
+    return 0
+
+
+def mode_embedding_execution(args) -> int:
+    # Submission helpers import this entrypoint's environment builder.
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        WorkerSubmission,
+        require_clean_landed_checkout,
+        submit_worker,
+    )
+
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        return _prepare_embedding_execution(args, require_clean_landed_checkout())
+    if args.inputs is None:
+        raise ValueError("Embedding execution requires --inputs")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    inputs = embedding_execution.EmbeddingExecutionInputs.model_validate(read_ref(reference))
+    if args.version != inputs.release_id or args.plan != inputs.plan.uri:
+        raise ValueError("Embedding CLI selection differs from its frozen plan")
+    if args.action in ("inventory", "parity"):
+        logging.basicConfig(level=logging.INFO, force=True)
+        worker = embedding_execution.run_inventory if args.action == "inventory" else embedding_execution.run_parity
+        result = worker(reference, repo_root=REPO_ROOT)
+        print("MEASURED_EMBEDDING_EXECUTION " + result.model_dump_json(), flush=True)
+        return 0
+    if require_clean_landed_checkout() != inputs.producer_revision:
+        raise ValueError("Embedding executable differs from its sealed producer")
+    if args.action == "select-cpu":
+        print("SELECTED_CPU " + embedding_execution.select_cpu(reference).model_dump_json())
+        return 0
+    if not args.job_name or args.cluster != inputs.cluster:
+        raise ValueError("Embedding submission requires the registered name and exact cluster")
+    parity = args.action == "submit-parity"
+    if parity:
+        embedding_execution.verified_inventory(inputs)
+    resources = ResourceSpec(
+        cpu=8,
+        memory="64GiB" if parity else "32GiB",
+        disk="200GiB",
+        device=job_pb2.DeviceConfig(gpu=job_pb2.GpuDevice(variant="H100", count=1)) if parity else None,
+    )
+    specification = WorkerSubmission(
+        name=args.job_name,
+        resources=resources,
+        timeout=Duration.from_hours(1 if parity else 2),
+        secrets=(),
+        extras=("gpu",) if parity else (),
+        references={"embedding-execution.ref.json": reference},
+        command=(
+            "uv",
+            "run",
+            "--frozen",
+            "--no-sync",
+            "atlas-release",
+            "--version",
+            inputs.release_id,
+            "--plan",
+            inputs.plan.uri,
+            "embedding-execution",
+            "--action",
+            "parity" if parity else "inventory",
+            "--inputs",
+            "embedding-execution.ref.json",
+        ),
+    )
+    print("SUBMITTED_EMBEDDING_EXECUTION " + submit_worker(inputs, specification))
     return 0
 
 
@@ -785,7 +877,9 @@ def _submit_root(args) -> int:
                     entrypoint=Entrypoint.from_command(*command),
                     name=name,
                     resources=ResourceSpec(
-                        cpu=_ROOT_JOB_CPU, memory=f"{_ROOT_JOB_MEMORY_GB}GB", disk=f"{_ROOT_JOB_DISK_GB}GB"
+                        cpu=_ROOT_JOB_CPU,
+                        memory=f"{_ROOT_JOB_MEMORY_GB}GB",
+                        disk=f"{gpu_embedding_sizing().disk_gb if stages == ('embed',) else _ROOT_JOB_DISK_GB}GB",
                     ),
                     environment=EnvironmentSpec(
                         env_vars={
@@ -797,7 +891,11 @@ def _submit_root(args) -> int:
                     ),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
-                    timeout=Duration.from_hours(_ROOT_JOB_TIMEOUT_HOURS),
+                    timeout=(
+                        Duration.from_seconds(gpu_embedding_sizing().timeout_s)
+                        if stages == ("embed",)
+                        else Duration.from_hours(_ROOT_JOB_TIMEOUT_HOURS)
+                    ),
                     max_retries_failure=_ROOT_JOB_MAX_RETRIES_FAILURE,
                     max_retries_preemption=_ROOT_JOB_MAX_RETRIES_PREEMPTION,
                     max_task_failures=_ROOT_JOB_MAX_TASK_FAILURES,
@@ -811,6 +909,7 @@ def _submit_root(args) -> int:
 
 
 MODES = (
+    "embedding-execution",
     "identity-overlap-refresh",
     "plan",
     "release",
@@ -912,6 +1011,20 @@ def build_parser() -> argparse.ArgumentParser:
     overlap_parser.add_argument("--pair-count", type=int)
     overlap_parser.add_argument("--output-ref", type=Path)
 
+    embedding_parser = modes.add_parser(
+        "embedding-execution", help="Inventory exact caches and select verified embedding runtime"
+    )
+    embedding_parser.add_argument(
+        "--action",
+        choices=("prepare", "submit-inventory", "inventory", "submit-parity", "parity", "select-cpu"),
+        default="prepare",
+    )
+    embedding_parser.add_argument("--inputs", type=Path)
+    embedding_parser.add_argument("--prior-plan")
+    embedding_parser.add_argument("--output-ref", type=Path)
+    embedding_parser.add_argument("--cluster")
+    embedding_parser.add_argument("--job-name")
+
     modes.add_parser("publication-check", help="Validate the complete published cut; no SQL or artifact writes")
     prior_parser = modes.add_parser("stage-prior-census", help="Stage SHA-pinned prior census metadata for a re-cut")
     prior_parser.add_argument("--census-file", type=Path, required=True)
@@ -969,6 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.landing_log:
         os.environ[guard.ATLAS_PUSH_LOG_ENV] = args.landing_log
     handlers = {
+        "embedding-execution": mode_embedding_execution,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,
         "plan": mode_plan,

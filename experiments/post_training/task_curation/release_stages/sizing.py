@@ -174,6 +174,13 @@ def embedding_sizing(total_tasks: int) -> StageResources:
     )
 
 
+def gpu_embedding_sizing() -> StageResources:
+    """Bound one measured accelerator execution; throughput is recorded by the run."""
+    return StageResources(
+        cpu=16, memory_gb=128, disk_gb=200, timeout_s=21_600, workers=4, worker_cpu=4, worker_memory_gb=32
+    )
+
+
 def curriculum_compose_sizing(composed_tasks: int) -> StageResources:
     """Scale the curriculum-compose job with the composed population size."""
     if composed_tasks <= 0:

@@ -109,6 +109,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     embed as embed_stage,
 )
+from experiments.post_training.task_curation.release_stages import embedding_execution as embedding_execution_stage
 from experiments.post_training.task_curation.release_stages import (
     exposure_probe as exposure_probe_stage,
 )
@@ -171,6 +172,7 @@ from experiments.post_training.task_curation.release_stages.sizing import (
     census_sizing,
     corpus_sizing,
     embedding_sizing,
+    gpu_embedding_sizing,
     qc_browse_sizing,
 )
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
@@ -651,6 +653,11 @@ def _execute_identity_review_binding(config: dict) -> dict:
     return identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=False)
 
 
+def _execute_embedding_execution(config: dict) -> dict:
+    inputs = typed_inputs(embedding_execution_stage.ExecutionBindingInputs, config)
+    return embedding_execution_stage.execution_binding(inputs)
+
+
 def _execute_backend_validation(config: dict) -> dict:
     inputs = typed_inputs(backend_validation_stage.BackendValidationInputs, config)
     return backend_validation_stage.run_backend_validation(inputs, dry_run=False, repo_root=REPO_ROOT)
@@ -782,6 +789,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "curriculum_compose": _execute_curriculum_compose,
     "identity_backend_compose": _execute_identity_backend_compose,
     "identity_review_binding": _execute_identity_review_binding,
+    "embedding_execution": _execute_embedding_execution,
     "backend_validation": _execute_backend_validation,
     "fresh_qc_index": _execute_fresh_qc_index,
     "history_staging": _execute_history_staging,
@@ -1095,6 +1103,13 @@ class StageSpec:
 
 
 _STAGE_SPECS: dict[str, StageSpec] = {
+    "embedding_execution": StageSpec(
+        "embedding_execution",
+        "embedding_execution",
+        embedding_execution_stage.__name__,
+        ("corpus_assembly", "census"),
+        False,
+    ),
     "identity_review_binding": StageSpec(
         "identity_review_binding",
         "identity_review_binding",
@@ -1118,7 +1133,7 @@ _STAGE_SPECS: dict[str, StageSpec] = {
     "corpus_assembly": StageSpec(
         "corpus_assembly", "corpus_assembly", corpus_assembly_stage.__name__, ("census",), True
     ),
-    "embed": StageSpec("embed", "embed", embed_stage.__name__, ("corpus_assembly",), True),
+    "embed": StageSpec("embed", "embed", embed_stage.__name__, ("corpus_assembly", "embedding_execution"), True),
     # The compose stage seals its handoff document; there is no separate receipt.
     "curriculum_compose": StageSpec(
         "curriculum_compose",
@@ -1307,6 +1322,12 @@ def _resources_config(resources: StageResources) -> ResourceConfig:
     return ResourceConfig(cpu=resources.cpu, ram=f"{resources.memory_gb}g", disk=f"{resources.disk_gb}g")
 
 
+@dataclasses.dataclass(frozen=True)
+class StageDispatch:
+    resources: ResourceConfig
+    dependency_groups: list[str] | None
+
+
 def _stage_step(
     plan: ReleasePlan,
     node: str,
@@ -1320,6 +1341,7 @@ def _stage_step(
     dependency_groups: list[str] | None = None,
     receipt_key: str | None = None,
     name_suffix: str = "",
+    runtime_dispatch: Callable[[dict], StageDispatch] | None = None,
 ) -> ArtifactStep[StageReceipt]:
     """One stage as a lazy step: typed inputs in, sealed :class:`StageReceipt` out.
 
@@ -1345,13 +1367,16 @@ def _stage_step(
         path = f"{graph_receipt_root}/{node}.json"
         if spec.cluster:
             if not StoragePath(path).exists():
-                if dispatch_resources is None:
+                selected = runtime_dispatch(config) if runtime_dispatch is not None else None
+                selected_resources = selected.resources if selected is not None else dispatch_resources
+                selected_groups = selected.dependency_groups if selected is not None else dependency_groups
+                if selected_resources is None:
                     raise ValueError(f"cluster stage {node!r} has no sizing-derived resources")
                 dispatch = remote(
                     partial(_execute_stage_node, node, spec.stage, receipt_key),
-                    resources=dispatch_resources,
+                    resources=selected_resources,
                     env_vars=_stage_child_env(),
-                    pip_dependency_groups=dependency_groups,
+                    pip_dependency_groups=selected_groups,
                     pip_packages=list(spec.pip_packages) or None,
                 )
                 dispatch(config)
@@ -1638,44 +1663,77 @@ def _fresh_corpus_expectation(plan: ReleasePlan, census_proof: dict) -> dict:
     }
 
 
-def _embed_step(plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
+def _embedding_execution_step(
+    plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep, plan_handle: ArtifactStep
+) -> ArtifactStep:
+    def build_inputs(ctx: StepContext) -> dict:
+        document = ctx.resolved(plan_handle)
+        return {
+            "release_id": plan.release_id,
+            "plan": {"uri": document.uri, "sha256": document.sha256},
+            "corpus": _resolved_proof(ctx, corpus)["corpus"],
+            "output_root": stage_output_root(plan, "embedding-execution"),
+            "region_prefix": plan.region_prefix,
+            **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
+        }
+
+    return _stage_step(
+        plan,
+        "embedding_execution",
+        _STAGE_SPECS["embedding_execution"],
+        (corpus, census, plan_handle),
+        build_inputs=build_inputs,
+        identity=lambda: {
+            **_identity_fields(plan, "source_revision", "pins", "embed_cache_root")(),
+            "cache_policy": "exact-key-shared-v1",
+        },
+        inputs_type=embedding_execution_stage.ExecutionBindingInputs,
+    )
+
+
+def _embed_dispatch(config: dict) -> StageDispatch:
+    inputs = typed_inputs(embed_stage.EmbedInputs, config)
+    inputs.validate()
+    if inputs.gpu_runtime is not None:
+        resources = dataclasses.replace(
+            _resources_config(gpu_embedding_sizing()), device=GpuConfig(variant=inputs.gpu_runtime)
+        )
+        return StageDispatch(resources, None)
+    return StageDispatch(_resources_config(embedding_sizing(inputs.expected_task_count)), [EMBED_CPU_DEPENDENCY_GROUP])
+
+
+def _embed_step(
+    plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep, execution: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["embed"]
     identity = _identity_fields(
         plan, "release_id", "source_revision", "expected_source_count", "expected_population_tasks", "gpu_runtime"
     )
 
     def build_inputs(ctx: StepContext) -> dict:
+        selected = _resolved_proof(ctx, execution)
         return {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
             "corpus": _resolved_proof(ctx, corpus)["corpus"],
             "artifact_root": stage_output_root(plan, "embed"),
-            "cache_root": plan.embed_cache_root,
+            "cache_root": selected["cache_root"],
+            "cache_read_roots": selected["cache_read_roots"],
+            "execution": _resolved_receipt(ctx, execution),
             **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
-            "parity_receipt": _ref_dict(plan.pins.parity_receipt),
-            "gpu_runtime": plan.gpu_runtime,
+            "parity_receipt": selected["parity_receipt"],
+            "gpu_runtime": selected["gpu_runtime"],
         }
-
-    cuda = plan.pins.parity_receipt is not None and bool(plan.gpu_runtime)
-
-    def resources() -> ResourceConfig:
-        config = _resources_config(embedding_sizing(plan.expected_population_tasks))
-        if cuda:
-            return dataclasses.replace(config, device=GpuConfig(variant=plan.gpu_runtime))
-        return config
 
     return _stage_step(
         plan,
         "embed",
         spec,
-        (corpus, census),
+        (corpus, census, execution),
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=embed_stage.EmbedInputs,
-        resources=resources,
-        # The Harrier embedder needs torch: the CPU wheel group on CPU, the inferred
-        # GPU group on a CUDA run.
-        dependency_groups=None if cuda else [EMBED_CPU_DEPENDENCY_GROUP],
+        runtime_dispatch=_embed_dispatch,
     )
 
 
@@ -2761,7 +2819,8 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     )
     contracts = stage("contract_census", _contract_census_step(plan, census))
     corpus = stage("corpus_assembly", _corpus_assembly_step(plan, census_inputs, census))
-    embed = stage("embed", _embed_step(plan, corpus, census))
+    embedding_execution = stage("embedding_execution", _embedding_execution_step(plan, corpus, census, plan_handle))
+    embed = stage("embed", _embed_step(plan, corpus, census, embedding_execution))
     compose_manifest = stage("compose_manifest", _compose_manifest_step(plan, declarations, embed, contracts))
     compose = stage("curriculum_compose", _curriculum_compose_step(plan, compose_manifest, census))
     region_handles = tuple(

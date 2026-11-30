@@ -53,6 +53,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     embed as embed_stage,
 )
+from experiments.post_training.task_curation.release_stages import embedding_execution as embedding_execution_stage
 from experiments.post_training.task_curation.release_stages import (
     history_staging as history_staging_stage,
 )
@@ -96,6 +97,7 @@ RUNNABLE_NODES = frozenset(
         "census",
         "corpus_assembly",
         "embed",
+        "embedding_execution",
         "admission_check",
         "backend_validation",
         "history_staging",
@@ -266,7 +268,7 @@ def _census_measure_receipt(plan: ReleasePlan, source: str) -> ArtifactRef:
     return _seal_slice_document(f"{source_slice_root(plan, source)}/census-receipt.json", document)
 
 
-def identity_graph_config(plan: ReleasePlan, node: str) -> dict:
+def graph_stage_config(plan: ReleasePlan, node: str) -> dict:
     """Read the real immutable dependency configuration for identity metadata preflight."""
     handle = release_graph(plan).stages[node]
     prefix = marin_prefix()
@@ -277,7 +279,7 @@ def identity_graph_config(plan: ReleasePlan, node: str) -> dict:
 def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dict:
     """The plan-derived configuration a node's slice runs against (digest-stable)."""
     root = slice_root(plan)
-    sliced = node in ("census_inputs", "census", "corpus_assembly", "embed")
+    sliced = node in ("census_inputs", "census", "corpus_assembly")
     source = selection.resolved_source(plan) if sliced else None
     inputs: dict = {
         "release_id": plan.release_id,
@@ -293,10 +295,8 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
     if source is not None:
         inputs["only"] = source
         inputs["population"] = plan.populations[source]
-    if node == "embed":
-        inputs["cache_root"] = plan.embed_cache_root
-        inputs["parity_receipt"] = _ref_dict(plan.pins.parity_receipt) if plan.pins.parity_receipt else None
-        inputs["gpu_runtime"] = plan.gpu_runtime
+    if node in ("embed", "embedding_execution"):
+        inputs["embedding_inputs"] = graph_stage_config(plan, node)
     if node in ("admission_check", "qc_browse_plan", "history_staging", "identity_backend_compose"):
         inputs["snapshot_id"] = plan.snapshot_id
         inputs["catalog_root"] = plan.catalog_root
@@ -306,7 +306,7 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["integrity_contracts"] = plan.validation_integrity_contracts
         inputs["runtime_defaults"] = plan.validation_runtime_defaults
     if node in ("identity_backend_compose", "identity_review_binding"):
-        inputs["identity_inputs"] = identity_graph_config(plan, node)
+        inputs["identity_inputs"] = graph_stage_config(plan, node)
         inputs["pins"] = {
             name: _ref_dict(getattr(plan.pins, name)) for name in ("prior_identity", "prior_backend", "registry_index")
         }
@@ -416,29 +416,17 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
 
         return run
 
-    if node == "embed":
+    if node in ("embed", "embedding_execution"):
 
         def run() -> dict:
-            corpus_path = StoragePath(f"{source_root}/corpus/corpus.json")
-            if not corpus_path.exists():
-                raise ValueError(
-                    "the embed slice needs the corpus-assembly slice output; run the corpus_assembly preflight first"
+            config = graph_stage_config(plan, node)
+            if node == "embedding_execution":
+                proof = embedding_execution_stage.execution_binding(
+                    typed_inputs(embedding_execution_stage.ExecutionBindingInputs, config), dry_run=True
                 )
-            payload = corpus_path.read_bytes()
-            corpus = ArtifactRef(uri=str(corpus_path), sha256=hashlib.sha256(payload).hexdigest())
-            tasks = sum(row["task_count"] for row in json.loads(payload)["inventory"])
+                return {"device": "cuda" if proof["gpu_runtime"] else "cpu", "mode": "dry-run-metadata"}
             proof = embed_stage.run_embed(
-                embed_stage.EmbedInputs(
-                    release_id=plan.release_id,
-                    source_revision=plan.source_revision,
-                    corpus=corpus,
-                    artifact_root=f"{source_root}/embed",
-                    cache_root=plan.embed_cache_root,
-                    expected_source_count=1,
-                    expected_task_count=tasks,
-                    parity_receipt=plan.pins.parity_receipt,
-                    gpu_runtime=plan.gpu_runtime,
-                ),
+                typed_inputs(embed_stage.EmbedInputs, config),
                 dry_run=True,
             )
             return {"device": proof["device"], "tasks": proof["tasks"], "mode": "dry-run"}
@@ -548,7 +536,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
 
         def run() -> dict:
             inputs = typed_inputs(
-                identity_backend_compose_stage.IdentityBackendComposeInputs, identity_graph_config(plan, node)
+                identity_backend_compose_stage.IdentityBackendComposeInputs, graph_stage_config(plan, node)
             )
             if node == "identity_review_binding":
                 proof = identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=True)

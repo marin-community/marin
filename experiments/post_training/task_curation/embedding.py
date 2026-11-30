@@ -182,6 +182,7 @@ def _embed_tasks(
     descriptions_root: str,
     spec: EmbeddingSpec,
     cache_root: str,
+    cache_read_roots: tuple[str, ...],
     output_root: str,
 ) -> SemanticArtifact:
     texts = (
@@ -195,6 +196,7 @@ def _embed_tasks(
         spec=spec,
         embedder_factory=embedder_factory,
         cache_root=cache_root,
+        cache_read_roots=cache_read_roots,
         output_root=output_root,
     )
     return SemanticArtifact(path=output_root, paths=paths)
@@ -207,6 +209,7 @@ def _embed_curriculum(
     catalog_root: str,
     spec: EmbeddingSpec,
     cache_root: str,
+    cache_read_roots: tuple[str, ...],
     output_root: str,
 ) -> SemanticArtifact:
     catalog = CurriculumCatalog.model_validate_json((StoragePath(catalog_root) / "curriculum.json").read_text())
@@ -227,6 +230,7 @@ def _embed_curriculum(
         spec=spec,
         embedder_factory=embedder_factory,
         cache_root=cache_root,
+        cache_read_roots=cache_read_roots,
         output_root=output_root,
     )
     (StoragePath(output_root) / "curriculum.json").write_text(catalog.model_dump_json())
@@ -481,6 +485,7 @@ def curation_embedding_pipeline(
     prepared_inputs: ArtifactStep[SemanticArtifact] | None = None,
     prepared_descriptions: ArtifactStep[SemanticArtifact] | None = None,
     prepared_curriculum_embeddings: ArtifactStep[SemanticArtifact] | None = None,
+    cache_read_roots: tuple[str, ...] = (),
 ) -> CurationEmbeddingStages:
     """Bind independent task and curriculum embeddings before the assignment pass."""
     # Preserve artifact addresses; resolve public IDs at execution boundaries.
@@ -530,6 +535,7 @@ def curation_embedding_pipeline(
             descriptions_root=descriptions,
             spec=spec,
             cache_root=str(StoragePath(cache_root) / "vectors"),
+            cache_read_roots=tuple(str(StoragePath(root) / "vectors") for root in cache_read_roots),
             output_root=OUT,
         )
     )
@@ -542,6 +548,7 @@ def curation_embedding_pipeline(
             catalog_root=curriculum,
             spec=spec,
             cache_root=str(StoragePath(cache_root) / "vectors"),
+            cache_read_roots=tuple(str(StoragePath(root) / "vectors") for root in cache_read_roots),
             output_root=OUT,
         )
     )

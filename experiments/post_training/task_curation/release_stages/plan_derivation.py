@@ -56,12 +56,14 @@ from experiments.post_training.task_curation.atlas_deployment import (
     AtlasService,
     region_deployment,
 )
+from experiments.post_training.task_curation.curriculum_backfill import harrier_embedding_spec
 from experiments.post_training.task_curation.datasets.derived_contract_measurements import (
     derived_contract_receipts,
 )
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus, population_for_census
 from experiments.post_training.task_curation.release_stages import census as census_stage
 from experiments.post_training.task_curation.release_stages import declarations as declarations_stage
+from experiments.post_training.task_curation.release_stages import embedding_execution as embedding_execution_stage
 from experiments.post_training.task_curation.release_stages.admission_check import prior_available_sources
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
 from experiments.post_training.task_curation.release_stages.fingerprint_index import (
@@ -827,7 +829,7 @@ def derive_release_plan(
         catalog_target_load_id=_derive_target_load_id("atlas-catalog-target-load", plan_identity),
         curriculum_target_load_id=_derive_target_load_id("atlas-curriculum-target-load", plan_identity),
         prior_curriculum_load_id=prior.curriculum_load_id,
-        embed_cache_root=f"{deployment.region_prefix}embedding-cache/{config.release_id}",
+        embed_cache_root=embedding_execution_stage.shared_cache_root(deployment.region_prefix, harrier_embedding_spec()),
         package_output_root=config.package_output_root or f"/tmp/{config.release_id}-package",
         gpu_runtime=config.gpu_runtime,
         previously_available=tuple(sorted(prior.available_source_ids)),

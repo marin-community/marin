@@ -25,10 +25,14 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
-from experiments.post_training.task_curation.curriculum_backfill import run_stage
+from experiments.post_training.task_curation.curriculum_backfill import harrier_embedding_spec, run_stage
 from experiments.post_training.task_curation.embedding import COVERAGE_VERSION
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
-from experiments.post_training.task_curation.release_stages.sizing import StageResources, embedding_sizing
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.sizing import (
+    StageResources,
+    embedding_sizing,
+    gpu_embedding_sizing,
+)
 
 EMBED_RECEIPT_SUFFIX = "curriculum-embed"
 COVERAGE_STAGE = "coverage"
@@ -48,6 +52,8 @@ class EmbedInputs:
     parity_receipt: ArtifactRef | None = None
     gpu_runtime: str | None = None
     only: str | None = None
+    cache_read_roots: tuple[str, ...] = ()
+    execution: ArtifactRef | None = None
     """The bounded slice source a preflight dry-run builds the plan for; None in write mode."""
 
     def validate(self) -> None:
@@ -143,10 +149,22 @@ def run_embed(
     )
     try:
         inputs.validate()
+        if inputs.execution is not None:
+            execution = read_ref(inputs.execution)
+            if (
+                execution["corpus"] != inputs.corpus.model_dump(mode="json")
+                or execution["spec"] != harrier_embedding_spec().model_dump(mode="json")
+                or execution["cache_root"] != inputs.cache_root
+                or tuple(execution["cache_read_roots"]) != inputs.cache_read_roots
+                or execution["gpu_runtime"] != inputs.gpu_runtime
+                or execution["parity_receipt"]
+                != (inputs.parity_receipt.model_dump(mode="json") if inputs.parity_receipt else None)
+            ):
+                raise ValueError("Embedding execution differs from its sealed model/cache/runtime binding")
         configure_coreweave_s3()
         corpus_document = read_corpus(inputs.corpus)
         total_tasks = verify_corpus(corpus_document, inputs)
-        sizing = _resources(total_tasks)
+        sizing = gpu_embedding_sizing() if inputs.device == "cuda" else _resources(total_tasks)
         proof: dict = {
             "kind": f"atlas-{inputs.release_id}-{EMBED_RECEIPT_SUFFIX}",
             "release_id": inputs.release_id,
@@ -161,6 +179,9 @@ def run_embed(
             "workers": sizing.workers,
             "worker_memory_gb": sizing.worker_memory_gb,
             "dry_run": dry_run,
+            "cache_root": inputs.cache_root,
+            "cache_read_roots": list(inputs.cache_read_roots),
+            "execution": inputs.execution.model_dump(mode="json") if inputs.execution else None,
             "sql_writes": 0,
         }
         if dry_run:
@@ -181,6 +202,7 @@ def run_embed(
             f"{sizing.worker_memory_gb}g",
             True,
             parity_receipt_uri=inputs.parity_receipt.uri if inputs.parity_receipt is not None else None,
+            cache_read_roots=inputs.cache_read_roots,
         )
         coverage_receipt = find_retained_coverage_receipt(inputs.artifact_root, inputs.corpus.uri)
         proof["coverage_receipt"] = {
