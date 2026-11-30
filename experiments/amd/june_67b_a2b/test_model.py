@@ -161,19 +161,26 @@ def test_amd_model_rejects_june_configs_it_does_not_implement(change):
         amd.Transformer.init(dataclasses.replace(CONFIG, **change), key=jax.random.key(0))
 
 
-def test_remat_saves_each_layers_expert_choice_for_the_backward(capsys):
+def test_remat_saves_each_layers_expert_choice_for_the_backward(capsys, monkeypatch):
     # The remat policy saves ring_filtered's dispatched rows, so the backward must reuse the forward's top-k choice: a
-    # recomputed one can flip on a near-tie and send the saved rows' gradients to other tokens and experts.
-    with use_test_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
-        tokens = jax.random.randint(jax.random.key(1), (BATCH, CONFIG.max_seq_len), 0, CONFIG.vocab_size)
-        model = jax.jit(amd.Transformer.init, static_argnums=0)(CONFIG, key=jax.random.key(0))
-        params, static = eqx.partition(model, eqx.is_array)
-        jax.ad_checkpoint.print_saved_residuals(
-            lambda p: eqx.combine(p, static).next_token_loss(tokens, jnp.ones(tokens.shape)), params
-        )
-    saved_int_shapes = {
-        tuple(int(d) for d in m.groups())
-        for m in re.finditer(r"i32\[(\d+),(\d+)(?:@\([^)]*\))?,(\d+)\]", capsys.readouterr().out)
-    }
-    expert_choice = (CONFIG.num_layers, BATCH * CONFIG.max_seq_len, CONFIG.num_experts_per_token)
-    assert expert_choice in saved_int_shapes
+    # recomputed one can flip on a near-tie and send the saved rows' gradients to other tokens and experts. The layer
+    # scan drops residual names, so the expert choice is found by its stacked shape, and the second policy, without
+    # its name, shows that no other residual has that shape.
+    def saved_int_shapes(save_names):
+        monkeypatch.setattr(amd, "REMAT_SAVE_NAMES", save_names)
+        with use_test_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+            tokens = jax.random.randint(jax.random.key(1), (BATCH, CONFIG.max_seq_len), 0, CONFIG.vocab_size)
+            model = jax.jit(amd.Transformer.init, static_argnums=0)(CONFIG, key=jax.random.key(0))
+            params, static = eqx.partition(model, eqx.is_array)
+            jax.ad_checkpoint.print_saved_residuals(
+                lambda p: eqx.combine(p, static).next_token_loss(tokens, jnp.ones(tokens.shape)), params
+            )
+        return {
+            tuple(int(d) for d in m.groups())
+            for m in re.finditer(r"i32\[(\d+),(\d+)(?:@\([^)]*\))?,(\d+)\]", capsys.readouterr().out)
+        }
+
+    expert_choice_shape = (CONFIG.num_layers, BATCH * CONFIG.max_seq_len, CONFIG.num_experts_per_token)
+    without_routing = tuple(n for n in amd.REMAT_SAVE_NAMES if n != amd.ROUTING_REMAT_SAVE_NAME)
+    assert expert_choice_shape in saved_int_shapes(amd.REMAT_SAVE_NAMES)
+    assert expert_choice_shape not in saved_int_shapes(without_routing)
