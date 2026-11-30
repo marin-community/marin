@@ -50,8 +50,8 @@ The GitHub App webhook starts Loom sessions for holistic review and agentic
 lint. The rules and rollout steps live in the
 [Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules).
 
-Agentic lint runs when a non-draft PR from this repository
-opens, reopens, or becomes ready for review without the `agentic-lint` label.
+Agentic lint runs when a PR from this repository opens, reopens, or becomes
+ready for review without the `agentic-lint` label. Draft PRs are eligible.
 The author needs write access or must be `marin-ops-agent[bot]`. Removing the
 label requests review at the current head. Loom reuses any existing run for
 that PR number and head SHA. The Loom session reviews the published PR and
@@ -75,12 +75,12 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 ## Holistic review and deslop
 
-The holistic webhook rule launches a whole-change review session for a
-non-draft pull request from this repository whose author has write access or
-is `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Each distinct head gets a run in the PR's Loom
-channel. The session reads the `review-pr` skill from the trusted default
-branch. The reviewer maintains
-one compact overview ending in
+The holistic webhook rule launches a whole-change review session for a pull
+request from this repository whose author has write access or is
+`marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Draft PRs are eligible. Each
+distinct head gets a run in the PR's Loom channel. The session reads the
+`review-pr` skill from the trusted default branch. The reviewer maintains one
+compact overview ending in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
