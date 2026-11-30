@@ -249,7 +249,7 @@ def stage_qualification(
         # edits to the exclusion registry). A source with no manual claim row
         # is a no-op; the family-supersession record folds in when the
         # retained-receipt family holds an older row.
-        retirement = retire_claim(checkout, admission.source_id, admission.policy, pointer)
+        retirement = retire_claim(checkout, admission.source_id, admission.policy, pointer, admission)
         if retirement is not None:
             changed.append(CLAIMS_DOCUMENT_RELPATH)
             changed.append(RECORD_DIRECTORY / (retirement.digest + ".json"))

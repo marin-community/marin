@@ -61,6 +61,33 @@ def guard_available(declaration: dict[str, Any], projection: dict[str, Any]) -> 
     """Demote invalid Available declarations to Pending at the load boundary."""
     if declaration.get("status") != "Available":
         return declaration
+    if declaration.get("daytona_safety") == "unsafe":
+        # An admitted source whose sealed census measures its actor backend unsafe
+        # (unbuilt images, execution refusals) never serves: the census did not
+        # clear the backend requirement the admission claims it did (the stack-php
+        # 2026-11-30 fail-open, coordinator ruling 1a073261).
+        reasons = declaration.get("daytona_unsafe_reasons") or []
+        details = declaration.get("daytona_unsafe_details") or {}
+        failures = declaration.get("daytona_execution_failures")
+        slots = declaration.get("daytona_machine_slots")
+        claim = ExclusionClaim(
+            reason=ExclusionReason.NO_SUPPORTED_BACKEND,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=(
+                    "An Available declaration carries an unsafe daytona census: "
+                    f"{failures} of {slots} machine slots failed their execution requirement "
+                    f"({', '.join(reasons) or 'unmeasured'}); {details or 'no detail recorded'}"
+                ),
+            ),
+        )
+        return {
+            **declaration,
+            "status": "Excluded",
+            "stage": None,
+            "pending_claims": [],
+            "exclusion_claims": [*(declaration.get("exclusion_claims") or []), claim.model_dump(mode="json")],
+        }
     if projection.get("state") == "static_blocked":
         if "static_retention_receipt" in projection:
             retained = NoOracleStaticRetentionEvidence.model_validate(projection["static_retention_receipt"])

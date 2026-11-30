@@ -15,6 +15,7 @@ import json
 import subprocess
 
 import pytest
+from finestore.rl.curation import DaytonaMeasurement, DaytonaUnsafeReason
 from finestore.rl.status_taxonomy import ExclusionReason
 
 from experiments.post_training.task_curation import exclusion_registry
@@ -27,8 +28,10 @@ from experiments.post_training.task_curation.datasets.grading_measurements impor
     grading_census_receipts,
 )
 from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
+from experiments.post_training.task_curation.ingest_registration import IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.registry import RegistryReference
+from experiments.post_training.task_curation.remediation_binding import RetainedReleaseReceipt
 
 SOURCE = "TaskTrove:laion__magicoder-v4"
 OTHER = "TaskTrove:laion__magicoder-elsewhere"
@@ -69,6 +72,102 @@ def _checkout_with_claims(tmp_path, rows: dict):
     return tmp_path
 
 
+def _admission_with_census(
+    measurement: DaytonaMeasurement,
+    source_id: str = SOURCE,
+    mode: IngestMode = IngestMode.REPAIR,
+) -> IngestAdmission:
+    """A minimal admission carrying only the sealed census the retirement gate reads.
+
+    ``model_construct`` skips the nested receipt chain's cross-validation (the
+    landing flow validates the real document); the census itself is a real
+    ``DaytonaMeasurement`` so its derived safety is the tested behavior.
+    """
+    return IngestAdmission.model_construct(
+        source_id=source_id,
+        policy=_policy(source_id, mode),
+        retained=RetainedReleaseReceipt.model_construct(actor=type("Actor", (), {"measurement": measurement})()),
+    )
+
+
+def _unsafe_census(slots: int, failures: int, reasons: list[DaytonaUnsafeReason]) -> DaytonaMeasurement:
+    detail = {
+        DaytonaUnsafeReason.UNBUILT_IMAGE: "Unresolved Docker build context must be built and pinned before execution",
+        DaytonaUnsafeReason.EXECUTION_REQUIREMENT: "the backend refuses the declared execution requirement",
+        DaytonaUnsafeReason.HOST_IMAGE_REQUIRED: "the declared environment requires a host image",
+        DaytonaUnsafeReason.TOO_MANY_SNAPSHOTS: "the distinct snapshot count exceeds the safe budget",
+    }
+    return DaytonaMeasurement.model_validate(
+        {
+            "dataset_id": "owner/repo",
+            "dataset_revision": "d" * 40,
+            "daytona_snapshot_count": 0,
+            "daytona_machine_slots": slots,
+            "daytona_execution_failures": failures,
+            "daytona_count_basis": f"Complete {slots}-TaskSpec census",
+            "daytona_unsafe_reasons": [reason.value for reason in reasons],
+            "daytona_unsafe_details": {reason.value: detail[reason] for reason in reasons},
+            "daytona_unsafe_counts": {reason.value: failures or slots for reason in reasons},
+            "daytona_roles": None,
+        }
+    )
+
+
+def test_retire_claim_refuses_a_backend_claim_the_unsafe_census_does_not_clear(tmp_path):
+    """The stack-php 2026-11-30 fail-open regression (coordinator ruling 1a073261).
+
+    The stack-php qualification landing sealed a census measuring 462/462 actor
+    slots unbuilt ('Unresolved Docker build context must be built and pinned
+    before execution'), and the landing retired the no-supported-backend claim
+    anyway: the census outcome never gated the retirement. The claim must
+    survive that landing — the claimed defect stands.
+    """
+    checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim()]})
+    census = _unsafe_census(462, 462, [DaytonaUnsafeReason.UNBUILT_IMAGE])
+    with pytest.raises(ValueError, match="still measures the actor backend unsafe"):
+        retire_claim(checkout, SOURCE, _policy(), _admission_reference(), _admission_with_census(census))
+    document = json.loads((checkout / CLAIMS_DOCUMENT_RELPATH).read_text())
+    assert SOURCE in document["claims"]  # the claim survives the unsafe landing
+
+
+def test_retire_claim_retires_a_backend_claim_against_a_safe_census(tmp_path):
+    """A census that measured the backend safe clears the claimed defect."""
+    checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim()], OTHER: [_claim(message="another")]})
+    census = _unsafe_census(462, 0, [])
+    assert census.safety.value == "safe"
+    record = retire_claim(checkout, SOURCE, _policy(), _admission_reference(), _admission_with_census(census))
+    assert isinstance(record, ClaimRetirement)
+    document = json.loads((checkout / CLAIMS_DOCUMENT_RELPATH).read_text())
+    assert SOURCE not in document["claims"]
+    assert OTHER in document["claims"]
+
+
+def test_retire_claim_requires_the_admission_for_a_backend_claim(tmp_path):
+    """The landing must hand the sealed census: no admission, no retirement."""
+    checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim()]})
+    with pytest.raises(ValueError, match="requires the landing's sealed admission"):
+        retire_claim(checkout, SOURCE, _policy(), _admission_reference())
+    document = json.loads((checkout / CLAIMS_DOCUMENT_RELPATH).read_text())
+    assert SOURCE in document["claims"]
+
+
+def test_retire_claim_retires_non_backend_claims_without_the_census_gate(tmp_path):
+    """A non-backend claim keeps the unconditional retirement: the census is irrelevant."""
+    checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim(reason="duplicate-of-source")]})
+    unsafe = _unsafe_census(462, 462, [DaytonaUnsafeReason.UNBUILT_IMAGE])
+    record = retire_claim(checkout, SOURCE, _policy(), _admission_reference(), _admission_with_census(unsafe))
+    assert isinstance(record, ClaimRetirement)
+    assert record.retired[0].reason is ExclusionReason.DUPLICATE_OF_SOURCE
+
+
+def test_the_jest_v5_unbuilt_image_census_also_blocks_retirement(tmp_path):
+    """The jest-v5 companion regression: the same shape on its 424-row pin."""
+    checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim()]})
+    census = _unsafe_census(424, 424, [DaytonaUnsafeReason.UNBUILT_IMAGE])
+    with pytest.raises(ValueError, match="still measures the actor backend unsafe"):
+        retire_claim(checkout, SOURCE, _policy(), _admission_reference(), _admission_with_census(census))
+
+
 def test_the_checked_in_document_serves_the_registry_interface():
     """The migrated claims document serves manual_exclusion_claims exactly.
 
@@ -90,7 +189,7 @@ def test_retire_claim_removes_the_row_and_writes_the_receipted_decision(tmp_path
     other_row = {OTHER: [_claim(message="another source's ruling")]}
     checkout = _checkout_with_claims(tmp_path, {SOURCE: [_claim()], **other_row})
     reference = _admission_reference()
-    record = retire_claim(checkout, SOURCE, _policy(), reference)
+    record = retire_claim(checkout, SOURCE, _policy(), reference, _admission_with_census(_unsafe_census(10, 0, [])))
     assert isinstance(record, ClaimRetirement)
     document = json.loads((checkout / CLAIMS_DOCUMENT_RELPATH).read_text())
     assert SOURCE not in document["claims"]

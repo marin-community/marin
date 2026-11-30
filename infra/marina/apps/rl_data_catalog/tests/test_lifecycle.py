@@ -41,6 +41,65 @@ def test_available_without_complete_or_no_oracle_filtration_becomes_pending(stat
     assert guarded["pending_claims"][0]["reason"] == "filtration-incomplete"
 
 
+def test_available_with_an_unsafe_daytona_census_becomes_excluded():
+    """The stack-php 2026-11-30 fail-open regression (coordinator ruling 1a073261).
+
+    A REPAIR landing sealed a census measuring every actor role unbuilt
+    (462/462 'Unresolved Docker build context must be built and pinned before
+    execution') while retiring the no-supported-backend claim; the derived
+    status read Available. An Available declaration whose own census measured
+    unsafe never serves.
+    """
+    declaration = {
+        "id": "TaskTrove:laion__exp_rpt_stack-php-large-v9",
+        "status": "Available",
+        "daytona_safety": "unsafe",
+        "daytona_unsafe_reasons": ["unbuilt_image"],
+        "daytona_unsafe_details": {
+            "unbuilt_image": "agent: Unresolved Docker build context must be built and pinned before execution"
+        },
+        "daytona_unsafe_counts": {"unbuilt_image": 462},
+        "daytona_execution_failures": 462,
+        "daytona_machine_slots": 462,
+        "daytona_count_basis": "Complete 462-TaskSpec census",
+        "exclusion_claims": [],
+    }
+    guarded = guard_available(declaration, {"example_count": 462, "state": "complete"})
+    assert guarded["status"] == "Excluded"
+    claim = guarded["exclusion_claims"][-1]
+    assert claim["reason"] == "no-supported-backend"
+    assert "462 of 462 machine slots" in claim["evidence"]["message"]
+    assert "unbuilt_image" in claim["evidence"]["message"]
+    assert declaration["status"] == "Available"  # the input is never mutated
+
+
+def test_available_with_a_safe_or_unmeasured_daytona_census_passes_through():
+    """Safe, not-applicable, unassessed and grandfathered censuses do not demote."""
+    for safety in ("safe", "not_applicable", "unassessed", None):
+        declaration = {"id": "TaskTrove:laion__exp_rpt_stack-jest-v5", "status": "Available", "daytona_safety": safety}
+        guarded = guard_available(declaration, {"example_count": 424, "state": "complete"})
+        assert guarded == {**declaration}, safety
+
+
+def test_available_with_an_unsafe_jest_census_becomes_excluded():
+    """The jest-v5 companion regression: the same fail-open shape on its served pin."""
+    declaration = {
+        "id": "TaskTrove:laion__exp_rpt_stack-jest-v5",
+        "status": "Available",
+        "daytona_safety": "unsafe",
+        "daytona_unsafe_reasons": ["unbuilt_image"],
+        "daytona_unsafe_details": {
+            "unbuilt_image": "grader: Unresolved Docker build context must be built and pinned before execution"
+        },
+        "daytona_execution_failures": 424,
+        "daytona_machine_slots": 424,
+        "exclusion_claims": [],
+    }
+    guarded = guard_available(declaration, {"example_count": 424, "state": "complete"})
+    assert guarded["status"] == "Excluded"
+    assert guarded["exclusion_claims"][-1]["reason"] == "no-supported-backend"
+
+
 def test_verified_static_zero_becomes_excluded_with_its_audit_receipt():
     binding = {
         "dataset_id": "fixture/data",

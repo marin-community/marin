@@ -59,6 +59,9 @@ COHORT_CONFIGS = {
     "open-athena/task-trove-laion-mix-h11-single-skill-only-v2-f5dfdde8-retained-20261116-v1": (
         "laion__mix_h11_single_skill_only-v2"
     ),
+    "open-athena/task-trove-laion-mix-h11-single-skill-only-v2-8d3e081c-taskcompendium-20261112": (
+        "laion__mix_h11_single_skill_only-v2"
+    ),
     "open-athena/task-trove-laion-mix-h8-original-tests-v2-5693c617-retained-20261116-v1": (
         "laion__mix_h8_original_tests-v2"
     ),

@@ -621,6 +621,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                 )
             )
         if "agentic" not in info.tags:
+            claims.extend(self._unsafe_census_claims())
             return tuple(claims)
         if info.task_format is None:
             claims.append(
@@ -655,7 +656,42 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     ),
                 )
             )
+        for claim in self._unsafe_census_claims():
+            claims.append(claim)
         return tuple(claims)
+
+    def _unsafe_census_claims(self) -> tuple[ExclusionClaim, ...]:
+        """The admission blocker a sealed unsafe Daytona census carries, for any tag set.
+
+        The census measured the Daytona backend unsafe — roles it refuses to run
+        (unbuilt images, unmet execution requirements) or a snapshot identity count
+        over the safe budget. An unsafe census is an admission blocker, never a
+        runtime footnote: the stack-php 2026-11-30 fail-open derived Available while
+        462/462 actor slots measured unbuilt_image, and mimo_v1 read Available over
+        2509 slots at too_many_snapshots (coordinator ruling 1a073261). Mirrors
+        ``DaytonaMeasurement.safety``.
+        """
+        info = self.info
+        if (info.daytona_machine_slots or 0) <= 0 or (
+            info.daytona_execution_failures == 0 and (info.daytona_snapshot_count or 0) <= DAYTONA_SAFE_SNAPSHOT_LIMIT
+        ):
+            return ()
+        reasons = ", ".join(sorted(reason.value for reason in info.daytona_unsafe_reasons)) or "unmeasured"
+        return (
+            ExclusionClaim(
+                reason=ExclusionReason.NO_SUPPORTED_BACKEND,
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                    message=(
+                        "the sealed actor census measured the backend unsafe: "
+                        f"{info.daytona_execution_failures} of {info.daytona_machine_slots} machine slots "
+                        f"failed their execution requirement ({reasons}); "
+                        f"{info.daytona_snapshot_count} distinct snapshots"
+                    ),
+                    uri=info.actor_census_input.evidence_url if info.actor_census_input else None,
+                ),
+            ),
+        )
 
     @property
     def exclusion_claims(self) -> tuple[ExclusionClaim, ...]:
