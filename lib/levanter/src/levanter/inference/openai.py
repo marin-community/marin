@@ -17,7 +17,7 @@ import queue
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional, Union
 
@@ -219,11 +219,14 @@ class InferenceContext:
         self.batch_queue: queue.Queue[InferenceBatch] = queue.Queue()
         self.shutdown_event = threading.Event()
         self.model_lock = threading.Lock()
+        self._staging_lock = threading.Lock()
         self._publication_lock = threading.Lock()
         self._publication_pending = threading.Event()
         self._paused = threading.Event()
         self._model_version = 0
         self._policy_id = config.initial_policy_id
+        self._published_policy_ids = {self._policy_id} if self._policy_id is not None else set()
+        self._weights_released = False
         self.inference_thread = threading.Thread(target=self._inference_loop, daemon=True)
         self.batch_thread = threading.Thread(target=self._batch_processing_loop, daemon=True)
         self._next_request_id = 0
@@ -247,10 +250,11 @@ class InferenceContext:
     def unload(self):
         """Unload the inference model to free up resources."""
         logger.info("Unloading inference model...")
-        with self.model_lock:
+        with self._staging_lock, self._publication_lock, self.model_lock, self._requests_lock:
             # pyrefly: ignore[bad-assignment]  # unload() deliberately clears the model; reload() restores it
             self.model = None
             self.engine = None  # type: ignore[assignment]
+            self._weights_released = False
         logger.info("Inference model unloaded.")
 
     def pause_generation(self) -> None:
@@ -273,41 +277,111 @@ class InferenceContext:
     def resume_generation(self) -> None:
         """Reopen admission after any in-flight pause or publication completes."""
         with self._publication_lock, self._requests_lock:
+            if self._weights_released or self.engine is None:
+                raise ValueError("Install a complete policy before resuming generation")
             self._paused.clear()
+
+    def policy_identity(self) -> tuple[int, str | None]:
+        """Return the local serving version and the available policy ID."""
+        with self._requests_lock:
+            available = self.engine is not None and not self._weights_released
+            return self._model_version, self._policy_id if available else None
+
+    def _check_policy_update(self, expected_version: int | None, policy_id: str | None) -> None:
+        if expected_version is not None and expected_version != self._model_version:
+            raise ValueError(f"Expected model version {expected_version}, serving {self._model_version}")
+        if policy_id is not None and (
+            not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH or policy_id in self._published_policy_ids
+        ):
+            raise ValueError("A weight update requires a new, nonempty policy ID")
+
+    @contextmanager
+    def _publication_barrier(self) -> collections.abc.Iterator[None]:
+        with self._publication_lock:
+            self._publication_pending.set()
+            try:
+                with (
+                    self.model_lock,
+                    hax.partitioning.set_mesh(self.mesh),
+                    hax.axis_mapping(self.config.trainer.compute_axis_mapping),
+                ):
+                    yield
+            finally:
+                self._publication_pending.clear()
+
+    def publish(self, stage: WeightSource, *, expected_version: int, policy_id: str) -> int:
+        """Stage a compatible candidate while serving, then activate it at the expected version."""
+        with self._staging_lock:
+            with self._publication_lock:
+                self._check_policy_update(expected_version, policy_id)
+                active = self.model
+                if active is None or self._weights_released:
+                    raise ValueError("Load a serving model before staging weights")
+            with (
+                hax.partitioning.set_mesh(self.mesh),
+                hax.axis_mapping(self.config.trainer.compute_axis_mapping),
+            ):
+                candidate = jax.block_until_ready(stage(active))
+            with self._publication_barrier():
+                self._check_policy_update(expected_version, policy_id)
+                return self._activate_policy(candidate, policy_id)
+
+    def replace_paused_policy(self, receive: WeightSource, *, expected_version: int, policy_id: str) -> int:
+        """Release paused weights, receive a compatible candidate, and activate it.
+
+        The callback gets an abstract model with shape, dtype, and sharding.
+        A failed receive leaves admission paused and allows retry at the same version.
+        """
+        with self._staging_lock, self._publication_barrier():
+            self._check_policy_update(expected_version, policy_id)
+            if not self._paused.is_set() or self.model is None or self.engine is None:
+                raise ValueError("Pause a loaded serving replica before replacing weights")
+
+            def abstract_weight(leaf):
+                if isinstance(leaf, jax.Array):
+                    return jax.ShapeDtypeStruct(leaf.shape, leaf.dtype, sharding=leaf.sharding)
+                return leaf
+
+            template = jax.tree.map(abstract_weight, self.model)
+            with self._requests_lock:
+                self._weights_released = True
+            self.model = self.engine.model = template
+            return self._activate_policy(jax.block_until_ready(receive(template)), policy_id)
+
+    def _activate_policy(self, candidate: LmHeadModel, policy_id: str) -> int:
+        if not self.engine.can_reuse_cache(candidate):
+            raise ValueError("Published weights must preserve the model structure and array layouts")
+        self.engine.reset()
+        jax.block_until_ready(self.engine.gen_state)
+        return self._commit_policy(candidate, self.engine, policy_id)
 
     def reload(
         self, weight_callback: WeightSource, *, expected_version: int | None = None, policy_id: str | None = None
     ) -> int:
         """Install new weights and return the serving version after resetting the cache."""
-        with self._publication_lock:
-            self._publication_pending.set()
-            try:
-                with self.model_lock:
-                    if expected_version is not None and expected_version != self._model_version:
-                        raise ValueError(f"Expected model version {expected_version}, serving {self._model_version}")
-                    if policy_id is not None and (
-                        not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH or policy_id == self._policy_id
-                    ):
-                        raise ValueError("A weight update requires a new, nonempty policy ID")
+        with self._publication_barrier():
+            self._check_policy_update(expected_version, policy_id)
+            if self._weights_released:
+                raise ValueError("Finish replacing the paused policy before reloading")
+            model = weight_callback(self.model)
+            engine = InferenceEngine.from_model_with_config(
+                model=model,
+                tokenizer=self.tokenizer,
+                config=self.config.service,
+                axis_resources=self.config.trainer.compute_axis_mapping,
+            )
+            return self._commit_policy(model, engine, policy_id)
 
-                    with (
-                        hax.partitioning.set_mesh(self.mesh),
-                        hax.axis_mapping(self.config.trainer.compute_axis_mapping),
-                    ):
-                        model = weight_callback(self.model)
-                        engine = InferenceEngine.from_model_with_config(
-                            model=model,
-                            tokenizer=self.tokenizer,
-                            config=self.config.service,
-                            axis_resources=self.config.trainer.compute_axis_mapping,
-                        )
-                    self.model, self.engine = model, engine
-                    with self._requests_lock:
-                        self._model_version += 1
-                        self._policy_id = policy_id
-                    return self._model_version
-            finally:
-                self._publication_pending.clear()
+    def _commit_policy(self, model: LmHeadModel, engine: InferenceEngine, policy_id: str | None) -> int:
+        with self._requests_lock:
+            engine.model = self.model = model
+            self.engine = engine
+            self._weights_released = False
+            self._model_version += 1
+            self._policy_id = policy_id
+            if policy_id is not None:
+                self._published_policy_ids.add(policy_id)
+            return self._model_version
 
     def submit_request(
         self,
@@ -1230,6 +1304,28 @@ class InferenceServer:
     def unload(self):
         """Unload the inference model to free up resources."""
         self.inference_context.unload()
+
+    def policy_identity(self) -> tuple[int, str | None]:
+        """Return the local serving version and the available policy ID."""
+        return self.inference_context.policy_identity()
+
+    def pause_generation(self) -> None:
+        """Abort generation and clear the serving cache."""
+        self.inference_context.pause_generation()
+
+    def resume_generation(self) -> None:
+        """Reopen admission after a complete policy is available."""
+        self.inference_context.resume_generation()
+
+    def publish(self, stage: WeightSource, *, expected_version: int, policy_id: str) -> int:
+        """Stage and activate a complete policy while serving continues during staging."""
+        return self.inference_context.publish(stage, expected_version=expected_version, policy_id=policy_id)
+
+    def replace_paused_policy(self, receive: WeightSource, *, expected_version: int, policy_id: str) -> int:
+        """Release active weight buffers on a paused replica before receiving its next policy."""
+        return self.inference_context.replace_paused_policy(
+            receive, expected_version=expected_version, policy_id=policy_id
+        )
 
     def reload(
         self, weight_callback: WeightSource, *, expected_version: int | None = None, policy_id: str | None = None

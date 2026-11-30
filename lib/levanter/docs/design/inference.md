@@ -73,6 +73,19 @@ The inference server is built around a `GenerationService` that encapsulates:
   token IDs to the prompt and request the rest of its token budget.
 - **Error Handling**: Proper HTTP status codes and error messages
 
+### Policy activation
+
+Use `InferenceServer.publish` to stage a model while the current policy serves.
+The server fences installation by local serving version and immutable policy ID,
+drains generation, and resets KV before exposing the new policy.
+
+For transfers that need to release the current weights first, pause generation
+and use `InferenceServer.replace_paused_policy`. The receiver gets an abstract
+model with its shapes, dtypes, and placements. If the transfer fails, the replica
+stays paused and reports no available policy. Retry at the same serving version.
+A fleet coordinator resumes admission after the replicas report the intended
+policy ID. Serving versions are local counters and start over on restart.
+
 ### Performance Considerations
 - **JIT Compilation**: Warmup generation on startup to trigger JIT compilation
 - **Memory Management**: Efficient KV cache page allocation and deallocation
