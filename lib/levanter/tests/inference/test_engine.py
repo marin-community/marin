@@ -211,3 +211,96 @@ def test_generate_reuses_kv_reservation_when_one_choice_stops(early_stop_clone_m
 
     assert result.tokens == [[1], [0] * 4, [0] * 4]
     assert rounds == [0, 1, 2]
+
+
+def test_continuous_generation_finishes_a_new_short_request_while_the_first_is_active(fixed_token_model):
+    mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
+    with hax.partitioning.set_mesh(mesh):
+        engine = InferenceEngine.from_model_with_config(
+            model=fixed_token_model(vocab_size=10, token_id=3),  # type: ignore
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=8,
+                max_pages=4,
+                page_size=4,
+                max_rounds=1,
+                max_seqs=2,
+                max_seqs_in_prefill=1,
+                max_queued_tokens=4,
+                max_prefill_size=4,
+            ),
+        )
+        params = SeqDecodingParams.default()
+        long_request = Request([1, 2, 4], 10, replace(params, max_num_tokens=jnp.asarray(8)), n_generations=1)
+        short_request = Request([3, 2, 1], 11, replace(params, max_num_tokens=jnp.asarray(4)), n_generations=1)
+        incoming = [short_request]
+        completed = {}
+
+        def poll(free_slots):
+            if not incoming:
+                return []
+            assert free_slots == 1
+            assert engine.results[10][0].tokens_decoded > 0 and not engine.results[10][0].done
+            return [incoming.pop()]
+
+        engine.generate_continuously([long_request], poll_requests=poll, on_complete=completed.__setitem__)
+
+    assert list(completed) == [11, 10]
+    assert completed[11].tokens == [[3]]
+    assert completed[10].tokens == [[3] * 5]
+
+
+def test_continuous_abort_returns_partial_scores_while_peer_keeps_decoding(fixed_token_model):
+    engine = InferenceEngine.from_model_with_config(
+        model=fixed_token_model(vocab_size=10, token_id=3),  # type: ignore
+        tokenizer=None,
+        config=InferenceEngineConfig(
+            max_seq_len=16,
+            max_pages=8,
+            page_size=4,
+            max_rounds=1,
+            max_seqs=2,
+            max_seqs_in_prefill=2,
+            max_queued_tokens=4,
+        ),
+    )
+    short = Request(
+        [1, 2],
+        request_id=0,
+        n_generations=1,
+        decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(5)),
+    )
+    long = Request(
+        [1, 2],
+        request_id=1,
+        n_generations=1,
+        decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(12)),
+    )
+    queued = replace(short, request_id=2)
+    results = {}
+    cancelled = {queued.request_id}
+
+    def cancel_short(iteration):
+        if iteration == 0:
+            cancelled.add(short.request_id)
+
+    engine.generate_continuously(
+        [short, long, queued],
+        on_complete=results.__setitem__,
+        should_abort=cancelled.__contains__,
+        step_callback=cancel_short,
+    )
+    assert list(results) == [queued.request_id, short.request_id, long.request_id]
+    assert results[queued.request_id].tokens == [[]]
+    assert results[queued.request_id].logprobs == [[]]
+    assert results[queued.request_id].finish_reasons == [FinishReason.ABORT]
+    assert results[long.request_id].tokens == [[3] * 10]
+    assert results[long.request_id].finish_reasons == [FinishReason.LENGTH]
+
+    partial = results[short.request_id]
+    assert partial.tokens == [[3]]
+    assert partial.finish_reasons == [FinishReason.ABORT]
+    uninterrupted = engine.generate([short])
+    continued = engine.generate([replace(short, prompt_tokens=short.prompt_tokens + partial.tokens[0])])
+    assert partial.tokens[0] + continued.tokens[0] == uninterrupted.tokens[0]
+    assert partial.logprobs[0] + continued.logprobs[0] == pytest.approx(uninterrupted.logprobs[0])

@@ -4,6 +4,7 @@
 import dataclasses
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import equinox as eqx
 import haliax as hax
@@ -13,6 +14,7 @@ import numpy as np
 import pytest
 
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.testing.devices import use_cpu_devices
@@ -50,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 TEST_MODEL_NAME = "tiny-random-llama"
 TEST_MAX_SEQ_LEN = 64
+_GRPC_TEST_TIMEOUT = 30
 TEST_CHAT_TEMPLATE = (
     "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}assistant: {% endif %}"
@@ -677,6 +680,86 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
         assert unsupported.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
 
+def test_grpc_generation_returns_unwarped_policy_logprobs(inference_server_config, generated_model_and_tokenizer):
+    model, tokenizer = generated_model_and_tokenizer
+    config = dataclasses.replace(
+        inference_server_config,
+        service=dataclasses.replace(inference_server_config.service, logprob_mode=LogprobMode.POLICY),
+    )
+    model = jax.tree.map(jnp.zeros_like, model)
+    server = InferenceServer.create(config, model, tokenizer)
+    request = inference_pb2.GenerateRequest(
+        prompt_token_ids=[18, 7, 3, 18],
+        max_new_tokens=1,
+        temperature=0.7,
+        top_p=0.05,
+        seed=17,
+        expected_logprob_mode=inference_pb2.LOGPROB_MODE_POLICY,
+    )
+    try:
+        with (
+            TestClient(server.app),
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            stub = inference_pb2_grpc.InferenceStub(channel)
+            response = stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert response.logprob_mode == inference_pb2.LOGPROB_MODE_POLICY
+            assert not response.choices[0].behavior_logprobs
+            np.testing.assert_allclose(
+                response.choices[0].policy_logprobs, [-np.log(model.Vocab.size)], atol=1e-5, rtol=0
+            )
+
+            request.expected_logprob_mode = inference_pb2.LOGPROB_MODE_BEHAVIOR
+            with pytest.raises(grpc.RpcError) as mismatch:
+                stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    finally:
+        server.shutdown()
+
+
+def test_grpc_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
+    model, tokenizer = generated_model_and_tokenizer
+    server = InferenceServer.create(inference_server_config, model, tokenizer)
+    try:
+        with (
+            TestClient(server.app),
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            _assert_grpc_policy_fence(inference_pb2_grpc.InferenceStub(channel), server)
+    finally:
+        server.shutdown()
+
+
+def _assert_grpc_policy_fence(stub, server):
+    def generate(policy):
+        request = inference_pb2.GenerateRequest(
+            prompt_token_ids=[18, 7, 3], max_new_tokens=2, temperature=0, expected_policy_id=policy
+        )
+        return stub.Generate(request, timeout=30).choices[0]
+
+    assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
+    first = generate("policy-a")
+    assert (first.policy_id, first.model_version) == ("policy-a", 1)
+
+    def fail_load(model):
+        raise RuntimeError("invalid replacement")
+
+    with pytest.raises(RuntimeError):
+        server.reload(fail_load, expected_version=1, policy_id="policy-b")
+    assert generate("policy-a") == first
+
+    assert server.reload(lambda model: model, expected_version=1, policy_id="policy-b") == 2
+    with pytest.raises(ValueError):
+        server.reload(lambda model: model, expected_version=2, policy_id="policy-a")
+    with pytest.raises(ValueError):
+        server.reload(lambda model: model, expected_version=1, policy_id="policy-c")
+    with pytest.raises(grpc.RpcError) as stale:
+        generate("policy-a")
+    assert stale.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    second = generate("policy-b")
+    assert (second.policy_id, second.model_version) == ("policy-b", 2)
+
+
 def test_grpc_snowball_generation_returns_exact_expert_routes(local_gpt2_tokenizer):
     cfg = SnowballConfig(
         vocab_size=48,
@@ -847,3 +930,126 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
         json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 1, "stop": stops},
     )
     assert response.status_code == 400
+
+
+_GRPC_ADMISSION_TIMEOUT = 10
+
+
+@pytest.fixture
+def gated_grpc_server(inference_server_config, local_gpt2_tokenizer, fixed_token_model, monkeypatch):
+    armed, started, release, queued = Event(), Event(), Event(), Event()
+    queued_abort = []
+
+    def gate(_positions):
+        if armed.is_set() and not started.is_set():
+            started.set()
+            if not release.wait(_GRPC_TEST_TIMEOUT):
+                raise TimeoutError("Test did not release blocked prefill")
+
+    class GatedModel(fixed_token_model):
+        def decode(self, input_ids, kv_cache, batch_info, pos_ids):
+            jax.debug.callback(gate, pos_ids.array)
+            return super().decode(input_ids, kv_cache, batch_info, pos_ids)
+
+    tokenizer = local_gpt2_tokenizer
+    config = dataclasses.replace(
+        inference_server_config,
+        service=dataclasses.replace(inference_server_config.service, max_seqs=1, max_rounds=1, max_pages=16),
+        initial_policy_id="policy-0",
+    )
+    server = InferenceServer.create(config, GatedModel(vocab_size=len(tokenizer), token_id=3), tokenizer)
+    submit = server.inference_context.submit_request
+
+    def record_queued_request(prompt, *args, **kwargs):
+        request_id = submit(prompt, *args, **kwargs)
+        if prompt[0] == 19:
+            queued_abort.append(kwargs["abort_event"])
+            queued.set()
+        return request_id
+
+    monkeypatch.setattr(server.inference_context, "submit_request", record_queued_request)
+    try:
+        with (
+            TestClient(server.app) as client,
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            stub = inference_pb2_grpc.InferenceStub(channel)
+            stub.Generate(_lifecycle_request(), timeout=_GRPC_TEST_TIMEOUT)
+            armed.set()
+            yield client, stub, started, release, queued, queued_abort
+    finally:
+        release.set()
+        server.shutdown()
+
+
+def _lifecycle_request(first_token=18):
+    return inference_pb2.GenerateRequest(
+        prompt_token_ids=[first_token, 7, 3, 18], max_new_tokens=4, temperature=0, expected_policy_id="policy-0"
+    )
+
+
+@pytest.mark.parametrize("deadline", [False, True], ids=["cancel", "deadline"])
+def test_grpc_cancelled_queued_call_preserves_running_peer(gated_grpc_server, deadline):
+    _client, stub, started, release, queued, queued_abort = gated_grpc_server
+    running = stub.Generate.future(_lifecycle_request(), timeout=_GRPC_TEST_TIMEOUT)
+    try:
+        assert started.wait(_GRPC_ADMISSION_TIMEOUT)
+        waiting = stub.Generate.future(
+            _lifecycle_request(first_token=19), timeout=3 if deadline else _GRPC_TEST_TIMEOUT
+        )
+        assert queued.wait(_GRPC_ADMISSION_TIMEOUT)
+        if deadline:
+            assert waiting.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+        else:
+            assert waiting.cancel()
+            assert waiting.code() == grpc.StatusCode.CANCELLED
+        assert queued_abort[0].wait(_GRPC_ADMISSION_TIMEOUT)
+    finally:
+        release.set()
+
+    peer = running.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]
+    assert list(peer.token_ids) == [3] * 4
+    assert peer.finish_reason == inference_pb2.FINISH_REASON_LENGTH
+    assert stub.Generate(_lifecycle_request(), timeout=_GRPC_TEST_TIMEOUT).choices[0] == peer
+
+
+def test_grpc_pause_aborts_queued_and_running_calls_and_allows_exact_resume(gated_grpc_server):
+    client, stub, started, release, queued, _queued_abort = gated_grpc_server
+    request = _lifecycle_request()
+    running = stub.Generate.future(request, timeout=_GRPC_TEST_TIMEOUT)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert started.wait(_GRPC_ADMISSION_TIMEOUT)
+            waiting = stub.Generate.future(_lifecycle_request(first_token=19), timeout=_GRPC_TEST_TIMEOUT)
+            assert queued.wait(_GRPC_ADMISSION_TIMEOUT)
+            pause = pool.submit(client.post, "/pause_generation", json={"mode": "abort", "clear_cache": True})
+            empty = waiting.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]
+            assert empty.finish_reason == inference_pb2.FINISH_REASON_ABORT
+            assert empty.policy_id == "policy-0"
+            assert not empty.token_ids
+            assert not pause.done()
+        finally:
+            release.set()
+        assert pause.result(timeout=_GRPC_TEST_TIMEOUT).status_code == 200
+
+    partial = running.result(timeout=_GRPC_ADMISSION_TIMEOUT).choices[0]
+    assert partial.finish_reason == inference_pb2.FINISH_REASON_ABORT
+    assert partial.policy_id == "policy-0"
+    assert list(partial.token_ids) == [3]
+    assert (
+        stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT).choices[0].finish_reason
+        == inference_pb2.FINISH_REASON_ABORT
+    )
+    assert client.post("/resume_generation").status_code == 200
+    resumed = stub.Generate(
+        inference_pb2.GenerateRequest(
+            prompt_token_ids=[*request.prompt_token_ids, *partial.token_ids],
+            max_new_tokens=request.max_new_tokens - len(partial.token_ids),
+            temperature=0,
+            expected_policy_id="policy-0",
+        ),
+        timeout=_GRPC_TEST_TIMEOUT,
+    ).choices[0]
+    intact = stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT).choices[0]
+    assert [*partial.token_ids, *resumed.token_ids] == list(intact.token_ids)
+    np.testing.assert_array_equal([*partial.behavior_logprobs, *resumed.behavior_logprobs], intact.behavior_logprobs)

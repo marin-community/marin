@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -39,7 +40,7 @@ from levanter.inference.utils import INVALID, is_valid
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import PageCache
-from levanter.layers.sampler import Sampler
+from levanter.layers.sampler import LogprobMode, Sampler
 from levanter.models.lm_model import LmHeadModel
 from levanter.models.snowball import SnowballLMHeadModel
 from levanter.tokenizers import MarinTokenizer
@@ -48,6 +49,7 @@ from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_
 logger = logging.getLogger(__name__)
 
 _release_finished_slots = jax.jit(DecodeState.free_pages_for_finished, donate_argnums=0)
+_abort_slots = jax.jit(DecodeState.abort_slots, donate_argnums=0)
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,9 @@ class InferenceEngineConfig:
     compute_dtype: jnp.dtype = jnp.bfloat16
     """KV cache dtype. Default bfloat16 for performance/accuracy balance."""
 
+    logprob_mode: LogprobMode = LogprobMode.BEHAVIOR
+    """Distribution used to score generated tokens."""
+
     max_queued_tokens: int = 512
     """Capacity of the token queue used between sampling and decode packing."""
 
@@ -122,6 +127,16 @@ class InferenceEngineConfig:
 
         if self.max_queued_tokens < self.max_seqs_in_prefill:
             raise ValueError("max_queued_tokens must be >= max_seqs_in_prefill")
+
+    def validate_request_size(self, prompt_length: int, n_generations: int) -> None:
+        """Check per-request admission limits without touching device state."""
+        max_prefill = self.max_prefill_size or self.max_seq_len
+        if not 0 < prompt_length <= max_prefill:
+            raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
+        if prompt_length >= self.max_seq_len:
+            raise ValueError("Prompts must leave room for generation within max_seq_len")
+        if not 1 <= n_generations <= self.max_seqs:
+            raise ValueError("Requested choices exceed the configured capacity")
 
     @property
     def imputed_max_tokens_per_round(self) -> int:
@@ -967,7 +982,7 @@ class InferenceEngine:
             max_queued_tokens=config.max_queued_tokens,
         )
         vocab_axis = model.Vocab
-        sampler = Sampler(vocab_axis)
+        sampler = Sampler(vocab_axis, logprob_mode=config.logprob_mode)
         return cls(
             model=model,
             tokenizer=tokenizer,
@@ -1185,186 +1200,189 @@ class InferenceEngine:
     def _validate_generation_requests(self, requests: Sequence[Request]) -> None:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
-        max_prefill = self.config.max_prefill_size or self.model.Pos.size
-        if any(not 0 < len(request.prompt_tokens) <= max_prefill for request in requests):
-            raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
-        if any(len(request.prompt_tokens) >= self.config.max_seq_len for request in requests):
-            raise ValueError("Prompts must leave room for generation within max_seq_len")
-        if any(request.n_generations < 1 for request in requests):
-            raise ValueError("Every request must ask for at least one generation")
-
-        page_table = self.gen_state.decode_state.page_table
-        max_needed = max(int(r.n_generations) for r in requests)
-        if max_needed > page_table.max_seqs:
-            raise ValueError(
-                f"A request asks for {max_needed} generations, exceeding max_seqs ({page_table.max_seqs})."
-            )
+        for request in requests:
+            self.config.validate_request_size(len(request.prompt_tokens), request.n_generations)
+            stops = request.decode_params.stop_tokens
+            if stops is not None and (
+                stops.axis_size("stop_seq") > self.config.max_stop_seqs
+                or stops.axis_size("position") > self.config.max_stop_tokens
+            ):
+                raise ValueError("Requested stop-token configuration exceeds service capacity")
 
     def generate(
         self, requests: Sequence[Request], step_callback=None, *, capture_routes: bool = False
     ) -> GenerationResult:
-        """Generate tokens for a batch of Requests.
+        """Generate each request and return choices in input order."""
+        results: dict[int, GenerationResult] = {}
+        self.generate_continuously(
+            requests,
+            on_complete=results.__setitem__,
+            step_callback=step_callback,
+            capture_routes=capture_routes,
+        )
+        tokens = []
+        logprobs = []
+        finish_reasons: list[FinishReason] = []
+        expert_routes = [] if capture_routes else None
+        for request in requests:
+            result = results[request.request_id]
+            tokens.extend(result.tokens)
+            assert result.logprobs is not None
+            logprobs.extend(result.logprobs)
+            finish_reasons.extend(result.finish_reasons)
+            if expert_routes is not None:
+                assert result.expert_routes is not None
+                expert_routes.extend(result.expert_routes)
+        return GenerationResult(tokens, logprobs, sum(map(len, tokens)), finish_reasons, expert_routes)
 
-        Each Request provides prompt_tokens, decode_params, and n_generations (clones).
-        Return tokens, log probabilities, and optional captured routes in choice order.
+    def generate_continuously(
+        self,
+        requests: Sequence[Request],
+        *,
+        on_complete: Callable[[int, GenerationResult], None],
+        poll_requests: Callable[[int], Sequence[Request]] | None = None,
+        step_callback: Callable[[int], None] | None = None,
+        should_abort: Callable[[int], bool] | None = None,
+        capture_routes: bool = False,
+    ) -> None:
+        """Admit more requests between rounds and publish each response when it finishes.
 
-        Args:
-            requests: Sequence of generation requests
-            step_callback: Optional callback function called at each decode iteration with iteration number.
-            capture_routes: Retain the expert IDs used to score each Snowball choice. Routes align with
-                the prompt followed by its generated tokens. The unscheduled terminal row is invalid.
+        The nonblocking poll receives free sequence capacity. It returns requests
+        with unique IDs and at most that many choices in total. When no work
+        remains, the loop returns and the caller can wait for another request.
+        At each scheduling boundary, should_abort can terminate one request
+        and publish its partial choices while leaving peers in the decode queue.
         """
         if not requests:
-            return GenerationResult(
-                tokens=[],
-                logprobs=[],
-                total_generated=0,
-                finish_reasons=[],
-                expert_routes=[] if capture_routes else None,
-            )
+            return
         if capture_routes and not self.supports_route_capture:
             raise ValueError("Expert route capture requires a Snowball model")
-        self._validate_generation_requests(requests)
-        page_requirements = {request.request_id: self._kv_page_reservation(request) for request in requests}
-        num_pages = self.gen_state.decode_state.page_table.num_pages
-        if any(page_requirements[req.request_id].total(req.n_generations) > num_pages for req in requests):
-            raise ValueError("A request and its choices must fit within the KV page table")
 
-        # for now, reset the engine state between each batch - the engine cannot be called with
-        # parallel batches.
+        self._validate_generation_requests(requests)
         self.reset()
         route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None = (
             {} if capture_routes else None
         )
+        pending: list[Request] = []
+        outstanding: dict[int, Request] = {}
+        seen_ids: set[int] = set()
+        page_requirements: dict[int, _KvPageReservation] = {}
+        num_pages = self.gen_state.decode_state.page_table.num_pages
 
-        # Track outputs and finished flags using self.results for only this call's requests
-        call_rids = [int(r.request_id) for r in requests]
-        expected_children: dict[int, int] = {rid: int(r.n_generations) for rid, r in zip(call_rids, requests)}
-        # Initialize fresh result buckets for this call
-        for rid in call_rids:
-            self.results[rid] = {
-                k: DecodeResult(id=rid, choice=k, token_list=[]) for k in range(expected_children[rid])
-            }
+        def admit(incoming: Sequence[Request]) -> None:
+            for request in incoming:
+                request_id = request.request_id
+                if request_id in seen_ids:
+                    raise ValueError("Request IDs must be unique during continuous generation")
+                reservation = self._kv_page_reservation(request)
+                if reservation.total(request.n_generations) > num_pages:
+                    raise ValueError("A request and its choices must fit within the KV page table")
+                page_requirements[request_id] = reservation
+                seen_ids.add(request_id)
+                outstanding[request_id] = request
+                pending.append(request)
+                self.results[request_id] = {
+                    choice: DecodeResult(id=request_id, choice=choice, token_list=[])
+                    for choice in range(request.n_generations)
+                }
 
-        # Validate requested stop-token shapes against configured capacity; do not resize dynamically
-        ds = self.gen_state.decode_state
-        cur_stop_seqs = 0 if ds.stop_tokens is None else ds.stop_tokens.axis_size("stop_seq")
-        cur_stop_len = 0 if ds.stop_tokens is None else ds.stop_tokens.axis_size("position")
-        req_stop_seqs = 0
-        req_stop_len = 0
-        for req in requests:
-            st = req.decode_params.stop_tokens
-            if st is None:
-                continue
-            req_stop_seqs = max(req_stop_seqs, int(st.axis_size("stop_seq")))
-            req_stop_len = max(req_stop_len, int(st.axis_size("position")))
-        if req_stop_seqs > 0 or req_stop_len > 0:
-            if ds.stop_tokens is None:
-                raise ValueError(
-                    f"Requested stop tokens (seqs={req_stop_seqs}, len={req_stop_len}) but service was initialized "
-                    f"without stop-token capacity. Recreate service with nonzero max_stop_seqs/max_stop_tokens."
+        def publish_finished() -> None:
+            finished = [
+                request_id
+                for request_id in outstanding
+                if all(result.done for result in self.results[request_id].values())
+            ]
+            for request_id in finished:
+                request = outstanding.pop(request_id)
+                del page_requirements[request_id]
+                choices = self.results.pop(request_id)
+                self.sequences.pop(request_id, None)
+                tokens = [choices[i].token_list for i in range(request.n_generations)]
+                logprobs = [choices[i].logprobs or [] for i in range(request.n_generations)]
+                routes = None
+                if route_chunks is not None:
+                    routes = [
+                        self._assemble_routes(route_chunks, request, choice, len(choice_tokens))
+                        for choice, choice_tokens in enumerate(tokens)
+                    ]
+                    for choice in range(request.n_generations):
+                        route_chunks.pop((request_id, choice), None)
+                finish_reasons = [choices[i].finish_reason for i in range(request.n_generations)]
+                on_complete(
+                    request_id, GenerationResult(tokens, logprobs, sum(map(len, tokens)), finish_reasons, routes)
                 )
-            if req_stop_seqs > cur_stop_seqs or req_stop_len > cur_stop_len:
-                raise ValueError(
-                    "Requested stop-token configuration exceeds service capacity: "
-                    f"required (seqs={req_stop_seqs}, len={req_stop_len}) > "
-                    f"configured (seqs={cur_stop_seqs}, len={cur_stop_len}). "
-                    "Increase max_stop_seqs/max_stop_tokens when constructing the service."
-                )
 
-        time_in = time.time()
+        def abort_requested() -> bool:
+            if should_abort is None:
+                return False
+            cancelled = {request_id for request_id in outstanding if should_abort(request_id)}
+            if not cancelled:
+                return False
 
-        def _all_done() -> bool:
-            for rid, n_kids in expected_children.items():
-                kid_map = self.results.get(rid, {})
-                for cid in range(n_kids):
-                    dr = kid_map.get(cid)
-                    if dr is None or not dr.done:
-                        return False
+            pending[:] = [request for request in pending if request.request_id not in cancelled]
+            self._abort_requests(cancelled)
+            publish_finished()
             return True
 
-        pending = list(requests)
+        admit(requests)
         decode_iteration = 0
-        while not _all_done():
+        while outstanding:
+            if not pending and self.free_slots and poll_requests is not None:
+                available = len(self.free_slots)
+                incoming = poll_requests(available)
+                if incoming:
+                    self._validate_generation_requests(incoming)
+                    if sum(request.n_generations for request in incoming) > available:
+                        raise ValueError("The request poll returned more choices than available slots")
+                    admit(incoming)
+            abort_requested()
+            if not outstanding:
+                break
+            prefill_outputs = None
             if pending and self.free_slots:
                 prefill_outputs = self._prefill_batch(pending, page_requirements, capture_routes)
                 if prefill_outputs is not None:
                     self._extract_outputs(prefill_outputs, route_chunks)
                     pending = [request for request in pending if request.request_id not in self.sequences]
-                    continue
+                    publish_finished()
+                    if poll_requests is None or not self.local_map:
+                        continue
 
-            # Call step callback if provided
             if step_callback is not None:
                 step_callback(decode_iteration)
-
-            iter_start = time.time()
-
-            future_state, decode_outputs = _run_generation_loop(
+            if (prefill_outputs is not None or step_callback is not None) and abort_requested():
+                continue
+            started = time.monotonic()
+            self.gen_state, outputs = _run_generation_loop(
                 self.gen_state,
                 self.model,
                 self.sampler,
-                # TODO: tune max_tokens_per_round
                 self.config.imputed_max_tokens_per_round,
                 self.config.max_rounds,
                 capture_routes,
             )
-            submit_done = time.time()
-            # Time spent with device executing (and the host thread waiting)
-            self.gen_state = future_state
-            device_time = time.time() - submit_done
-
-            extract_start = time.time()
-            new_tokens = self._extract_outputs(decode_outputs, route_chunks)
-            extract_time = time.time() - extract_start
-
-            iter_end = time.time()
-            iter_time = iter_end - iter_start
-            # Host time is everything except the device execution wait
-            host_time = max(iter_time - device_time, 0.0)
-            submit_time = submit_done - iter_start
-            if iter_time > 0:
-                tps_total = new_tokens / iter_time
-                logger.info(
-                    f"Decode iter: total {iter_time:.3f}s (device {device_time:.3f}s, host {host_time:.3f}s, "
-                    f"submit {submit_time:.3f}s), "
-                    f"{tps_total:.2f} tok/s, {new_tokens} new"
-                    f" (extract {extract_time:.3f}s)"
-                )
-
+            generated = self._extract_outputs(outputs, route_chunks)
+            publish_finished()
+            logger.debug("Decode iteration generated %d tokens in %.3fs", generated, time.monotonic() - started)
             decode_iteration += 1
-
-            if new_tokens == 0:
+            if generated == 0 and outstanding:
                 raise RuntimeError("Inference made no progress with unfinished requests")
 
-        # Assemble outputs in the order of the requests for this call
-        outputs_list: list[list[int]] = []
-        logprobs_list: list[list[float]] = []
-        finish_reasons: list[FinishReason] = []
-        expert_routes = [] if capture_routes else None
-        for r in requests:
-            rid = int(r.request_id)
-            for k in range(int(r.n_generations)):
-                dr = self.results[rid][k]
-                if expert_routes is not None and route_chunks is not None:
-                    expert_routes.append(self._assemble_routes(route_chunks, r, k, len(dr.token_list)))
-                outputs_list.append(dr.token_list)
-                logprobs_list.append(dr.logprobs)
-                finish_reasons.append(dr.finish_reason)
-        total_generated = sum(len(seq_outputs) for seq_outputs in outputs_list)
-        total_time = time.time() - time_in
-        tps_overall = (total_generated / total_time) if total_time > 0 else 0.0
-        logger.debug(f"Batch generated in {total_time:.2f}s, {total_generated} tokens, {tps_overall:.2f} tok/s")
-        # Clear results for these requests now that we've assembled outputs
-        for rid in call_rids:
-            if rid in self.results:
-                self.results.pop(rid, None)
-        return GenerationResult(
-            tokens=outputs_list,
-            logprobs=logprobs_list,
-            total_generated=total_generated,
-            finish_reasons=finish_reasons,
-            expert_routes=expert_routes,
-        )
+    def _abort_requests(self, cancelled: set[int]) -> None:
+        slots = [slot for slot, (request_id, _) in self.local_map.items() if request_id in cancelled]
+        if slots:
+            mask = np.zeros(self.gen_state.decode_state.max_seqs, dtype=bool)
+            mask[slots] = True
+            decode_state = _abort_slots(self.gen_state.decode_state, jnp.asarray(mask))
+            self.gen_state = dataclasses.replace(self.gen_state, decode_state=decode_state)
+            for slot in slots:
+                del self.local_map[slot]
+            self.free_slots.extend(slots)
+
+        for request_id in cancelled:
+            for choice in self.results[request_id].values():
+                if not choice.done:
+                    choice.finish_reason = FinishReason.ABORT
 
     def write_kernel_jaxprs(self, path, log_artifacts: bool = True):
         """

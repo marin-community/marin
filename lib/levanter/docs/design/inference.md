@@ -68,10 +68,22 @@ The inference server is built around a `GenerationService` that encapsulates:
 Set `InferenceServerConfig.grpc_port` to enable a plaintext gRPC listener on the
 configured serving host. The unary `levanter.inference.v1.Inference/Generate`
 RPC takes prompt token IDs and returns each choice's generated token IDs and
-behavior log probabilities. Exact-token requests default to temperature 1 and
+log probabilities under the configured score mode. Exact-token requests default to temperature 1 and
 top-p 1, and draw a seed when the caller omits it. Both listeners submit to the
 same inference queue.
 Run the gRPC listener on the private rollout network.
+
+Set `expected_policy_id` to require a particular installed policy. Each choice
+reports the policy ID and serving model version used to generate it. Set
+`expected_logprob_mode` to require behavior or raw policy scores. The response
+labels the mode and fills only the corresponding log-probability field.
+
+A cancelled RPC or expired deadline discards queued work or releases active
+slots at the next scheduling boundary. The HTTP control
+`POST /pause_generation` with `{"mode":"abort","clear_cache":true}` aborts queued
+and active generation from both transports and waits for the KV cache to clear.
+Active calls can return partial tokens with an abort finish reason. Call
+`POST /resume_generation` to reopen admission.
 
 The schema at `lib/levanter/src/levanter/inference/inference.proto` defines the
 request and response. Generate Python bindings from the repo root after editing it.
