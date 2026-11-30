@@ -440,6 +440,88 @@ def test_docker_stop_disposes_a_live_or_unverified_process_group(monkeypatch, pr
     asyncio.run(scenario())
 
 
+def test_docker_close_after_a_failed_removal_retries_it_while_the_machine_refuses_commands(monkeypatch):
+    containers = set()
+    removals = []
+
+    async def provider(*args, **kwargs):
+        if args[0] == "run":
+            containers.add(args[args.index("--name") + 1])
+        elif args[:2] == ("exec", "-i"):
+            kwargs["process_group"].set_result(42)
+            raise TimeoutError("Docker exec command deadline expired")
+        elif "stop-command" in args:
+            return DockerCommandResult(1, b"", b"Cannot stop the command group")
+        elif args[:2] == ("rm", "-f"):
+            removals.append(args[2])
+            if len(removals) == 1:
+                return DockerCommandResult(1, b"", b"Daemon refused the removal")
+            containers.discard(args[2])
+        return DockerCommandResult(0, b"", b"")
+
+    monkeypatch.setattr("shellbox.backends.docker.machine.docker", provider)
+
+    async def scenario():
+        machine = await DockerMachineFactory().create(MachineSpec(DockerImage("fixture")))
+        # The interrupt fails, so run removes the container itself; that removal fails and its error is discarded.
+        with pytest.raises(TimeoutError):
+            await machine.run(Command(("candidate",), timeout=1))
+        assert containers and len(removals) == 1
+        with pytest.raises(RuntimeError, match="closed"):
+            await machine.run(Command(("true",)))
+        await machine.close()
+        assert not containers and len(removals) == 2
+        await machine.close()
+        assert len(removals) == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("removal", ["finishes", "never-finishes", "held-past-the-bound"])
+def test_docker_close_waits_for_a_removal_the_daemon_already_has_under_way(monkeypatch, removal):
+    containers = set()
+    removals = []
+
+    async def provider(*args, **kwargs):
+        if args[0] == "run":
+            containers.add(args[args.index("--name") + 1])
+        elif args[:2] == ("rm", "-f"):
+            removals.append(args[2])
+            if removal == "held-past-the-bound" and len(removals) == 1:
+                # A slow daemon can hold the first request past the bound without answering it.
+                await asyncio.Future()
+            # The daemon's own --rm removal of a container that stopped refuses other removals until it finishes.
+            if len(removals) == 1 or removal == "never-finishes":
+                refusal = f"Error response from daemon: removal of container {args[2]} is already in progress"
+                return DockerCommandResult(1, b"", refusal.encode())
+            containers.discard(args[2])
+        return DockerCommandResult(0, b"", b"")
+
+    monkeypatch.setattr("shellbox.backends.docker.machine.docker", provider)
+    monkeypatch.setattr("shellbox.backends.docker.machine.INTERRUPT_TIMEOUT", 0.3)
+
+    async def scenario():
+        machine = await DockerMachineFactory().create(MachineSpec(DockerImage("fixture")))
+        if removal == "finishes":
+            await machine.close()
+            assert not containers
+        elif removal == "never-finishes":
+            with pytest.raises(RuntimeError, match="already in progress"):
+                await machine.close()
+            assert containers and len(removals) > 1
+        else:
+            with pytest.raises(TimeoutError):
+                await machine.close()
+            assert containers
+            # The unconfirmed removal is not taken as done, so the next close removes the container.
+            await machine.close()
+            assert not containers
+        with pytest.raises(RuntimeError, match="closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("exit_code,prefix", [(126, b"\x00\xffstart error\r\n"), (127, b"\x00\xffstart error")])
 @pytest.mark.parametrize("output_limit", [0, 1024])
 @pytest.mark.requires_host_setsid

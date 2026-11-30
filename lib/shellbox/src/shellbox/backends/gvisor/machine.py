@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory, docker
-from shellbox.machine import Backend, MachineSpec
+from shellbox.machine import CANDIDATE_ISOLATION, LINUX_PROCESS_CAPABILITIES, Backend, MachineSpec
 
 
 def _guest_owner(member: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -64,9 +64,14 @@ class GvisorMachine(DockerMachine):
 
 
 class GvisorMachineFactory(DockerMachineFactory):
-    """Require a Docker daemon with its ``runsc`` runtime registered."""
+    """Require a Docker daemon with its ``runsc`` runtime registered.
+
+    Its machines may run hostile candidate programs: gVisor serves each sandbox's system calls from a user-space
+    kernel, so the programs never call the host kernel directly.
+    """
 
     backend: Backend = Backend.GVISOR
+    capabilities: frozenset[str] = LINUX_PROCESS_CAPABILITIES | {CANDIDATE_ISOLATION}
 
     def __init__(self):
         super().__init__(runtime="runsc")

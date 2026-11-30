@@ -46,6 +46,8 @@ INTERRUPT_TIMEOUT = 10
 PROCESS_GROUP_PROBE_INTERVAL = 0.05
 OUTPUT_READ_CHUNK_BYTES = 64 * 1024
 KILL_PROCESS_GROUP_COMMAND = 'kill -KILL "-$1"'
+REMOVAL_IN_PROGRESS = b"is already in progress"
+REMOVAL_RETRY_INTERVAL = 0.1
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,8 @@ class DockerMachine:
         self.name = name
         self.spec = spec
         self._closed = False
+        self._removed = False
+        self._removal = asyncio.Lock()
 
     async def open_process(self, command: Command) -> SubprocessSession:
         """Keep one docker exec attached to the foreground guest process."""
@@ -302,18 +306,37 @@ class DockerMachine:
             raise RuntimeError(result.stderr.decode(errors="replace"))
 
     async def close(self) -> None:
-        if self._closed:
-            return
+        """Refuse commands from now on and remove the container, retrying on each call until a removal has succeeded.
+
+        Concurrent calls take turns, so none reports success while another's removal may still fail. Containers start
+        with ``docker run --rm``: when a container's main process ends, the daemon starts removing the container
+        itself and refuses ``docker rm -f`` until that removal finishes, after which ``docker rm -f`` exits 0. A
+        removal refused that way is repeated until ``INTERRUPT_TIMEOUT``, which then raises the refusal.
+        """
         self._closed = True
-        result = await docker("rm", "-f", self.name, timeout=INTERRUPT_TIMEOUT)
-        if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+        async with self._removal:
+            if self._removed:
+                return
+            refusal: bytes | None = None
+            try:
+                async with asyncio.timeout(INTERRUPT_TIMEOUT):
+                    while (result := await docker("rm", "-f", self.name)).exit_code:
+                        if REMOVAL_IN_PROGRESS not in result.stderr:
+                            raise RuntimeError(result.stderr.decode(errors="replace"))
+                        refusal = result.stderr
+                        await asyncio.sleep(REMOVAL_RETRY_INTERVAL)
+            except TimeoutError:
+                if refusal is None:
+                    raise
+                raise RuntimeError(refusal.decode(errors="replace")) from None
+            self._removed = True
 
 
 class DockerMachineFactory:
     """Start a Docker image as a fresh trial container."""
 
     backend: Backend = Backend.DOCKER
+    capabilities: frozenset[str] = LINUX_PROCESS_CAPABILITIES
 
     def __init__(self, *, runtime: str | None = None):
         self.runtime = runtime
@@ -330,7 +353,7 @@ class DockerMachineFactory:
             requirements,
             spec,
             semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=self.capabilities,
             image_reference=reference,
         )
 

@@ -404,6 +404,159 @@ Re-stage bundles built with an earlier prototype when updating this package; the
 
 With the `qemu` extra, `quicksand_qemu.get_bin_dir()` gives the QEMU executable at `bin/qemu-system-x86_64` and its libraries at `bin/lib`. Pass those paths as `--qemu` and `--libraries` when staging. The current quicksand-qemu wheel does not supply `bios-microvm.bin`; pass a firmware directory that does. Its QEMU modules are loaded from the staged `lib/qemu` directory.
 
+## Candidate execution
+
+`shellbox.candidate.run_candidate(machines, request)` runs an untrusted program, such as a model's answer to a
+coding task, apart from the grader that judges it ([#12274](https://github.com/marin-community/marin/issues/12274)).
+Each request gets a fresh machine from the operator's clean image. A standard-library supervisor in that machine
+runs `request.argv` once per case, with the case's bytes on stdin, and reports one bounded result per case. The
+machine is closed before `run_candidate` returns.
+
+```python
+from shellbox.backends.gvisor.machine import GvisorMachineFactory
+from shellbox.candidate import CandidateLimits, CandidateMachines, CandidateRequest, run_candidate
+from shellbox.machine import DockerImage, MachineSpec
+
+machines = CandidateMachines(
+    factory=GvisorMachineFactory(),
+    spec=MachineSpec(DockerImage("python:3.12-slim"), memory_mb=2048, cpus=2),
+    case_uid=65534,
+    create_timeout=60,
+    close_timeout=30,
+)
+limits = CandidateLimits(wall_time=10, cpu_time=5, memory_mb=256, file_size_mb=16, processes=4, output_bytes=65536)
+request = CandidateRequest({"main.py": source}, ("python3", "main.py"), (b"1 2\n", b"3 4\n"), limits)
+result = await run_candidate(machines, request)
+```
+
+A program run this way cannot:
+
+- read the grader's files: its machine holds only the image, the request's files and the case inputs;
+- reach the grader or the worker: the machine has no network and shares no filesystem or process namespace with
+  the grader's machine;
+- change the grade except through its own result: the caller receives its stdout, stderr and exit status as data;
+- outlive its case or its request: after each case the supervisor kills everything the case started, and the
+  machine is closed before the result exists;
+- turn its grade into an infrastructure error: once the supervisor is ready, whatever the program does, including
+  holding the supervisor until the request's deadline, ends as a `CandidateResult`, provided the Docker daemon
+  removes the machine's container within the Docker backend's 10-second bound. A slower daemon, seen once under heavy
+  disk I/O on the worker, leaves the close unconfirmed, so `run_candidate` raises `CandidateCloseFailed`; writes to
+  the machine's root filesystem reach the worker's disk and add to that I/O unless `runsc` runs with
+  `--overlay2=root:memory`, and whether a program alone can cause such a delay has not been measured;
+- receive a worker secret: cases get only `PATH`, `HOME` (the working directory) and `LANG`, and admission refuses
+  a spec that sets environment variables.
+
+`run_candidate` raises only when it refuses the machines or the request, when the supervisor fails before its ready
+line, or when the backend fails to create the machine, run the command or confirm the close. Admission and a request
+that `check_candidate_request` refuses raise `UnsupportedMachineSpec` or `ValueError` before any machine exists. A
+caller that admits requests itself calls `check_candidate_request(machines, request)` first, so that it can refuse a
+request instead of failing. Errors of machine creation and of the run command propagate, except a run command that
+ends in a timeout, which is `DEADLINE` (see [Outcomes](#outcomes)). A supervisor that cannot isolate cases or write
+the request's files exits before its ready line, which raises `CandidateSupervisorFailed`. Every machine the call
+created is closed before it returns or raises, however often its caller is cancelled. A close that fails or overruns
+`close_timeout` raises `CandidateCloseFailed`, which discards a completed run's result and keeps a failed run's error
+in its context. The Docker backend waits up to 10 seconds for a container's removal; a `close_timeout` below that
+cuts the wait short, and a removal still unconfirmed at `close_timeout` raises `CandidateCloseFailed`. A cancelled
+call propagates the cancellation once the close succeeded; when the close failed it raises `CandidateCloseFailed`
+instead, because a machine that may still hold the program must not go unreported. One cancellation does not
+propagate: when the run command timed out and the Docker backend could not stop it, the backend closes the machine
+itself and then raises its timeout, so a cancellation that arrives during that close ends the call as a `DEADLINE`
+result.
+
+### Admission
+
+`run_candidate` admits its machines before it creates one. `admit_candidate_machines(machines, requirements)` runs
+the same check against a task's own `ExecutionRequirements` and acquires nothing. The factory must accept the
+requirements with the `CANDIDATE_ISOLATION` capability added, which also requires `NetworkPolicy.DENY` and a
+matching required image. The spec must set `memory_mb` and `cpus` and leave `env` empty.
+
+| Backend | Declares `candidate_isolation` | Reason |
+| --- | --- | --- |
+| Local gVisor | yes | gVisor serves each sandbox's system calls from a user-space kernel, so the program never calls the host kernel directly |
+| Docker | no | containers share the host kernel |
+| Local | no | commands share the host kernel; the sandbox is not a boundary against hostile code |
+| QEMU | no | the guest boundary has not been security audited (see [Current support boundary](#current-support-boundary)) |
+| ShellSim | no | it simulates a shell instead of running Linux processes |
+| Daytona | no | its sandboxes have not been checked against hostile programs and these limits |
+| Iris | no | not checked; on Kubernetes `DENY` still allows DNS |
+
+### Limits
+
+Each case runs in a new session in the request's working directory. It runs as `case_uid` when set, with that
+uid as its gid and no supplementary groups, and always with `no_new_privs`. The supervisor sets every rlimit with
+soft equal to hard, so the program cannot raise it.
+
+| `CandidateLimits` field | Enforcement |
+| --- | --- |
+| `wall_time` | The supervisor kills the case's processes at the deadline: `WALL_TIME`. |
+| `cpu_time` | `RLIMIT_CPU`, rounded up to whole seconds. The kernel kills the process at the limit: `CPU_TIME`. |
+| `memory_mb` | `RLIMIT_AS` and `RLIMIT_DATA` of each process. Allocation beyond it fails. |
+| `file_size_mb` | `RLIMIT_FSIZE`. A larger write kills the process with `SIGXFSZ`, or fails with `EFBIG` if the process ignores that signal. |
+| `processes` | `RLIMIT_NPROC` of the case user; forks beyond it fail, and gVisor admits one process more than the limit. Applied only when `case_uid` is set, because the kernel counts every process of the user and does not apply the limit to root. |
+| `output_bytes` | The supervisor keeps that many bytes of each of stdout and stderr, reads and drops the rest, and sets `stdout_truncated` or `stderr_truncated`. |
+
+`run_candidate` refuses a request unless `memory_mb` plus 128 MiB for the supervisor fits in `spec.memory_mb`, so
+one process that reaches its limit fails as a case, not as a lost machine. It also refuses a request whose file
+contents and case inputs together exceed `MAX_REQUEST_BYTES` (8 MiB), which keeps the supervisor within its 128
+MiB; a request with a file path of more than `MAX_PATH_BYTES` (1,024 bytes), `MAX_PATH_NAMES` (32) names or 255
+bytes in one name, which keeps the writing of a few hundred files well inside the supervisor's startup allowance;
+and a request with a limit whose rlimit value is 2**63 or more, which the kernel cannot hold. The supervisor
+command's timeout is `request_deadline(request)`: 10 seconds plus each case's wall time and one second.
+`worst_case_duration(machines, request)` adds `create_timeout`, 20 seconds for the backend to stop a timed-out
+command, and `close_timeout`. `worst_case_report_bytes(request)` is the largest output the supervisor can write,
+and the run command's output limit.
+
+After each case the supervisor kills every process the case started, and it starts the next case or writes its
+report only once none is left. Under a case user, the supervisor, as root, sends `SIGSTOP` to every process of that
+user it finds in `/proc` until two consecutive scans find the same processes, each in state `T` (stopped), `t`
+(stopped by a tracer), `Z` (zombie), `X` (dead) or `D` (uninterruptible wait), then kills them all, reaps its children
+and starts over until no process of the user remains. The state is that of the process's first thread, which shows `Z`
+once it exits even while other threads run; the kill ends every thread. A stopped process keeps its
+place under `RLIMIT_NPROC`, so a fork storm at its limit cannot refill the places that kills free. The supervisor
+never waits on a process that the case can signal; processes that keep resuming each other can only keep this loop
+going until the request's deadline. Without a case user, the supervisor kills its remaining descendants; as a child
+subreaper it adopts processes that detach. The supervisor is not dumpable, so a case cannot read its memory,
+environment or descriptors through `/proc`. No case inherits the supervisor's stdout, which carries the report.
+
+With `case_uid` set, the supervisor runs as root and refuses to start unless a child can drop to that user without
+capabilities. With `case_uid=None`, the supervisor and the cases run as the machine's own user, and the supervisor
+refuses to start if that user holds capabilities. A case can then signal the supervisor, which ends the run as
+`UNREPORTED` or at the deadline.
+
+### Outcomes
+
+`CandidateResult.termination` is one of:
+
+- `COMPLETED`: every case ran, and `cases` holds one `CaseResult` per input, in order;
+- `DEADLINE`: the supervisor command reached `request_deadline(request)`, whether the backend stopped it in place
+  or only by closing the machine. A deadline reached before the ready line is also `DEADLINE`, because a backend
+  returns no output for a timed-out command. Two worker faults therefore cost the program its run: a machine too slow
+  to start the supervisor and write the request's files within 10 seconds, and a `docker exec` that never starts the
+  supervisor, which the Docker backend reports as the command's timeout after it closes the machine;
+- `UNREPORTED`: the supervisor started but did not finish a valid report;
+- `MACHINE_LOST`: the backend raised `MachineTerminated` during the run.
+
+Only `COMPLETED` carries cases. `CaseResult.termination` is `EXITED` (with `exit_code`), `SIGNALED` (with
+`signal`), `WALL_TIME` or `CPU_TIME`. Its `cpu_time`, `wall_time` and `max_rss_kb` come from `wait4` and are
+diagnostic.
+
+### Not enforced or not measured
+
+- Total memory and disk use. `memory_mb` bounds each process and `file_size_mb` each file, not their totals. A
+  program that exhausts the machine's memory, with many processes or with files in a memory-backed directory such as
+  gVisor's `/tmp`, gets its machine stopped and ends its own run as `UNREPORTED`. Files written in the root
+  filesystem, such as in the working directory or `/var/tmp`, go to its writable layer, which `runsc` keeps in a file
+  on the host by default (`--overlay2=root:self`): their total is bounded only by what the program can write before
+  the request's deadline, and the space returns when the machine is closed. A `runsc` registered with
+  `--overlay2=root:memory` keeps that layer in the machine's memory, where the machine's memory limit bounds it.
+- State between cases. The cases of one request share a working directory and a machine, so a case can leave files
+  for a later case. Machines are never reused across requests.
+- Output artifacts. Only stdout, stderr and the exit status come back; files the program writes are discarded with
+  the machine.
+- `RLIMIT_DATA` under gVisor, which does not enforce it; `RLIMIT_AS` bounds the same allocations.
+- CPU share between processes. `spec.cpus` bounds the machine, not each case.
+- Daytona and Iris, whose sandboxes have not been measured against this contract.
+
 ## Local backend
 
 `LocalMachineFactory` runs commands in a persistent [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) sandbox on the calling host. `HostImage()` uses host programs without a container image or VM; the dependency `bubblewrap-bin` supplies a `bwrap` binary. Use it for trusted commands, such as vendored grader scripts on an ephemeral worker: commands share the host's kernel, and the sandbox is not a boundary against hostile code.

@@ -36,6 +36,8 @@ class CommandSemantics(StrEnum):
 
 SHELL_SIMULATOR_CAPABILITIES = frozenset({"shell", "filesystem", "python"})
 LINUX_PROCESS_CAPABILITIES = SHELL_SIMULATOR_CAPABILITIES | {"process", "network", "git_repository"}
+CANDIDATE_ISOLATION = "candidate_isolation"
+"""Declared only by factories whose machines are a boundary against hostile candidate programs."""
 
 
 class ExecutionRequirements(Protocol):
@@ -211,6 +213,8 @@ def check_execution_requirements(
         raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(sorted(unsupported))}")
     if "network" in requirements.capabilities and spec.network == NetworkPolicy.DENY:
         raise UnsupportedMachineSpec("Network capability requires an allow network policy")
+    if CANDIDATE_ISOLATION in requirements.capabilities and spec.network != NetworkPolicy.DENY:
+        raise UnsupportedMachineSpec("Candidate isolation requires a deny network policy")
     if requirements.docker_image is not None and requirements.docker_image != image_reference:
         raise UnsupportedMachineSpec("Machine must use the task's required image")
 
