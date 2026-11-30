@@ -7,10 +7,12 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
@@ -20,6 +22,7 @@ ROOT = "/benfeuer/mochi-lr-1e-4-ratio-stale1-2026.11.30.738"
 ACK = "fb33f62a645cd6d4233eb23b68b7cdbb"
 p = argparse.ArgumentParser()
 p.add_argument("--phase", choices=["plan", "submit"], required=True)
+p.add_argument("--storage-authorization")
 a = p.parse_args()
 out = HERE / "738-submission"
 out.mkdir(exist_ok=True)
@@ -83,7 +86,32 @@ r = subprocess.run(
 )
 usage = json.loads(r.stdout.strip())
 free = (usage["quota"] - usage["used"]) / usage["quota"]
-assert free >= 0.15, usage
+if free < 0.15:
+    assert a.storage_authorization == "a2cba09c58363a16381db9b85e233604", usage
+    evidence = HERE.parent / "storage-20261130"
+    deletions = [
+        row
+        for filename in ("prune-plan.json", "735-native50/prune-plan.json")
+        for row in json.loads((evidence / filename).read_text())["objects"]
+    ]
+    deleted_bytes = sum(row["bytes"] for row in deletions)
+    assert len(deletions) == 300 and deleted_bytes == 17170079915821
+
+    def absent(row):
+        filesystem, key = filesystem_for(row["uri"])
+        return not filesystem.exists(key)
+
+    with ThreadPoolExecutor(max_workers=8) as checks:
+        assert all(checks.map(absent, deletions)), "An authorized deletion key is present again"
+    accepted_free = free + deleted_bytes / usage["quota"]
+    assert accepted_free >= 0.15, usage
+    usage.update(
+        reported_free_fraction=free,
+        guard_authorization=a.storage_authorization,
+        verified_deleted_bytes=deleted_bytes,
+        accepted_free_fraction=accepted_free,
+        guard_basis="User-approved verified-deletion credit during billing lag; not a fresh physical measurement",
+    )
 observed = datetime.fromisoformat(usage["observed_at"].replace("Z", "+00:00"))
 if observed.tzinfo is None:
     observed = observed.replace(tzinfo=UTC)
