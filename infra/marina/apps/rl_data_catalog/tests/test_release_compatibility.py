@@ -38,6 +38,9 @@ from marina.applets import (
 from marina.client import MarinaRequestError
 from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
 from marina.db import UrlDatabase, grant_read_on_connection
+from marina.journeys import running_kernel
+from marina.server import MarinaConfig
+from marina.testing import isolated_database
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
@@ -731,6 +734,39 @@ def test_probe_requires_the_oracle_inventory_as_a_package_asset(tmp_path):
         )
     )
     assert released_probe_module.verify_package_oracle_inventory(shipped)["sources"] == []
+
+
+def test_the_probe_fetches_the_released_package_through_the_export_route(tmp_path, database_url):
+    """The maintained fetch chain answers the real export route, digest proven.
+
+    This is the production provenance path end to end against a live Marina
+    server: the probe's package fetch goes through the authenticated export
+    contract — never a release receipt's staging directory and never database
+    credentials — and the bytes it returns are the registered package with the
+    oracle inventory the hosted site serves.
+    """
+    with isolated_database(database_url) as isolated_url:
+        database = UrlDatabase(isolated_url)
+        store = AppletStore(database)
+        ensure_applet_provisioning(store.engine)
+        store.migrate()
+        package = read_applet_package(
+            package_applet(
+                _released_app_dir(tmp_path / "exported", frozen=False),
+                extra_files={"dist/measurements/oracle-inventory.json": b'{"sources": ["Marin:fixture"]}'},
+            )
+        )
+        declared = UUID(package.manifest.applet_id)
+        published = store.publish(package, "probe-test", declared)
+        config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None, database=database)
+        try:
+            with running_kernel(config) as kernel:
+                fetched = released_probe_module.marina_package_fetch(kernel.origin, str(declared), published.version)
+                assert fetched.digest == package.digest
+                assert fetched.files == package.files
+                assert released_probe_module.verify_package_oracle_inventory(fetched)["sources"] == ["Marin:fixture"]
+        finally:
+            store.close()
 
 
 def test_hosted_smoke_requires_an_exact_200_for_the_anonymous_oracle_inventory(monkeypatch):

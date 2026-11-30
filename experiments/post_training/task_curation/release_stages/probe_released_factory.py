@@ -17,12 +17,11 @@ sealed or selected.
 import json
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
 from uuid import UUID
 
 import requests
-from marina.applets import AppletPackage, read_applet_package
-from marina.client import LOCAL_HOSTS, MarinaRequestError, bearer_token, marina_request
+from marina.applets import AppletPackage
+from marina.client import MarinaRequestError, applet_package, marina_request
 
 from experiments.post_training.task_curation.release_stages.history_staging import Query
 from experiments.post_training.task_curation.release_stages.live_applet import live_applet
@@ -35,8 +34,7 @@ from infra.marina.apps.rl_data_catalog.release_gateway import probe_released_com
 
 HOSTED_ROUTES = ("sources?projection=table", "sources", "source-statuses", "taxonomy")
 ORACLE_INVENTORY_PATH = "measurements/oracle-inventory.json"
-PACKAGE_ROUTE = "/api/marina/applets/{applet_id}/v/{version}/package"
-PackageFetch = Callable[..., Any]
+PackageFetch = Callable[..., AppletPackage]
 
 
 def released_package_source(cut: PublishedCut, applet_id: str) -> tuple[UUID, int]:
@@ -132,30 +130,14 @@ def marina_package_fetch(
 ) -> AppletPackage:
     """Fetch one immutable released package revision through Marina's export contract.
 
-    The export serves the package tarball exactly as the registry stored it and
-    stamps the response with the revision's recorded package digest. The fetch
-    re-derives the digest from the bytes it received and refuses a mismatch, so a
-    response that is not byte-identical to the published revision fails here.
-    Never read a package from a release receipt's staging directory — that path
-    only exists on the machine that built it.
+    The maintained client fetches the export, re-derives the package digest
+    from the received bytes, and refuses a mismatch against the recorded
+    digest the server stamps as the ETag — so a response that is not
+    byte-identical to the published revision fails there. Never read a package
+    from a release receipt's staging directory — that path only exists on the
+    machine that built it.
     """
-    route = PACKAGE_ROUTE.format(applet_id=applet_id, version=revision)
-    headers: dict[str, str] = {}
-    if urlparse(service_url).hostname not in LOCAL_HOSTS:
-        headers["Authorization"] = f"Bearer {bearer_token()}"
-    response = (session or requests).get(f"{service_url.rstrip('/')}{route}", headers=headers, timeout=30)
-    if response.status_code != 200:
-        raise ValueError(f"Marina package export for {applet_id}/v/{revision} answered HTTP {response.status_code}")
-    recorded = response.headers.get("ETag", "").strip('"')
-    if not recorded:
-        raise ValueError(f"Marina package export for {applet_id}/v/{revision} carries no recorded digest")
-    package = read_applet_package(response.content)
-    if package.digest.hex() != recorded:
-        raise ValueError(
-            f"Fetched package digest {package.digest.hex()} is not the recorded digest {recorded} "
-            f"for {applet_id}/v/{revision}"
-        )
-    return package
+    return applet_package(service_url, applet_id, revision, session=session)
 
 
 def hosted_catalog_root(cut: PublishedCut, applet_id: str) -> str:
