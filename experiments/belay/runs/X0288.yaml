@@ -1,0 +1,28 @@
+experiment: X0288
+track: competitive-d768
+runs:
+  seed0:
+    seed: 0
+    variant: X0281 d768 + token_embed Adam 4x LR, no decay
+    flags:
+    - --opt-set
+    - muonc_anneal_decay=0.2
+    - --opt-set
+    - muonc_anneal_adamc=12.5
+    - --opt-set
+    - adamc_adam_decay=0.3
+    - --opt-set
+    - muonc_anneal_decay_floor_frac=0.05
+    - --opt-set
+    - muonc_anneal_air=true
+    - --opt-set
+    - muonc_anneal_decay_lr_steps=145.16257629560624
+    - --opt-set
+    - muonc_anneal_embed_no_decay=true
+    - --opt-set
+    - muonc_anneal_embed_no_decay_lr_mult=4.0
+  control:
+    seed: 0
+    variant: competitive-d768 control
+    control: true
+    shared: s7n-d768
