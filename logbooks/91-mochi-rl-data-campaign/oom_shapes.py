@@ -5,11 +5,13 @@
 
 import argparse
 import gc
+import hashlib
 import io
 import json
 import os
 import pickle
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +24,14 @@ CASES = {
     "l10r": ("lr-1e-4-ratio/2026.11.29.736", range(13, 18)),
     "l10": ("lr-1e-4/2026.11.29.733", (13, 28, 29, 30, 31, 32, 33)),
 }
+FIXTURE_LIMIT_BYTES = 256 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class StressFixture:
+    row_index: int
+    routes: np.ndarray
+    source_rows: int
 
 
 class SavedBatch:
@@ -113,6 +123,7 @@ def inspect(uri):
     aligned = ((lengths + 7) // 8) * 8  # TP1, CP4: native alignment TP*CP*2.
     routes = state["routed_expert_rows"]
     assert routes is not None, "Expected compact router replay rows in these runs"
+    loads = route_loads(routes.rows, routes.num_experts)
     result = {
         "uri": uri,
         "batch_size": state["batch_size"],
@@ -134,13 +145,21 @@ def inspect(uri):
         "route_response_lengths": distribution([len(r) for r in routes.rows]),
         "route_nbytes": sum(row.nbytes for row in routes.rows),
         "captured_response_rows": sum(int((row != 0).any(axis=-1).all(axis=-1).sum()) for row in routes.rows),
-        "replay_layer_loads": route_loads(routes.rows, routes.num_experts),
-        "scope": (
-            "Complete response replay only, excluding native all-top-k-zero sentinels; prompt/native-topk, fallback rows and allocator scratch are not observed."
-        ),
+        "replay_layer_loads": loads,
+        "scope": "Complete response replay; all-K-zero excluded. Prompt/fallback routing and scratch unobserved.",
     }
     result["seconds"] = time.monotonic() - started
-    return result
+    worst_load = max(loads, key=lambda layer: layer["max_microbatch_expert_tokens"])
+    indices = {int(lengths.argmax()), worst_load["max_microbatch_row"]}
+    fixtures = []
+    for index in sorted(indices):
+        row = routes.rows[index]
+        captured = (row != 0).any(axis=-1).all(axis=-1)
+        complete = np.ascontiguousarray(row[captured])
+        if not len(complete):
+            raise ValueError(f"Stress fixture row {index} has no complete replay positions")
+        fixtures.append(StressFixture(index, complete, len(row)))
+    return result, fixtures
 
 
 def self_test():
@@ -154,6 +173,7 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
+    parser.add_argument("--fixture-prefix")
     args = parser.parse_args()
     torch.set_num_threads(8)
     configure_coreweave_s3()
@@ -161,15 +181,46 @@ def main():
     manifest = {
         "source": os.environ["GIT_COMMIT"],
         "cases": [],
+        "fixtures": [],
         "microbatch_geometry": "TP1/CP4/PP16; one sequence per microbatch",
     }
+    fixture_bytes = 0
     for label, (run, steps) in CASES.items():
         for step in steps:
             uri = f"{ROOT}/{run}/exports/dumped_data/global_step_{step}_training_input.pkl"
-            result = {"case": label, "step": step, **inspect(uri)}
+            summary, fixtures = inspect(uri)
+            result = {"case": label, "step": step, **summary}
             destination = f"{args.out}/{label}-step-{step}.json"
             StoragePath(destination).write_text(json.dumps(result) + "\n")
             manifest["cases"].append({"case": label, "step": step, "uri": destination})
+            if args.fixture_prefix and (label, step) in {("l10r", 17), ("l10", 33)}:
+                for fixture in fixtures:
+                    buffer = io.BytesIO()
+                    np.savez_compressed(buffer, routes=fixture.routes)
+                    payload = buffer.getvalue()
+                    fixture_bytes += len(payload)
+                    if fixture_bytes > FIXTURE_LIMIT_BYTES:
+                        raise ValueError("Router-only fixtures exceed the approved 256 MiB total")
+                    target = f"{args.fixture_prefix}/{label}-step-{step}-row-{fixture.row_index}.npz"
+                    StoragePath(target).write_bytes(payload)
+                    manifest["fixtures"].append(
+                        {
+                            "uri": target,
+                            "sha256": hashlib.sha256(payload).hexdigest(),
+                            "bytes": len(payload),
+                            "case": label,
+                            "step": step,
+                            "row_index": fixture.row_index,
+                            "shape": list(fixture.routes.shape),
+                            "dtype": str(fixture.routes.dtype),
+                            "num_experts": result["num_experts"],
+                            "source_route_rows": fixture.source_rows,
+                            "sentinel_rows_removed": fixture.source_rows - len(fixture.routes),
+                            "source_batch_uri": uri,
+                            "scope": "Router choices only; no prompts, token IDs, weights or checkpoints",
+                        }
+                    )
+                manifest["fixture_bytes"] = fixture_bytes
             StoragePath(f"{args.out}/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             print(
                 json.dumps(
