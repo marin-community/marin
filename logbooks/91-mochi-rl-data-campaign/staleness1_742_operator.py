@@ -19,13 +19,14 @@ HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-st
 ARM = "lr-1e-4-ratio-stale1"
 VERSION = "2026.11.30.742"
 ROOT = "/benfeuer/mochi-lr-1e-4-ratio-stale1-2026.11.30.742"
-ACK = "PENDING"
+ACK = "f37976d55c893b94831263ad9fc3d43e"
 p = argparse.ArgumentParser()
 p.add_argument("--phase", choices=["plan", "submit"], required=True)
 a = p.parse_args()
 out = HERE / "742-submission"
 out.mkdir(exist_ok=True)
 source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+assert source == "bfedcba875cc75301ecfa3a6dfae2e11018c483c", "Frozen launch source mismatch"
 assert not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
 s = importlib.util.spec_from_file_location("campaign_eval_ops", HERE.parent / "failover-evals/submit-eval.py")
 ops = importlib.util.module_from_spec(s)

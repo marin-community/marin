@@ -26,6 +26,7 @@ a = p.parse_args()
 out = HERE / "741-submission"
 out.mkdir(exist_ok=True)
 source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+assert source == "32a57b2fe6b6059d7fda3854e2e21188e90b969f", "Frozen launch source mismatch"
 assert not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
 s = importlib.util.spec_from_file_location("campaign_eval_ops", HERE.parent / "failover-evals/submit-eval.py")
 ops = importlib.util.module_from_spec(s)
