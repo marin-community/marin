@@ -1,0 +1,13 @@
+experiment: X0285
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: num_experts 384 -> 512 (top-8 kept)
+    flags:
+    - --model-set
+    - num_experts=512
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
