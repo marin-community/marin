@@ -35,6 +35,7 @@ from experiments.evaluation.benchmarks.agentic import (
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_LARGE_FILE_BYTES,
     SWEBENCH_MULTILINGUAL,
+    SWEBENCH_PRO_PI_EXCLUDED,
     SWEBENCH_WORKSPACE,
     SWEBENCH_WORKSPACE_TREE,
     sources,
@@ -50,7 +51,9 @@ from experiments.evaluation.benchmarks.harbor import (
     image_lock,
     package_tests,
     pi_install,
+    without_packages,
 )
+from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_200
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -351,6 +354,58 @@ def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_
     assert build is not None
     [dockerfile] = build.files
     assert base64.b64decode(dockerfile.source.content_base64).decode() == f"FROM {IMAGE}@{DIGEST}\n{pi_install(pi)}"
+
+
+def test_a_dataset_without_packages_publishes_the_rest_and_the_full_dataset_keeps_them(
+    tmp_path, local_graph, monkeypatch
+):
+    repository = tmp_path / "repository"
+    for name in ("kept", "unbuildable"):
+        write_package(repository / name, f'[environment]\ndocker_image = "{IMAGE}"\n')
+
+    def snapshot(repo, *, repo_type, revision, local_dir):
+        shutil.copytree(repository, local_dir, dirs_exist_ok=True)
+        return local_dir
+
+    monkeypatch.setattr(packages_module, "snapshot_download", snapshot)
+    root, options = local_graph
+    stage_repository_packages("org/fixture", REVISION, StoragePath(str(root)))
+    monkeypatch.setattr(harbor_module, "IMAGE_LOCKS", tmp_path / "locks")
+    (tmp_path / "locks").mkdir()
+    (tmp_path / "locks" / "fixture.json").write_text(json.dumps({IMAGE: DIGEST}))
+    dataset = HarborDataset(
+        recipe="fixture",
+        benchmark="fixture-bench",
+        title="Fixture",
+        source=huggingface_packages("org/fixture", REVISION),
+        version="1",
+        count=2,
+    )
+
+    def published_rows(dataset):
+        source = harbor_source(dataset, TerminusAgent())
+        artifact = run(source.pipeline(source, options), max_concurrent=1)[0]
+        protocol, _ = evaluation_protocol(artifact.path)
+        return protocol.expected_population, sorted(case.task.source.row for case in evaluation_cases(artifact.path))
+
+    assert published_rows(without_packages(dataset, ("unbuildable",))) == (1, ["tasks/kept.tar.gz:0"])
+    assert published_rows(dataset) == (2, ["tasks/kept.tar.gz:0", "tasks/unbuildable.tar.gz:0"])
+
+
+def test_only_swebench_pro_pi_corpora_leave_out_the_images_pi_cannot_build_over(tmp_path):
+    excluded, kept = SWEBENCH_PRO_PI_EXCLUDED[0], min(SWEBENCH_PRO_200.source.packages - set(SWEBENCH_PRO_PI_EXCLUDED))
+    for name in (excluded, kept):
+        (tmp_path / f"{name}.tar.gz").write_bytes(b"archive")
+    corpora = [source.config for source in sources() if source.info.upstream_dataset == SWEBENCH_PRO_200.recipe]
+
+    def read(corpus, name):
+        return [row["name"] for row in corpus.recipe.source.read(StoragePath(str(tmp_path / f"{name}.tar.gz")), None)]
+
+    assert {
+        (isinstance(corpus.agent.harness, PiAgent), corpus.protocol.expected_population, *read(corpus, excluded))
+        for corpus in corpora
+    } == {(True, 174), (False, 200, excluded)}
+    assert all(read(corpus, kept) == [kept] for corpus in corpora)
 
 
 @pytest.mark.docker

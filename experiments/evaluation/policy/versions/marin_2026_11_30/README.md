@@ -84,6 +84,10 @@ report with.
 
 Pi runs at the context the benchmark's other harness gets, with BixBench's Pi profile for that context (65,536 or
 32,768 tokens), 16,384-token replies, and Python 3 and Pi installed over each task's image.
+Pi leaves out the tasks whose images that install cannot build over, which fail the same way for every model:
+26 of SWE-bench Pro's stratified 200, 10 of HARD-51 and 2 of Terminal-Bench 2.1's 89 (images without `apt-get`,
+mostly Alpine, and `qemu-startup`, whose `apt-get update` fails). Compare Pi with the other harness on the tasks both
+run.
 
 Judged evaluations use Together's `openai/gpt-oss-120b`, except IMO-ProofBench and PHYSICS-Verified, which use
 Together's `zai-org/GLM-5.3-Flash`. GLM-5.3-Flash is also a baseline, so its scores on those two are graded by

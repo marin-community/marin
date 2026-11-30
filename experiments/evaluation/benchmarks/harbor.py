@@ -17,13 +17,15 @@ packages name the same images share a lock. Refresh a lock after changing a sour
 import json
 import logging
 import shutil
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeAgent,
@@ -54,7 +56,12 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.campaign import CampaignRuntime
-from experiments.post_training.task_curation.harbor_packages import PACKAGE_ARCHIVES, extract_package, package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    ARCHIVE_SUFFIX,
+    PACKAGE_ARCHIVES,
+    extract_package,
+    package_rows,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     DownloadRequest,
@@ -257,6 +264,30 @@ def github_packages(
         root=root,
         read=package_rows,
         packages=packages,
+    )
+
+
+@dataclass(frozen=True)
+class PackageRowsExcept:
+    """Read package archives as ``package_rows`` does, except the packages named in ``excluded``."""
+
+    excluded: tuple[str, ...]
+
+    def __call__(self, path: StoragePath, context: ConversionContext) -> Iterator[dict[str, Any]]:
+        if path.name.removesuffix(ARCHIVE_SUFFIX) not in self.excluded:
+            yield from package_rows(path, context)
+
+
+def without_packages(dataset: HarborDataset, excluded: tuple[str, ...]) -> HarborDataset:
+    """``dataset`` without the packages of ``excluded`` it selects, its count lowered by as many."""
+    if dataset.source.read is not package_rows:
+        raise ValueError(f"{dataset.recipe} does not read its packages with package_rows")
+    selected = dataset.source.packages if isinstance(dataset.source, HarborArchiveSource) else None
+    dropped = tuple(sorted(name for name in excluded if selected is None or name in selected))
+    if not dropped:
+        return dataset
+    return replace(
+        dataset, source=replace(dataset.source, read=PackageRowsExcept(dropped)), count=dataset.count - len(dropped)
     )
 
 

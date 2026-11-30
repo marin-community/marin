@@ -30,6 +30,7 @@ from experiments.evaluation.benchmarks.harbor import (
     huggingface_packages,
     lock_images,
     pi_install,
+    without_packages,
 )
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
 from experiments.evaluation.benchmarks.swebench_pro import (
@@ -539,6 +540,47 @@ PYTHON3_INSTALL = (
     " && rm -rf /var/lib/apt/lists/*; fi\n"
 )
 """Dockerfile instructions that install Python 3, which the machine-local model relay of a Pi episode runs on."""
+SWEBENCH_PRO_PI_EXCLUDED = tuple(
+    """
+    instance_future-architect__vuls-bff6b7552370b55ff76d474860eead4ab5de785a-v1151a6325649aaf997cd541ebe533b53fddf1b07
+    instance_future-architect__vuls-e1fab805afcfc92a2a615371d0ec1e667503c254-v264a82e2f4818e30f5a25e4da53b27ba119f62b5
+    instance_future-architect__vuls-e4728e388120b311c4ed469e4f942e0347a2689b-v264a82e2f4818e30f5a25e4da53b27ba119f62b5
+    instance_future-architect__vuls-ef2be3d6ea4c0a13674aaab08b182eca4e2b9a17-v264a82e2f4818e30f5a25e4da53b27ba119f62b5
+    instance_gravitational__teleport-0ecf31de0e98b272a6a2610abe1bbedd379a38a3-vce94f93ad1030e3136852817f2423c1b3ac37bc4
+    instance_gravitational__teleport-2b15263e49da5625922581569834eec4838a9257-vee9b09fb20c43af7e520f57e9239bbcf46b7113d
+    instance_gravitational__teleport-3a5c1e26394df2cb4fb3f01147fb9979662972c5-vee9b09fb20c43af7e520f57e9239bbcf46b7113d
+    instance_gravitational__teleport-47530e1fd8bfb84ec096ebcbbc29990f30829655-vee9b09fb20c43af7e520f57e9239bbcf46b7113d
+    instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4
+    instance_gravitational__teleport-73cc189b0e9636d418c4470ecce0d9af5dae2f02-vee9b09fb20c43af7e520f57e9239bbcf46b7113d
+    instance_gravitational__teleport-7744f72c6eb631791434b648ba41083b5f6d2278-vce94f93ad1030e3136852817f2423c1b3ac37bc4
+    instance_gravitational__teleport-b8fbb2d1e90ffcde88ed5fe9920015c1be075788-vee9b09fb20c43af7e520f57e9239bbcf46b7113d
+    instance_gravitational__teleport-e6d86299a855687b21970504fbf06f52a8f80c74-vce94f93ad1030e3136852817f2423c1b3ac37bc4
+    instance_protonmail__webclients-0200ce0fc1d4dbd35178c10d440a284c82ecc858
+    instance_protonmail__webclients-08bb09914d0d37b0cd6376d4cab5b77728a43e7b
+    instance_protonmail__webclients-1917e37f5d9941a3459ce4b0177e201e2d94a622
+    instance_protonmail__webclients-3a6790f480309130b5d6332dce6c9d5ccca13ee3
+    instance_protonmail__webclients-51742625834d3bd0d10fe0c7e76b8739a59c6b9f
+    instance_protonmail__webclients-5e815cfa518b223a088fa9bb232a5fc90ab15691
+    instance_protonmail__webclients-5f0745dd6993bb1430a951c62a49807c6635cd77
+    instance_protonmail__webclients-6f8916fbadf1d1f4a26640f53b5cf7f55e8bedb7
+    instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116
+    instance_protonmail__webclients-7b833df125859e5eb98a826e5b83efe0f93a347b
+    instance_protonmail__webclients-8afd9ce04c8dde9e150e1c2b50d32e7ee2efa3e7
+    instance_protonmail__webclients-8be4f6cb9380fcd2e67bcb18cef931ae0d4b869c
+    instance_protonmail__webclients-944adbfe06644be0789f59b78395bdd8567d8547
+    instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c
+    instance_protonmail__webclients-dfe5604193d63bfcb91ce60d62db2f805c43bf11
+    instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4
+    instance_protonmail__webclients-f080ffc38e2ad7bddf2e93e5193e82c20c7a11e7
+    instance_protonmail__webclients-fc9d535e9beb3ae30a52a7146398cadfd6e30606
+    """.split()
+)
+"""SWE-Bench Pro V2 tasks whose images lack apt-get, so Pi's install over them cannot build."""
+TERMINAL_BENCH_2_1_PI_EXCLUDED = (
+    "c60fab55a778cb2d2d4a96759898601219a8bce28360a74b7adac9b57718eee9",  # qemu-alpine-ssh, on Alpine
+    "9be72cf3e75ab975bdbd2d0355a5cd7221144dfb5d698b4cf178a3fac57e229a",  # qemu-startup, whose apt-get update fails
+)
+"""Terminal-Bench 2.1 packages, by archive digest, over whose images Pi's install cannot build."""
 TERMINUS_DATASETS = (
     TERMINAL_BENCH_2,
     SWEBENCH_VERIFIED,
@@ -639,10 +681,10 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             for dataset in SWEBENCH_PRO_DATASETS
         ),
         # Pi beside mini-swe-agent at SWE-bench Pro's context, with BixBench's profile, Python 3 and Pi installed over
-        # each task's image, under the packages' own timeouts.
+        # each task's image, under the packages' own timeouts, without the tasks whose images that install cannot take.
         *(
             harbor_source(
-                dataset,
+                without_packages(dataset, SWEBENCH_PRO_PI_EXCLUDED),
                 BIXBENCH_PI,
                 max_input_tokens=SWEBENCH_PRO_MAX_INPUT_TOKENS,
                 max_output_tokens=SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
@@ -668,9 +710,9 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=TMUX_INSTALL),
         ),
         # Pi beside Terminus 2 at the context Terminus 2 gets, with BixBench's profile for that context, under the
-        # packages' own timeouts.
+        # packages' own timeouts, without the packages whose images Pi's install cannot take.
         harbor_source(
-            TERMINAL_BENCH_2_1_3TRIAL,
+            without_packages(TERMINAL_BENCH_2_1_3TRIAL, TERMINAL_BENCH_2_1_PI_EXCLUDED),
             BIXBENCH_PI,
             max_input_tokens=LONG_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
