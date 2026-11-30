@@ -962,7 +962,6 @@ def running_task_band_rows(tx: Tx) -> Sequence[Row]:
     return tx.execute(_RUNNING_TASK_BAND_STMT, {"state": job_pb2.TASK_STATE_RUNNING}).all()
 
 
-# Bands that do not count toward a user's budget spend.
 _UNBUDGETED_PRIORITY_BANDS = (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER)
 
 _USER_SPEND_STMT = (
@@ -984,9 +983,8 @@ def user_spend_rows(tx: Tx) -> Sequence[Row]:
     """Return per-job resource rows for active tasks outside BATCH and SCAVENGER (budget spend basis).
 
     Each row carries ``(job_id, res_cpu_millicores,
-    res_memory_bytes, res_device_json, task_count)``. ``job_config.priority_band``
-    (the user's requested band) drives the exclusion, not the stamped
-    ``tasks.priority_band``, so scheduler-downgraded jobs still count.
+    res_memory_bytes, res_device_json, task_count)``. The exclusion uses
+    ``job_config.priority_band`` so scheduler-downgraded jobs still count.
     """
     return tx.execute(_USER_SPEND_STMT, {"states": list(ACTIVE_TASK_STATES)}).all()
 

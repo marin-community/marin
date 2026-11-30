@@ -622,7 +622,6 @@ def run_preemption_pass(
     Rules:
     - Each band preempts every band below it: SYSTEM, PRODUCTION, INTERACTIVE,
       BATCH, SCAVENGER, highest first.
-    - SCAVENGER never preempts.
     - Within same band, no preemption (compete via scheduling order only).
     - Solo (non-coscheduled) preemptors only evict solo victims of the same
       device-variant.
@@ -701,9 +700,7 @@ def run_preemption_pass(
         if c.job_name.parent is not None:
             sibling_count[c.job_name.parent] += 1
 
-    # A preemptor evicts only strictly lower bands, so a candidate at or below the
-    # lowest running band has no victim. This skips SCAVENGER always, and BATCH
-    # whenever no SCAVENGER work runs.
+    # Candidates at or below the lowest running band have no eligible victims.
     lowest_running_rank = max((priority_band_rank(v.priority_band) for v in running_tasks_info), default=-1)
     for candidate in unscheduled_tasks:
         if priority_band_rank(candidate.band) >= lowest_running_rank:
