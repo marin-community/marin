@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,7 +29,6 @@ from experiments.post_training.task_curation.ingest_stages.environment import (
 )
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.guard import (
-    SOURCE_SUFFIXES,
     SourceWitness,
     assert_checkout_allowed,
     converter_directory,
@@ -55,6 +55,22 @@ SOURCE_CPU = 16
 SOURCE_MEMORY = "64GB"
 SOURCE_DISK = "128GB"
 JOB_TIMEOUT = 259200
+# The bundle carries what the workers import and sync: the ingest machinery's
+# package tree, the workspace sources the container's scoped uv-sync builds (the
+# WORKER_PACKAGES path-dep closure lives under lib/), and the root lock/config the
+# sync reads. Everything else in the repository is excluded so the bundle stops
+# tracking total repository growth — the repo-wide suffix sweep this replaces also
+# re-admitted tests and docs (iris --include overrides the default exclusions), and
+# its weight grew with every lane's landing until it crossed iris's 25MB bundle
+# cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
+BUNDLE_SOURCE_ROOTS = (
+    "experiments/post_training/task_curation/",
+    "lib/",
+    "infra/marina/",
+)
+BUNDLE_EXCLUDE_PATTERN = (
+    "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|pyproject\\.toml$|uv\\.lock$))"
+)
 WORKER_SECRETS = (
     "HF_TOKEN",
     "CW_KEY_ID",
@@ -197,14 +213,15 @@ def worker_command(
         "--max-retries",
         "0",
         "--no-cancel-on-exit",
+        "--exclude",
+        BUNDLE_EXCLUDE_PATTERN,
         "--include",
         REQUEST_FILENAME,
         "--include",
         LANDING_FILENAME,
+        "--include",
+        f"{converter}/**",
     ]
-    for suffix in sorted(SOURCE_SUFFIXES):
-        command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
-    command.extend(["--include", f"{converter}/**"])
     for name in secret_names:
         command.extend(["--secret", name, f"env:{name}"])
     if "TASKFORGE_REGISTRY_CREDENTIAL" not in secret_names:
@@ -380,11 +397,15 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         "0",
         "--no-cancel-on-exit",
         "--enable-extra-resources",
+        # The resurvey worker imports the same package family as the ingest
+        # worker; scope the container's uv-sync to the same members instead of
+        # syncing every workspace member.
+        *[flag for package in WORKER_PACKAGES for flag in ("--sync-package", package)],
+        "--exclude",
+        BUNDLE_EXCLUDE_PATTERN,
         "--include",
         resurvey.REQUEST_FILENAME,
     ]
-    for suffix in sorted(SOURCE_SUFFIXES):
-        command.extend(["--include", f"**/*{suffix}", "--include", f"*{suffix}"])
     # prepare_landing_environment builds the bundle worktree a REAL .venv (its gates
     # validate the bundle's own code), and the landing worktree carries the staged
     # proposals: both are bulk the worker never needs.
