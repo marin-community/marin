@@ -321,7 +321,9 @@ def main(
             disk="2TB",
             priority="batch",
             max_retries=0,
-            max_retries_preemption=0,
+            # Batch arms large enough to be Kueue-evicted must survive preemption
+            # or the whole arm dies with them (#11162).
+            max_retries_preemption=3,
             target_cluster=CLUSTER,
             parent_cluster_config=IRIS_HUB_CLUSTER_CONFIG,
             coordinator_timeout_hours=96,
