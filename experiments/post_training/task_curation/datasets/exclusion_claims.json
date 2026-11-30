@@ -391,19 +391,6 @@
         "reason": "execution-requirement-missing"
       }
     ],
-    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": [
-      {
-        "binding": "preserve-measured-population",
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
-          "sha256": "75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
-        },
-        "reason": "execution-requirement-missing"
-      }
-    ],
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": [
       {
         "evidence": {
@@ -580,14 +567,14 @@
         "reason": "duplicate-of-source"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator ruling: Re-measured at the declared pin 8d3e081c-taskcompendium-20261112@60243d1122a6 through the repair run's fingerprint-overlap stage (job atlas-ingest-df21f72ee044-95e4ffe65ee6-prepare, coordinator registration atlas-mix-h11-overlap-remeasure-20261201a); content-nn-v4 measured mix_h11 -> mix_h8 at 0.9960 A->B (2,766 exact instruction matches of 2,777) and 1.0 B->A, verdict duplicate \u2014 the 2026-11-28 family ruling reproduced at the current pin. The same survey also measured partial_overlap against mix_h10 (0.9993 B->A) and mix_h4 (0.9925 A->B); mix_h8 stays the family keeper The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:laion__mix_h8_original_tests-v2, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__mix_h11_single_skill_only-v2 with the pairs acknowledged or retires TaskTrove:laion__mix_h8_original_tests-v2 in favor of TaskTrove:laion__mix_h11_single_skill_only-v2.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/df21f72ee0445d309dbc3679a570879ffb19cf672ab0bf8d4b8bea6fa243b592/95e4ffe65ee6b3aaa587657b93ea3d50a6cb7814/atlas-ingest/1b926b039f47c79cf8c6068cbd483951c2a380b74f3ce51f8c1284e84ff632ab/fingerprint-overlap/2026.11.30.1701/attempts/1234b5df9f5643378ae14d1a7d6d3192/unresolved.json",
           "sha256": "13562e462f2ea65aaa9123460fe38d5f0ae8ae103f0eb27618d53bfde1d0a924",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/df21f72ee0445d309dbc3679a570879ffb19cf672ab0bf8d4b8bea6fa243b592/95e4ffe65ee6b3aaa587657b93ea3d50a6cb7814/atlas-ingest/1b926b039f47c79cf8c6068cbd483951c2a380b74f3ce51f8c1284e84ff632ab/fingerprint-overlap/2026.11.30.1701/attempts/1234b5df9f5643378ae14d1a7d6d3192/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemo-prism-math-v3": [
