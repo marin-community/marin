@@ -350,7 +350,7 @@ def test_census_refuses_unclassified_static_blocker(tmp_path, monkeypatch):
     declaration = _declaration(tmp_path, scan_sha)
     inputs = _census_inputs(tmp_path, declaration, revision="a" * 40)
 
-    def unclassified(task):
+    def unclassified(task, *, docker_build):
         return {"some_novel_blocker"}
 
     monkeypatch.setattr(census_stage, "task_blockers", unclassified)

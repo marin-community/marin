@@ -122,10 +122,17 @@ def derived_static_summary(source: SourceReverification, proof: DerivedStaticRou
     old = source.old_definition
     if (proof.producer_revision, proof.producer_tree_sha, proof.producer_code) != (old.revision, old.tree_sha, old.code):
         raise ValueError("Derived route differs from the archived producer definition")
+    if source.current_input != source.declaration.get("actor_census_input"):
+        raise ValueError("Derived route differs from the source's current census input")
+    return admission_static_summary(source.declaration, proof)
+
+
+def admission_static_summary(declaration: dict, proof: DerivedStaticRoute) -> dict:
+    """Verify a sealed admission's explicit producer route for its complete static binding."""
     stage = StageReceipt.model_validate(read_ref(proof.stage))
     if (
         stage.inputs.stage is not IngestStage.DECLARE
-        or stage.inputs.source_id != source.source_id
+        or stage.inputs.source_id != declaration["id"]
         or stage.inputs.source_revision != proof.producer_revision
         or stage.outputs.get("admission") != proof.admission
     ):
@@ -133,13 +140,13 @@ def derived_static_summary(source: SourceReverification, proof: DerivedStaticRou
     admission = read_ref(proof.admission)
     policy = IngestConfig.model_validate(admission["policy"])
     if (
-        admission["source_id"] != source.source_id
-        or policy.source_id != source.source_id
+        admission["source_id"] != declaration["id"]
+        or policy.source_id != declaration["id"]
         or policy.digest() != stage.inputs.config_sha256
     ):
         raise ValueError("Derived route admission belongs to another source or ingest policy")
     binding = StaticRetentionBinding.model_validate(admission["retained"]["static_retention"])
-    current = NoOracleStaticRetentionEvidence.model_validate(source.declaration.get("no_oracle_static_retention"))
+    current = NoOracleStaticRetentionEvidence.model_validate(declaration.get("no_oracle_static_retention"))
     if binding.evidence != current:
         raise ValueError("Derived route differs from the complete current static binding")
     text = archived_producer(proof.producer_code)

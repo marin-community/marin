@@ -915,10 +915,19 @@ def _seal_census_inputs(
     extra = sorted(set(populations) - set(declarations))
     if extra:
         raise ValueError(f"the plan pins populations outside the declared sources: {extra[:5]}")
-    rows = [
-        {"source_id": source_id, "declaration": declarations[source_id], "population_path": populations[source_id]}
-        for source_id in sorted(declarations)
-    ]
+    rows = []
+    for source_id in sorted(declarations):
+        declaration = declarations[source_id]
+        static = declaration.get("no_oracle_static_retention")
+        route = census_stage.recorded_static_route(declaration) if static is not None else None
+        rows.append(
+            {
+                "source_id": source_id,
+                "declaration": declaration,
+                "population_path": populations[source_id],
+                **({"build_route": route.model_dump(mode="json")} if route is not None else {}),
+            }
+        )
     document = {
         "kind": census_stage.INPUTS_KIND,
         "source_revision": source_revision,

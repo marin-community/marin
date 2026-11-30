@@ -48,7 +48,7 @@ from taskcompendium.backend_requirements import (
     task_demands,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import DockerBuildExecution, EnvironmentRequirements
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.catalog_identity import canonical_backend_survey, canonical_snapshot_source
@@ -262,6 +262,7 @@ def source_map(
     runtime_defaults: dict[str, RuntimeProfile],
     grading_environment: dict | None = None,
     integrity_contracts: dict | None = None,
+    docker_build: DockerBuildExecution | None = None,
 ) -> BackendSourceMap:
     """Count every converted task, validating combined demands in each machine slot.
 
@@ -371,7 +372,10 @@ def source_map(
                 settings = MachineRuntimeSpec.model_validate({**shape, "backend": backend})
                 try:
                     contract = task.get("integrity_contract")
-                    if contracts_complete and _contract_covered(contract) and requirements.docker_build is not None:
+                    if requirements.docker_build is not None and (
+                        docker_build is DockerBuildExecution.DECLARATIVE
+                        or (contracts_complete and _contract_covered(contract))
+                    ):
                         # the contract ships the build context declaratively: the
                         # shared agent machine builds it at runtime, so the cell
                         # measures the backend's build capability
@@ -594,6 +598,9 @@ def build_survey(manifest: dict, checkers: dict[str, Checker], revision: str) ->
             runtime_defaults,
             manifest.get("grading_environments", {}).get(source_id),
             manifest.get("integrity_contracts", {}).get(source_id),
+            docker_build=(
+                DockerBuildExecution(entry["docker_build_execution"]) if "docker_build_execution" in entry else None
+            ),
         )
         if measured.task_count != entry["expected_tasks"]:
             raise ValueError(f"Converted population differs from manifest: {source_id}")

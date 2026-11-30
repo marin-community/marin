@@ -63,7 +63,7 @@ def route_proof():
     source = SimpleNamespace(
         source_id=source_id,
         mode="static",
-        declaration={"no_oracle_static_retention": binding},
+        declaration={"id": source_id, "actor_census_input": actor, "no_oracle_static_retention": binding},
         oracle_filter=reference,
         current_input=actor,
     )
@@ -145,7 +145,7 @@ def test_static_child_uses_explicit_route_without_changing_the_original_task(tmp
                 "--output",
                 str(outgoing),
             ],
-            env={**os.environ, "PYTHONPATH": str(repo)},
+            env={**os.environ, "PYTHONPATH": os.pathsep.join([str(repo), *map(str, (repo / "lib").glob("*/src"))])},
             cwd=repo,
             check=True,
         )

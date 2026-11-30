@@ -38,7 +38,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import DockerBuildExecution, TaskSpec
 from taskcompendium.pipeline.oracle_filter import has_oracle_solution
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
@@ -53,7 +53,12 @@ from experiments.post_training.task_curation.curriculum_backfill import FrozenCo
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification_static_evidence import static_summary_route
+from experiments.post_training.task_curation.release_stages.reverification_static_producer import (
+    DerivedStaticRoute,
+    admission_static_summary,
+)
 from experiments.post_training.task_curation.release_stages.sizing import StageResources, census_sizing
 from experiments.post_training.task_curation.sources import all_sources
 from experiments.post_training.task_curation.static_retention import STATIC_REASONS
@@ -73,6 +78,7 @@ class CensusSourceRow:
     source_id: str
     declaration: dict
     population_path: str
+    build_route: ArtifactRef | None = None
 
 
 @dataclass(frozen=True)
@@ -128,7 +134,12 @@ def read_census_rows(inputs: ArtifactRef, revision: str) -> list[CensusSourceRow
         raise ValueError(f"census inputs kind is {document.get('kind')!r}, expected {INPUTS_KIND!r}")
     if document.get("source_revision") != revision:
         raise ValueError(f"census inputs pin revision {document.get('source_revision')!r}, expected {revision!r}")
-    rows = [CensusSourceRow(**row) for row in document["rows"]]
+    rows = [
+        CensusSourceRow(
+            **{**row, "build_route": ArtifactRef.model_validate(row["build_route"]) if row.get("build_route") else None}
+        )
+        for row in document["rows"]
+    ]
     if not rows:
         raise ValueError("census inputs carry no rows")
     if len({row.source_id for row in rows}) != len(rows):
@@ -154,6 +165,46 @@ def population_documents(population: SourceTextPopulation):
             for batch in pq.ParquetFile(stream).iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=["task_spec"]):
                 for row in batch.to_pylist():
                     yield json.loads(row["task_spec"])
+
+
+def static_build_route(declaration: dict, reference: ArtifactRef) -> DockerBuildExecution:
+    """Verify the source's recorded route instead of assuming a Docker build policy."""
+    summary = read_ref(reference)
+    if summary.get("kind") == "atlas-static-route-derived-from-ingest-v1":
+        summary = admission_static_summary(declaration, DerivedStaticRoute.model_validate(summary))
+    return DockerBuildExecution(static_summary_route(declaration, summary))
+
+
+def recorded_static_route(declaration: dict) -> ArtifactRef | None:
+    """Freeze an existing bounded route summary beside its exact qualification filter."""
+    binding = declaration.get("no_oracle_static_retention")
+    if binding is None:
+        return None
+    path = StoragePath(binding["oracle_filter"]["uri"]).parent / "static-retention.json"
+    if path.scheme not in (None, "file", "s3", "gs") or not path.exists():
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Static route summary exceeds the metadata budget")
+    reference = ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    if "docker_build_execution" not in json.loads(raw):
+        return None
+    static_build_route(declaration, reference)
+    return reference
+
+
+def static_task_blockers(task: TaskSpec, route: DockerBuildExecution | None) -> set[str]:
+    """A shipped build requires a recorded route; pinned images need no build policy."""
+    grader_environment = task.grader.environment if task.grader.kind != "none" else None
+    environments = (task.environment_requirements, grader_environment)
+    if route is None and any(
+        environment is not None and environment.docker_build is not None for environment in environments
+    ):
+        raise ValueError(f"Build route unrecorded for task {task.id}")
+    return task_blockers(task, docker_build=route if route is not None else DockerBuildExecution.REJECT) - {
+        ACTORLESS_EXEMPTION
+    }
 
 
 def declared_binding(declaration: QualifiedSourceDeclaration, source_id: str) -> ActorCensusInput:
@@ -252,6 +303,7 @@ def measure_source(
     partitions: Counter[tuple[str, ...]] = Counter()
     count = oracle_count = blocked_count = 0
     identifiers: set[str] = set()
+    route = static_build_route(row.declaration, row.build_route) if row.build_route is not None else None
     for document in population_documents(population):
         task = TaskSpec.model_validate(document)
         if task.id in identifiers:
@@ -261,7 +313,7 @@ def measure_source(
         count += 1
         oracle_count += int(oracle)
         if not oracle:
-            blockers = task_blockers(task) - {ACTORLESS_EXEMPTION}
+            blockers = static_task_blockers(task, route)
             unclassified = blockers - STATIC_REASONS.keys()
             if unclassified:
                 raise ValueError(f"unclassified static blockers for {row.source_id}: {sorted(unclassified)}")
@@ -289,6 +341,8 @@ def measure_source(
             {"reasons": list(key), "tasks": value} for key, value in sorted(partitions.items())
         ],
         "classifier": CLASSIFIER,
+        "docker_build_execution": route.value if route is not None else None,
+        "build_route": row.build_route.model_dump(mode="json") if row.build_route is not None else None,
         "source_commands": 0,
         "provider_creations": 0,
         "model_requests": 0,

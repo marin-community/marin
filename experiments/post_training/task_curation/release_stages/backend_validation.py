@@ -28,6 +28,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
+from experiments.post_training.task_curation.release_stages.census import read_census_rows, static_build_route
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
@@ -67,7 +68,6 @@ def _target_rows(inputs: BackendValidationInputs) -> list[dict]:
     """The targets' census-inputs rows, in the plan's target order."""
     from experiments.post_training.task_curation.release_stages.census import (  # noqa: PLC0415 — beside its only use
         INPUTS_KIND,
-        CensusSourceRow,
     )
 
     payload = StoragePath(inputs.census_inputs.uri).read_bytes()
@@ -80,7 +80,7 @@ def _target_rows(inputs: BackendValidationInputs) -> list[dict]:
         raise ValueError(
             f"census inputs pin revision {document.get('source_revision')!r}, expected {inputs.source_revision!r}"
         )
-    rows = {row.source_id: row for row in (CensusSourceRow(**row) for row in document["rows"])}
+    rows = {row.source_id: row for row in read_census_rows(inputs.census_inputs, inputs.source_revision)}
     missing = [target for target in inputs.targets if target not in rows]
     if missing:
         raise ValueError(f"{len(missing)} targets carry no census row: {missing[:3]}")
@@ -112,7 +112,11 @@ def _contract_count(contract: dict) -> int:
 
 
 def build_census_manifest(
-    inputs: BackendValidationInputs, *, task_counts: dict[str, int], specs_paths: dict[str, list[str]]
+    inputs: BackendValidationInputs,
+    *,
+    task_counts: dict[str, int],
+    specs_paths: dict[str, list[str]],
+    execution_routes: dict[str, dict] | None = None,
 ) -> dict:
     """Bind the release's census manifest: reviewed campaign records over the frozen populations."""
     return {
@@ -138,6 +142,7 @@ def build_census_manifest(
                 "column": TASK_SPEC_COLUMN,
                 "expected_tasks": task_counts[target],
                 "paths": specs_paths[target],
+                **(execution_routes or {}).get(target, {}),
             }
             for target in inputs.targets
         ],
@@ -247,7 +252,17 @@ def run_backend_validation(
                 local.write_bytes(StoragePath(part).read_bytes())
                 local_paths.append(str(local))
             specs_paths[row["source_id"]] = local_paths
-        manifest = build_census_manifest(inputs, task_counts=task_counts, specs_paths=specs_paths)
+        routes = {}
+        for row in rows:
+            if row.get("build_route") is not None:
+                reference = ArtifactRef.model_validate(row["build_route"])
+                routes[row["source_id"]] = {
+                    "build_route": reference.model_dump(mode="json"),
+                    "docker_build_execution": static_build_route(row["declaration"], reference).value,
+                }
+        manifest = build_census_manifest(
+            inputs, task_counts=task_counts, specs_paths=specs_paths, execution_routes=routes
+        )
         manifest_ref = seal(f"{inputs.output_root}/backend-census-manifest.json", manifest)
         # The extracting checkout may sit at any descendant of the pinned revision
         # (pipeline fixes land after the plan); state the revision directly instead of

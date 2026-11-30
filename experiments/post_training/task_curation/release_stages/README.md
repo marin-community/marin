@@ -46,6 +46,21 @@ Completed census, embedding and catalog artifacts retain their addresses.
 Repository-relative pins (for example the registry index under `plans/`) resolve
 from the checkout root: run `atlas-release` from the checkout.
 
+## Correct a sealed build-route census
+
+For a census measured under the wrong build policy, use `census-route-correction`
+with `--action prepare`, `submit`, then the registered regional worker. Preparation
+requires the frozen plan, explicit `--source` IDs, a `--controls` JSON map of
+source IDs to sealed comparison references where applicable, `--cluster`,
+`--output-root`, and `--output-ref`. Submit consumes that input reference with
+`--inputs` and the registered `--job-name`.
+
+The correction verifies each source's recorded static or physical-control route,
+checks its frozen task-file hashes, and remeasures static counts and backend fit.
+Missing routes remain typed `build-route-unrecorded` findings. Original receipts
+and failed loads remain intact; a metadata continuation consumes the new receipt.
+No conversion, QC, controls, or embedding runs occur in this worker.
+
 ## Verify curriculum input reuse
 
 `public_input_reuse` checks every task belonging to its named target sources in a

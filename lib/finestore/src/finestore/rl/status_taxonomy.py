@@ -743,6 +743,7 @@ class ExclusionClaim(BaseModel):
 class PendingReason(StrEnum):
     EXAMPLES_UNMEASURED = "examples-unmeasured"
     FILTRATION_INCOMPLETE = "filtration-incomplete"
+    BUILD_ROUTE_UNRECORDED = "build-route-unrecorded"
 
 
 class PendingClaim(BaseModel):
@@ -753,6 +754,11 @@ class PendingClaim(BaseModel):
 
 
 PENDING_REASON_EXPLANATIONS: dict[PendingReason, ReasonExplanation] = {
+    PendingReason.BUILD_ROUTE_UNRECORDED: ReasonExplanation(
+        label="Build route unrecorded",
+        meaning="A source carries a Docker build context but no sealed qualification records its execution route.",
+        clears="Current-pin qualification recording the build route and passing the required controls or static audit.",
+    ),
     PendingReason.EXAMPLES_UNMEASURED: ReasonExplanation(
         label="Examples unmeasured",
         meaning="Examples is not a measured nonnegative integer for the current population.",

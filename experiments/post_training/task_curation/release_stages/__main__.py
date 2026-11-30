@@ -74,6 +74,7 @@ from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
 from experiments.post_training.task_curation.release_stages import (
+    census_route_correction,
     cpu_embedding,
     embedding_execution,
     exact_identity,
@@ -402,6 +403,86 @@ def mode_run(args) -> int:
             " continue with the same plan and artifact prefix from a clean landed"
             " workstation checkout using `atlas-release --version <release-id> --plan <plan> run`"
         )
+    return 0
+
+
+def mode_census_route_correction(args) -> int:
+    """Freeze, submit, or execute a registered source-scoped build-route correction."""
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        WorkerSubmission,
+        require_clean_landed_checkout,
+        submit_worker,
+    )
+
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        _plan_document(args)
+        require_clean_landed_checkout()
+        if not args.source or not args.cluster or not args.output_root or args.output_ref is None:
+            raise ValueError("Route correction requires sources, cluster, output root and output reference")
+        controls = {
+            key: ArtifactRef.model_validate(value)
+            for key, value in (json.loads(args.controls.read_text()) if args.controls is not None else {}).items()
+        }
+        execution = census_route_correction.prepare_correction(
+            policy_recut.reference_at(args.plan),
+            tuple(args.source),
+            controls,
+            repo=REPO_ROOT,
+            cluster=args.cluster,
+            root=args.output_root,
+        )
+        payload = execution.model_dump(mode="json")
+        reference = seal_json(
+            str(StoragePath(execution.artifact_root) / "inputs" / f"{canonical_sha256(payload)}.json"), payload
+        )
+        args.output_ref.write_text(reference.model_dump_json() + "\n")
+        print(reference.model_dump_json())
+        return 0
+    if args.inputs is None:
+        raise ValueError("Route correction submission and execution require sealed inputs")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    execution = census_route_correction.RouteCorrectionInputs.model_validate(read_ref(reference))
+    if args.plan != execution.plan.uri or args.version != read_ref(execution.plan)["release_id"]:
+        raise ValueError("Route correction CLI differs from its frozen release")
+    if args.action == "run":
+        if guard.attested_revision() != execution.producer_revision:
+            raise ValueError("Route correction worker differs from the frozen producer")
+        result = census_route_correction.run_correction(execution, reference)
+        print("SEALED_ROUTE_CORRECTION " + result.model_dump_json())
+        return 0
+    if not args.job_name or args.cluster != execution.cluster:
+        raise ValueError("Route correction requires the registered name and exact region")
+    if require_clean_landed_checkout() != execution.producer_revision:
+        raise ValueError("Route correction submitter differs from its frozen producer")
+    job = submit_worker(
+        execution,
+        WorkerSubmission(
+            name=args.job_name,
+            resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
+            timeout=Duration.from_hours(2),
+            secrets=(),
+            references={"route-correction-inputs.ref.json": reference},
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "--extra",
+                "daytona",
+                "atlas-release",
+                "--version",
+                args.version,
+                "--plan",
+                execution.plan.uri,
+                "census-route-correction",
+                "--action",
+                "run",
+                "--inputs",
+                "route-correction-inputs.ref.json",
+            ),
+        ),
+    )
+    print("SUBMITTED_ROUTE_CORRECTION " + job)
     return 0
 
 
@@ -1230,6 +1311,7 @@ def _submit_root(args) -> int:
 
 
 MODES = (
+    "census-route-correction",
     "policy-recut",
     "identity-exact",
     "embedding-cpu",
@@ -1325,6 +1407,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("plan", help="Print the lowered graph; I/O-free")
+    routes_parser = modes.add_parser(
+        "census-route-correction", help="Re-measure frozen sources under their sealed build routes"
+    )
+    routes_parser.add_argument("--action", choices=("prepare", "submit", "run"), default="prepare")
+    routes_parser.add_argument("--source", action="append", default=[])
+    routes_parser.add_argument("--controls", type=Path)
+    routes_parser.add_argument("--cluster")
+    routes_parser.add_argument("--job-name")
+    routes_parser.add_argument("--output-root")
+    routes_parser.add_argument("--output-ref", type=Path)
+    routes_parser.add_argument("--inputs", type=Path)
     overlap_parser = modes.add_parser(
         "identity-overlap-refresh", help="Measure registered exact source pairs at frozen inputs"
     )
@@ -1442,6 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.landing_log:
         os.environ[guard.ATLAS_PUSH_LOG_ENV] = args.landing_log
     handlers = {
+        "census-route-correction": mode_census_route_correction,
         "embedding-execution": mode_embedding_execution,
         "identity-exact": mode_identity_exact,
         "policy-recut": mode_policy_recut,
