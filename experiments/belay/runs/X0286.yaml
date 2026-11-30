@@ -1,16 +1,16 @@
 experiment: X0286
 track: speedrun
 runs:
-  seed0:
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+  seed0-r1:
     seed: 0
     variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
     flags:
     - --model-set
     - latent_out_full_final_layers=2
-  control:
-    seed: 0
-    variant: speedrun control
-    control: true
 launched:
   control: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --seed 0 --run-id
     belay-X0286-control --output-path tmp/ttl=30d/belay/runs/belay-X0286-control --submit --target-cluster cw-us-east-02a
@@ -18,3 +18,13 @@ launched:
   seed0: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --model-set latent_out_full_final_layers=2
     --seed 0 --run-id belay-X0286-seed0 --output-path tmp/ttl=30d/belay/runs/belay-X0286-seed0 --submit --target-cluster cw-us-east-02a
     --priority interactive
+failed:
+  seed0:
+    seed: 0
+    variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
+    flags:
+    - --model-set
+    - latent_out_full_final_layers=2
+    replaced_by: seed0-r1
+    reason: dropless eval swapped every expert bank to sonic, which rejects the full-width banks' rectangular w_down (512
+      out of 256 in) after step 3029; _to_dropless_local now runs rectangular banks on scatter
