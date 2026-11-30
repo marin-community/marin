@@ -366,19 +366,6 @@
         "reason": "grader-defect"
       }
     ],
-    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": [
-      {
-        "binding": "preserve-measured-population",
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
-          "sha256": "75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
-        },
-        "reason": "execution-requirement-missing"
-      }
-    ],
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": [
       {
         "evidence": {
@@ -651,14 +638,14 @@
         "reason": "grader-defect"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1\" (1272/1272 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1 supersedes this repackaging.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json",
           "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-agentic-swe-pivot-v4": [
@@ -673,14 +660,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1\" (1541/1541 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1 supersedes this repackaging.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json",
           "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": [
@@ -707,14 +694,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-CFBench-v1\" (468/468 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-CFBench-v1 supersedes this repackaging.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json",
           "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-identity-following-v4": [
@@ -741,14 +728,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Adversarial-v1\" (1000/1000 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Instruction-Following-Adversarial-v1 supersedes this repackaging.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json",
           "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": [
@@ -877,14 +864,14 @@
         "reason": "no-supported-backend"
       },
       {
-        "reason": "duplicate-of-source",
         "evidence": {
+          "expected": null,
           "kind": "check-output",
           "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-SysBench-v1\" (1010/1010 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-SysBench-v1 supersedes this repackaging. The coordinator's ruling records the canonical original queued in CANDIDATES.md.",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json",
           "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
-          "expected": null
-        }
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
       }
     ],
     "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": [

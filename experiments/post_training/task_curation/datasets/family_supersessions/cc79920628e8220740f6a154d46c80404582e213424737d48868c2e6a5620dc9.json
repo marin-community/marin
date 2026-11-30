@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-pymethods2test-large-v2-7e5db428-retained-20261119-r3",
+      "dataset_revision": "ad51ecb31a121727c564098376d160287d1ef394",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-dcagent-exp-rpt-pymethods2test-large-v2-7e5db428-retained-20261119-r3",
+  "old_output_revision": "ad51ecb31a121727c564098376d160287d1ef394",
+  "predecessor_repository": "open-athena/pymethods-large-72ea1618-oracle-filter-20261114-v1",
+  "predecessor_revision": "9bb2b58153faa81e9ef156425be4054cffefe0e4",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/fda167aa00a75133175485b590b1e4d613405abf3d698f8440648f914d6e4b0d.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "7d10bdd35d5e72f94142db1e985acb706d50942e",
+    "sha256": "fda167aa00a75133175485b590b1e4d613405abf3d698f8440648f914d6e4b0d"
+  },
+  "repair_output_repository": "open-athena/task-trove-dcagent-exp-rpt-pymethods2-7e5db428-retained-55980173636f2367af994001f43915c8d0367356",
+  "repair_output_revision": "5dcada0bc5ff82f19db1738c985eb7a4d9b6c8bd",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-001.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "e825abc1090467e2118358084b81648933f3dd9b358fe4e2cace3d57adf83db9"
+  },
+  "ruling_message_id": "fda167aa00a75133175485b590b1e4d6",
+  "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2"
+}
