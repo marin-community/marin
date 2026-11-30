@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pynvml
 import ray
+from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
+from cloud.iris.rl_data import resolve_rl_train_data_with_sources
 from cloud.iris.task_runtime import bind_policy_tokenizer_metadata, prepare_policy_model, prepare_policy_tokenizer
 from omegaconf import OmegaConf, open_dict
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -140,6 +142,20 @@ def stage_rollout_model(cfg):
     return bound.local_path, tokenizer.local_path
 
 
+def rollout_data_config(cfg):
+    """Resolve staged task locators through the same projection as the native driver."""
+    train = resolve_rl_train_data_with_sources(OmegaConf.to_container(cfg.data.train_data, resolve=True), kind="parquet")
+    validation = resolve_rl_train_data_with_sources(
+        OmegaConf.to_container(cfg.data.val_data, resolve=True), kind="parquet"
+    )
+    return apply_task_local_values(
+        cfg,
+        TaskLocalSkyRLValues(
+            train_data=tuple(train.paths), validation_data=tuple(validation.paths), terminal_bench_data=()
+        ),
+    )
+
+
 def trainer(args, cases, samplers):
     # Optional CUDA/Megatron extensions are imported only inside the GPU driver.
     from experiments.post_training.long_loop.sampling_scale_probe_worker import ScaleWorker  # noqa: PLC0415
@@ -241,6 +257,7 @@ async def rollout(args, cases, samplers):
     with open_dict(cfg):
         cfg.trainer.policy.model.path, cfg.trainer.policy.model.tokenizer_path = staged[0]
         cfg.trainer.policy.model.tokenizer_revision = None
+    cfg = rollout_data_config(cfg)
     experiment = RolloutExperiment(cfg)
     engines = experiment.create_inference_engine_client()
     reports = []

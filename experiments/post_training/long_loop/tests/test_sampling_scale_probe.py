@@ -7,15 +7,21 @@ from pathlib import Path
 import pytest
 import torch
 from cloud.iris import task_runtime
+from datasets import Dataset
 from marinskyrl.resource_locator import RolloutModelLoading
 from omegaconf import OmegaConf
+from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.tokenizer import validate_checkpoint_vocabulary
 from skyrl_train.training_batch import TrainingInputBatch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from experiments.post_training.long_loop.sampling_scale_probe import expanded_batch, stage_rollout_model
+from experiments.post_training.long_loop.sampling_scale_probe import (
+    expanded_batch,
+    rollout_data_config,
+    stage_rollout_model,
+)
 
 
 @pytest.mark.parametrize("scale, samples", [(2, 2048), (4, 8192)])
@@ -69,3 +75,21 @@ def test_rollout_stages_model_only_export_with_declared_tokenizer(tmp_path, monk
     assert loaded.encode("hello") == [1]
     assert not (Path(model_path) / "model.safetensors").exists()
     assert not (source / "tokenizer.json").exists()
+
+
+def test_rollout_resolves_staged_sources_before_native_dataset_load(tmp_path):
+    Dataset.from_dict({"prompt": ["train-a", "train-b"]}).to_parquet(tmp_path / "train.parquet")
+    Dataset.from_dict({"prompt": ["validation"]}).to_parquet(tmp_path / "val.parquet")
+    source = {"uri": tmp_path.as_uri(), "identity": "pool@v1", "kind": "directory", "local_path": str(tmp_path)}
+    cfg = OmegaConf.create(
+        {
+            "data": {
+                "train_data": [{**source, "relative_path": "train.parquet"}],
+                "val_data": [{**source, "relative_path": "val.parquet"}],
+            }
+        }
+    )
+    resolved = rollout_data_config(cfg)
+    assert read_prompt_files(list(resolved.data.train_data))["prompt"] == ["train-a", "train-b"]
+    assert read_prompt_files(list(resolved.data.val_data))["prompt"] == ["validation"]
+    assert cfg.data.train_data[0].identity == "pool@v1"
