@@ -32,6 +32,7 @@ from experiments.post_training.mochi_correctness import (
     AUTOREGRESSIVE_ARTIFACT,
     MAX_ROUTE_CHOICE_NOISE,
     decode_probes,
+    logprob_noise_bounds,
     prefix_scores,
     sampling_by_prompt,
     sampling_difference,
@@ -46,6 +47,7 @@ class GatePurpose(StrEnum):
     QUALIFICATION = "qualification"
     BENCHMARK = "benchmark"
     PLAIN_BATCHING = "plain-batching"
+    PLAIN_NOISE = "plain-noise"
 
 
 def checked_json(uri: str, sha256: str) -> dict:
@@ -255,6 +257,49 @@ async def investigate_plain_batching(environment: VllmEnvironment, spec: dict, c
     )
 
 
+async def calibrate_plain_noise(environment: VllmEnvironment, spec: dict, calibration: dict) -> None:
+    """Retain K independent plain sweep pairs and the fixed bounds their differences would set."""
+    # Each pair has its own reference sweep, as each qualification run has, so the K differences are independent
+    # draws of the plain check's comparison rather than K draws that share one reference's noise.
+    pairs = []
+    for pair in range(spec["plain_noise_pairs"]):
+        reference = await prefix_scores(environment.server_url, calibration["probes"], 16)
+        scores = await prefix_scores(environment.server_url, calibration["probes"], 16)
+        difference = score_difference(reference, scores)
+        passed = all(difference[key] <= bound for key, bound in calibration["fixed_bounds"].items())
+        record = {"pair": pair, "difference": difference, "within_frozen_bounds": passed}
+        write_json(spec["output"], f"plain-noise/pair-{pair}.json", {**record, "reference": reference, "scores": scores})
+        pairs.append(record)
+        logger.info("Plain noise pair %s: %s", pair, difference)
+    noise_bounds = logprob_noise_bounds(
+        [row["difference"] for row in pairs],
+        tuple(spec["plain_noise_keys"]),
+        spec["plain_noise_false_failure_rate"],
+    )
+    write_json(
+        spec["output"],
+        "plain-noise/candidate-bounds.json",
+        {
+            "teacher_model": spec["model"]["weights"],
+            "request_concurrency": 16,
+            "pairs": pairs,
+            "keys": spec["plain_noise_keys"],
+            "false_failure_rate": spec["plain_noise_false_failure_rate"],
+            "frozen_fixed_bounds": calibration["fixed_bounds"],
+            "candidate_fixed_bounds": {**calibration["fixed_bounds"], **noise_bounds},
+            "comparison_reference": "Each pair's first sweep; no two pairs share a sweep",
+            "limitation": (
+                "The candidate bounds cover a fresh reference sweep and a further sweep on one serve, like the plain "
+                "check's controls; only the first pair starts from a cold prefix cache, and comparisons across serves "
+                "are not covered"
+            ),
+            "qualification_passed": False,
+            "RL_launch_authorized": False,
+            "calibration_sha256": spec["calibration_sha256"],
+        },
+    )
+
+
 async def benchmark(environment: VllmEnvironment, spec: dict, stage: str) -> None:
     if not json.loads((StoragePath(spec["output"]) / "correctness-passed.json").read_text())["passed"]:
         raise ValueError("All correctness stages must pass before measuring load")
@@ -285,16 +330,17 @@ def run(spec: dict, purpose: GatePurpose) -> None:
     geometry = ServingGeometry(**spec["geometry"])
     if geometry.tensor_parallel_size != 1 or geometry.data_parallel_size != 16 or geometry.total_gpus != 16:
         raise ValueError("This approval covers one TP1/EP16, 16-GB200 gang")
-    stages = (
-        ("plain-batching",)
-        if purpose == GatePurpose.PLAIN_BATCHING
-        else ("plain-check", "dspark-check", "plain-rescore")
-    )
+    if purpose == GatePurpose.PLAIN_BATCHING:
+        stages = ("plain-batching",)
+    elif purpose == GatePurpose.PLAIN_NOISE:
+        stages = ("plain-noise",)
+    else:
+        stages = ("plain-check", "dspark-check", "plain-rescore")
     if purpose == GatePurpose.BENCHMARK:
         stages += ("plain-performance", "dspark-performance")
     with tempfile.TemporaryDirectory(prefix="mochi-dspark-gate-") as scratch:
         draft = Path(scratch) / "draft"
-        if purpose != GatePurpose.PLAIN_BATCHING:
+        if purpose in (GatePurpose.QUALIFICATION, GatePurpose.BENCHMARK):
             io.download_directory(spec["draft"], str(draft))
             manifest = checked_json(spec["draft_manifest"], spec["draft_manifest_sha256"])
             for entry in manifest["files"]:
@@ -326,6 +372,8 @@ def run(spec: dict, purpose: GatePurpose) -> None:
                                 environment.wait_until_ready()
                                 if stage == "plain-batching":
                                     asyncio.run(investigate_plain_batching(environment, spec, calibration))
+                                elif stage == "plain-noise":
+                                    asyncio.run(calibrate_plain_noise(environment, spec, calibration))
                                 elif stage.endswith("performance"):
                                     asyncio.run(benchmark(environment, spec, stage))
                                 else:

@@ -155,6 +155,23 @@ def route_choice_bound(difference: dict) -> float:
     return mean(values) + CALIBRATION_STANDARD_ERRORS * standard_error + one_slot
 
 
+def logprob_noise_bounds(differences: list[dict], keys: tuple[str, ...], false_failure_rate: float) -> dict[str, float]:
+    """Bound each named logprob error by its largest value over K target-only differences.
+
+    The K differences and the checked one must be exchangeable: drawn the same way (probes, request concurrency,
+    routing and serving setup), and either each against its own reference pass or all against one shared pass.
+    The checked difference then exceeds any one bound with probability at most 1 / (K + 1) for any noise
+    distribution, and at least one of the returned bounds with probability at most len(keys) / (K + 1), which
+    must not exceed ``false_failure_rate``.
+    """
+    if len(keys) / (len(differences) + 1) > false_failure_rate:
+        raise ValueError(
+            f"{len(differences)} target-only differences allow a false-failure rate of "
+            f"{len(keys)}/{len(differences) + 1} for {len(keys)} bounds, above the requested {false_failure_rate}"
+        )
+    return {key: max(difference[key] for difference in differences) for key in keys}
+
+
 async def decode_probes(base_url: str, probes: list[dict], seeds: list[int]) -> dict:
     """Retain autoregressive target logprobs and routes across speculative rejections."""
     async with httpx.AsyncClient(timeout=1800) as client:

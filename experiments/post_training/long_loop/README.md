@@ -1715,6 +1715,27 @@ The diagnostic spec must set `plain_prefix_caching` explicitly. Use `false`
 for a separate cache-disabled arm with all other settings unchanged; the
 qualification and benchmark paths continue to enable prefix caching.
 
+`--purpose plain-noise` also runs only the plain server, with the qualification
+engine settings. It scores the frozen prefixes in `plain_noise_pairs` (K)
+independent pairs of sweeps at request concurrency 16, each pair a fresh
+reference sweep and a further sweep, and retains every sweep's scores and each
+pair's difference. It then writes the K differences to
+`plain-noise/candidate-bounds.json` with candidate fixed bounds: the frozen
+`fixed_bounds` with each key in `plain_noise_keys` replaced by its largest
+value over the K differences. A further exchangeable pair difference exceeds at
+least one replaced bound with probability at most
+`len(plain_noise_keys) / (K + 1)`; the stage raises when that exceeds
+`plain_noise_false_failure_rate`. The spec must set all three. If serves
+behave alike and the prefix cache's state does not change how two sweeps
+differ, the bounds cover each of the plain check's two controls, and the
+replaced bounds fail an unchanged server's plain check with probability at
+most `2 * len(plain_noise_keys) / (K + 1)`. Only the first pair's reference
+starts from a cold prefix cache, as the plain check's reference does; if cold
+references vary more than warm ones, the plain check fails more often. The
+bounds do not cover the DSpark and plain-rescore comparisons, which cross
+serves. Completion is not qualification, and the gate keeps the pinned
+calibration until a new one is pinned.
+
 The inference-stats callback records cumulative draft/accepted-token counts,
 acceptance rate and mean acceptance length at each training step. Use per-engine
 counter differences between updates for each update's acceptance; account for

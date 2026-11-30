@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import copy
 import io
 import json
 from functools import partial
@@ -136,6 +137,83 @@ def test_plain_investigation_retains_failed_controls_and_pins_requested_rank(tmp
     assert summary["comparisons"]["rank0-c1-vs-rank1-c1"]["max_absolute_logprob_error"] == 1.0
     assert not summary["qualification_passed"]
     assert not (tmp_path / "correctness-passed.json").exists()
+
+
+def test_plain_noise_calibration_bounds_by_the_largest_independent_pair_and_keeps_frozen_bounds(tmp_path, monkeypatch):
+    sweeps, in_flight, most_in_flight = {}, set(), {}
+    offsets = (0.25, 0.5, 0.0625)
+
+    async def response(request):
+        identity = json.loads(request.content)["prompt"][0]
+        sweep = sweeps.get(identity, 0)
+        sweeps[identity] = sweep + 1
+        # Hold each request over one event-loop turn, so the requests of a sweep overlap up to its concurrency.
+        in_flight.add(identity)
+        most_in_flight[sweep] = max(most_in_flight.get(sweep, 0), len(in_flight))
+        await asyncio.sleep(0)
+        in_flight.discard(identity)
+        # Sweeps 2r and 2r + 1 form pair r. The other prompts drift by r nats between pairs but not within one, and
+        # the second sweep of pair r moves prompt-0 by offsets[r], so only a pair's own reference gives offsets[r].
+        pair, second = divmod(sweep, 2)
+        logprob = -1.0 - (offsets[pair] * second if identity == 1 else float(pair))
+        encoded = io.BytesIO()
+        np.save(encoded, np.broadcast_to(np.arange(8, dtype=np.uint16), (1, 48, 8)), allow_pickle=False)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "token_ids": [7],
+                        "routed_experts": base64.b64encode(encoded.getvalue()).decode(),
+                        "logprobs": {"top_logprobs": [{"token_id:7": logprob}]},
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", partial(client, transport=httpx.MockTransport(response)))
+    calibration = {
+        # One probe more than the plain check's request concurrency of 16.
+        "probes": [{"identity": f"prompt-{i}@0", "prompt": [i + 1, 7], "token": 7} for i in range(17)],
+        "fixed_bounds": {
+            "max_absolute_logprob_error": 0.1,
+            "top1_mismatch_fraction": 0.0,
+            "mean_prompt_route_choice_mismatch_fraction": 0.0,
+        },
+    }
+    unchanged = copy.deepcopy(calibration)
+    spec = {
+        "output": str(tmp_path),
+        "calibration_sha256": "frozen",
+        "model": {"weights": "s3://local/V5"},
+        "plain_noise_pairs": 3,
+        "plain_noise_keys": ["max_absolute_logprob_error"],
+        # One bound over three pairs allows 1/(3 + 1).
+        "plain_noise_false_failure_rate": 0.25,
+    }
+    asyncio.run(gate.calibrate_plain_noise(SimpleNamespace(server_url="http://plain/v1"), spec, calibration))
+    assert sweeps == dict.fromkeys(range(1, 18), 6)
+    # Every reference and further sweep has 16 requests in flight at once.
+    assert most_in_flight == dict.fromkeys(range(6), 16)
+    written = json.loads((tmp_path / "plain-noise/candidate-bounds.json").read_text())
+    differences = [row["difference"] for row in written["pairs"]]
+    assert [difference["max_absolute_logprob_error"] for difference in differences] == list(offsets)
+    assert [row["within_frozen_bounds"] for row in written["pairs"]] == [False, False, True]
+    # Only the named key moves, to the largest pair difference; the mean key is not added.
+    assert written["candidate_fixed_bounds"] == {**unchanged["fixed_bounds"], "max_absolute_logprob_error": 0.5}
+    assert written["frozen_fixed_bounds"] == unchanged["fixed_bounds"]
+    assert not written["qualification_passed"]
+    assert calibration == unchanged
+    # Each pair file retains its own reference; prompt-1 had drifted by one nat in pair 1.
+    retained = json.loads((tmp_path / "plain-noise/pair-1.json").read_text())
+    assert retained["reference"]["prompt-1@0"]["logprob"] == retained["scores"]["prompt-1@0"]["logprob"] == -2.0
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.json")) == [
+        "plain-noise/candidate-bounds.json",
+        "plain-noise/pair-0.json",
+        "plain-noise/pair-1.json",
+        "plain-noise/pair-2.json",
+    ]
 
 
 def test_plain_attention_control_translates_only_the_explicit_vllm_version():
