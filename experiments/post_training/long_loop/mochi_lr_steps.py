@@ -51,6 +51,8 @@ class Arm(StrEnum):
     LR3_RATIO = "lr-3e-5-ratio"
     LR10_RATIO = "lr-1e-4-ratio"
     LR10_RATIO_STALE1 = "lr-1e-4-ratio-stale1"
+    LR3_RATIO_SCALE2 = "lr-3e-5-ratio-scale2"
+    LR3_RATIO_SCALE4 = "lr-3e-5-ratio-scale4"
 
 
 def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
@@ -61,6 +63,8 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
     recipe = copy.deepcopy(control.rl.recipe)
     trainer = recipe["trainer"]
     optimizer = trainer["policy"]["optimizer_config"]
+    lr3_protocol = arm in (Arm.LR3_RATIO, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4)
+    sampling_scale = {Arm.LR3_RATIO_SCALE2: 2, Arm.LR3_RATIO_SCALE4: 4}.get(arm, 1)
     optimizer["lr"] = {
         Arm.STEPS: 1e-5,
         Arm.LR3: 3e-5,
@@ -68,19 +72,23 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
         Arm.LR3_RATIO: 3e-5,
         Arm.LR10_RATIO: 1e-4,
         Arm.LR10_RATIO_STALE1: 1e-4,
+        Arm.LR3_RATIO_SCALE2: 3e-5,
+        Arm.LR3_RATIO_SCALE4: 3e-5,
     }[arm]
-    if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
+    if lr3_protocol or arm in (Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         optimizer["optimizer_kwargs"]["adam_lr"] = {
             Arm.LR3_RATIO: 6.923076923076923e-6,
             Arm.LR10_RATIO: 2.307692307692308e-5,
             Arm.LR10_RATIO_STALE1: 2.307692307692308e-5,
+            Arm.LR3_RATIO_SCALE2: 6.923076923076923e-6,
+            Arm.LR3_RATIO_SCALE4: 6.923076923076923e-6,
         }[arm]
     if arm in (Arm.LR10_RATIO, Arm.LR10_RATIO_STALE1):
         trainer["policy"]["megatron_config"]["transformer_config_kwargs"] = {
             "grug_checkpoint_cpu_offload": True,
         }
     max_steps = {Arm.STEPS: 150, Arm.LR3_RATIO: 250}.get(arm, 50)
-    evaluation_interval = 25 if arm in (Arm.LR3_RATIO, Arm.LR10_RATIO_STALE1) else 50
+    evaluation_interval = 25 if lr3_protocol or arm is Arm.LR10_RATIO_STALE1 else 50
     if arm is Arm.LR10_RATIO_STALE1:
         trainer["rollout_buffer"]["max_staleness_steps"] = 1
         trainer["report_prompt_exposure"] = True
@@ -92,25 +100,31 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
             "type": "evaluation",
             "eval_steps": evaluation_interval,
             "eval_on_train_end": True,
-            "eval_before_train": arm is Arm.LR3_RATIO,
+            "eval_before_train": lr3_protocol,
         },
         {
             "type": "best_checkpoint",
             "initial_model_uri": "model-input",
-            "ema_window": 5 if arm is Arm.LR3_RATIO else 1,
+            "ema_window": 5 if lr3_protocol else 1,
             "evaluation_interval": evaluation_interval,
         },
     ]
     trainer.update(eval_interval=evaluation_interval, hf_export_checkpoint="best")
     if arm is Arm.STEPS:
         trainer["checkpoint_keep_every"] = 50
-    if arm is Arm.LR3_RATIO:
+    if lr3_protocol:
         trainer["checkpoint_keep_steps"] = [50]
         trainer["report_prompt_exposure"] = True
         retention = recipe["generator"]["trajectory_retention"]
         validation_checkpoints = max_steps // evaluation_interval + 1
         retention["max_bytes_per_run"] = (max_steps + 1 + validation_checkpoints) * retention["max_bytes_per_step"]
     name = f"mochi-lr-steps/{arm.value}"
+    role_plan = {
+        **control.rl.role_plan,
+        "train_batch_size": control.rl.role_plan["train_batch_size"] * sampling_scale,
+        "policy_mini_batch_size": control.rl.role_plan["policy_mini_batch_size"] * sampling_scale,
+        "n_samples_per_prompt": control.rl.role_plan["n_samples_per_prompt"] * sampling_scale,
+    }
     return qualified_mochi_round(
         dataclasses.replace(
             control,
@@ -124,6 +138,7 @@ def arm_round(arm: Arm, version: str, pool_uri: str) -> AdoptedRlRound:
                 max_steps=max_steps,
                 retained_checkpoints=1,
                 native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
+                role_plan=role_plan,
                 pools={"uri": pool_uri},
                 execution={
                     **control.rl.execution,

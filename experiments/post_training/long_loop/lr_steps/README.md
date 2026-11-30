@@ -23,6 +23,19 @@ launcher. No current catalog reload chooses new training rows for these arms.
 | `lr-3e-5-ratio` (L3r-250) | 3e-5 | 6.923076923076923e-6 | 250 |
 | `lr-1e-4-ratio` (L10r) | 1e-4 | 2.307692307692308e-5 | 50 |
 | `lr-1e-4-ratio-stale1` | 1e-4 | 2.307692307692308e-5 | 50 |
+| `lr-3e-5-ratio-scale2` | 3e-5 | 6.923076923076923e-6 | 50 |
+| `lr-3e-5-ratio-scale4` | 3e-5 | 6.923076923076923e-6 | 50 |
+
+The sampling-scale arms increase both prompt batch and group size: scale2 is
+128 prompts × 16 samples (2,048 trajectories per update); scale4 is
+256 × 32 (8,192), respectively 4× and 16× the 64 × 8 control. The prompt
+minibatch scales with the prompt batch so one batch remains one optimizer
+update; microbatch size stays one. They retain L3r's staleness3, step0 anchor,
+validation25 and EMA5 on the same in-training subset, for50 steps. Both use
+PP24 and repaired image867. Full scaled minibatch inputs must be measured:
+the activation-slot sizing guard alone does not cover the native GPU-resident
+microbatch buffer. Trainer and rollout qualification jobs use interactive
+priority, write no checkpoint and remain separate from the50-step arms.
 
 The staleness-1 arm repeats L10r's learning rates and frozen training inputs
 with a maximum rollout staleness of one completed policy update. It validates

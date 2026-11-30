@@ -113,7 +113,9 @@ def test_public_cli_accepts_documented_arm_value(tmp_path):
         assert context.params["arm"] == "lr-s-150"
 
 
-@pytest.mark.parametrize("arm", [Arm.STEPS, Arm.LR3_RATIO, Arm.LR10_RATIO_STALE1])
+@pytest.mark.parametrize(
+    "arm", [Arm.STEPS, Arm.LR3_RATIO, Arm.LR10_RATIO_STALE1, Arm.LR3_RATIO_SCALE2, Arm.LR3_RATIO_SCALE4]
+)
 def test_training_and_best_final_evaluations_share_one_named_coordinator(tmp_path, arm):
     spec = arm_round(arm, "2026.11.28.731", "/fixture/pool")
     training = ArtifactStep.adopt(spec.name, spec.version, str(tmp_path), kind=SkyRLRun)
