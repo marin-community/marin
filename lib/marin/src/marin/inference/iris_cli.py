@@ -476,7 +476,7 @@ def _wait_and_report_endpoint(
 @click.option(
     "--preemptible/--no-preemptible",
     default=True,
-    help="Direct mode only: --no-preemptible requires non-preemptible capacity (on marin, the reserved v4 pool).",
+    help="--no-preemptible requires non-preemptible capacity (on marin, the reserved v4 pool) for the serving workers.",
 )
 @click.option("--instances", type=click.IntRange(min=1), default=1, help="Number of Iris inference instances.")
 @click.option(
@@ -698,6 +698,7 @@ def main(
             image=task_image,
             regions=worker_regions,
             replicas=geometry.task_count if geometry is not None else 1,
+            preemptible=preemptible,
         )
     else:
         worker_resources = ResourceConfig.with_tpu(
@@ -707,6 +708,7 @@ def main(
             disk=disk,
             image=task_image,
             regions=worker_regions,
+            preemptible=preemptible,
         )
 
     setup_scripts = None
@@ -732,6 +734,7 @@ def main(
         endpoint_ready_timeout_seconds=wait_timeout,
         max_retries_preemption=max_retries_preemption,
         serving_geometry=geometry,
+        priority=job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority),
     )
     service = IrisServiceConfig(
         model=model_config,
@@ -773,7 +776,6 @@ def main(
             worker_resources,
             regions=submission_regions,
             target_cluster=target_cluster,
-            preemptible=preemptible,
         )
     constraints = convert_constraints(submission_resources)
     replicas = submission_resources.replicas
@@ -805,7 +807,7 @@ def main(
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
-                priority_band=job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority),
+                priority_band=iris_config.priority,
             )
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")
