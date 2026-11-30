@@ -388,7 +388,7 @@ TaskSpec validation ties the grader to the answer:
 - An in-process `VerifyitGrader` cannot grade `file` or `workspace_state` answers.
 - A `VerifyitGrader` with a placement cannot grade `native_action` answers. Its workspace modes (`stdio`, `pytest`, `junit`, and `gotest`) cannot grade `text`, `number`, or `json` answers.
 - `ScriptGrader.answer_path` must be `None` for `file`, `state`, and `workspace_state` answers. `conversation_path` must not replace a verifier resource.
-- A `ScriptGrader.candidate_environment` requires a `GraderMachine` placement. Neither a verifier resource nor `conversation_path` may use `/tests/candidate_client.py`.
+- A `ScriptGrader.candidate_environment` requires a `GraderMachine` placement. Neither a verifier resource nor `conversation_path` may use `/tests/candidate_client.py`, and no placement artifact may target it or a directory above it, since artifacts unpack after the grader's files.
 - Answer paths, output paths, and output directories must lie outside `/tests` and `/logs/verifier`.
 
 A `NoGrader` task grades as `unavailable`, with no reward and its `reason` as the error. Converters use `NoGrader` when the source evaluator needs a runtime this repository cannot provide; its `contract` records the evaluator, source revision, grading data and runtime requirements. `taskcompendium.grader.grader_config(task)` returns a copy of a `NoGrader`'s contract, or the `config.json` verifier resource of another grader.

@@ -304,6 +304,11 @@ CANDIDATE_IMAGE = "python@sha256:" + "b" * 64
 CANDIDATE_SCRIPT = SCRIPT | {"candidate_environment": {"docker_image": CANDIDATE_IMAGE}}
 
 
+def candidate_script_with_artifact(source: str, target: str, kind: str) -> dict:
+    artifact = {"source": source, "target": target, "kind": kind}
+    return CANDIDATE_SCRIPT | {"placement": GRADER_MACHINE | {"artifacts": [artifact]}}
+
+
 @pytest.mark.parametrize(
     "update",
     [
@@ -413,6 +418,14 @@ CANDIDATE_SCRIPT = SCRIPT | {"candidate_environment": {"docker_image": CANDIDATE
         pytest.param(
             {"grader": CANDIDATE_SCRIPT | {"conversation_path": "/tests/candidate_client.py"}},
             id="conversation-replaces-candidate-client",
+        ),
+        pytest.param(
+            {"grader": candidate_script_with_artifact("/app/client.py", "/tests/candidate_client.py", "file")},
+            id="artifact-replaces-candidate-client",
+        ),
+        pytest.param(
+            {"grader": candidate_script_with_artifact("/app/out", "/tests", "auto")},
+            id="artifact-directory-holds-candidate-client",
         ),
     ],
 )

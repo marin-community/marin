@@ -744,7 +744,8 @@ class ScriptGrader(BaseModel):
 
     ``candidate_environment`` requires a ``GraderMachine`` placement. The grader then runs candidate programs
     through the client the runtime stages at ``/tests/candidate_client.py``, each in a fresh machine of that
-    image on the worker, never in its own machine.
+    image on the worker, never in its own machine. No placement artifact may target that path or a directory
+    above it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
@@ -774,6 +775,12 @@ class ScriptGrader(BaseModel):
                 raise ValueError("A candidate environment requires a GraderMachine placement")
             if self.conversation_path == CANDIDATE_CLIENT_PATH:
                 raise ValueError("The conversation path collides with the candidate client")
+            client = PurePosixPath(CANDIDATE_CLIENT_PATH)
+            for artifact in self.placement.artifacts:
+                # Artifacts unpack after the grader's files, so one at or above the client would replace it.
+                target = PurePosixPath(artifact.target)
+                if target.is_relative_to(client) or client.is_relative_to(target):
+                    raise ValueError(f"Grader artifact {artifact.target} overlaps the candidate client")
         if self.cwd is not None:
             normalized_absolute_path(self.cwd)
         normalized_absolute_path(self.conversation_path)
