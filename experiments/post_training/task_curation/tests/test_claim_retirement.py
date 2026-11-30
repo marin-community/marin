@@ -142,3 +142,13 @@ def test_retire_claim_tolerates_a_sealed_tree_without_the_document(tmp_path):
     subprocess.run(["git", "add", "seed.txt"], cwd=checkout, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "sealed"], cwd=checkout, check=True)
     assert retire_claim(checkout, SOURCE, _policy(), _admission_reference()) is None
+
+
+def test_no_source_carries_two_identical_claims():
+    """The shared document holds at most one claim per (source, reason, evidence):
+    the typed-closure guard refuses a second identical claim, and the corrective
+    dedupe restored exactly that state after the swesmith double-record."""
+    document = json.loads(exclusion_registry.CLAIMS_DOCUMENT.read_text())["claims"]
+    for source_id, rows in document.items():
+        keys = [json.dumps(row, sort_keys=True) for row in rows]
+        assert len(keys) == len(set(keys)), f"{source_id} carries duplicate claims"

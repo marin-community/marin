@@ -1130,17 +1130,6 @@
           "expected": null
         },
         "binding": "preserve-measured-population"
-      },
-      {
-        "reason": "license-ban",
-        "evidence": {
-          "kind": "receipt",
-          "message": "Coordinator ruling: Coordinator ruling (2026-11-30): the source closes Excluded license-ban under the standing license policy (gray area fails closed, doubt means ban): the repair prepare's license gate refused with rule F2 verdict FAIL for the train use, disposition ban, inherited from the upstream TaskTrove README license section at 758b28bf4cc0d0e770329f2944c9451fd578566a. The sealed assessment is the evidence; the F2 ban stands meanwhile; the debatable receipt reading is filed as #12467 comment 7269493818. The sealed license assessment is the closure's evidence; the sealed population remains lineage and re-admission requires a shared policy ruling (https://github.com/marin-community/marin/issues/12467).",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/b210f9af0e4ab396fd69789957fcbc4e82898add96a2a2da5f6920e42dbb8335/cd1e6b9ee473c53e45618c01cfa9d6f216866946/atlas-ingest/40829bb06e026852d59d4262fbc404dba775a7c7a626db4c675f347ac21b3df2/license/2026.11.29.2349/assessment.json",
-          "sha256": "516c75da63a9bb21bed90d232f4d8a923fa311c7c497b629218a53eeb1b9406a",
-          "expected": null
-        },
-        "binding": "preserve-measured-population"
       }
     ]
   },
