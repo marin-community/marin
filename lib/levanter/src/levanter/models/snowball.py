@@ -982,7 +982,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _selected_ep_decode: bool = eqx.field(static=True, default=False)
 
     def with_selected_ep_decode(self) -> "SnowballLMHeadModel":
-        """Read selected matrix slices for eligible small expert-parallel decode batches."""
+        """Enable selected expert dispatch for eligible paged decode batches."""
         return dataclasses.replace(self, _selected_ep_decode=True)
 
     @property
@@ -1115,7 +1115,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         op = _resize_axis(self.transformer.output_proj, 1, new_size, self._config.initializer_std, key)
         new_cfg = dataclasses.replace(self._config, vocab_size=new_size)
         new_tf = eqx.tree_at(lambda t: (t.token_embed, t.output_proj, t.config), self.transformer, (te, op, new_cfg))
-        return SnowballLMHeadModel(new_tf, new_cfg)
+        return dataclasses.replace(self, transformer=new_tf, _config=new_cfg)
 
     def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> ListCache[KvPageCache]:
         """Allocate paged KV state on a serving mesh with context parallelism disabled."""
@@ -1191,7 +1191,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def from_state_dict(self, state_dict: StateDict, prefix: Optional[str] = None) -> "SnowballLMHeadModel":
         new_tf = snowball_from_state_dict(self.transformer, state_dict, prefix=prefix)
-        return SnowballLMHeadModel(new_tf, self._config)
+        return dataclasses.replace(self, transformer=new_tf)
 
 
 def _resize_axis(arr: jax.Array, axis: int, new_size: int, std: float, key) -> jax.Array:
