@@ -215,7 +215,7 @@ def call_based_tests(ground_truth: str) -> dict[str, Any] | None:
     """The APPS-layout tests of a call-based row, or ``None`` for any other ground truth."""
     try:
         tests = json.loads(ground_truth)
-    except json.JSONDecodeError:
+    except ValueError:  # Malformed JSON, or an integer past Python's digit limit; _lcb_task rejects both.
         return None
     if isinstance(tests, dict) and isinstance(tests.get("fn_name"), str) and isinstance(tests.get("outputs"), list):
         return tests

@@ -461,6 +461,16 @@ def test_eurus2_row_that_hides_the_called_function_is_rejected(statement, functi
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "hidden_function_name")
 
 
+def test_eurus2_call_row_with_an_integer_too_long_to_decode_is_rejected():
+    """``json.loads`` raises a plain ``ValueError`` for an integer past Python's 4,300-digit conversion limit."""
+    row = eurus2_call_row("Write big(), which returns a large number.", "big", [[]], [[0]])
+    ground_truth = row["reward_model"]["ground_truth"].replace("[[0]]", f"[[{'9' * 5000}]]")
+    row["reward_model"] = {**row["reward_model"], "ground_truth": ground_truth}
+    result = convert_row(RECIPES["eurus2_code"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_test_cases")
+
+
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
     task = converted_task(RECIPES["rlvr_ifeval"], ROWS["rlvr_ifeval"])
     assert isinstance(task.grader, ScriptGrader)
