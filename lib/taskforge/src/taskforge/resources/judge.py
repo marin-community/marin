@@ -16,7 +16,7 @@ from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 
 from taskforge.effects.context import Context
 from taskforge.llm.policy import LLMPolicy
-from taskforge.model.llm import FinishReason, Message, Role
+from taskforge.models import FinishReason, Message, Role
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
 from taskforge.resources.rollouts import Engine
 

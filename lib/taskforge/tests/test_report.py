@@ -14,14 +14,10 @@ from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited,
 from taskforge.effects.log import JsonlSink, Record
 from taskforge.llm.policy import LLMPolicy
 from taskforge.lowering import lower_with_settings, lowering_settings
-from taskforge.model.llm import Completion, Usage
-from taskforge.model.proposal import TaskProposal
-from taskforge.model.review import Abandon, Incomplete
-from taskforge.model.stage import Stage
-from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
-from taskforge.policy import load_policy
-from taskforge.policy.defaults import DEFAULTS_DIR
-from taskforge.report import reason_class, report
+from taskforge.models import WORKPIECE, Abandon, Completion, Incomplete, Stage, Terminal, Usage, Workpiece
+from taskforge.policy import DEFAULT_POLICY
+from taskforge.proposal import TaskProposal
+from taskforge.report import _reason_class, report
 from taskforge.resources.env import CommandResult, RunCommand, WriteFile
 from taskforge.resources.inference import InferenceRequest
 from taskforge.resources.rollouts import SolverRollout
@@ -42,7 +38,7 @@ from taskforge.resources.rollouts import SolverRollout
     ],
 )
 def test_report_reason_class(reason: str, expected: str) -> None:
-    assert reason_class(reason) == expected
+    assert _reason_class(reason) == expected
 
 
 async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
@@ -56,7 +52,7 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
     )
     conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, ()),))
     result = GradedRollout(Rollout("r", (conversation,), "stop"), GradeResult(Outcome.GRADED, 1.0))
-    spec = lower_with_settings(arithmetic_task(), lowering_settings(load_policy(DEFAULTS_DIR)), {})
+    spec = lower_with_settings(arithmetic_task(), lowering_settings(DEFAULT_POLICY), {})
     events: list[tuple[float, Event[object]]] = [
         (-2, ScopeEntered("judge")),  # An interrupted previous process left this scope open.
         (-1, ScopeEntered("workpiece")),
@@ -83,7 +79,7 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
         directory.mkdir()
         decisions = (Abandon(reasons),) if terminal is Terminal.ABANDONED else (Incomplete(reasons),)
         (directory / "workpiece.json").write_bytes(
-            WORKPIECE.dump_json(Workpiece(name, proposal, terminal=terminal, decisions=decisions))
+            WORKPIECE.dump_json(Workpiece(proposal, terminal=terminal, decisions=decisions))
         )
         (directory / "status.json").write_text(json.dumps({"terminal": terminal}))
         data = events if name == "accepted" else [(0, StageCompleted(Stage.REVIEW, "", "Done", terminal=terminal))]

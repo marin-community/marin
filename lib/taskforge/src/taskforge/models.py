@@ -1,0 +1,443 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Core Taskforge domain types: stages, LLM messages, controls, validation evidence, and workpieces."""
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter
+from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import TaskResource, TaskSpec
+
+from taskforge.content_hash import digest
+from taskforge.proposal import TaskProposal
+
+DEFAULT_WORKDIR = "/workspace"
+"""Default machine working directory when a task does not declare one."""
+TASK_FILENAME = "task.json"
+CONTROLS_FILENAME = "controls.json"
+
+# ---------------------------------------------------------------------------
+# Stages and coordinator exits
+# ---------------------------------------------------------------------------
+
+
+class Stage(StrEnum):
+    AUTHOR = "author"
+    VALIDATE = "validate"
+    REVIEW = "review"
+
+
+@dataclass(frozen=True, slots=True)
+class Exit:
+    """Base type for stage exit values; transitions dispatch on concrete subclasses."""
+
+
+# ---------------------------------------------------------------------------
+# Provider-independent LLM values
+# ---------------------------------------------------------------------------
+
+
+class FinishReason(StrEnum):
+    STOP = "stop"
+    LENGTH = "length"
+    TOOL_CALLS = "tool_calls"
+    ABORT = "abort"
+
+
+class Role(StrEnum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    role: Role
+    content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+    reasoning: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSchema:
+    name: str
+    description: str
+    parameters: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Completion:
+    content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    finish_reason: FinishReason = FinishReason.STOP
+    usage: Usage = Usage()
+    continuations: int = 0
+    reasoning: str = ""
+    retries: tuple[str, ...] = ()
+
+
+TOOL_SCHEMA = TypeAdapter(ToolSchema)
+
+
+# ---------------------------------------------------------------------------
+# Controls and per-check grader evidence
+# ---------------------------------------------------------------------------
+
+
+class ControlKind(StrEnum):
+    POSITIVE = "positive"
+    NEGATIVE = "negative"
+    MALFORMED = "malformed"
+
+
+EXPECTED_STATUSES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
+
+
+@dataclass(frozen=True, slots=True)
+class RewardBand:
+    """Expected grading outcome for a control or adversary candidate.
+
+    A graded expectation with only an upper bound (or a 0.0 lower bound) is a
+    no-credit expectation: a submission failure, which scores zero, also meets it.
+    """
+
+    status: Outcome
+    reward_min: float | None = None
+    reward_max: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in EXPECTED_STATUSES:
+            raise ValueError(f"A control expects a graded result or a submission failure, not {self.status}")
+        bounds = (self.reward_min, self.reward_max)
+        if self.status == Outcome.SUBMISSION_FAILURE and bounds != (None, None):
+            raise ValueError("A submission failure should not have reward bounds")
+        for bound in bounds:
+            if bound is not None and not (math.isfinite(bound) and 0 <= bound <= 1):
+                raise ValueError(f"Reward bound {bound} is outside [0, 1]")
+        if self.reward_min is not None and self.reward_max is not None and self.reward_min > self.reward_max:
+            raise ValueError("Reward bounds are reversed")
+
+    @property
+    def no_credit(self) -> bool:
+        """Whether the expectation asks only that the submission earn at most ``reward_max``."""
+        return self.status == Outcome.GRADED and self.reward_min in (None, 0.0) and self.reward_max is not None
+
+    def met_by(self, grade: GradeResult) -> bool:
+        """Return whether ``grade`` satisfies this reward expectation."""
+        if self.no_credit and grade.status == Outcome.SUBMISSION_FAILURE:
+            return True
+        if grade.status != self.status:
+            return False
+        if self.status != Outcome.GRADED:
+            return True
+        assert grade.reward is not None
+        if self.reward_min is not None and grade.reward < self.reward_min:
+            return False
+        return self.reward_max is None or grade.reward <= self.reward_max
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    reply: str
+    files: tuple[TaskResource, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Control:
+    candidate: Candidate
+    expected: RewardBand
+    kind: ControlKind
+
+
+CONTROL = TypeAdapter(Control)
+CONTROLS = TypeAdapter(tuple[Control, ...])
+
+
+@dataclass(frozen=True, slots=True)
+class GraderCheck:
+    """One independently gradable property of a submission and whether it held."""
+
+    name: str
+    passed: bool
+    weight: float
+
+
+def _parse_check(entry: object) -> GraderCheck:
+    if not isinstance(entry, dict):
+        raise ValueError(f"A grader check must be an object, got {entry!r}")
+    name = entry.get("name")
+    passed = entry.get("passed")
+    weight = entry.get("weight")
+    if not isinstance(name, str) or not isinstance(passed, bool):
+        raise ValueError(f"A grader check needs a string name and a boolean passed: {entry!r}")
+    if isinstance(weight, bool) or not isinstance(weight, int | float):
+        raise ValueError(f"A grader check needs a numeric weight: {entry!r}")
+    return GraderCheck(name, passed, float(weight))
+
+
+def grader_checks(grade: GradeResult) -> tuple[GraderCheck, ...] | None:
+    """Parse per-check results from ``grade.detail['checks']``, or return ``None`` if absent."""
+    if grade.detail is None or "checks" not in grade.detail:
+        return None
+    entries = grade.detail["checks"]
+    if not isinstance(entries, list):
+        raise ValueError(f"Grader checks must be a list, got {entries!r}")
+    return tuple(_parse_check(entry) for entry in entries)
+
+
+# ---------------------------------------------------------------------------
+# Validation evidence and review decisions
+# ---------------------------------------------------------------------------
+
+
+class Cause(StrEnum):
+    """Why a trial has no usable grade."""
+
+    AGENT_TIMEOUT = "agent_timeout"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    GENERATION_LIMIT = "generation_limit"
+    GRADER_TIMEOUT = "grader_timeout"
+    GRADER_MISSING_REWARD = "grader_missing_reward"
+    GRADER_EMPTY_REWARD = "grader_empty_reward"
+    GRADER_INVALID_REWARD = "grader_invalid_reward"
+    GRADER_INVALID_CHECKS = "grader_invalid_checks"
+    GRADER_REWARD_RANGE = "grader_reward_range"
+    GRADER_EXECUTION = "grader_execution"
+    GRADER_INFRA = "grader_infra"
+    INVALID_TASK = "invalid_task"
+    VERIFIER_SKIPPED = "verifier_skipped"
+    NO_GRADE = "no_grade"
+
+
+class BandOutcome(StrEnum):
+    IN_BAND = "in_band"
+    TOO_EASY = "too_easy"
+    TOO_HARD = "too_hard"
+
+
+class RejectKind(StrEnum):
+    TASK = "task"
+    BUDGET = "budget"
+    HOST = "host"
+
+
+@dataclass(frozen=True, slots=True)
+class Accept:
+    band: BandOutcome
+    reasons: tuple[str, ...] = ()
+    revert: bool = False
+    kind: Literal["accept"] = "accept"
+
+
+@dataclass(frozen=True, slots=True)
+class Reject:
+    category: RejectKind
+    reasons: tuple[str, ...]
+    kind: Literal["reject"] = "reject"
+
+
+@dataclass(frozen=True, slots=True)
+class Modify:
+    findings: tuple[str, ...]
+    placement: BandOutcome | None = None
+    kind: Literal["modify"] = "modify"
+
+
+@dataclass(frozen=True, slots=True)
+class Retry:
+    cause: Cause
+    count: int
+    reasons: tuple[str, ...] = ()
+    kind: Literal["retry"] = "retry"
+
+
+@dataclass(frozen=True, slots=True)
+class Incomplete:
+    reasons: tuple[str, ...]
+    kind: Literal["incomplete"] = "incomplete"
+
+
+@dataclass(frozen=True, slots=True)
+class Abandon:
+    reasons: Annotated[tuple[str, ...], Field(min_length=1)]
+    kind: Literal["abandon"] = "abandon"
+
+    def __post_init__(self) -> None:
+        if not self.reasons or any(not reason.strip() for reason in self.reasons):
+            raise ValueError("Abandon requires non-empty reasons")
+
+
+type Decision = Annotated[Accept | Reject | Modify | Retry | Incomplete | Abandon, Field(discriminator="kind")]
+
+
+@dataclass(frozen=True, slots=True)
+class BandRules:
+    """Inclusive solve-rate acceptance band."""
+
+    low: float
+    high: float
+    accepted: frozenset[BandOutcome]
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.low <= self.high <= 1:
+            raise ValueError("the solve-rate band must satisfy 0 <= low <= high <= 1")
+        if self.accepted - {BandOutcome.IN_BAND, BandOutcome.TOO_EASY}:
+            raise ValueError("too-hard tasks cannot be accepted")
+
+    def place(self, solve_rate: float) -> BandOutcome:
+        if solve_rate < self.low:
+            return BandOutcome.TOO_HARD
+        if solve_rate > self.high:
+            return BandOutcome.TOO_EASY
+        return BandOutcome.IN_BAND
+
+
+@dataclass(frozen=True, slots=True)
+class TrialResult:
+    trial: int
+    grade: GradeResult | None
+    cause: Cause | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ControlResult:
+    index: int
+    grade: GradeResult | None
+    met: bool
+    cause: Cause | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AdversaryFinding:
+    claim: str
+    candidate: Candidate
+    expected: RewardBand
+    grade: GradeResult | None
+    met: bool
+    cause: Cause | None = None
+
+
+class AdversaryStatus(StrEnum):
+    """How an adversary search ended."""
+
+    REPORTED = "reported"
+    EXHAUSTED = "exhausted"
+    FAILED = "failed"
+
+
+class SearchLimit(StrEnum):
+    """Budget that ended an ``EXHAUSTED`` adversary search."""
+
+    CONTEXT_WINDOW = "context window"
+    OUTPUT_BUDGET = "output budget"
+
+
+@dataclass(frozen=True, slots=True)
+class AdversaryResult:
+    """One adversary's search result; ``limit`` is set when ``status`` is ``EXHAUSTED``."""
+
+    name: str
+    status: AdversaryStatus
+    findings: tuple[AdversaryFinding, ...]
+    reasons: tuple[str, ...] = ()
+    limit: SearchLimit | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationResult:
+    task_digest: str
+    solver: tuple[TrialResult, ...]
+    controls: tuple[ControlResult, ...]
+    adversary: tuple[AdversaryResult, ...]
+    lowering_error: str | None = None
+    lowering_cause: Cause | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    max_modify_rounds: int
+    max_validation_retries: int
+    max_missing_trials: int = 0
+    final_revisions: int = 1
+
+
+VALIDATION_RESULT = TypeAdapter(ValidationResult)
+
+
+@dataclass(frozen=True, slots=True)
+class Validated(Exit):
+    result: ValidationResult
+
+
+@dataclass(frozen=True, slots=True)
+class Decided(Exit):
+    decision: Decision
+
+
+# ---------------------------------------------------------------------------
+# Workpiece and submission state
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Submission:
+    task: TaskSpec
+    controls: tuple[Control, ...]
+    notes: str
+
+    @property
+    def digest(self) -> str:
+        return digest((self.task, self.controls))
+
+
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    messages: tuple[Message, ...]
+    tool_schemas: tuple[ToolSchema, ...]
+
+
+class Terminal(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    ABANDONED = "abandoned"
+    HELD = "held"
+
+
+@dataclass(frozen=True, slots=True)
+class Workpiece:
+    """Immutable pipeline state for one proposal; update with ``dataclasses.replace``."""
+
+    proposal: TaskProposal
+    round: int = 0
+    session: Conversation | None = None
+    submission: Submission | None = None
+    evidence: tuple[ValidationResult, ...] = ()
+    decisions: tuple[Decision, ...] = ()
+    terminal: Terminal | None = None
+    too_easy_baseline: Submission | None = None
+    accepted_with: BandOutcome | None = None
+
+
+WORKPIECE = TypeAdapter(Workpiece)

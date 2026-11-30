@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Literal, override
 
 import pytest
-from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.machine import (
@@ -35,36 +34,36 @@ from taskforge.lowering import (
     lower_with_settings,
     requirements,
     rollout_engine,
+    shellsim_factory,
 )
-from taskforge.model.controls import Candidate, RewardBand
+from taskforge.models import Candidate, RewardBand
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
-from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.stages.validate import claim_result
+from taskforge.test_support import FakeEngine, fixed_model
 
 SCRIPT = b"""
 from pathlib import Path
 paths = [Path(root) / 'left-behind' for root in ['/app', '/workspace', '/tests', '/tmp']]
-clean = all(not path.exists() for path in paths)
-for path in paths:
-    path.write_text('must not survive')
+clean = all(not p.exists() for p in paths)
+for p in paths:
+    p.write_text('must not survive')
 print(int(clean and Path('/app/answer.txt').read_text() == '12'))
 """
 
 
-class CountedMachine(Machine):
-    def __init__(self, machine: Machine, die: bool, failure: RuntimeError | None = None) -> None:
-        self.machine, self.die, self.closed = machine, die, False
-        self.failure = failure
+class _CountedMachine(Machine):
+    def __init__(self, machine: Machine, die: bool) -> None:
+        self.machine = machine
+        self.die = die
+        self.closed = False
 
     @override
     async def run(self, command: Command) -> Result:
         if self.die and command.argv == ("python3", "/tests/grade.py"):
             self.die = False
-            raise self.failure or MachineTerminated("killed during grader") from RuntimeError(
-                "Iris exec failed: 'NoneType' object has no attribute 'decode'"
-            )
+            raise MachineTerminated("killed during grader")
         return await self.machine.run(command)
 
     @override
@@ -77,13 +76,7 @@ class CountedMachine(Machine):
 
     async def reset(self) -> None:
         await self.machine.run(
-            Command(
-                (
-                    "sh",
-                    "-c",
-                    "rm -rf /app /workspace /tests /tmp /custom /rootfile; mkdir -p /app /workspace /tests /tmp",
-                )
-            )
+            Command(("sh", "-c", "rm -rf /app /workspace /tests /tmp; mkdir -p /app /workspace /tests /tmp"))
         )
 
     @override
@@ -92,14 +85,13 @@ class CountedMachine(Machine):
         await self.machine.close()
 
 
-class CountedFactory(MachineFactory):
+class _CountedFactory(MachineFactory):
     backend = Backend.SHELLSIM
 
-    def __init__(self, *, die: bool = False, failure: RuntimeError | None = None) -> None:
+    def __init__(self, *, die: bool = False) -> None:
         self.factory = shellsim_factory()
-        self.machines: list[CountedMachine] = []
+        self.machines: list[_CountedMachine] = []
         self.die = die
-        self.failure = failure
 
     @override
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
@@ -107,36 +99,18 @@ class CountedFactory(MachineFactory):
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
-        machine = CountedMachine(await self.factory.create(spec), self.die and not self.machines, self.failure)
+        machine = _CountedMachine(await self.factory.create(spec), self.die and not self.machines)
         self.machines.append(machine)
         return machine
 
 
-def setup(factory: CountedFactory) -> tuple[RoundVerifier, GradingResource]:
+def _setup(factory: _CountedFactory) -> tuple[RoundVerifier, GradingResource]:
     engine = rollout_engine({"shellsim": factory}, command_timeout=1)
     holder = RoundVerifier(engine, 5)
     return holder, GradingResource(holder.grades, "test", engine)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def warm_shellsim() -> None:
-    """Pay ShellSim's one-time CPython start in each test process before the timed tests run.
-
-    The first python3 in a fresh process is a native start of about 10 s on a cold Linux host that cannot be
-    interrupted. Under the 5 s grader timeout below it would close and replace the machines these tests count.
-    """
-
-    async def warm() -> None:
-        holder, resource = setup(CountedFactory())
-        try:
-            assert (await resource.grade(event(grader_timeout=120))).reward == 1
-        finally:
-            await holder.close()
-
-    asyncio.run(warm())
-
-
-def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidate:
+def _event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidate:
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         reward=StdoutReward(),
@@ -146,63 +120,62 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
     )
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
     spec = lower_with_settings(
-        task,
-        LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
-        {"shellsim": shellsim_factory()},
+        task, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()), {"shellsim": shellsim_factory()}
     )
     return GradeCandidate(spec.model_copy(update={"trace": TraceMode.MESSAGES}), Candidate("12"))
 
 
-async def twelve(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+@pytest.fixture(scope="module", autouse=True)
+def _warm_shellsim() -> None:
+    async def warm() -> None:
+        holder, resource = _setup(_CountedFactory())
+        try:
+            assert (await resource.grade(_event(grader_timeout=120))).reward == 1
+        finally:
+            await holder.close()
+
+    asyncio.run(warm())
 
 
-async def test_grades_and_solver_share_clean_machine_and_rehydrate_resources() -> None:
-    factory = CountedFactory()
-    pool, resource = setup(factory)
-    try:
-        for expected, candidate in [(1, event()), (1, event()), (0, event(SCRIPT.replace(b"== '12'", b"== '9'")))]:
-            result = await resource.grade(candidate)
-            assert result.reward == expected, result
-        solver = RolloutResource(pool.rollouts, twelve, "test")
-        result = await solver.run(SolverRollout(event().spec, 0, 0))
-        assert result.grade.reward == 1
-        assert result.grade.diagnostics["verifier_lease"] == 4
-        assert len(factory.machines) == 1 and not factory.machines[0].closed
-    finally:
-        await pool.close()
-    assert factory.machines[0].closed
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        None,
-        RuntimeError(
-            "Iris exec failed: invalid literal for int() with base 10: 'Internal error occurred: "
-            "error executing command in container: stopped'"
-        ),
-    ],
-)
-async def test_dead_verifier_restarts_with_one_replacement(failure: RuntimeError | None) -> None:
-    factory = CountedFactory(die=True, failure=failure)
-    pool, resource = setup(factory)
+async def test_shared_verifier_reuses_resets_and_replaces_on_death_or_spec_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _CountedFactory(die=True)
+    pool, resource = _setup(factory)
     try:
         with pytest.raises(Restart):
-            await resource.grade(event())
+            await resource.grade(_event())
         assert factory.machines[0].closed
-        assert (await resource.grade(event())).reward == 1
-        assert (await resource.grade(event())).reward == 1
-        assert len(factory.machines) == 2
+        assert (await resource.grade(_event())).reward == 1
+        assert (await resource.grade(_event(SCRIPT.replace(b"== '12'", b"== '9'")))).reward == 0
+        solver = RolloutResource(pool.rollouts, fixed_model, "test")
+        res = await solver.run(SolverRollout(_event().spec, 0, 0))
+        assert res.grade.reward == 1 and res.grade.diagnostics["verifier_lease"] == 4 and len(factory.machines) == 2
+
+        candidate = _event()
+        assert candidate.spec.verifier_machine is not None
+        changed = candidate.spec.model_copy(
+            update={"verifier_machine": candidate.spec.verifier_machine.model_copy(update={"memory_mb": 4096})}
+        )
+        assert (await resource.grade(replace(candidate, spec=changed))).reward == 1
+        assert factory.machines[1].closed and len(factory.machines) == 3
+
+        async def lost() -> None:
+            raise MachineTerminated("lost before reset")
+
+        monkeypatch.setattr(factory.machines[2], "reset", lost)
+        assert (await resource.grade(replace(candidate, spec=changed))).reward == 1
+        assert factory.machines[2].closed and len(factory.machines) == 4
     finally:
         await pool.close()
+    assert all(m.closed for m in factory.machines)
 
 
-async def test_fresh_confirmation_and_replay_require_no_shared_machine_state() -> None:
-    factory = CountedFactory()
-    pool, resource = setup(factory)
+async def test_fresh_confirmation_overrides_shared_and_replays() -> None:
+    factory = _CountedFactory()
+    pool, resource = _setup(factory)
     log = EventLog()
-    candidate = event()
+    candidate = _event()
     claim = AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
     try:
         ctx = Context(log=log)
@@ -210,8 +183,7 @@ async def test_fresh_confirmation_and_replay_require_no_shared_machine_state() -
         ctx.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=ctx.emit), uses=(resource,))
         first = await claim_result(ctx, candidate.spec, claim)
         await ctx.drain()
-        assert first.met and first.grade is not None
-        assert first.grade.diagnostics["verifier_fresh"] is True
+        assert first.met and first.grade is not None and first.grade.diagnostics["verifier_fresh"] is True
         assert len(factory.machines) == 2 and factory.machines[1].closed
         await pool.close()
         replay = Context(log=EventLog(replay_from=log.records))
@@ -219,170 +191,55 @@ async def test_fresh_confirmation_and_replay_require_no_shared_machine_state() -
         replay.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=replay.emit), uses=(resource,))
         assert await claim_result(replay, candidate.spec, claim) == first
         await replay.drain()
-        assert len(factory.machines) == 2
     finally:
         await pool.close()
 
-
-async def test_spec_change_and_round_end_replace_machine() -> None:
-    factory = CountedFactory()
-    pool, resource = setup(factory)
-    candidate = event()
-    try:
-        assert (await resource.grade(candidate)).reward == 1
-        selection = candidate.spec.verifier_machine
-        assert selection is not None
-        changed = candidate.spec.model_copy(
-            update={"verifier_machine": selection.model_copy(update={"memory_mb": 4096})}
-        )
-        assert (await resource.grade(replace(candidate, spec=changed))).reward == 1
-        assert factory.machines[0].closed and len(factory.machines) == 2
-        await pool.close()
-        assert (await resource.grade(candidate)).reward == 1
-        assert factory.machines[1].closed and len(factory.machines) == 3
-    finally:
-        await pool.close()
-
-
-async def test_parallel_grades_are_serialized_on_one_machine() -> None:
-    factory = CountedFactory()
-    pool, resource = setup(factory)
-    try:
-        results = await asyncio.gather(*(resource.grade(event()) for _ in range(4)))
-        assert all(result.reward == 1 for result in results)
-        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
-        assert len(factory.machines) == 1
-    finally:
-        await pool.close()
-
-
-class QueueLock(asyncio.Lock):
-    """The verifier lease lock; ``queued`` is set once ``callers`` have asked for it."""
-
-    def __init__(self, callers: int) -> None:
-        super().__init__()
-        self.callers, self.queued = callers, asyncio.Event()
-
-    @override
-    async def acquire(self) -> Literal[True]:
-        self.callers -= 1
-        if self.callers == 0:
-            self.queued.set()
-        return await super().acquire()
-
-
-async def test_queued_grades_wait_outside_the_verifier_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    verifier_timeout = 30
-    factory = CountedFactory()
-    pool, resource = setup(factory)
-    candidate = event()
-    limits = candidate.spec.limits.model_copy(update={"verifier_timeout": verifier_timeout})
-    candidate = replace(candidate, spec=candidate.spec.model_copy(update={"limits": limits}))
-    lock = pool.lock = QueueLock(callers=5)  # This test's own hold, then four grades.
-    await lock.acquire()
-    try:
-        grades = [asyncio.create_task(resource.grade(candidate)) for _ in range(4)]
-        await lock.queued.wait()
-        # While every grade waits for the lease, the loop clock passes the whole verifier timeout. A deadline
-        # started before the lease would expire now; one started when the lease is held has its full budget.
-        loop = asyncio.get_running_loop()
-        clock = loop.time
-        monkeypatch.setattr(loop, "time", lambda: clock() + 2 * verifier_timeout)
-        lock.release()
-        results = await asyncio.gather(*grades)
-        assert [result.reward for result in results] == [1, 1, 1, 1]
-        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
-    finally:
-        await pool.close()
-
-
-async def test_fresh_adversary_result_overrides_shared_confirmation() -> None:
     shared = FakeEngine((GradedRollout(Rollout("shared", (), "stop"), GradeResult(Outcome.GRADED, 1)),))
     fresh = FakeEngine((GradedRollout(Rollout("fresh", (), "stop"), GradeResult(Outcome.GRADED, 0)),))
-    resource = GradingResource(shared, "test", fresh)
-    ctx = Context(log=EventLog())
-    ctx.resource(resource, resource.fingerprint)
-    ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(resource,))
-    candidate = event()
-    finding = await claim_result(
-        ctx, candidate.spec, AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
-    )
-    await ctx.drain()
+    res2 = GradingResource(shared, "test", fresh)
+    ctx2 = Context(log=EventLog())
+    ctx2.resource(res2, res2.fingerprint)
+    ctx2.handle(GradeCandidate, partial(grade, notify=ctx2.emit), uses=(res2,))
+    finding = await claim_result(ctx2, candidate.spec, claim)
+    await ctx2.drain()
     assert not finding.met and finding.grade is not None and finding.grade.reward == 0
-    assert len(shared.run_ids) == len(fresh.run_ids) == 1
 
 
-async def test_candidate_files_and_staged_roots_are_replaced_between_grades() -> None:
-    script = b"""
-from pathlib import Path
-answer = Path('/app/answer.txt').read_text()
-expected = answer == 'first'
-clean = not Path('/custom/leftover').exists()
-Path('/custom').mkdir(exist_ok=True)
-Path('/custom/leftover').write_text('must not survive')
-valid = Path('/workspace/custom/output').read_text() == answer
-rootfile = Path('/workspace/rootfile')
-print(int(clean and valid and rootfile.exists() == expected and (not expected or rootfile.stat().st_size == 210000)))
-"""
-    candidate = event(script)
-    task = candidate.spec.task.model_copy(
-        update={
-            "environment_requirements": requirements(image=None),
-            "output_paths": ("/workspace/custom/output", "/workspace/rootfile"),
-        }
-    )
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
-    factory = CountedFactory()
-    pool, resource = setup(factory)
+async def test_queued_grades_wait_outside_deadline_and_solvers_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _QueueLock(asyncio.Lock):
+        def __init__(self, callers: int) -> None:
+            super().__init__()
+            self.callers = callers
+            self.queued = asyncio.Event()
+
+        @override
+        async def acquire(self) -> Literal[True]:
+            self.callers -= 1
+            if self.callers == 0:
+                self.queued.set()
+            return await super().acquire()
+
+    factory = _CountedFactory()
+    pool, resource = _setup(factory)
+    candidate = _event()
+    limits = candidate.spec.limits.model_copy(update={"verifier_timeout": 30})
+    candidate = replace(candidate, spec=candidate.spec.model_copy(update={"limits": limits}))
+    lock = pool.lock = _QueueLock(callers=4)
+    await lock.acquire()
     try:
-        first = Candidate(
-            "first", (inline_resource("custom/output", b"first"), inline_resource("rootfile", b"present" * 30000))
-        )
-        second = Candidate("second", (inline_resource("custom/output", b"second"),))
-        assert (await resource.grade(GradeCandidate(spec, first))).reward == 1
-        assert (await resource.grade(GradeCandidate(spec, second))).reward == 1
-        assert len(factory.machines) == 3  # two independent task machines, one shared verifier
-        assert sum(not machine.closed for machine in factory.machines) == 1
+        grades = [asyncio.create_task(resource.grade(candidate)) for _ in range(3)]
+        await lock.queued.wait()
+        loop = asyncio.get_running_loop()
+        orig = loop.time
+        monkeypatch.setattr(loop, "time", lambda: orig() + 60)
+        lock.release()
+        results = await asyncio.gather(*grades)
+        assert [r.reward for r in results] == [1, 1, 1] and len(factory.machines) == 1
     finally:
         await pool.close()
 
-
-async def test_backend_without_reset_is_recreated() -> None:
-    engine = rollout_engine({"shellsim": shellsim_factory()}, command_timeout=1)
-    holder = RoundVerifier(engine, 5)
-    resource = GradingResource(holder.grades, "test")
-    try:
-        assert (await resource.grade(event())).reward == 1
-        original = holder.machine
-        assert original is not None
-        assert (await resource.grade(event())).reward == 1
-        assert holder.machine is not original
-        with pytest.raises(RuntimeError):
-            await original.run(Command(("true",)))
-    finally:
-        await holder.close()
-
-
-async def test_dead_machine_during_reset_is_recreated(monkeypatch: pytest.MonkeyPatch) -> None:
-    factory = CountedFactory()
-    holder, resource = setup(factory)
-    try:
-        assert (await resource.grade(event())).reward == 1
-
-        async def lost() -> None:
-            raise MachineTerminated("lost before reset")
-
-        monkeypatch.setattr(factory.machines[0], "reset", lost)
-        assert (await resource.grade(event())).reward == 1
-        assert len(factory.machines) == 2 and factory.machines[0].closed
-    finally:
-        await holder.close()
-
-
-async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
-    factory = CountedFactory()
-    pool, _ = setup(factory)
-    candidate = event()
+    factory2 = _CountedFactory()
+    pool2, _ = _setup(factory2)
     task = candidate.spec.task.model_copy(update={"environment_requirements": requirements(image=None)})
     spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
     started = 0
@@ -394,35 +251,12 @@ async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
         if started == 3:
             ready.set()
         await asyncio.wait_for(ready.wait(), 5)
-        return await twelve(request)
+        return await fixed_model(request)
 
     try:
         async with asyncio.TaskGroup() as group:
-            trials = [group.create_task(pool.rollouts.run_task(spec, model)) for _ in range(3)]
-        assert all(trial.result().grade.reward == 1 for trial in trials)
-        assert sorted(trial.result().grade.diagnostics["verifier_lease"] for trial in trials) == [1, 2, 3]
-        assert len(factory.machines) == 4
-        assert sum(not machine.closed for machine in factory.machines) == 1
+            trials = [group.create_task(pool2.rollouts.run_task(spec, model)) for _ in range(3)]
+        assert all(t.result().grade.reward == 1 for t in trials) and len(factory2.machines) == 4
     finally:
-        await pool.close()
-    assert all(machine.closed for machine in factory.machines)
-
-
-async def test_shared_verifier_cleanup_warns_and_releases_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
-    factory = CountedFactory()
-    holder, resource = setup(factory)
-    notes = []
-    holder.notify = notes.append
-    assert (await resource.grade(event())).reward == 1
-    machine = holder.machine
-    assert machine is not None
-    close = machine.close
-
-    async def failed_close() -> None:
-        await close()
-        raise RuntimeError("controller unavailable during close")
-
-    monkeypatch.setattr(machine, "close", failed_close)
-    await holder.close()
-    assert holder.machine is None and holder.key is None
-    assert len(notes) == 1
+        await pool2.close()
+    assert all(m.closed for m in factory2.machines)

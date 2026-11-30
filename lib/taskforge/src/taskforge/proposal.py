@@ -1,15 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Source: Taskforge integration 9807c5cfb3, stage10_proposal/model.py.
+"""Typed task proposal JSON with a Markdown body and structural validation.
 
-"""Typed proposal JSON with a Markdown body.
-
-The JSON object holds ``header`` and ``body``. Parsing checks the environment,
-research decision and citations, and the ordered Markdown section headings.
-Canonical rendering sorts keys and normalizes body whitespace, so formatting
-alone does not change a proposal's content digest. Generation uses the JSON
-schema derived from these same dataclasses; semantic checks run after decoding.
+Canonical rendering sorts keys and normalizes body whitespace so formatting
+changes do not alter a proposal's content digest.
 """
 
 import json
@@ -22,7 +17,7 @@ from typing import Annotated
 from pydantic import ConfigDict, Field, StringConstraints, TypeAdapter, model_validator, with_config
 from verifyit.json_objects import unique_object
 
-from taskforge.model.content_hash import digest, pretty_json
+from taskforge.content_hash import digest, pretty_json
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -40,6 +35,9 @@ REQUIRED_HEADINGS = (
 
 RESEARCH_CITATION = re.compile(r"research\[(\d+)\]")
 
+COMPOSITE_MIN_PARTS = 2
+COMPOSITE_WEIGHT_TOLERANCE = 1e-6
+
 
 class SourceKind(StrEnum):
     CAPABILITY = "capability"
@@ -47,7 +45,7 @@ class SourceKind(StrEnum):
 
 
 class Environment(StrEnum):
-    """What the solver works in: a prompt only, a simulated shell, or a real container."""
+    """Execution environment for the solver: prompt only, ShellSim, or container."""
 
     REASONING = "reasoning"
     SHELLSIM = "shellsim"
@@ -55,28 +53,13 @@ class Environment(StrEnum):
 
 
 class Verification(StrEnum):
-    """How the private evaluator grades.
-
-    ``answer_in_box``: a generic match of a final answer whose format is unambiguous (exact, numeric, math,
-    choice). ``code``: the usual kind; the task states an exact answer structure (named fields, a units field
-    per quantity, enumerated labels) that the grader parses strictly against build-computed ground truth, or
-    the work is what only execution can judge (behavioural tests, running systems). ``decision_model``: a
-    decision model compares the answer with the reference answer against a rubric, only where fields cannot
-    capture the answer, and its fooling cases must earn no credit. ``llm_as_judge``: a model judge
-    for deliverables whose prose is the product. ``composite``: a weighted list of the other kinds
-    (``CompositePart``). Composite documents parse, but lowering requires a single supported grader.
-    """
+    """How the private evaluator grades a solver response."""
 
     ANSWER_IN_BOX = "answer_in_box"
     DECISION_MODEL = "decision_model"
     CODE = "code"
     LLM_AS_JUDGE = "llm_as_judge"
     COMPOSITE = "composite"
-
-
-COMPOSITE_MIN_PARTS = 2
-COMPOSITE_WEIGHT_TOLERANCE = 1e-6
-"""How far the parts' weights may sum from 1."""
 
 
 class Grounding(StrEnum):
@@ -92,20 +75,20 @@ class ResearchKind(StrEnum):
 
 
 class ResearchNeed(StrEnum):
-    """Whether the build depends on external facts or artifacts that must be looked up."""
+    """Whether the build depends on external facts or artifacts."""
 
     NEEDED = "needed"
     NOT_NEEDED = "not_needed"
 
 
 class ProposalFormatError(ValueError):
-    """The document does not match the proposal format; the message names the field."""
+    """Raised when a proposal document violates format or semantic rules."""
 
 
 @with_config(ConfigDict(extra="forbid"))
 @dataclass(frozen=True, slots=True)
 class SourceRef:
-    """Where the proposal came from: a catalog capability id or a repository, and its content hash."""
+    """Origin of a proposal: a catalog capability id or repository, plus content hash."""
 
     kind: SourceKind
     ref: Text
@@ -122,7 +105,7 @@ class ResearchItem:
 @with_config(ConfigDict(extra="forbid"))
 @dataclass(frozen=True, slots=True)
 class BuildItem:
-    """One named build artifact and a one-line description; the body explains it."""
+    """One named build artifact and a one-line description."""
 
     name: Text
     description: Text
@@ -131,11 +114,7 @@ class BuildItem:
 @with_config(ConfigDict(extra="forbid"))
 @dataclass(frozen=True, slots=True)
 class CompositePart:
-    """One part of a composite verification: a grader of ``kind`` and its share of the reward.
-
-    For now a composite is deliberately strict: a weighted list of the other kinds, repeats allowed, whose
-    weights sum to 1. It is meant to become an arbitrary program over graders.
-    """
+    """One weighted grader kind within a composite verification."""
 
     kind: Verification
     weight: Annotated[float, Field(strict=True, gt=0, le=1)]
@@ -159,8 +138,8 @@ class ProposalHeader:
 
     @model_validator(mode="before")
     @classmethod
-    def legacy_header(cls, value: object) -> object:
-        """Existing input catalogs carry solver_machine; environment is now the sole choice."""
+    def _strip_legacy_solver_machine(cls, value: object) -> object:
+        """Drop legacy ``solver_machine`` field present in older input catalogs."""
         return {k: v for k, v in value.items() if k != "solver_machine"} if isinstance(value, dict) else value
 
 
@@ -175,9 +154,9 @@ class TaskProposal:
         return digest(replace(self, body=_canonical_body(self.body)))
 
 
-def render(p: TaskProposal) -> str:
-    """Return the canonical JSON of ``p``."""
-    return pretty_json(replace(p, body=_canonical_body(p.body))) + "\n"
+def render(proposal: TaskProposal) -> str:
+    """Return canonical JSON for ``proposal``."""
+    return pretty_json(replace(proposal, body=_canonical_body(proposal.body))) + "\n"
 
 
 def _canonical_body(body: str) -> str:
@@ -186,12 +165,13 @@ def _canonical_body(body: str) -> str:
 
 
 def parse(text: str) -> TaskProposal:
-    """Parse and validate a proposal document; raise ``ProposalFormatError`` naming the bad field."""
+    """Parse and validate a proposal document, raising ``ProposalFormatError`` on defects."""
     try:
         proposal = TASK_PROPOSAL.validate_python(json.loads(text, object_pairs_hook=unique_object))
     except ValueError as error:
         raise ProposalFormatError(str(error)) from error
-    header, body = proposal.header, proposal.body
+    header = proposal.header
+    body = proposal.body
     check_composite(header)
     _check_build(header)
     if header.null_reason is None:
@@ -203,17 +183,17 @@ def parse(text: str) -> TaskProposal:
 
 
 def _heading_lines(lines: list[str]) -> list[tuple[int, str]]:
-    """Index and text of each level-two heading in ``lines``, ignoring lines inside fenced code blocks."""
-    headings = []
+    """Index and text of each level-two heading in ``lines``, ignoring fenced code blocks."""
+    headings: list[tuple[int, str]] = []
     fence: str | None = None
-    for i, line in enumerate(lines):
+    for index, line in enumerate(lines):
         marker = line.lstrip(FENCE_INDENT)[:3]
         if fence is None and marker in CODE_FENCES:
             fence = marker
         elif fence is not None and marker == fence:
             fence = None
         elif fence is None and line.startswith("## "):
-            headings.append((i, line[3:].strip()))
+            headings.append((index, line[3:].strip()))
     return headings
 
 
@@ -234,13 +214,7 @@ def _check_headings(body: str) -> None:
 
 
 def check_composite(header: ProposalHeader) -> None:
-    """A composite lists at least ``COMPOSITE_MIN_PARTS`` parts whose weights sum to 1; other kinds list none.
-
-    A null proposal may leave a composite's parts empty: it is never built.
-
-    Raises:
-        ProposalFormatError: the parts contradict the verification.
-    """
+    """Validate composite verification parts and weight sum."""
     parts = header.composite
     if any(part.kind is Verification.COMPOSITE for part in parts):
         raise ProposalFormatError("composite: a part may be any kind but composite")
@@ -258,7 +232,7 @@ def check_composite(header: ProposalHeader) -> None:
 
 
 def _check_research(header: ProposalHeader, body: str) -> None:
-    """The research decision agrees with the list, and a non-null body cites exactly the listed items."""
+    """Check that research declarations agree with citations in a non-null body."""
     count = len(header.research)
     if header.research_need is ResearchNeed.NEEDED and not count:
         raise ProposalFormatError("research: research_need is needed but research is empty")

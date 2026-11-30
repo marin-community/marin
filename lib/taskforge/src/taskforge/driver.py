@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import traceback
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -24,17 +24,18 @@ from rigging.log_setup import configure_logging
 from rigging.secrets import get_secret, list_secret_names, require_secret
 
 from taskforge.checkpoint import CheckpointSink
-from taskforge.coordinator import reasons, run_workpiece
+from taskforge.coordinator import run_workpiece
 from taskforge.effects.events import StageCompleted
-from taskforge.effects.issues import Hold, LogFailure, Restart, Transient
+from taskforge.effects.issues import Hold, LogFailure, Restart, Transient, exception_reasons
 from taskforge.effects.log import EventLog, JsonlSink, Status, fold
-from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
-from taskforge.model.review import Incomplete
-from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
-from taskforge.policy import Policy, load_policy, parse_overlay
+from taskforge.models import WORKPIECE, Incomplete, Terminal, Workpiece
+from taskforge.policy import DEFAULTS_DIR, Policy, load_policy, parse_overlay
+from taskforge.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.report import report
 from taskforge.stages.classify import replayable_grade
 from taskforge.wiring import endpoint_source, install, runtime
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +78,7 @@ def inputs(source: str, ranks: tuple[int, ...] = ()) -> tuple[str, ...]:
 
 
 SNAPSHOT_FILES = ("events.jsonl", "workpiece.json", "status.json")
-"""Published in this order, so an interrupted publish leaves the stream without its status."""
+"""Published in order so an interrupted publish leaves the stream without its status."""
 
 
 def publish(workdir: Path, destination: str, names: tuple[str, ...] = SNAPSHOT_FILES) -> None:
@@ -87,11 +88,7 @@ def publish(workdir: Path, destination: str, names: tuple[str, ...] = SNAPSHOT_F
 
 
 async def recover(workdir: Path, destination: str) -> Status | None:
-    """Restore the published snapshot; the event stream, not status.json, decides whether work exists.
-
-    Starting fresh whenever the status is missing would append a second stream numbered from 1 beside
-    the published one, and the next read would splice the two.
-    """
+    """Restore a published snapshot, falling back to the event stream when status is missing."""
     sink = JsonlSink(prefix_join(destination, "events.jsonl"))
     try:
         snapshot = {"events.jsonl": await asyncio.to_thread(sink.read_bytes)}
@@ -102,7 +99,7 @@ async def recover(workdir: Path, destination: str) -> Status | None:
             with open_url(prefix_join(destination, name), "rb") as source:
                 snapshot[name] = source.read()
         except FileNotFoundError:
-            logging.warning("Published %s lacks %s; resuming from its event stream", destination, name)
+            logger.warning("Published %s lacks %s; resuming from its event stream", destination, name)
     for name, data in snapshot.items():
         (workdir / name).write_bytes(data)
     if "status.json" in snapshot:
@@ -111,21 +108,23 @@ async def recover(workdir: Path, destination: str) -> Status | None:
 
 
 def run_policy(path: str) -> tuple[Policy, Policy]:
-    declared = load_policy(Path(__file__).parent / "policy" / "defaults")
+    declared = load_policy(DEFAULTS_DIR)
     with open_url(path, "rt") as source:
         return declared, declared.overlaid(parse_overlay(source.read()))
 
 
 def eligible(proposal: TaskProposal, policy: Policy) -> bool:
-    for field, key in (("environment", "proposals.environments"), ("verification", "proposals.verifications")):
-        value = getattr(proposal.header, field).value
-        if value not in policy.setting(key, tuple):
-            logging.info("SKIP %s: %s=%s", proposal.header.id, field, value)
-            return False
+    proposals_cfg = policy.settings.proposals
+    if proposal.header.environment.value not in proposals_cfg.environments:
+        logger.info("SKIP %s: environment=%s", proposal.header.id, proposal.header.environment.value)
+        return False
+    if proposal.header.verification.value not in proposals_cfg.verifications:
+        logger.info("SKIP %s: verification=%s", proposal.header.id, proposal.header.verification.value)
+        return False
     return True
 
 
-async def one(args: argparse.Namespace) -> None:
+async def run_one(args: argparse.Namespace) -> None:
     configure_coreweave_s3()
     with open_url(args.proposals, "rt") as source:
         proposal = TASK_PROPOSAL.validate_json(source.read())
@@ -139,13 +138,13 @@ async def one(args: argparse.Namespace) -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     destination = prefix_join(args.output, str(identity))
     sink = JsonlSink(str(workdir / "events.jsonl"))
-    wp = Workpiece(proposal.header.id, proposal)
+    wp = Workpiece(proposal)
     log: EventLog | None = None
     skipped = False
     try:
         restored = await recover(workdir, destination)
         if restored is not None and (restored.finished or (restored.terminal is Terminal.HELD and not args.resume_held)):
-            logging.info("SKIP %s: published terminal=%s", identity, restored.terminal)
+            logger.info("SKIP %s: published terminal=%s", identity, restored.terminal)
             skipped = True
             return
         previous = await sink.read() if Path(sink.path).exists() else ()
@@ -156,29 +155,29 @@ async def one(args: argparse.Namespace) -> None:
                 os.environ.get("GLM_BASE_URL"),
                 os.environ.get("GLM_RELAY_JOB"),
                 require_secret("GLM_API_KEY"),
-                policy.setting("author.model", str),
-                policy.setting("provider.pool", str),
+                policy.settings.author.model,
+                policy.settings.provider.pool,
             )
-            async with runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (config, resources):
+            async with runtime(policy, source, get_secret("PARALLEL_API_KEY") or "") as (config, resources):
                 wp = await run_workpiece(proposal, config, resources, log, install=install)
     except* (Hold, Restart, Transient, LogFailure) as error:
-        wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons(error))))
+        reasons_list = exception_reasons(error)
+        wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons_list)))
         if log is not None:
             await log.record(StageCompleted(None, "", "Held", wp.round, Terminal.HELD))
-        logging.warning("Taskforge workpiece %s held: %s", proposal.header.id, reasons(error))
+        logger.warning("Taskforge workpiece %s held: %s", proposal.header.id, reasons_list)
     except* Exception as error:
         detail = traceback.format_exc()
-        wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete((f"bug: {detail}",))))
+        wp = replace(wp, terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete((f"bug: {detail}",))))
         if log is not None:
             await log.record(StageCompleted(None, "", "bug", wp.round, Terminal.HELD))
-        logging.exception("Taskforge workpiece %s failed", proposal.header.id)
+        logger.exception("Taskforge workpiece %s failed", proposal.header.id)
         if len(error.exceptions) == 1:
             raise error.exceptions[0] from None
         raise
     finally:
         if not skipped:
             (workdir / "workpiece.json").write_bytes(WORKPIECE.dump_json(wp))
-            # A stream that could not be read is left as published, so its parts stay repairable.
             status = (
                 fold(tuple(record.event for record in log.records)) if log is not None else Status(terminal=wp.terminal)
             )
@@ -186,9 +185,9 @@ async def one(args: argparse.Namespace) -> None:
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else SNAPSHOT_FILES[1:])
 
 
-async def run(args: argparse.Namespace) -> None:
+async def run_batch(args: argparse.Namespace) -> None:
     configure_coreweave_s3()
-    logging.info("Secret files (names only): %s", ", ".join(list_secret_names()) or "none")
+    logger.info("Secret files (names only): %s", ", ".join(list_secret_names()) or "none")
     start, end = args.bucket_range or (0, args.buckets)
     if args.concurrency < 1 or not 0 <= start < end <= args.buckets:
         raise ValueError("Concurrency must be positive and bucket range nonempty within buckets")
@@ -198,7 +197,9 @@ async def run(args: argparse.Namespace) -> None:
     active: dict[asyncio.Task[int], tuple[str, subprocess.Popen[bytes]]] = {}
     failures: list[str] = []
     _, policy = run_policy(args.policy)
-    skipped = completed = submitted = 0
+    skipped = 0
+    completed = 0
+    submitted = 0
     try:
         exhausted = False
         while active or not exhausted:
@@ -215,7 +216,7 @@ async def run(args: argparse.Namespace) -> None:
                 command = [sys.executable, "-u", "-m", "taskforge.driver", "one", "--proposals", path]
                 command += [
                     item
-                    for name in ("arm", "output", "policy", "work_dir")
+                    for name in ("output", "policy", "work_dir")
                     for item in (f"--{name.replace('_', '-')}", getattr(args, name))
                 ]
                 if args.resume_held:
@@ -250,7 +251,6 @@ def main() -> None:
     for name in ("run", "one"):
         command = commands.add_parser(name)
         command.add_argument("--proposals", required=True)
-        command.add_argument("--arm", choices=("S", "T"), required=True)
         command.add_argument("--output", required=True)
         command.add_argument("--policy", required=True)
         command.add_argument("--work-dir", default="forge-work")
@@ -265,7 +265,7 @@ def main() -> None:
         configure_coreweave_s3()
         print("\n".join(asyncio.run(report(args.output_root, args.since_hours))))
     else:
-        asyncio.run(run(args) if args.command == "run" else one(args))
+        asyncio.run(run_batch(args) if args.command == "run" else run_one(args))
 
 
 if __name__ == "__main__":

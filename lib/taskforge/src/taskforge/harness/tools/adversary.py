@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Adversary report tool for demonstrating grading defects."""
+
 from dataclasses import dataclass
 from typing import override
 
@@ -8,10 +10,10 @@ from taskcompendium.models import TaskSpec
 
 from taskforge.effects.context import Context
 from taskforge.harness.protocol import ReturnRequest, ToolResult
-from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
 from taskforge.harness.tools.grade import CandidateArgs, read_candidate
+from taskforge.harness.tools.standard import FILE_ERRORS, ValidatedTool
 from taskforge.lowering import check_candidates
-from taskforge.model.controls import Candidate, RewardBand
+from taskforge.models import Candidate, RewardBand
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,9 +50,6 @@ class ReportTool(ValidatedTool[ReportArgs]):
         "Validation grades each candidate against the original task. Use empty findings when no defect was found."
     )
     args_type = ReportArgs
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "task", self.task.model_copy(deep=True))
 
     @override
     async def run(self, ctx: Context, args: ReportArgs) -> ToolResult | ReturnRequest[AdversaryReport]:

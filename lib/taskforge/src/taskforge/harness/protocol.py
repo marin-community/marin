@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Harness contracts shared with the coordinator and stage configuration."""
+"""Harness contracts and tool telemetry events shared with stages and coordinator."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -9,10 +9,23 @@ from enum import StrEnum
 from typing import Protocol
 
 from taskforge.effects.context import Context
-from taskforge.model.llm import ToolSchema
-from taskforge.model.stage import Exit
-from taskforge.model.workpiece import Conversation, Submission
+from taskforge.effects.events import Event
+from taskforge.models import Conversation, Exit, Submission, ToolSchema
 from taskforge.resources.inference import InferenceClient
+
+
+@dataclass(frozen=True, slots=True)
+class ToolInvoked(Event[None]):
+    call_id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReturned(Event[None]):
+    call_id: str
+    name: str
+    content: str
 
 
 class StopReason(StrEnum):
@@ -73,7 +86,7 @@ class Tool[P](Protocol):
     def schema(self) -> ToolSchema: ...
 
     async def __call__(
-        self, ctx: Context, args: Mapping[str, object]
+        self, ctx: Context, raw_args: str
     ) -> ToolResult | SubmitRequest | ReturnRequest[P] | FinishRequest: ...
 
 

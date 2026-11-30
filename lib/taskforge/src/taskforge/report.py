@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Summarize published Taskforge workpiece statuses, token usage, and latency quantiles."""
+
 import asyncio
 import math
 import re
@@ -13,20 +15,19 @@ from rigging.filesystem.factory import open_url, url_to_fs
 
 from taskforge.effects.events import Resolved, ScopeEntered, ScopeExited, StageCompleted
 from taskforge.effects.log import JsonlSink, Status
-from taskforge.model.stage import Stage
-from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
+from taskforge.models import WORKPIECE, Stage, Terminal, Workpiece
 from taskforge.resources.inference import InferenceRequest
 from taskforge.resources.rollouts import SolverRollout
 
 
-def artifacts(path: str) -> tuple[Status, Workpiece]:
+def _artifacts(path: str) -> tuple[Status, Workpiece]:
     with open_url(path + "/status.json", "rb") as source:
         status = TypeAdapter(Status).validate_json(source.read())
     with open_url(path + "/workpiece.json", "rb") as source:
         return status, WORKPIECE.validate_json(source.read())
 
 
-def reason_class(reason: str) -> str:
+def _reason_class(reason: str) -> str:
     if reason.startswith("bug:"):
         pattern = r"(?m)^\s*(?:[|+]\s*)*(?:\w+\.)*([A-Z]\w*)(?=:|$)"
         types = re.findall(pattern, reason.removeprefix("bug:").strip())
@@ -36,6 +37,7 @@ def reason_class(reason: str) -> str:
 
 
 async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]:
+    """Summarize all workpiece directories published under ``root``."""
     if since_hours is not None and (not math.isfinite(since_hours) or since_hours <= 0):
         raise ValueError("since-hours must be finite and positive")
     now = time.time()
@@ -44,7 +46,8 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
     paths = await asyncio.to_thread(fs.glob, prefix + "/**/status.json")
     if not paths:
         raise ValueError(f"No workpiece status files at {root}")
-    counts, reasons = Counter[str](), Counter[tuple[str, str]]()
+    counts = Counter[str]()
+    reasons = Counter[tuple[str, str]]()
     tokens: dict[str, Counter[str]] = defaultdict(Counter)
     durations: dict[str, list[float]] = defaultdict(list)
     accepted: list[float] = []
@@ -54,7 +57,7 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
         async with gate:
             directory = fs.unstrip_protocol(path).removesuffix("/status.json")
             (status, workpiece), records = await asyncio.gather(
-                asyncio.to_thread(artifacts, directory), JsonlSink(directory + "/events.jsonl").read()
+                asyncio.to_thread(_artifacts, directory), JsonlSink(directory + "/events.jsonl").read()
             )
             if not records or records[-1].wall_time < cutoff:
                 return
@@ -62,13 +65,14 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
             counts[terminal] += 1
             if status.terminal in (Terminal.HELD, Terminal.ABANDONED):
                 last = workpiece.decisions[-1] if workpiece.decisions else None
-                for reason in {reason_class(value) for value in getattr(last, "reasons", ())} or {"unknown"}:
+                for reason in {_reason_class(value) for value in getattr(last, "reasons", ())} or {"unknown"}:
                     reasons[terminal, reason] += 1
             decision_time = None
             scopes: dict[str, list[float]] = defaultdict(list)
             previous = records[0].wall_time
             for record in records:
-                event, stamp = record.event, record.wall_time
+                event = record.event
+                stamp = record.wall_time
                 if isinstance(event, StageCompleted) and event.terminal is Terminal.ACCEPTED:
                     decision_time = stamp
                 if isinstance(event, ScopeEntered):

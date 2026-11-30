@@ -29,8 +29,7 @@ from taskforge.effects.events import (
     json_value,
 )
 from taskforge.effects.issues import LogFailure
-from taskforge.model.stage import Stage
-from taskforge.model.workpiece import Terminal
+from taskforge.models import Stage, Terminal
 
 
 @dataclass(frozen=True, slots=True)

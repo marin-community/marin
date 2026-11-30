@@ -4,17 +4,20 @@
 """Tool sets composed by experiment wiring."""
 
 from collections.abc import Mapping
-from types import MappingProxyType
 
 from shellbox.machine import MachineFactory
 
 from taskforge.harness.protocol import Tool
-from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
-from taskforge.harness.tools.finish import FinishTool
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.harness.tools.shell import ShellTool
+from taskforge.harness.tools.standard import (
+    FinishTool,
+    ReadFileTool,
+    ShellTool,
+    WebFetchTool,
+    WebSearchTool,
+    WriteFileTool,
+)
 from taskforge.harness.tools.submit import Gate, SubmitTool
-from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
 from taskforge.lowering import LoweringSettings
 from taskforge.policy import Policy
 
@@ -28,8 +31,9 @@ def standard_tools(
     settings: LoweringSettings,
     gate: Gate,
 ) -> Mapping[str, Tool[object]]:
+    solver = policy.settings.solver
     tools: tuple[Tool[object], ...] = (
-        ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
+        ShellTool(solver.command_timeout, solver.tool_timeout),
         ReadFileTool(),
         WriteFileTool(),
         GradeTool(task_path, factories, settings),
@@ -38,16 +42,17 @@ def standard_tools(
         WebSearchTool(),
         WebFetchTool(),
     )
-    return MappingProxyType({tool.schema.name: tool for tool in tools})
+    return {tool.schema.name: tool for tool in tools}
 
 
 def adversary_tools(
     *, task_path: str, policy: Policy, factories: Mapping[str, MachineFactory], settings: LoweringSettings
 ) -> Mapping[str, Tool[object]]:
+    solver = policy.settings.solver
     tools: tuple[Tool[object], ...] = (
-        ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
+        ShellTool(solver.command_timeout, solver.tool_timeout),
         ReadFileTool(),
         GradeTool(task_path, factories, settings),
         FinishTool(),
     )
-    return MappingProxyType({tool.schema.name: tool for tool in tools})
+    return {tool.schema.name: tool for tool in tools}

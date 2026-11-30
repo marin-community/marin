@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Canonical tagged content hashes and ordinary JSON for human-readable files."""
+"""Canonical content hashing and JSON formatting for Taskforge values."""
 
 import base64
 import hashlib
@@ -19,7 +19,11 @@ MAPPING_TAG = "__forge_mapping__"
 
 
 def json_value(value: object) -> object:
-    """JSON boundary representation; binary payloads use a reversible tagged value."""
+    """Convert ``value`` into a deterministic JSON-compatible structure.
+
+    Binary payloads and mappings use reversible tagged wrappers so round-tripping
+    distinguishes bytes and dicts from structured dataclass fields.
+    """
     if isinstance(value, PurePath):
         return str(value)
     if isinstance(value, bytes):
@@ -28,9 +32,9 @@ def json_value(value: object) -> object:
         return json_value(value.value)
     if is_dataclass(value) and not isinstance(value, type):
         return {
-            field.name: json_value(getattr(value, field.name))
-            for field in fields(value)
-            if field.metadata.get("serialize", True)
+            item.name: json_value(getattr(value, item.name))
+            for item in fields(value)
+            if item.metadata.get("serialize", True)
         }
     if isinstance(value, BaseModel):
         return json_value(value.model_dump(mode="python"))
@@ -48,10 +52,7 @@ def json_value(value: object) -> object:
 
 
 def digest(value: object) -> str:
-    """TaskCompendium's ``canonical_sha256`` encoding of ``{"value": json_value(value)}``, also accepting NaN.
-
-    Event values may carry NaN; for NaN-free values the hash equals ``canonical_sha256``'s.
-    """
+    """Return the canonical SHA-256 hex digest of ``value`` (also accepting NaN)."""
     document = json.dumps(
         {"value": json_value(value)}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=True
     )
@@ -59,6 +60,7 @@ def digest(value: object) -> str:
 
 
 def pretty_json(value: object) -> str:
+    """Serialize ``value`` as deterministic human-readable JSON."""
     return json.dumps(
         to_jsonable_python(value, bytes_mode="base64"), sort_keys=True, ensure_ascii=False, indent=2, allow_nan=True
     )

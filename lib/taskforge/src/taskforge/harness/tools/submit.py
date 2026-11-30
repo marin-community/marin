@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Author submission tool and gate check."""
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -10,10 +12,9 @@ from taskcompendium.models import TaskSpec
 
 from taskforge.effects.context import Context
 from taskforge.harness.protocol import SubmitRequest, ToolResult
-from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
+from taskforge.harness.tools.standard import FILE_ERRORS, ValidatedTool
 from taskforge.lowering import check_candidates
-from taskforge.model.controls import CONTROLS
-from taskforge.model.workpiece import Submission
+from taskforge.models import CONTROLS, Submission
 from taskforge.resources.env import ReadFile
 
 type Gate = Callable[[Submission], tuple[str, ...]]

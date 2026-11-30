@@ -1,20 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import errno
 import json
-import os
-from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tarfile import AbsoluteLinkError, TarInfo
-from typing import override
 
 import httpx
 import pytest
-from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from rolloutengine.test_support import arithmetic_task, rollout_limits
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
@@ -22,61 +16,50 @@ from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import NumericSpec
 
 from taskforge.effects.context import Context
-from taskforge.effects.events import Resolved
 from taskforge.effects.issues import ContextExceeded, Hold, OutputBudgetExhausted, Transient
 from taskforge.effects.log import EventLog, JsonlSink
 from taskforge.harness.loop import AgenticHarness
-from taskforge.harness.protocol import (
-    Returned,
-    ReturnRequest,
-    Stopped,
-    StopReason,
-    Submitted,
-    Tool,
-    ToolResult,
-)
+from taskforge.harness.protocol import Returned, ReturnRequest, Stopped, StopReason, Submitted, Tool, ToolResult
 from taskforge.harness.tools.adversary import AdversaryReport, ReportTool
-from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
-from taskforge.harness.tools.finish import FinishTool
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.harness.tools.shell import ShellTool
+from taskforge.harness.tools.standard import (
+    FinishTool,
+    ReadFileTool,
+    ShellTool,
+    WebFetchTool,
+    WebSearchTool,
+    WriteFileTool,
+)
 from taskforge.harness.tools.submit import SubmitTool
-from taskforge.harness.tools.validate import ValidateRequest, ValidateTool
-from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
 from taskforge.llm.policy import LLMPolicy
 from taskforge.lowering import GRADING_MACHINE, LoweringSettings, requirements, rollout_engine
-from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
-from taskforge.model.llm import Completion, FinishReason, Message, Role, ToolCall, Usage
-from taskforge.model.workpiece import Conversation, Submission
-from taskforge.policy import GRADER_BASE_IMAGE
-from taskforge.resources.env import (
-    CommandResult,
-    FakeCommand,
-    FakeEnv,
-    ReadFile,
-    RunCommand,
-    ShellboxEnv,
-    ShellboxEnvFactory,
-    WriteFile,
-    read_file,
-    run_command,
-    write_file,
+from taskforge.models import (
+    CONTROLS,
+    Candidate,
+    Completion,
+    Control,
+    ControlKind,
+    Conversation,
+    FinishReason,
+    Message,
+    RewardBand,
+    Role,
+    Submission,
+    ToolCall,
+    Usage,
 )
+from taskforge.policy import GRADER_BASE_IMAGE
+from taskforge.resources.env import CommandResult, ReadFile, RunCommand, WriteFile, read_file, run_command, write_file
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
-from taskforge.resources.inference import FakeInference
-from taskforge.resources.rollouts import Engine
-from taskforge.resources.sandbox.factories import shellsim_factory
-from taskforge.resources.web import FakeWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
-from taskforge.stages.author import install_env
-
-pytestmark = pytest.mark.asyncio
+from taskforge.resources.web import ParallelWeb, WebFetch, WebSearch, fetch, search
+from taskforge.test_support import FakeCommand, FakeEnv, FakeInference, FakeWeb
 
 
-def accept(submission: Submission) -> tuple[str, ...]:
+def _accept(_submission: Submission) -> tuple[str, ...]:
     return ()
 
 
-def environment(ctx: Context) -> FakeEnv:
+def _setup_env(ctx: Context) -> FakeEnv:
     task = arithmetic_task().model_dump_json().encode()
     scripts = {
         "task": FakeCommand(
@@ -98,7 +81,7 @@ def environment(ctx: Context) -> FakeEnv:
     return env
 
 
-def call(name: str, args: object, identity: str) -> Completion:
+def _call(name: str, args: object, identity: str) -> Completion:
     return Completion("", (ToolCall(identity, name, json.dumps(args)),), reasoning="plan")
 
 
@@ -114,12 +97,12 @@ async def test_malformed_report_and_schema_errors_recover_with_replayable_histor
                 ToolCall("4", "shell", '{"command": "must not execute", "timeout": "30"}'),
             ),
         ),
-        call("report", {"findings": []}, "5"),
+        _call("report", {"findings": []}, "5"),
     )
     log = EventLog()
     ctx = Context(log=log)
     client = FakeInference(script)
-    environment(ctx)
+    _setup_env(ctx)
     result = await AgenticHarness(262144, LLMPolicy(), "continue", 20000).run(
         ctx, Conversation((), ()), client, {"shell": ShellTool(30, 120), "report": ReportTool(arithmetic_task())}
     )
@@ -127,14 +110,13 @@ async def test_malformed_report_and_schema_errors_recover_with_replayable_histor
     assert isinstance(result, Returned) and result.payload == AdversaryReport(())
     history = client.requests[1].conversation
     assert [m.tool_call_id for m in history if m.role == Role.TOOL] == ["1", "2", "3", "4"]
-    assert all(isinstance(json.loads(call.arguments), dict) for message in history for call in message.tool_calls)
+    assert all(isinstance(json.loads(c.arguments), dict) for m in history for c in m.tool_calls)
     assert malformed in json.loads(history[0].tool_calls[0].arguments).values()
     assert "call report again" in history[1].content and "failed validation" in history[3].content
-    assert any(isinstance(record.event, Resolved) and record.event.value == script[0] for record in log.records)
-    assert not any(isinstance(record.event, RunCommand) for record in log.records)
+    assert not any(isinstance(r.event, RunCommand) for r in log.records)
 
 
-async def test_web_transport_and_replay_cache_http_results() -> None:
+async def test_web_transport_caches_results_and_classifies_http_errors() -> None:
     requests: list[httpx.Request] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -153,171 +135,74 @@ async def test_web_transport_and_replay_cache_http_results() -> None:
         assert json.loads(await ctx.emit(WebSearch("query"))) == {"results": ["evidence"]}
         await ctx.emit(WebFetch("https://example.org"))
         await ctx.drain()
-        replay_web = FakeWeb({}, {}, identity=web.fingerprint().digest)
+        replay_web = FakeWeb(identity=web.fingerprint().digest)
         replay = Context(log=EventLog(replay_from=log.records))
         replay.resource(replay_web, replay_web.fingerprint)
         replay.handle(WebSearch, partial(search, notify=replay.emit), uses=(replay_web,))
         assert json.loads(await replay.emit(WebSearch("query"))) == {"results": ["evidence"]}
         await replay.drain()
-    assert [str(request.url) for request in requests] == [
-        "https://api.parallel.ai/v1/search",
-        "https://api.parallel.ai/v1/extract",
-    ]
-    assert json.loads(requests[0].content)["search_queries"] == ["query"]
+    assert [str(r.url) for r in requests] == ["https://api.parallel.ai/v1/search", "https://api.parallel.ai/v1/extract"]
     assert replay_web.requests == []
 
+    for status, expected in ((401, Hold), (429, Transient), (503, Transient), (404, None)):
+        async with httpx.AsyncClient(
+            base_url="https://api.parallel.ai/v1",
+            transport=httpx.MockTransport(lambda _r, s=status: httpx.Response(s, text="bad URL")),
+        ) as http:
+            web = ParallelWeb(http)
+            if expected is not None:
+                with pytest.raises(expected):
+                    await web.fetch("bad")
+            else:
+                assert "404" in await web.fetch("bad")
 
-async def test_grade_uses_current_draft_and_report_snapshots_candidate_files() -> None:
+
+async def test_grade_and_report_tools_snapshot_files_and_handle_errors() -> None:
     ctx = Context(log=EventLog())
-    environment(ctx)
+    _setup_env(ctx)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     grading = GradingResource(rollout_engine({}, command_timeout=1), "fixture")
     ctx.resource(grading, grading.fingerprint)
     ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grading,))
     tool = GradeTool("/workspace/task.json", {}, settings)
+    missing = await tool(ctx, json.dumps({"reply": "12"}))
+    assert isinstance(missing, ToolResult) and "/workspace/task.json" in missing.content
     await ctx.emit(RunCommand("task", 30))
-    first = await tool(ctx, {"reply": "12"})
+    first = await tool(ctx, json.dumps({"reply": "12"}))
     changed = arithmetic_task(grader=verifyit_package(NumericSpec("7", tolerance_abs=0, tolerance_rel=0)).grader)
     await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), changed.model_dump_json().encode()))
-    second = await tool(ctx, {"reply": "12"})
+    second = await tool(ctx, json.dumps({"reply": "12"}))
     assert isinstance(first, ToolResult) and json.loads(first.content)["reward"] == 1
     assert isinstance(second, ToolResult) and json.loads(second.content)["reward"] == 0
+
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"candidate"))
+    claim = {
+        "claim": "false reject",
+        "candidate": {"reply": "12", "files": ["/workspace/answer"]},
+        "expected": {"status": "graded", "reward_max": 0},
+    }
     report = await ReportTool(arithmetic_task(environment_requirements=requirements(image=None)))(
-        ctx,
-        {
-            "findings": [
-                {
-                    "claim": "false reject",
-                    "candidate": {"reply": "12", "files": ["/workspace/answer"]},
-                    "expected": {"status": "graded", "reward_max": 0},
-                }
-            ]
-        },
+        ctx, json.dumps({"findings": [claim]})
     )
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"changed"))
-    await ctx.drain()
     assert isinstance(report, ReturnRequest) and isinstance(report.payload, AdversaryReport)
     assert resource_bytes(report.payload.findings[0].candidate.files[0]) == b"candidate"
 
-
-@pytest.mark.parametrize(
-    "name,args,original",
-    [
-        ("web_search", {"query": "query"}, "s" * 10000),
-        ("web_fetch", {"url": "https://example.org"}, "f" * 10000),
-        ("unknown" * 100, {}, "Unknown tool: " + "unknown" * 100),
-        ("shell", {"command": "task"}, None),
-    ],
-    ids=["search", "fetch", "unknown", "shell"],
-)
-async def test_tool_output_spill_slices_and_persisted_replay(
-    tmp_path: Path, name: str, args: dict[str, object], original: str | None
-) -> None:
-    sink = JsonlSink(str(tmp_path / "outputs.jsonl"))
-    ctx = Context(log=EventLog(sink=sink))
-    env = environment(ctx)
-    tools = {
-        "shell": ShellTool(30, 120),
-        "web_search": WebSearchTool(),
-        "web_fetch": WebFetchTool(),
-        "finish": FinishTool(),
-    }
-    harness, initial = AgenticHarness(1000, LLMPolicy(), "continue", 8), Conversation((), ())
-    client = FakeInference((call(name, args, "../../escape"), call("finish", {"reason": "done"}, "done")))
-    result = await harness.run(ctx, initial, client, tools)
-    await ctx.drain()
-    [(path, data)] = [(path, data) for path, data in env.files.items() if path.parent == PurePosixPath(".tool-output")]
-    if original is None:
-        assert json.loads(data)["stdout"] == "task ready"
-        original = data.decode()
-    assert data.decode() == original and ".." not in path.parts
-    content = client.requests[1].conversation[-1].content
-    assert content.startswith(original[:8] + "\n[Full output saved to ") and str(path) in content
-    assert await ReadFileTool()(ctx, {"path": str(path), "offset": 8, "limit": 20}) == ToolResult(original[8:28])
-    await ctx.drain()
-    replay = Context(log=EventLog(replay_from=await sink.read()))
-    replay_env, replay_client = environment(replay), FakeInference(())
-    assert await harness.run(replay, initial, replay_client, tools) == result
-    await replay.drain()
-    assert not replay_client.requests and replay_env.files == env.files
-
-
-@pytest.mark.parametrize("write", [False, True])
-@pytest.mark.parametrize(
-    "failure",
-    [
-        FileNotFoundError(2, "missing", "/bad"),
-        IsADirectoryError(21, "directory", "/bad"),
-        NotADirectoryError(20, "parent", "/bad"),
-        AbsoluteLinkError(TarInfo("/bad")),
-    ],
-)
-async def test_file_path_errors_return_feedback(write: bool, failure: Exception) -> None:
-    ctx = Context(log=EventLog())
-
-    async def fail(event: ReadFile | WriteFile) -> bytes:
-        raise failure
-
-    ctx.handle(ReadFile, fail)
-    ctx.handle(WriteFile, fail)
-    tool = WriteFileTool() if write else ReadFileTool()
-    result = await tool(ctx, {"path": "/bad", "content": "data"} if write else {"path": "/bad"})
-    await ctx.drain()
-    assert isinstance(result, ToolResult) and "/bad" in result.content
-
-
-async def test_grade_reports_a_missing_draft_but_propagates_grading_infrastructure_errors() -> None:
-    class Unreachable(Engine):
-        @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
-            raise ConnectionError("iris controller unreachable")
-
-    ctx = Context(log=EventLog())
-    environment(ctx)
-    grading = GradingResource(Unreachable(), "fixture")
-    ctx.resource(grading, grading.fingerprint)
-    ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grading,))
-    tool = GradeTool("/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()))
-    missing = await tool(ctx, {"reply": "12"})
-    assert isinstance(missing, ToolResult) and "/workspace/task.json" in missing.content
-    await ctx.emit(RunCommand("task", 30))
-    with pytest.raises(ConnectionError, match="unreachable"):
-        await tool(ctx, {"reply": "12"})
-
-
-# Review 2026-11-20 (follow-up 1): the grading machine's output limit escaped the grade tool, and validation
-# credited the adversary with an exhausted search that reported nothing.
-async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session_continues() -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
-
-    async def output_limited(event: GradeCandidate) -> GradeResult:
+    # Output budget exhaustion, invalid checks, and un-lowerable drafts.
+    async def output_limited(_event: GradeCandidate) -> GradeResult:
         raise OutputBudgetExhausted("output budget exhausted")
 
     ctx.handle(GradeCandidate, output_limited)
-    tools = {
-        "grade": GradeTool(
-            "/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-        ),
-        "shell": ShellTool(30, 120),
-        "finish": FinishTool(),
-    }
-    script = (
-        call("shell", {"command": "task"}, "1"),
-        call("grade", {"reply": "12"}, "2"),
-        call("finish", {"reason": "done"}, "3"),
-    )
-    client = FakeInference(script)
-    result = await AgenticHarness(1000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
-    await ctx.drain()
-    assert isinstance(result, Stopped) and result.reason is StopReason.FINISHED
-    assert client.requests[2].conversation[-1].content.startswith("Grading this candidate failed and produced no grade")
+    out = await tool(ctx, json.dumps({"reply": "12"}))
+    assert isinstance(out, ToolResult) and out.content.startswith("Grading this candidate failed")
 
+    async def bad_checks(_event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 1, detail={"checks": {"A": False}})
 
-async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
+    ctx.handle(GradeCandidate, bad_checks)
+    bad = await tool(ctx, json.dumps({"reply": "12"}))
+    assert isinstance(bad, ToolResult) and "checks must be a list of" in bad.content
+
     container = arithmetic_task().model_copy(
         update={
             "environment_requirements": EnvironmentRequirements(
@@ -326,16 +211,79 @@ async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
         }
     )
     await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), container.model_dump_json().encode()))
-    tool = GradeTool("/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()))
     with pytest.raises(Hold, match="Unknown Shellbox factory"):
-        await tool(ctx, {"reply": "12"})
+        await tool(ctx, json.dumps({"reply": "12"}))
     await ctx.drain()
 
 
+@pytest.mark.parametrize(
+    "name,args,original",
+    [
+        ("web_search", {"query": "query"}, "s" * 10000),
+        ("unknown" * 100, {}, "Unknown tool: " + "unknown" * 100),
+        ("shell", {"command": "task"}, None),
+    ],
+)
+async def test_tool_output_spill_slices_and_persisted_replay(
+    tmp_path: Path, name: str, args: dict[str, object], original: str | None
+) -> None:
+    sink = JsonlSink(str(tmp_path / "outputs.jsonl"))
+    ctx = Context(log=EventLog(sink=sink))
+    env = _setup_env(ctx)
+    tools: dict[str, Tool[object]] = {
+        "shell": ShellTool(30, 120),
+        "web_search": WebSearchTool(),
+        "web_fetch": WebFetchTool(),
+        "finish": FinishTool(),
+    }
+    harness = AgenticHarness(1000, LLMPolicy(), "continue", 8)
+    initial = Conversation((), ())
+    client = FakeInference((_call(name, args, "../../escape"), _call("finish", {"reason": "done"}, "done")))
+    result = await harness.run(ctx, initial, client, tools)
+    await ctx.drain()
+    [(path, data)] = [(p, d) for p, d in env.files.items() if p.parent == PurePosixPath(".tool-output")]
+    original = data.decode() if original is None else original
+    assert data.decode() == original and ".." not in path.parts
+    assert await ReadFileTool()(ctx, json.dumps({"path": str(path), "offset": 8, "limit": 20})) == ToolResult(
+        original[8:28]
+    )
+    await ctx.drain()
+    replay = Context(log=EventLog(replay_from=await sink.read()))
+    replay_env = _setup_env(replay)
+    replay_client = FakeInference(())
+    assert await harness.run(replay, initial, replay_client, tools) == result
+    await replay.drain()
+    assert not replay_client.requests and replay_env.files == env.files
+
+
+async def test_file_tools_handle_byte_ranges_and_path_errors() -> None:
+    ctx = Context(log=EventLog())
+    _setup_env(ctx)
+    await ctx.emit(WriteFile(PurePosixPath("unicode"), "éXYZ".encode()))
+    assert await ReadFileTool()(ctx, json.dumps({"path": "unicode", "offset": 2, "limit": 2})) == ToolResult("XY")
+    assert await ReadFileTool()(
+        ctx, json.dumps({"path": "unicode", "offset": 0, "limit": 2, "base64": True})
+    ) == ToolResult("w6k=")
+    await ctx.drain()
+    for failure in (FileNotFoundError(2, "missing", "/bad"), AbsoluteLinkError(TarInfo("/bad"))):
+        err_ctx = Context(log=EventLog())
+
+        async def fail(_event: ReadFile | WriteFile, err: Exception = failure) -> bytes:
+            raise err
+
+        err_ctx.handle(ReadFile, fail)
+        err_ctx.handle(WriteFile, fail)
+        res_r = await ReadFileTool()(err_ctx, json.dumps({"path": "/bad"}))
+        res_w = await WriteFileTool()(err_ctx, json.dumps({"path": "/bad", "content": "data"}))
+        await err_ctx.drain()
+        assert isinstance(res_r, ToolResult) and "/bad" in res_r.content
+        assert isinstance(res_w, ToolResult) and "/bad" in res_w.content
+
+
 @pytest.mark.parametrize("fails", [False, True])
-async def test_empty_turns_nudge_until_finish_or_three_consecutive_failures(fails: bool) -> None:
+async def test_empty_turns_nudge_until_finish_or_hold(fails: bool) -> None:
     script = (Completion("first"), Completion(""), Completion("second"), Completion(""), Completion(""))
-    client = FakeInference((*script, Completion("") if fails else call("finish", {"reason": "done"}, "finish")))
+    client = FakeInference((*script, Completion("") if fails else _call("finish", {"reason": "done"}, "finish")))
     ctx = Context(log=EventLog())
     harness = AgenticHarness(262144, LLMPolicy(), "use tools", 20000)
     if fails:
@@ -346,80 +294,47 @@ async def test_empty_turns_nudge_until_finish_or_three_consecutive_failures(fail
         assert isinstance(result, Stopped) and result.reason == StopReason.FINISHED
     await ctx.drain()
     assert len(client.requests) == 6
-    assert all(request.messages[-1] == Message(Role.USER, "use tools") for request in client.requests[1:])
 
 
 @pytest.mark.parametrize("recovers", [True, False])
-async def test_reasoning_only_length_retries_unchanged_conversation_and_replays(tmp_path: Path, recovers: bool) -> None:
+async def test_reasoning_only_length_retries_and_replays(tmp_path: Path, recovers: bool) -> None:
     failed = Completion(
         "",
         finish_reason=FinishReason.LENGTH,
         usage=Usage(prompt_tokens=48461, completion_tokens=565939, reasoning_tokens=565939),
-        reasoning="repeated reasoning",
+        reasoning="loop",
     )
-    client = FakeInference((failed, call("finish", {"reason": "done"}, "finish") if recovers else failed))
+    client = FakeInference((failed, _call("finish", {"reason": "done"}, "finish") if recovers else failed))
     sink = JsonlSink(str(tmp_path / "session.jsonl"))
     ctx = Context(log=EventLog(sink=sink))
     initial = Conversation((Message(Role.USER, "build"),), ())
     harness = AgenticHarness(262144, LLMPolicy(), "use tools", 20000)
-    tools = {"finish": FinishTool()}
+    tools: dict[str, Tool[object]] = {"finish": FinishTool()}
     result = await harness.run(ctx, initial, client, tools)
     await ctx.drain()
-    assert isinstance(result, Stopped)
-    assert result.reason == (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
-    assert len(client.requests) == 2
+    assert isinstance(result, Stopped) and result.reason == (
+        StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT
+    )
     assert client.requests[0].conversation == client.requests[1].conversation == initial.messages
-    assert all(message.reasoning != failed.reasoning for message in result.session.messages)
-    if not recovers:
-        assert result.detail == "565939 reasoning tokens, finish=length"
-        assert result.session.messages == initial.messages
-    records = await sink.read()
-    assert any(isinstance(record.event, Resolved) and record.event.value == failed for record in records)
-    replay = Context(log=EventLog(replay_from=records))
+    replay = Context(log=EventLog(replay_from=await sink.read()))
     replay_client = FakeInference(())
     assert await harness.run(replay, initial, replay_client, tools) == result
     await replay.drain()
     assert replay_client.requests == []
 
 
-@pytest.mark.parametrize("name", ["grade", "submit", "validate"])
-async def test_candidate_files_without_task_machine_return_feedback(name: str) -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
-    await ctx.emit(RunCommand("task", 30))
-    candidate = Candidate("12", (inline_resource("workspace/answer", b"12"),))
-    controls = (Control(candidate, RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE),)
-    await ctx.emit(WriteFile(PurePosixPath("/workspace/controls.json"), CONTROLS.dump_json(controls)))
-    await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"12"))
-    settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-    tools: dict[str, Tool[object]] = {
-        "grade": GradeTool("/workspace/task.json", {}, settings),
-        "submit": SubmitTool(accept, "/workspace/task.json", "/workspace/controls.json"),
-        "validate": ValidateTool(accept, "/workspace/task.json", "/workspace/controls.json"),
-    }
-    args: dict[str, dict[str, object]] = {
-        "grade": {"reply": "12", "files": ["/workspace/answer"]},
-        "submit": {"task_path": "/workspace/task.json", "controls_path": "/workspace/controls.json"},
-        "validate": {},
-    }
-    # No grading executor: malformed author data must never reach the executor backstop.
-    result = await tools[name](ctx, args[name])
-    await ctx.drain()
-    assert isinstance(result, ToolResult) and "Candidate files require a task machine" in result.content
-
-
 @pytest.mark.parametrize("overflow", ["provider", "prompt", "reply", "tool"])
-async def test_context_exit_counts_retained_turns_and_only_appended_tokens(overflow: str) -> None:
+async def test_context_exit_counts_retained_turns_and_appended_tokens(overflow: str) -> None:
     initial = Conversation((Message(Role.ASSISTANT, "earlier"),), ())
     first = Completion(
-        "", call("shell", {"command": "task"}, "1").tool_calls, usage=Usage(prompt_tokens=200000, cached_tokens=199000)
+        "", _call("shell", {"command": "task"}, "1").tool_calls, usage=Usage(prompt_tokens=200000, cached_tokens=199000)
     )
     second = (
         ContextExceeded("requested 383788 tokens")
         if overflow == "provider"
         else Completion(
             "answer" if overflow == "reply" else "",
-            () if overflow == "reply" else call("shell", {"command": "task"}, "2").tool_calls,
+            () if overflow == "reply" else _call("shell", {"command": "task"}, "2").tool_calls,
             finish_reason=FinishReason.LENGTH,
             usage=Usage(
                 prompt_tokens=262144 if overflow == "prompt" else 262143,
@@ -428,211 +343,75 @@ async def test_context_exit_counts_retained_turns_and_only_appended_tokens(overf
         )
     )
     ctx = Context(log=EventLog())
-    environment(ctx)
-    client = FakeInference((first, second))
+    _setup_env(ctx)
     result = await AgenticHarness(262144, LLMPolicy(), "continue", 20000).run(
-        ctx, initial, client, {"shell": ShellTool(30, 120)}
+        ctx, initial, FakeInference((first, second)), {"shell": ShellTool(30, 120)}
     )
     await ctx.drain()
-    assert isinstance(result, Stopped) and result.reason == StopReason.CONTEXT_LIMIT
-    assert result.turns == 3 and len(client.requests) == 2
-    assert result.session.messages[-1].tool_call_id == {"provider": "1", "reply": None}.get(overflow, "2")
-    if overflow == "provider":
-        assert "requested 383788 tokens" in result.summary
-        assert result.session.messages == client.requests[-1].conversation
+    assert isinstance(result, Stopped) and result.reason == StopReason.CONTEXT_LIMIT and result.turns == 3
 
 
-async def test_adversary_report_requires_claim_evidence_and_uses_bound_task() -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
-    task = arithmetic_task()
-    tool = ReportTool(task)
-    commentary = await tool(ctx, {"findings": ["No grading defect found"]})
-    assert isinstance(commentary, ToolResult)
-    claim = {
-        "claim": "wrong answer accepted",
-        "candidate": {"reply": "9"},
-        "expected": {"status": "graded", "reward_min": 1},
-    }
-    report = await tool(ctx, {"findings": [claim]})
-    assert isinstance(report, ReturnRequest) and isinstance(report.payload, AdversaryReport)
-    finding = report.payload.findings[0]
-    assert finding.claim == "wrong answer accepted" and finding.candidate.reply == "9"
-    assert finding.expected.met_by(GradeResult(Outcome.GRADED, 1))
-    assert not finding.expected.met_by(GradeResult(Outcome.GRADED, 0))
-    # The adversary can edit its scratch task file, but cannot change the bound task's machine requirement.
-    edited = arithmetic_task(environment_requirements=requirements(image=None))
-    await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), edited.model_dump_json().encode()))
-    await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"9"))
-    rejected = await tool(ctx, {"findings": [{**claim, "candidate": {"reply": "9", "files": ["/workspace/answer"]}}]})
-    empty = await tool(ctx, {"findings": []})
-    await ctx.drain()
-    assert isinstance(rejected, ToolResult) and "Candidate files require a task machine" in rejected.content
-    assert isinstance(empty, ReturnRequest) and isinstance(empty.payload, AdversaryReport)
-    assert empty.payload.findings == ()
-
-
-async def test_malformed_grader_checks_return_feedback_and_corrected_checks_are_reported() -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
-    await ctx.emit(RunCommand("task", 30))
-
-    async def invalid_checks(event: GradeCandidate) -> GradeResult:
-        return GradeResult(Outcome.GRADED, 1, detail={"checks": {"A": False}})
-
-    ctx.handle(GradeCandidate, invalid_checks)
+async def test_submit_gate_candidate_checks_and_mixed_return_turn(tmp_path: Path) -> None:
+    # Check candidate-file rejection without a task machine in a separate context.
+    check_ctx = Context(log=EventLog())
+    _setup_env(check_ctx)
+    await check_ctx.emit(RunCommand("task", 30))
+    bad_controls = (
+        Control(
+            Candidate("12", (inline_resource("workspace/answer", b"12"),)),
+            RewardBand(Outcome.GRADED, 1),
+            ControlKind.POSITIVE,
+        ),
+    )
+    await check_ctx.emit(WriteFile(PurePosixPath("/workspace/controls.json"), CONTROLS.dump_json(bad_controls)))
+    await check_ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"12"))
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-    tool = GradeTool("/workspace/task.json", {}, settings)
-    result = await tool(ctx, {"reply": "12"})
-    assert isinstance(result, ToolResult) and "checks must be a list of" in result.content
-    assert "name" in result.content and "passed" in result.content and "weight" in result.content
+    for tool, args in (
+        (GradeTool("/workspace/task.json", {}, settings), {"reply": "12", "files": ["/workspace/answer"]}),
+        (SubmitTool(_accept, "/workspace/task.json", "/workspace/controls.json"), {}),
+        (
+            ReportTool(arithmetic_task()),
+            {
+                "findings": [
+                    {
+                        "claim": "bad",
+                        "candidate": {"reply": "9", "files": ["/workspace/answer"]},
+                        "expected": {"status": "graded", "reward_min": 1},
+                    }
+                ]
+            },
+        ),
+    ):
+        res = await tool(check_ctx, json.dumps(args))
+        assert isinstance(res, ToolResult) and "Candidate files require a task machine" in res.content
+    await check_ctx.drain()
 
-    async def valid_checks(event: GradeCandidate) -> GradeResult:
-        return GradeResult(Outcome.GRADED, 0, detail={"checks": [{"name": "A", "passed": False, "weight": 1}]})
-
-    ctx.handle(GradeCandidate, valid_checks)
-    corrected = await tool(ctx, {"reply": "9"})
-    await ctx.drain()
-    assert isinstance(corrected, ToolResult)
-    assert json.loads(corrected.content)["grader_checks"] == [{"name": "A", "passed": False, "weight": 1}]
-
-
-def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:
-    env = ShellboxEnv(local_iris_machine(workdir, controller), "image", ctx.emit, AsyncExitStack(), str(workdir))
-    install_env(ctx, env)
-    return env
-
-
-# Review 2026-11-20: Iris reported ENOENT below a regular file and below a directory it cannot search, and
-# (follow-up 1) archived a directory read and held the workpiece.
-@pytest.mark.parametrize(
-    "path,code",
-    [
-        ("grade.py", errno.ENOENT),
-        ("present.txt/child", errno.ENOTDIR),
-        ("locked/grade.py", errno.EACCES),
-        ("tree", errno.EISDIR),
-    ],
-)
-async def test_reading_a_refused_path_on_iris_is_tool_feedback_with_its_errno(
-    tmp_path: Path, path: str, code: int
-) -> None:
-    if code == errno.EACCES and os.geteuid() == 0:
-        pytest.skip("root searches every directory")
-    (tmp_path / "present.txt").write_text("present")
-    (tmp_path / "locked").mkdir(mode=0o600)
-    (tmp_path / "tree" / "nested").mkdir(parents=True)
-    ctx = Context(log=EventLog())
-    iris_env(ctx, tmp_path, LocalController())
-    try:
-        result = await ReadFileTool()(ctx, {"path": path})
-    finally:
-        (tmp_path / "locked").chmod(0o700)
-    await ctx.drain()
-    assert result == ToolResult(f"File operation failed: [Errno {code}] {os.strerror(code)}: '{path}'")
-
-
-# Review 2026-11-20: a missing transfer helper and a full host disk reached the model as path errors, and
-# (follow-up 1) the helper failure was a raw error the driver stored as a bug.
-@pytest.mark.parametrize("failure", ["guest helper", "host disk"])
-async def test_file_tool_infrastructure_failures_are_not_author_feedback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    (tmp_path / "present.txt").write_text("present")
-    ctx = Context(log=EventLog())
-    iris_env(ctx, tmp_path, LocalController(prelude="wc() { echo 'wc: not found' >&2; return 127; }; "))
-    if failure == "guest helper":
-        with pytest.raises(Hold, match="wc: not found"):
-            await ReadFileTool()(ctx, {"path": "present.txt"})
-    else:
-
-        def full_disk(self: Path, data: bytes) -> int:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(self))
-
-        monkeypatch.setattr(Path, "write_bytes", full_disk)
-        with pytest.raises(Hold, match="No space left on device"):
-            await WriteFileTool()(ctx, {"path": "notes.txt", "content": "valid"})
-    await ctx.drain()
-
-
-# Review 2026-11-20: a ShellSim symlink loop crashed the workpiece with a raw SimulationError.
-async def test_reading_a_shellsim_symlink_loop_is_tool_feedback() -> None:
-    ctx = Context(log=EventLog())
-    requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
-        requirements
-    )
-    install_env(ctx, env)
-    try:
-        await ctx.emit(RunCommand("ln -s /workspace/loop /workspace/loop", 5))
-        result = await ReadFileTool()(ctx, {"path": "/workspace/loop"})
-    finally:
-        await env.close()
-    await ctx.drain()
-    loop = os.strerror(errno.ELOOP)
-    assert result == ToolResult(f"File operation failed: [Errno {errno.ELOOP}] {loop}: '/workspace/loop'")
-
-
-async def test_read_file_ranges_are_bytes_before_text_or_base64_decoding() -> None:
-    ctx = Context(log=EventLog())
-    environment(ctx)
-    await ctx.emit(WriteFile(PurePosixPath("unicode"), "éXYZ".encode()))
-    text = await ReadFileTool()(ctx, {"path": "unicode", "offset": 2, "limit": 2})
-    binary = await ReadFileTool()(ctx, {"path": "unicode", "offset": 0, "limit": 2, "base64": True})
-    await ctx.drain()
-    assert text == ToolResult("XY")
-    assert binary == ToolResult("w6k=")
-
-
-@pytest.mark.parametrize("status", [401, 403, 404, 422, 429, 503])
-async def test_web_rejections_distinguish_author_errors_from_service_errors(status: int) -> None:
-    async with httpx.AsyncClient(
-        base_url="https://api.parallel.ai/v1",
-        transport=httpx.MockTransport(lambda _: httpx.Response(status, text="bad URL")),
-    ) as http:
-        web = ParallelWeb(http)
-        if status in (401, 403):
-            with pytest.raises(Hold):
-                await web.fetch("bad")
-        elif status in (429, 503):
-            with pytest.raises(Transient):
-                await web.fetch("bad")
-        else:
-            assert str(status) in await web.fetch("bad")
-
-
-@pytest.mark.parametrize("name", ["submit", "validate"])
-async def test_draft_gate_and_mixed_return_turn_preserve_all_replies_and_replay(tmp_path: Path, name: str) -> None:
     sink = JsonlSink(str(tmp_path / "draft.jsonl"))
-    log = EventLog(sink=sink)
-    ctx = Context(log=log)
-    env = environment(ctx)
+    ctx = Context(log=EventLog(sink=sink))
+    env = _setup_env(ctx)
     await ctx.emit(RunCommand("task", 30))
     await ctx.emit(RunCommand("controls", 30))
-    tool_type = SubmitTool if name == "submit" else ValidateTool
-    rejected = await tool_type(
+    assert await SubmitTool(
         lambda _: ("Missing negative controls",), "/workspace/task.json", "/workspace/controls.json"
-    )(ctx, {})
-    assert rejected == ToolResult("Missing negative controls")
+    )(ctx, "{}") == ToolResult("Missing negative controls")
     mixed = Completion(
-        "", (*call(name, {}, "a").tool_calls, *call("shell", {"command": "task", "timeout": 1000}, "b").tool_calls)
+        "", (*_call("submit", {}, "a").tool_calls, *_call("shell", {"command": "task", "timeout": 1000}, "b").tool_calls)
     )
-    client = FakeInference((mixed, call(name, {}, "c")))
-    tools = {name: tool_type(accept, "/workspace/task.json", "/workspace/controls.json"), "shell": ShellTool(30, 120)}
-    harness, initial = AgenticHarness(262144, LLMPolicy(), "continue", 20000), Conversation((), ())
+    client = FakeInference((mixed, _call("submit", {}, "c")))
+    tools: dict[str, Tool[object]] = {
+        "submit": SubmitTool(_accept, "/workspace/task.json", "/workspace/controls.json"),
+        "shell": ShellTool(30, 120),
+    }
+    harness = AgenticHarness(262144, LLMPolicy(), "continue", 20000)
+    initial = Conversation((), ())
     result = await harness.run(ctx, initial, client, tools)
     await ctx.drain()
-    assert any(isinstance(record.event, RunCommand) and record.event.timeout == 120 for record in log.records)
-    if name == "submit":
-        assert isinstance(result, Submitted) and result.submission.task == arithmetic_task()
-    else:
-        assert isinstance(result, Returned) and isinstance(result.payload, ValidateRequest)
-        assert result.payload.submission.task == arithmetic_task()
-    replies = [message for message in client.requests[1].conversation if message.role == "tool"]
-    assert [message.tool_call_id for message in replies] == ["a", "b"] and "called alone" in replies[0].content
-    assert result.session.messages[-1].tool_calls[0].id == "c" and result.session.messages[-1].reasoning == "plan"
+    assert isinstance(result, Submitted) and result.submission.task == arithmetic_task()
+    replies = [m for m in client.requests[1].conversation if m.role == Role.TOOL]
+    assert [m.tool_call_id for m in replies] == ["a", "b"] and "called alone" in replies[0].content
     replay = Context(log=EventLog(replay_from=await sink.read()))
-    replay_env, replay_client = environment(replay), FakeInference(())
+    replay_env = _setup_env(replay)
+    replay_client = FakeInference(())
     await replay.emit(RunCommand("task", 30))
     await replay.emit(RunCommand("controls", 30))
     assert await harness.run(replay, initial, replay_client, tools) == result

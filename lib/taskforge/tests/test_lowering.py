@@ -3,7 +3,6 @@
 
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from typing import override
 
 import pytest
@@ -29,19 +28,19 @@ from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult
 from taskforge.harness.tools.submit import SubmitTool
-from taskforge.harness.tools.validate import ValidateTool
 from taskforge.lowering import (
     GRADING_MACHINE,
+    SANDBOX_SCHEDULING_TIMEOUT,
     InvalidTaskSpec,
     LoweringSettings,
     lower_with_settings,
     lowering_settings,
     requirements,
+    shellsim_factory,
 )
-from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
-from taskforge.policy import GRADER_BASE_IMAGE, load_policy, resolution_lines
+from taskforge.models import CONTROLS, Candidate, Control, ControlKind, RewardBand
+from taskforge.policy import DEFAULT_POLICY, GRADER_BASE_IMAGE
 from taskforge.resources.env import ReadFile
-from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT, shellsim_factory
 from taskforge.wiring import submit_gate
 
 
@@ -51,21 +50,14 @@ class AvailableFactory(MachineFactory):
 
     @override
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        """The Iris container backend supports this fixture; lowering starts no machine."""
+        """Factory supports this fixture without starting a machine."""
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError("Lowering must not create a machine")
 
 
-@pytest.mark.parametrize(
-    "image",
-    [
-        None,
-        GRADER_BASE_IMAGE,
-        "registry.example.com/python@sha256:" + "a" * 64,
-    ],
-)
+@pytest.mark.parametrize("image", [None, GRADER_BASE_IMAGE, "registry.example.com/python@sha256:" + "a" * 64])
 def test_grader_image_precheck_respects_available_host_factories(image: str | None) -> None:
     task = arithmetic_task(
         grader=ScriptGrader(
@@ -93,9 +85,8 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
     declared = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_BASE_IMAGE, working_directory=directory
     )
-    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     task = arithmetic_task(environment_requirements=declared.model_copy(update={"capabilities": ("shell",)}))
-    spec = lower_with_settings(task, lowering_settings(policy), {"gvisor": AvailableFactory(Backend.GVISOR)})
+    spec = lower_with_settings(task, lowering_settings(DEFAULT_POLICY), {"gvisor": AvailableFactory(Backend.GVISOR)})
     assert spec.task.environment_requirements.working_directory == (directory or "/workspace")
     assert spec.task_machine is not None
     assert _machine_spec(spec.task.environment_requirements, spec.task_machine).workdir == (directory or "/workspace")
@@ -104,8 +95,7 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
 
 def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> None:
     memory_mb = 16384
-    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
-    policy = policy.overlaid({"sandbox.memory_mb": memory_mb})
+    policy = DEFAULT_POLICY.overlaid({"sandbox.memory_mb": memory_mb})
     settings = lowering_settings(policy)
     package = ScriptGrader(
         argv=("true",),
@@ -123,19 +113,13 @@ def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> N
 
 
 def test_shellsim_binding_omits_host_cpu_allocation() -> None:
-    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     task = arithmetic_task(environment_requirements=requirements(image=None))
-    spec = lower_with_settings(task, lowering_settings(policy), {"shellsim": ShellSimMachineFactory()})
+    spec = lower_with_settings(task, lowering_settings(DEFAULT_POLICY), {"shellsim": ShellSimMachineFactory()})
     assert spec.task_machine is not None and spec.task_machine.cpus is None
 
 
-@pytest.mark.parametrize("tool_type", [SubmitTool, ValidateTool])
-# Full S 20261108 d01.discrete.graph-analysis/06 (also cardinality-analysis/04 and optimization.formulation/04):
-# a missing judge reference must return author feedback during parsing and programmatic preflight.
 @pytest.mark.parametrize("defect", ["shell", "final_action", "reference", "blank_reference", "checklist"])
-async def test_authored_interface_errors_return_tool_feedback(
-    tool_type: type[SubmitTool] | type[ValidateTool], defect: str
-) -> None:
+async def test_authored_interface_errors_return_tool_feedback(defect: str) -> None:
     task = arithmetic_task(
         answer_format=FinalAction(normal_submission=PlainText()), grader=NoGrader(reason="interface preflight")
     )
@@ -144,11 +128,7 @@ async def test_authored_interface_errors_return_tool_feedback(
         definition = FunctionDefinition(
             name="Bash",
             description="Run",
-            parameters={
-                "type": "object",
-                "properties": {"cmd": {"type": "string"}},
-                "required": ["cmd"],
-            },
+            parameters={"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]},
         )
         task = arithmetic_task(
             environment_requirements=requirements(image=None),
@@ -176,17 +156,15 @@ async def test_authored_interface_errors_return_tool_feedback(
 
     ctx = Context(log=EventLog())
     ctx.handle(ReadFile, read)
-    tool = tool_type(partial(submit_gate, settings=settings, factories=factories), "/task.json", "/controls.json")
-    result = await tool(ctx, {})
+    tool = SubmitTool(partial(submit_gate, settings=settings, factories=factories), "/task.json", "/controls.json")
+    result = await tool(ctx, "{}")
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()
 
 
 def test_shellsim_output_budget_is_declared_and_resolved_without_changing_shared_default() -> None:
-    declared = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
-    resolved = declared.overlaid({"sandbox.output_budget_mb": 512})
-    assert "POLICY sandbox.output_budget_mb declared=1024 resolved=512" in resolution_lines(declared, resolved)
-    factory = shellsim_factory(output_budget_mb=resolved.setting("sandbox.output_budget_mb", int))
+    resolved = DEFAULT_POLICY.overlaid({"sandbox.output_budget_mb": 512})
+    factory = shellsim_factory(output_budget_mb=resolved.settings.sandbox.output_budget_mb)
     assert isinstance(factory, ShellSimMachineFactory)
     assert factory.output == 512 * 1024 * 1024
     assert ShellSimMachineFactory().output == 128 * 1024 * 1024

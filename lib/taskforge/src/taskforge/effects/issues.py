@@ -47,3 +47,17 @@ class ContextExceeded(Exception):
 def describe_exception(error: BaseException) -> str:
     message = str(error).strip()
     return f"{type(error).__name__}: {message}" if message else type(error).__name__
+
+
+def exception_reasons(error: BaseException) -> tuple[str, ...]:
+    """Flatten leaf exceptions and their ``__cause__`` chains into diagnostic strings."""
+    if isinstance(error, BaseExceptionGroup):
+        return tuple(reason for child in error.exceptions for reason in exception_reasons(child))
+    details: list[str] = []
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        details.append(describe_exception(cause))
+        cause = cause.__cause__
+    return (" <- ".join(details),)

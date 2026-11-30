@@ -20,8 +20,8 @@ effects, never whole stages.
   `uv run --frozen pyrefly check`;
   `uv run --frozen --package marin-taskforge --group test pyrefly check --config lib/taskforge/pyproject.toml`;
   `./infra/pre-commit.py --all-files --fix`.
-- Keep dependency direction: model <- effects <- resources <- lowering <- harness
-  <- config <- stages <- coordinator. Copy modules with a source citation.
+- Keep dependency direction: `models.py` <- `effects/` <- `resources/` <- `lowering.py`
+  <- `harness/` <- `config.py` <- `stages/` <- `coordinator.py`. Copy modules with a source citation.
 - `taskforge.llm` is the GLM transport kept from the previous package; extend it
   rather than adding a second client.
 - `Event` alone uses an explicit covariant `TypeVar`: PEP 695 infers invariance

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from lib.taskforge.tests.proposal_fakes import sample_proposal
 
-from taskforge.model.proposal import TaskProposal
+from taskforge.proposal import TaskProposal
+from taskforge.test_support import sample_proposal
 
 
 @pytest.fixture

@@ -4,30 +4,41 @@
 from dataclasses import replace
 
 import pytest
+from pydantic import ValidationError
 from rolloutengine.test_support import arithmetic_task
 from taskcompendium.grading_result import GradeResult, Outcome
 
-from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
-from taskforge.model.llm import Message, Role, ToolCall, ToolSchema
-from taskforge.model.proposal import TaskProposal
-from taskforge.model.review import (
+from taskforge.models import (
+    WORKPIECE,
     Abandon,
     Accept,
     AdversaryResult,
     AdversaryStatus,
     BandOutcome,
+    Candidate,
     Cause,
+    Control,
+    ControlKind,
     ControlResult,
+    Conversation,
     Incomplete,
+    Message,
     Modify,
     Reject,
     RejectKind,
     Retry,
+    RewardBand,
+    Role,
+    Submission,
+    Terminal,
+    ToolCall,
+    ToolSchema,
     TrialResult,
     ValidationResult,
+    Workpiece,
 )
-from taskforge.model.workpiece import WORKPIECE, Conversation, Submission, Terminal, Workpiece
-from taskforge.policy import Policy, Prompt
+from taskforge.policy import DEFAULT_POLICY, Policy, PolicySettings, Prompt
+from taskforge.proposal import TaskProposal
 
 
 @pytest.fixture
@@ -48,7 +59,6 @@ def workpiece(proposal: TaskProposal) -> Workpiece:
         (ToolSchema("submit", "Submit the task", {"type": "object", "properties": {"task": {"type": "string"}}}),),
     )
     return Workpiece(
-        "w1",
         proposal,
         session=session,
         submission=Submission(task, controls, "authored"),
@@ -88,13 +98,37 @@ def test_expected_zero_accepts_submission_failure_but_reference_does_not() -> No
     assert not RewardBand(Outcome.GRADED, reward_min=1).met_by(failure)
 
 
-def test_policy_overlay_changes_digest_and_preserves_original() -> None:
-    policy = Policy({"author.system": Prompt("Hello {name}"), "author.turns": 2, "author.tags": ("a",)})
-    updated = policy.overlaid({"author.system": "Welcome {name}", "author.tags": ["b"]})
+def test_policy_overlay_changes_digest_validates_types_and_preserves_original() -> None:
+    policy = Policy(PolicySettings(), {"author.system": Prompt("Hello {name}")})
+    updated = policy.overlaid({"author.system": "Welcome {name}", "solver.k": 5, "adversary": {"max_revisions": 2}})
     assert updated.prompt("author.system").render(name="Ada") == "Welcome Ada"
     assert updated.stage_digest("author") != policy.stage_digest("author")
     assert policy.prompt("author.system").render(name="Ada") == "Hello Ada"
-    assert updated.setting("author.tags", tuple) == ("b",)
+    assert updated.settings.solver.k == 5
+    assert updated.settings.adversary.max_revisions == 2
+    assert DEFAULT_POLICY.settings == PolicySettings()
+    assert DEFAULT_POLICY.overlaid({"solver.time_limit": 5000.0}).settings.solver.time_limit == 5000.0
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    [
+        {"unknown.key": 1},
+        {"solver.unknown": 1},
+        {"solver.k": 0},
+        {"solver.k": True},
+        {"band.low": 0.9, "band.high": 0.2},
+        {"sandbox.memory_mb": 0},
+        {"tools.output_chars": 239},
+        {"solver.attempt_timeout": 4200.0},
+        {"solver.time_limit": 100.0, "solver.attempt_timeout": 4000.0},
+        {"provider.backoff_initial": 10.0, "provider.backoff_maximum": 5.0},
+        {"decision_model.backoff_initial": 10.0, "decision_model.backoff_maximum": 5.0},
+    ],
+)
+def test_policy_settings_rejects_invalid_and_unknown_overrides(overlay: dict[str, object]) -> None:
+    with pytest.raises((ValueError, ValidationError)):
+        DEFAULT_POLICY.overlaid(overlay)
 
 
 @pytest.mark.parametrize("reasons", [(), ("",), (" ",)])

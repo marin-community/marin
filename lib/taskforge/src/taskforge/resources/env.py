@@ -7,7 +7,7 @@ import errno
 import os
 import shlex
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -38,8 +38,8 @@ from taskcompendium.runtime.staging import StagedFile, write_archive
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, digest
 from taskforge.effects.issues import Hold, OutputBudgetExhausted, Restart, Transient, describe_exception
-from taskforge.resources.execution import Notify, retry_effect
-from taskforge.resources.sandbox.factories import DEFAULT_WORKDIR
+from taskforge.effects.retry import Notify, retry_effect
+from taskforge.models import DEFAULT_WORKDIR
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,49 +298,6 @@ class ShellboxEnvFactory(EnvFactory):
             raise Transient("Environment startup did not resolve") from error
         image = digest((requirements, self.runtime))
         return ShellboxEnv(machine, image, self.notify, owned, requirements.working_directory or DEFAULT_WORKDIR)
-
-
-@dataclass(frozen=True, slots=True)
-class FakeCommand:
-    result: CommandResult
-    writes: Mapping[PurePosixPath, bytes]
-
-
-class FakeEnv(_RecordedEnv):
-    """An in-memory filesystem and explicitly scripted shell effects, without a shell parser."""
-
-    def __init__(self, image: str, commands: Mapping[str, FakeCommand | Transient | Restart], notify: Notify) -> None:
-        super().__init__(image, notify)
-        self.commands = commands
-        self.files: dict[PurePosixPath, bytes] = {}
-
-    @override
-    async def run(self, cmd: str, *, timeout: float) -> CommandResult:
-        self._check_open()
-        scripted = self.commands.get(cmd)
-        if scripted is None:
-            raise ValueError(f"Unscripted fake command: {cmd}")
-        if isinstance(scripted, Transient | Restart):
-            raise scripted
-        self.files.update(scripted.writes)
-        self._record_command(cmd, timeout, scripted.result)
-        return scripted.result
-
-    @override
-    async def read(self, path: PurePosixPath, *, offset: int = 0, limit: int | None = None) -> bytes:
-        self._check_open()
-        if offset < 0 or (limit is not None and limit < 0):
-            raise ValueError("offset and limit must be nonnegative")
-        try:
-            return self.files[path][offset : None if limit is None else offset + limit]
-        except KeyError as error:
-            raise FileNotFoundError(errno.ENOENT, "No such file", str(path)) from error
-
-    @override
-    async def write(self, path: PurePosixPath, data: bytes) -> None:
-        self._check_open()
-        self.files[path] = data
-        self._record_write(path, data)
 
 
 async def run_command(event: RunCommand, env: Env, *, notify: Notify) -> CommandResult:

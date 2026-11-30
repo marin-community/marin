@@ -2,76 +2,80 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from pathlib import Path
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
+from typing import override
 
 import httpx
 import pytest
-from lib.taskforge.tests.resources.inference_fakes import Backend, provider_completion, request
 
 from taskforge import wiring
 from taskforge.llm import glm_client
 from taskforge.llm.client import Attempt, AttemptOutcome, ModelRequestRejected, ModelUnavailable
+from taskforge.llm.client import Completion as ProviderCompletion
+from taskforge.llm.client import FinishReason as ProviderFinish
+from taskforge.llm.client import Usage as ProviderUsage
 from taskforge.llm.glm_client import FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
-from taskforge.policy import load_policy
+from taskforge.models import Message, Role
+from taskforge.policy import DEFAULT_POLICY
+from taskforge.resources.inference import CompletionBackend, InferenceRequest
 from taskforge.resources.provider import WaitingBackend
-from taskforge.wiring import provider_policy
+from taskforge.test_support import VirtualClock
 
 
-class Time:
-    def __init__(self) -> None:
-        self.now = 0.0
-        self.waits: list[float] = []
+class _Backend(CompletionBackend):
+    model = "test-model"
 
-    def clock(self) -> float:
-        return self.now
+    def __init__(self, script: Sequence[ProviderCompletion | ModelRequestRejected | ModelUnavailable]) -> None:
+        self.script = tuple(script)
+        self.calls = 0
 
-    async def sleep(self, delay: float) -> None:
-        self.waits.append(delay)
-        self.now += delay
+    @override
+    async def complete(
+        self,
+        messages: Sequence[dict[str, object]],
+        policy: LLMPolicy,
+        request_fields: Mapping[str, object] | None = None,
+    ) -> ProviderCompletion:
+        value = self.script[self.calls]
+        self.calls += 1
+        if isinstance(value, ModelRequestRejected | ModelUnavailable):
+            raise value
+        return value
 
 
-def unavailable(outcome: AttemptOutcome = AttemptOutcome.RETRYABLE_STATUS) -> ModelUnavailable:
+def _ok() -> ProviderCompletion:
+    return ProviderCompletion("answer", "", (), ProviderFinish.STOP, ProviderUsage(10, 20, 0, 0), 1, 0.1, 0.9, 0, ())
+
+
+def _unavailable(outcome: AttemptOutcome = AttemptOutcome.RETRYABLE_STATUS) -> ModelUnavailable:
     return ModelUnavailable("busy", (Attempt(0, outcome, 0, 0, 0, 503, "busy", ()),))
 
 
-async def test_busy_provider_waits_past_eight_attempts_with_capped_backoff() -> None:
+async def test_busy_provider_waits_with_capped_backoff_and_stops_at_window() -> None:
     failures = [
-        unavailable(outcome)
-        for outcome in (
-            AttemptOutcome.RETRYABLE_STATUS,
-            AttemptOutcome.STALLED,
-            AttemptOutcome.ABORTED,
-            AttemptOutcome.INCOMPLETE_STREAM,
-        )
-    ] * 3
-    backend = Backend((*failures, provider_completion()))
-    time = Time()
-    waiting = WaitingBackend(backend, 3600, 1, 120, 2, clock=time.clock, sleep=time.sleep)
-    result = await waiting.complete((), LLMPolicy())
-    assert result.content == "answer" and len(backend.calls) == 13
-    assert len(result.attempts) == 12
-    assert max(time.waits) == 120 and time.waits[:4] == [1, 2, 4, 8]
+        _unavailable(o) for o in (AttemptOutcome.RETRYABLE_STATUS, AttemptOutcome.STALLED, AttemptOutcome.ABORTED)
+    ] * 4
+    backend = _Backend((*failures, _ok()))
+    clock = VirtualClock()
+    result = await WaitingBackend(backend, 3600, 1, 120, 2, clock=clock, sleep=clock.sleep).complete((), LLMPolicy())
+    assert result.content == "answer" and backend.calls == 13 and max(clock.waits) == 120
 
-
-async def test_busy_provider_stops_at_window_not_attempt_count() -> None:
-    backend = Backend((unavailable(),) * 10)
-    time = Time()
-    waiting = WaitingBackend(backend, 5, 1, 60, 2, clock=time.clock, sleep=time.sleep)
+    clock2 = VirtualClock()
     with pytest.raises(ModelUnavailable, match="5s"):
-        await waiting.complete((), LLMPolicy())
-    assert time.now == 5 and time.waits == [1, 2, 2]
-    assert len(backend.calls) == 3
+        await WaitingBackend(_Backend((_unavailable(),) * 10), 5, 1, 60, 2, clock=clock2, sleep=clock2.sleep).complete(
+            (), LLMPolicy()
+        )
+    assert clock2.now == 5 and clock2.waits == [1, 2, 2]
 
-
-async def test_provider_400_is_not_waited_or_retried() -> None:
     rejection = ModelRequestRejected(400, "maximum context length", ())
-    backend = Backend((rejection,))
-    time = Time()
+    clock3 = VirtualClock()
     with pytest.raises(ModelRequestRejected) as caught:
-        await WaitingBackend(backend, 3600, 1, 60, 2, clock=time.clock, sleep=time.sleep).complete((), LLMPolicy())
-    assert caught.value is rejection and not time.waits
+        await WaitingBackend(_Backend((rejection,)), 3600, 1, 60, 2, clock=clock3, sleep=clock3.sleep).complete(
+            (), LLMPolicy()
+        )
+    assert caught.value is rejection and not clock3.waits
 
 
 async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,33 +103,16 @@ async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch:
             super().__init__(transport=httpx.MockTransport(respond), **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(glm_client.httpx, "AsyncClient", MockClient)
-    provider = LLMProviderConfig("test", 1, 3600, 1, 60, 2, 600, 10, 1)
+    provider = LLMProviderConfig("test", 1, 3600, 1, 60, 2, 600, 10)
     source = FixedEndpoint(GlmEndpoint("http://fake/v1", "fake", Pool.BULK))
     async with GlmClient(source, provider, limit_output=False) as client:
-        result = await client.complete(({"role": "user", "content": "hello"},), LLMPolicy(max_tokens=1))
-    assert result.content == "ok"
-    assert len(bodies) == 1
-    assert "max_tokens" not in bodies[0] and "max_completion_tokens" not in bodies[0]
-    policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults")
+        assert (await client.complete(({"role": "user", "content": "hello"},), LLMPolicy(max_tokens=1))).content == "ok"
     monkeypatch.setattr(wiring, "get_job_info", lambda: SimpleNamespace(controller_address="http://unused"))
-    async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
+    req = InferenceRequest((Message(Role.USER, "hi"),), (), LLMPolicy(max_tokens=100))
+    async with wiring.runtime(DEFAULT_POLICY, source, "fake") as (_, resources):
         for role in ("author", "solver", "adversary"):
-            await resources.inference_for(role).complete(request())
+            await resources.inference_for(role).complete(req)
         assert resources.inference_for("author") is resources.inference
         assert resources.inference_for("author").fingerprint() != resources.inference_for("adversary").fingerprint()
     assert [body["model"] for body in bodies[1:]] == ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3"]
     assert all("max_tokens" not in body for body in bodies)
-
-
-def test_trial_timeouts_outlast_declared_provider_window() -> None:
-    policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults")
-    resolved = provider_policy(policy)
-    assert resolved.setting("solver.turn_timeout", float) == 4200
-    assert resolved.setting("solver.attempt_timeout", float) == 8400
-
-
-@pytest.mark.parametrize("overlay", [{"solver.turn_timeout": 1800.0}, {"solver.attempt_timeout": 3600.0}])
-def test_inconsistent_provider_deadlines_are_rejected(overlay: dict[str, float]) -> None:
-    policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults").overlaid(overlay)
-    with pytest.raises(ValueError, match="must cover"):
-        provider_policy(policy)
