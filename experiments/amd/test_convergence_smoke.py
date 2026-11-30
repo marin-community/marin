@@ -73,3 +73,19 @@ def test_recording_tracker_feeds_convergence_gate():
     assert summary.steps_logged == 2
     assert summary.min_loss == pytest.approx(5.8)
     assert summary.max_router_z_loss == pytest.approx(42.0)
+
+
+def test_convergence_gate_counts_each_step_once():
+    # The trainer's forced final callback logs the last step twice; that must not cover for a missing step.
+    losses = [(step, 5.0) for step in range(109)] + [(108, 6.0)]
+    with pytest.raises(ConvergenceFailure, match="logged only 109"):
+        assert_convergence(losses, [], ConvergenceGate(min_steps=110, max_min_loss=6.5))
+
+    summary = assert_convergence(losses, [], ConvergenceGate(min_steps=109, max_min_loss=6.5, final_window=2))
+    assert summary.final_window_loss == pytest.approx(5.5)
+
+
+def test_convergence_gate_rejects_missing_router_z_loss():
+    losses = [(step, 5.0) for step in range(10)]
+    with pytest.raises(ConvergenceFailure, match="no train/router/router_z_loss"):
+        assert_convergence(losses, [], ConvergenceGate(min_steps=10, max_min_loss=6.5, max_router_z_loss=500.0))

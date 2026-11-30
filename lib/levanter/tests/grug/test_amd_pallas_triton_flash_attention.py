@@ -17,6 +17,7 @@ from levanter.grug.attention import (
 from levanter.grug.attention._amd_pallas_triton_flash import (
     TritonFlashBlockSizes,
     pallas_triton_flash_attention,
+    pallas_triton_flash_supported,
 )
 from levanter.testing.devices import use_test_devices
 
@@ -301,3 +302,25 @@ def test_flash_attention_bf16_default_tiles_at_production_shape_matches_referenc
     actual_grads = jax.jit(jax.grad(lambda *a: loss(flash, *a), argnums=(0, 1, 2)))(q, k, v)
     expected_grads = jax.grad(lambda *a: loss(reference, *a), argnums=(0, 1, 2))(q, k, v)
     _assert_gradients_match(actual_grads, expected_grads, tol=tol)
+
+
+def test_pallas_flash_supported_rejects_shapes_masks_and_sharding_the_kernel_cannot_run():
+    q = jnp.zeros((1, 128, 4, 64), jnp.bfloat16)
+    k = jnp.zeros((1, 128, 2, 64), jnp.bfloat16)
+    v = jnp.zeros((1, 128, 2, 64), jnp.bfloat16)
+
+    assert pallas_triton_flash_supported(q, k, v, AttentionMask.causal())
+    assert pallas_triton_flash_supported(q, k, v, AttentionMask.causal(sliding_window=64))
+    assert not pallas_triton_flash_supported(q[:, :32], k[:, :32], v[:, :32], AttentionMask.causal())
+    assert not pallas_triton_flash_supported(q, k, v, AttentionMask(is_causal=False))
+
+    with use_test_devices(2) as devices:
+        mesh = Mesh(np.array(devices), ("context",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh):
+            sequence_sharded = NamedSharding(mesh, P(None, "context", None, None))
+            assert not pallas_triton_flash_supported(
+                jax.device_put(q, sequence_sharded),
+                jax.device_put(k, sequence_sharded),
+                jax.device_put(v, sequence_sharded),
+                AttentionMask.causal(),
+            )

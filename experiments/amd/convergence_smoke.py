@@ -103,7 +103,10 @@ def evaluate_convergence(
     router_z_losses: Sequence[tuple[int, float]],
     gate: ConvergenceGate,
 ) -> tuple[ConvergenceSummary, list[str]]:
-    """Summarize logged loss and router z-loss histories and list any gate violations."""
+    """Summarize logged loss and router z-loss histories and list any gate violations.
+
+    Each history is keyed by step; when a step is logged more than once, its last record wins.
+    """
     failures: list[str] = []
     if not losses:
         return (
@@ -118,7 +121,7 @@ def evaluate_convergence(
             [f"no training loss logged (required at least {gate.min_steps} steps)"],
         )
 
-    ordered_losses = sorted(losses, key=lambda item: item[0])
+    ordered_losses = sorted(dict(losses).items())
     non_finite_loss = [(step, val) for step, val in ordered_losses if not math.isfinite(val)]
     if non_finite_loss:
         first_step, first_val = non_finite_loss[0]
@@ -146,8 +149,10 @@ def evaluate_convergence(
 
     max_z: float | None = None
     max_z_step: int | None = None
+    if gate.max_router_z_loss is not None and not router_z_losses:
+        failures.append("no train/router/router_z_loss logged (required by max_router_z_loss)")
     if router_z_losses:
-        ordered_z = sorted(router_z_losses, key=lambda item: item[0])
+        ordered_z = sorted(dict(router_z_losses).items())
         non_finite_z = [(step, val) for step, val in ordered_z if not math.isfinite(val)]
         if non_finite_z:
             first_step, first_val = non_finite_z[0]
