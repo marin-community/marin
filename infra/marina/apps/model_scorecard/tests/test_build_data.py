@@ -26,7 +26,7 @@ def record(
     value: float = 0.97856,
     *,
     location: str = "org/model",
-    revision: str = "abc123",
+    revision: str | None = "abc123",
     step_status: str | None = None,
 ) -> EvalRunRecord:
     benchmark = BenchmarkMetadataRef.model_construct(primary_metric="accuracy", metric_kind=MetricKind.BINARY)
@@ -54,10 +54,10 @@ def record(
     )
 
 
-def manifest(cells: dict) -> dict:
+def manifest(cells: dict, evals: tuple[str, ...] = ("math500", "gsm8k-0shot")) -> dict:
     return {
-        "evals": ["math500", "gsm8k-0shot"],
-        "models": [{"name": "Model", "hf_repo": "org/model", "revision": "abc123", "cells": cells}],
+        "groups": [{"name": "Math", "evals": list(evals)}],
+        "models": [{"name": "Model", "location": "org/model", "revision": "abc123", "cells": cells}],
     }
 
 
@@ -82,11 +82,28 @@ def test_piqa_cell_uses_published_normalized_accuracy() -> None:
             "canonical_metrics": {"piqa": {"accuracy": 0.25, "normalized_accuracy": 0.75}},
         }
     )
-    scorecard = build_scorecard(
-        {**manifest({"piqa": {"run_id": RUN_ID, "label": "unofficial"}}), "evals": ["piqa"]}, lambda _: piqa
-    )
+    scorecard = build_scorecard(manifest({"piqa": {"run_id": RUN_ID, "label": "unofficial"}}, ("piqa",)), lambda _: piqa)
 
     assert scorecard["models"][0]["cells"]["piqa"]["score"] == 75.0
+
+
+def test_cells_follow_group_order() -> None:
+    groups = [{"name": "Math", "evals": ["math500"]}, {"name": "Code", "evals": ["humanevalplus", "mbppplus"]}]
+    scorecard = build_scorecard({**manifest({}), "groups": groups}, lambda _: record())
+
+    assert scorecard["groups"] == groups
+    assert list(scorecard["models"][0]["cells"]) == ["math500", "humanevalplus", "mbppplus"]
+
+
+def test_model_outside_the_hub_has_no_link_and_matches_on_location() -> None:
+    location = "s3://bucket/models/checkpoint"
+    model = {"name": "Checkpoint", "location": location, "cells": {"math500": {"run_id": RUN_ID, "label": "candidate"}}}
+    fetched = record(location=location, revision=None)
+    scorecard = build_scorecard({**manifest({}), "models": [model]}, lambda _: fetched)
+
+    row = scorecard["models"][0]
+    assert "url" not in row
+    assert row["cells"]["math500"]["label"] == "candidate"
 
 
 def test_source_in_a_run_directory_links_to_evaldash() -> None:

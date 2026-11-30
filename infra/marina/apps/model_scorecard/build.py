@@ -10,8 +10,9 @@ DIST = ROOT / "dist"
 ASSETS = ["app.js", "style.css"]
 
 data = json.loads((ROOT / "scorecard.json").read_text())
+evals = [name for group in data["groups"] for name in group["evals"]]
 for model in data["models"]:
-    if list(model["cells"]) != data["evals"]:
+    if list(model["cells"]) != evals:
         raise ValueError(f"{model['name']} cells do not match the eval columns; rerun build_data.py")
 
 if DIST.exists():

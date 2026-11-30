@@ -1,4 +1,11 @@
-const LABEL_TEXT = { official: "Official", unofficial: "Unofficial" };
+const LABEL_TEXT = { official: "Official", unofficial: "Unofficial", candidate: "Candidate policy" };
+const LABEL_LEGEND = {
+  official: "Official: run under the eval-policy pin",
+  unofficial: "Unofficial: run from Marin main, outside the policy pin",
+  candidate: "Candidate policy: run from the candidate policy's integration branch, not the official pin",
+};
+const MODEL_COLUMN_WIDTH = 170;
+const EVAL_COLUMN_WIDTH = 68;
 const LINK_TEXT = { evaldash: "Click to open the run in EvalDash", storage: "Click to open the raw results in Filer" };
 
 function element(tag, attributes = {}, text) {
@@ -13,14 +20,15 @@ function headerText(name) {
   return name.replace(/(bench|plus)$/, "\u200b$1");
 }
 
-function scoreCell(cell, column) {
+function scoreCell(cell, column, groupStart) {
   const td = element("td", { "data-col": column });
+  if (groupStart) td.classList.add("group-start");
   if ("missing" in cell) {
-    td.className = "missing";
+    td.classList.add("missing");
     td.textContent = "–";
     return td;
   }
-  td.className = `scored ${cell.label}`;
+  td.classList.add("scored", cell.label);
   const link = element("a", { href: cell.link.url, target: "_blank", rel: "noopener" });
   link.append(element("span", { class: "score" }, cell.score.toFixed(2)));
   if (cell.note) link.append(element("span", { class: "note-mark" }, "*"));
@@ -42,33 +50,63 @@ function tooltipLines(model, evalName, cell) {
   return lines;
 }
 
-function renderHeader(table, evals) {
+function groupStarts(groups) {
+  const starts = new Set();
+  let column = 0;
+  for (const group of groups) {
+    starts.add(column);
+    column += group.evals.length;
+  }
+  return starts;
+}
+
+function renderHeader(table, groups, evals, starts) {
   const columns = table.appendChild(element("colgroup"));
   columns.append(element("col", { class: "model-col" }));
   for (const _ of evals) columns.append(element("col"));
+  table.style.minWidth = `${MODEL_COLUMN_WIDTH + EVAL_COLUMN_WIDTH * evals.length}px`;
 
+  const groupRow = element("tr", { class: "groups" });
+  groupRow.append(element("th", { class: "model", scope: "col" }));
+  for (const group of groups) {
+    groupRow.append(element("th", { scope: "colgroup", colspan: group.evals.length, class: "group-start" }, group.name));
+  }
   const head = element("tr");
   head.append(element("th", { class: "model", scope: "col" }, "Model"));
-  evals.forEach((name, column) =>
-    head.append(element("th", { scope: "col", "data-col": column, title: name }, headerText(name))),
-  );
-  table.appendChild(element("thead")).append(head);
+  evals.forEach((name, column) => {
+    const attributes = { scope: "col", "data-col": column, title: name };
+    if (starts.has(column)) attributes.class = "group-start";
+    head.append(element("th", attributes, headerText(name)));
+  });
+  table.appendChild(element("thead")).append(groupRow, head);
   return head.querySelectorAll("th[data-col]");
 }
 
-function renderBody(table, data) {
+function renderBody(table, models, evals, starts) {
   const body = table.appendChild(element("tbody"));
-  data.models.forEach((model, row) => {
+  models.forEach((model, row) => {
     const tr = body.appendChild(element("tr", { "data-row": row }));
-    const name = element("th", { class: "model", scope: "row" });
-    name.append(element("a", { href: model.url, target: "_blank", rel: "noopener", title: model.hf_repo }, model.name));
+    const name = element("th", { class: "model", scope: "row", title: model.location });
+    name.append(
+      model.url ? element("a", { href: model.url, target: "_blank", rel: "noopener" }, model.name) : model.name,
+    );
     tr.append(name);
-    data.evals.forEach((evalName, column) => tr.append(scoreCell(model.cells[evalName], column)));
+    evals.forEach((evalName, column) => tr.append(scoreCell(model.cells[evalName], column, starts.has(column))));
   });
   return body;
 }
 
-function attachHover(body, headers, data) {
+function renderLegend(models) {
+  const labels = new Set(models.flatMap((model) => Object.values(model.cells).map((cell) => cell.label)));
+  const legend = document.getElementById("legend");
+  for (const label of Object.keys(LABEL_LEGEND).filter((name) => labels.has(name)).reverse()) {
+    const entry = element("span");
+    entry.append(element("span", { class: `swatch ${label}` }), LABEL_LEGEND[label]);
+    legend.prepend(entry);
+  }
+}
+
+function attachHover(body, headers, models, evals) {
   const tooltip = document.getElementById("tooltip");
   let active = null;
 
@@ -89,8 +127,8 @@ function attachHover(body, headers, data) {
     headers[column].classList.add("active");
     active = { td, row, column };
 
-    const model = data.models[Number(row.dataset.row)];
-    const evalName = data.evals[column];
+    const model = models[Number(row.dataset.row)];
+    const evalName = evals[column];
     tooltip.replaceChildren(
       ...tooltipLines(model, evalName, model.cells[evalName]).map(([text, cls]) =>
         element("div", cls ? { class: cls } : {}, text),
@@ -118,6 +156,10 @@ function attachHover(body, headers, data) {
 }
 
 const data = JSON.parse(document.getElementById("scorecard-data").textContent);
+const evals = data.groups.flatMap((group) => group.evals);
 const table = document.getElementById("scorecard");
-const headers = renderHeader(table, data.evals);
-attachHover(renderBody(table, data), headers, data);
+document.getElementById("notice").textContent = data.notice;
+const starts = groupStarts(data.groups);
+const headers = renderHeader(table, data.groups, evals, starts);
+attachHover(renderBody(table, data.models, evals, starts), headers, data.models, evals);
+renderLegend(data.models);
