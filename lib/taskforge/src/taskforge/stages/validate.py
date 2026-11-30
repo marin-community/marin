@@ -1,13 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build validation evidence through concurrent grading, solver waves, and adversary effects."""
+"""Build validation and confirmation evidence through concurrent grading, solver waves, adversaries, and review."""
 
 import asyncio
 import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 
 from rolloutengine.models import Rollout, TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -17,13 +18,30 @@ from taskforge.content_hash import digest
 from taskforge.effects.context import Context
 from taskforge.effects.events import Billing, Note, Resolved, event_digest
 from taskforge.effects.issues import DecisionModelUnavailable, Hold, OutputBudgetExhausted, Restart
+from taskforge.harness.tools.evidence import FinalReportTool
 from taskforge.lowering import InvalidTaskSpec, lower, lowering_settings
-from taskforge.models import Cause, Control, ControlResult, TrialResult, Validated, ValidationResult, Workpiece
+from taskforge.models import (
+    Accept,
+    Cause,
+    Confirm,
+    Control,
+    ControlResult,
+    Modify,
+    SolveReview,
+    Submission,
+    TrialOutcome,
+    TrialResult,
+    Validated,
+    ValidationResult,
+    Workpiece,
+)
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import GenerateRollout, GradeRollout, HeldSlot, LimitedTrial
 from taskforge.resources.runtime import Resources
 from taskforge.stages.adversary import adversary_result
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
+from taskforge.stages.rules import earlier_findings, shipped_round, should_solve_review
+from taskforge.stages.solve_review import build_evidence, earlier_reports, shipped_notes, solve_review
 
 logger = logging.getLogger(__name__)
 
@@ -141,14 +159,38 @@ async def _run_solver_wave(
     return tuple(done)
 
 
+def _solver_spec(submission: Submission, config: TaskforgeConfig, resources: Resources) -> TaskRolloutSpec:
+    settings = lowering_settings(config.policy)
+    return lower(submission.task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
+
+
+async def _maybe_review(
+    ctx: Context,
+    workpiece: Workpiece,
+    config: TaskforgeConfig,
+    resources: Resources,
+    solver_task: asyncio.Task[tuple[SolverPair, ...]],
+    control_tasks: Sequence[asyncio.Task[ControlResult]],
+) -> SolveReview | None:
+    pairs = await solver_task
+    trials = tuple(trial for trial, _ in pairs)
+    controls = tuple([await task for task in control_tasks])
+    submission = workpiece.submission
+    if submission is None:
+        return None
+    probe = ValidationResult(submission.digest, trials, controls, ())
+    if not should_solve_review(probe, config.band, config.budget.max_missing_trials):
+        return None
+    return await solve_review(ctx, config, resources, workpiece.proposal, submission, pairs)
+
+
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
-    """Lower the current submission and run controls, the solver wave, and adversaries."""
+    """Lower the current submission and run controls, the solver wave, adversaries, and solve-review."""
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
-    settings = lowering_settings(config.policy)
     try:
-        spec = lower(submission.task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
+        spec = _solver_spec(submission, config, resources)
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(
@@ -185,6 +227,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
                 for name in config.policy.settings.adversary.roster
             ]
+            review = group.create_task(_maybe_review(ctx, workpiece, config, resources, solver, controls))
         await ctx.check()
         return Validated(
             ValidationResult(
@@ -192,5 +235,71 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 tuple(trial for trial, _ in solver.result()),
                 tuple(control.result() for control in controls),
                 tuple(result.result() for result in adversary),
+                review=review.result(),
             )
         )
+
+
+async def confirm(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
+    """Run additional confirmation solver trials and final review; store only the newly added trials."""
+    accepted, submission = workpiece.decisions[-1], workpiece.submission
+    assert isinstance(accepted, Confirm) and submission is not None, "confirmation follows a Confirm decision"
+    index = shipped_round(accepted, workpiece)
+    round_, cfg = workpiece.evidence[index], config.policy.settings
+    spec = _solver_spec(submission, config, resources)
+    base = tuple(t for t in round_.solver if t.outcome is not TrialOutcome.UNSCORED)
+    base_pairs: list[SolverPair] = []
+    async with ctx.scope("confirm", bills=Billing.CONFIRMATION):
+        ctx.observe(Resolved, grader_infra_unavailable)
+        for trial in base:
+            rollout: Rollout | None = None
+            if trial.rollout_key is not None:
+                cached = await ctx.cached_value(GenerateRollout(spec, trial.trial, index))
+                rollout = cached.rollout if cached is not None else resources.rollouts.retained.get(trial.rollout_key)
+            base_pairs.append((trial, rollout))
+        added_pairs = await _run_solver_wave(
+            ctx,
+            spec,
+            "confirmation",
+            len(workpiece.evidence),
+            [t.trial for t in round_.solver],
+            cfg.solver.confirmation_k,
+            concurrency=cfg.solver.concurrency,
+            heartbeat=cfg.solver.heartbeat_interval,
+            max_missing=config.budget.max_missing_trials,
+        )
+        await ctx.check()
+        added = tuple(trial for trial, _ in added_pairs)
+        if (held := _batch_refusal(added, config.budget.max_missing_trials)) is not None:
+            raise held
+        pairs = (*base_pairs, *added_pairs)
+        all_trials = tuple(trial for trial, _ in pairs)
+        earlier = tuple(f for r in workpiece.evidence if r.review for f in earlier_findings(r.review))
+        evidence = build_evidence(submission, pairs, cfg.tools.output_chars)
+        probe = ValidationResult(submission.digest, all_trials, round_.controls, ())
+        review: SolveReview | None = None
+        if should_solve_review(probe, config.band, config.budget.max_missing_trials):
+            review = await solve_review(
+                ctx,
+                config,
+                resources,
+                workpiece.proposal,
+                submission,
+                pairs,
+                prompts="solve_review.final",
+                report=partial(FinalReportTool, earlier=earlier),
+                previous=earlier_reports(workpiece),
+                bills=Billing.FINAL_REVIEW,
+                index=evidence,
+            )
+    noted = (
+        *(
+            f
+            for d in workpiece.decisions
+            if isinstance(d, Accept | Confirm) or (isinstance(d, Modify) and d.final)
+            for f in d.notes
+        ),
+        *(() if review is None else (*review.notes, *review.findings)),
+    )
+    notes = shipped_notes(evidence, noted)
+    return Validated(ValidationResult(submission.digest, added, (), (), review=review, confirms=index, notes=notes))

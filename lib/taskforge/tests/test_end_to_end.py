@@ -109,7 +109,10 @@ def _resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
 
 def _config() -> TaskforgeConfig:
     return build_config(
-        DEFAULT_POLICY.overlaid({"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1}), {}
+        DEFAULT_POLICY.overlaid(
+            {"solver.k": 2, "solver.confirmation_k": 0, "adversary.roster": [], "budget.max_modify_rounds": 1}
+        ),
+        {},
     )
 
 
@@ -300,8 +303,8 @@ async def test_driver_bucket_split_eligibility_and_lifecycle(
 @pytest.mark.parametrize("reason", tuple(StopReason))
 def test_author_abandonment_serialization(proposal: TaskProposal, reason: StopReason) -> None:
     edge = _config().transitions[(Stage.AUTHOR, Stopped)]
-    assert edge[0] is None
     stopped = edge[1](Workpiece(proposal, decisions=(Modify(("prior",)),)), Stopped(reason, Conversation((), ())))
+    assert (edge[0](stopped) if callable(edge[0]) else edge[0]) is None
     published = WORKPIECE.validate_json(WORKPIECE.dump_json(stopped))
     assert published.terminal is Terminal.ABANDONED and published.decisions[-1] == Abandon(
         (f"author stopped: {reason.value} after 0 turns",)

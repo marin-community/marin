@@ -308,6 +308,7 @@ def test_strict_band_rules_refuse_too_easy_and_fallback_transitions() -> None:
     assert wp.submission is not None
     too_easy = _evidence(tuple(TrialResult(i, GradeResult(Outcome.GRADED, 1.0)) for i in range(3)))
     too_hard = _evidence(tuple(TrialResult(i, GradeResult(Outcome.GRADED, 0.0)) for i in range(3)))
+    no_confirm = DEFAULT_POLICY.overlaid({"solver.confirmation_k": 0})
     strict = BandRules(0.2, 0.8, frozenset({BandOutcome.IN_BAND}))
 
     first = evaluate_round(replace(wp, evidence=(too_easy,)), strict, Budget(1, 2))
@@ -323,7 +324,7 @@ def test_strict_band_rules_refuse_too_easy_and_fallback_transitions() -> None:
     assert isinstance(evaluate_round(replace(stale, round=1), strict, Budget(1, 2)).decision, Abandon)
     assert isinstance(author_stopped(stale, "stopped", strict).decision, Abandon)
     with pytest.raises(ValueError, match=r"violates band\.accepted"):
-        apply_decision(wp, Decided(Accept(BandOutcome.TOO_EASY, ("bad",))), band=strict, policy=DEFAULT_POLICY)
+        apply_decision(wp, Decided(Accept(BandOutcome.TOO_EASY, ("bad",))), band=strict, policy=no_confirm)
 
     permissive = BandRules(0.2, 0.8, frozenset({BandOutcome.IN_BAND, BandOutcome.TOO_EASY}))
     saved = apply_decision(
@@ -337,9 +338,9 @@ def test_strict_band_rules_refuse_too_easy_and_fallback_transitions() -> None:
         replace(saved, evidence=(too_easy, too_hard)),
         evaluate_round(replace(saved, evidence=(too_easy, too_hard)), permissive, Budget(2, 2)),
         band=permissive,
-        policy=DEFAULT_POLICY,
+        policy=no_confirm,
     )
     assert reverted.terminal is Terminal.ACCEPTED and reverted.accepted_with is BandOutcome.TOO_EASY
     assert isinstance(reverted.decisions[-1], Accept) and reverted.decisions[-1].restore == wp.submission.digest
-    restored = apply_decision(saved, author_stopped(saved, "done", permissive), band=permissive, policy=DEFAULT_POLICY)
+    restored = apply_decision(saved, author_stopped(saved, "done", permissive), band=permissive, policy=no_confirm)
     assert restored.terminal is Terminal.ACCEPTED and restored.submission == wp.submission

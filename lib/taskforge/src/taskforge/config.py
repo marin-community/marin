@@ -55,6 +55,7 @@ class TaskforgeConfig:
     policy: Policy
     author: Role
     adversary: Role
+    solve_review: Role
     submit_gate: Gate
     review: ReviewRules
     band: BandRules
