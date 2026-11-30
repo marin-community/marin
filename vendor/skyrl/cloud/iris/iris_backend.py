@@ -998,9 +998,13 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         if cluster_pin is not None:
             constraints.append(cluster_pin)
         entrypoint = Entrypoint.from_command(*command)
-        retry_options = (
-            {} if args.max_retries_preemption is None else {"max_retries_preemption": args.max_retries_preemption}
-        )
+        # Explicit launch-config preemption retries win; a records-logger run
+        # defaults to zero so a replacement attempt never replays recorded
+        # metrics through the resumed boundary.
+        preemption_retries = args.max_retries_preemption
+        if preemption_retries is None and "records" in args.config.skyrl.trainer.get("logger", ()) and not _is_checkpoint_export(args):
+            preemption_retries = 0
+        retry_options = {} if preemption_retries is None else {"max_retries_preemption": preemption_retries}
         job = client.submit(
             entrypoint=entrypoint,
             name=args.job_name,
@@ -1018,11 +1022,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             ports=[port.value for port in RayPort],
             max_retries_failure=args.max_retries,
             max_task_failures=args.max_retries,
-            **(
-                {"max_retries_preemption": 0}
-                if "records" in args.config.skyrl.trainer.get("logger", ()) and not _is_checkpoint_export(args)
-                else {}
-            ),
             priority_band=priority_band,
             timeout=None if args.timeout == 0 else _seconds_to_duration(args.timeout),
             scheduling_timeout=(

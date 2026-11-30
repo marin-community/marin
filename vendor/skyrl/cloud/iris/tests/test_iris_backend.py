@@ -30,6 +30,9 @@ from skyrl_train.hf_export_schema import HFExportRequest
         ("cw-us-east-08a", "marin.yaml", None, None, "console", "skyrl_train.entrypoints.main_base", 1000, (16, 8)),
         ("cw-us-east-02a", "marin.yaml", None, None, "console", "skyrl_train.entrypoints.main_base", 1000, ()),
         ("cw-us-east-02a", "marin.yaml", None, "=ibp0:1", "console", "skyrl_train.entrypoints.main_base", 1000, ()),
+        # An explicit iris.max_retries_preemption overrides the records-logger
+        # default and the Iris client default.
+        ("cw-rno2a", "marin.yaml", None, None, "records", "skyrl_train.entrypoints.main_base", 5, ()),
     ],
 )
 def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
@@ -79,8 +82,11 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
         max_retries=0,
         timeout=600,
         scheduling_timeout=21600,
-        max_retries_preemption=0,
     )
+    if preemption_retries != 1000:
+        # 1000 is the unset default: the Iris client's own fallback. Any other
+        # value is written explicitly to exercise the override path.
+        document["iris"]["max_retries_preemption"] = preemption_retries
     document["iris"]["allocation"].update(num_nodes=2, cpu=32, memory="512GB", disk="512GB")
     document["skyrl"]["trainer"]["logger"] = [logger]
     document["skyrl"]["trainer"].update(train_batch_size=16, policy_mini_batch_size=16)

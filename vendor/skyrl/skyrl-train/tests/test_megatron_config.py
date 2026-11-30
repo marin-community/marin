@@ -5,6 +5,7 @@ import sys
 import pytest
 from omegaconf import open_dict
 
+from skyrl_train import objective  # noqa: F401 - populate the policy-loss registry validate_cfg asserts on
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.config.driver_validation import validate_cfg
 
@@ -55,7 +56,11 @@ def test_chunked_sizing_accepts_ppo_and_rejects_incompatible_execution():
 def test_fp32_lm_head_accepts_pp_cp_ep_layouts_and_rejects_unsupported_configs():
     config = get_default_config()
     config.trainer.strategy = "megatron"
+    config.trainer.logger = "console"
     config.trainer.use_sample_packing = True
+    config.trainer.placement.policy_num_nodes = 24
+    config.trainer.placement.ref_num_nodes = 24
+    config.trainer.placement.colocate_all = False
     config.trainer.policy.megatron_config.pipeline_model_parallel_size = 24
     config.trainer.policy.megatron_config.context_parallel_size = 4
     config.trainer.policy.megatron_config.expert_model_parallel_size = 4
@@ -66,6 +71,7 @@ def test_fp32_lm_head_accepts_pp_cp_ep_layouts_and_rejects_unsupported_configs()
 
     bad_tp = get_default_config()
     bad_tp.trainer.strategy = "megatron"
+    bad_tp.trainer.logger = "console"
     bad_tp.trainer.policy.megatron_config.tensor_model_parallel_size = 2
     bad_tp.trainer.policy.megatron_config.fp32_lm_head = True
     with pytest.raises(ValueError, match="tensor_model_parallel_size == 1"):
@@ -73,6 +79,7 @@ def test_fp32_lm_head_accepts_pp_cp_ep_layouts_and_rejects_unsupported_configs()
 
     bad_deferred = get_default_config()
     bad_deferred.trainer.strategy = "megatron"
+    bad_deferred.trainer.logger = "console"
     bad_deferred.trainer.ref.megatron_config.fp32_lm_head = True
     bad_deferred.trainer.ref.megatron_config.transformer_config_kwargs = {"defer_embedding_wgrad_compute": True}
     with pytest.raises(ValueError, match="defer_embedding_wgrad_compute"):
