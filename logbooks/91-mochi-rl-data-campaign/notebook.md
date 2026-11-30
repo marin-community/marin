@@ -1319,3 +1319,20 @@ RolloutR3 passed tokenizer and dataset binding, then failed creating vLLM engine
 Fix32a57b2fe6b6059d7fda3854e2e21188e90b969f landed on long-loop after the shape741 recipe. Diagnostic run_ray_probe_task now calls the existing production _pin_boto3_s3_addressing_style on every node before Ray bootstrap, so RunAI child processes inherit the CoreWeave virtual-host config. Exact native CPU child-boto3 gate confirmed addressing_style=virtual without network. Required lint/Pyrefly and4 focused tests pass. First loop-push attempt aborted because the shared local editable environment loaded an older rolloutengine from mochi-memory-recovery; setting current checkout lib/*/src before the dependency site-packages resolved the environment mismatch. No skipped check or GPU retry.
 
 Proposed /benfeuer/mochi-sampling-scale-rollout-r4-20261130 retains80GB200 INTERACTIVE08a<=4h/813GiB/64MiB reports/no checkpoints and distinct attempt/output prefix. Operator is archived with PENDING ACK and refuses submission until coordinator registration. New CPU plan is being frozen on32a57b2fe6; no attempt/submission yet. No shape or scale training launch, no738 restart. Coordinator has the scale2 CUDA verdict,738full2/no native checkpoint, and the proposal to stream/bound micro_buffer before requalifying A/B; queue promotion or a retry needs their next ruling. Latest concise issue updates: marin#12103 comment7282618403 and logbooks#91 comment7282619093.
+
+
+### 2026-11-30 10:20 EST — Approved R4, advanced shape741 and fresh stale1 restart742 accepted
+
+Coordinator857 explicitly registered R4 and advanced shape1 ahead of blocked scale739/740. Coordinator861 registered742 as a fresh initializer restart of738, with identical config, no resume or resume-clock extension. The three accepted roots are:
+
+| Root | Accepted EST | Frozen source |
+|---|---|---|
+| /benfeuer/mochi-sampling-scale-rollout-r4-20261130 | 2026-11-30T10:16:00.439123-05:00 | 32a57b2fe6b6059d7fda3854e2e21188e90b969f |
+| /benfeuer/mochi-lr-3e-5-ratio-shape1-2026.11.30.741 | 2026-11-30T10:17:37.972698-05:00 | 32a57b2fe6b6059d7fda3854e2e21188e90b969f |
+| /benfeuer/mochi-lr-1e-4-ratio-stale1-2026.11.30.742 | 2026-11-30T10:19:34.963801-05:00 | bfedcba875cc75301ecfa3a6dfae2e11018c483c |
+
+Shape741 native source32a57 is a descendant of the owner recipe7cccefdd; all approved loop/nontermination/clamp fields, old pool, step0/val25/EMA5 and qualified176GPU layout pass native gates. .742 uses the EXACT original bfed source. Comparing the full compiled SkyRL dictionaries against738 yielded only13 versioned data-identity, run-name/attempt and output/checkpoint/trajectory-path differences; optimizer, seed, hyperparameters, model/data URIs, runtime and resource geometry are unchanged. It is a new50-step run, not a continuation of the two earlier updates. .738's failed/full2 row remains;742 has its own r2 tracker row.
+
+Before each training submission, cw08a-free.sh returned87.1TiB/500=17.4%, observed14:02:55UTC; sample age remained below the90-minute guard. Each operator also rechecked raw quota>=15% and freshness immediately before its attempt. No deletion-credit exception was used. Both training native gates passed96policy+80rollout GPUs/image867/813GiB. The R4 diagnostic keeps80GB200 INTERACTIVE<=4h/813GiB/no checkpoints/64MiB reporting. Initial R4 all20tasks and shape root are running; full training steps are not yet observed. Cap reservations are735+741+742=3;739/740 remain blocked, not downsized.
+
+Micro-buffer streaming is delegated to OpenCode owner ses_dd2fa5191ffem9pFgpSmT33UiS on benfeuer/mochi-microbuffer-streaming; the coordinator dispatched the10-line spec and the campaign sent exact measured failures/acceptance directly. That lane lands source and numerical/lifetime tests; campaign owns the next fresh registered INTERACTIVE trainer qualification. No duplicate implementation or probe is started. One-shot operators/ACKs were published before compute in43b794670b. Small native/submission receipts are in-region; no model/dataset was downloaded to the Mac, and no persistent polling was installed.
