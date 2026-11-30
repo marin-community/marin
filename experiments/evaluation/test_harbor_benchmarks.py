@@ -37,6 +37,7 @@ from experiments.evaluation.benchmarks.harbor import (
     pi_install,
 )
 from experiments.post_training.task_curation.datasets import practice as practice_dataset
+from experiments.post_training.task_curation.pipeline import download_identity
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -394,3 +395,10 @@ def test_practice_eval_and_train_sources_lower_a_python_slim_harbor_package(tmp_
     assert PRACTICE.count == 528
     [train_source] = practice_dataset.sources()
     assert train_source.info.count == 1848
+    eval_id = download_identity(PRACTICE.source)
+    train_id = download_identity(train_source.config.source)
+    assert eval_id != train_id
+    assert eval_id["split"] == "eval" and train_id["split"] == "train"
+    assert eval_id["recursive"] is True and train_id["recursive"] is True
+    default_id = download_identity(huggingface_packages("org/fixture", REVISION))
+    assert "recursive" not in default_id and "split" not in default_id

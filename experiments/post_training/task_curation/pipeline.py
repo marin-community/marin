@@ -691,6 +691,8 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
             "revision": source.revision,
             "archive_revision": PACKAGE_ARCHIVE_REVISION,
             **({"root": source.root} if source.root else {}),
+            **({"recursive": source.recursive} if source.recursive else {}),
+            **({"split": source.split} if source.split is not None else {}),
         }
     if isinstance(source, HarborArchiveSource):
         return {
