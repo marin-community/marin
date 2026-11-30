@@ -30,8 +30,8 @@ from rigging.timing import Duration
 from experiments.post_training.long_loop.trainer_memory_probe_config import compiled_config
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
-SOURCE = "73062e60bf2768a8825ecdc3f876c826f2e5a9bf"
-REGISTRATION = "6d039d32e55cb05924ad2cb4c2a0e89d"
+SOURCE = "af2ba9e0f5e63de567eeaaee7b3932df16d3f234"
+REGISTRATION = "PENDING"
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-maxlen"
 MANIFEST = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-oom-shapes-r2/router-stress-manifest.json"
 MANIFEST_SHA = "aa6b902f8b5ae11749a630d69120ab4ed4bd2d3f1d4d8896a13e6f8249cbd76a"
@@ -42,8 +42,8 @@ p.add_argument("--phase", choices=["plan", "submit"], required=True)
 a = p.parse_args()
 assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == SOURCE
 assert not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
-root = "/benfeuer/mochi-maxlen-pp24-cp4-20261129"
-out = HERE / "maxlen-pp24-cp4"
+root = "/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130"
+out = HERE / "maxlen-pp24-cp4-r2"
 out.mkdir(exist_ok=True)
 spec = importlib.util.spec_from_file_location("campaign_operator", HERE.parent / "launch-one-issue91.py")
 ops = importlib.util.module_from_spec(spec)
@@ -84,7 +84,7 @@ probe = compiled_config(
         config_uri=config_uri,
         config_sha256=digest,
         variant="baseline" if a.variant == "base" else "chunked",
-        output_prefix=BASE + "/pp24-cp4",
+        output_prefix=BASE + "/pp24-cp4-r2",
         max_sequence_length=131072,
         max_response_length=98304,
         replay_manifest_uri=MANIFEST,
@@ -108,7 +108,7 @@ args = [
     "--config-sha256",
     digest,
     "--output-prefix",
-    BASE + "/pp24-cp4",
+    BASE + "/pp24-cp4-r2",
     "--variant",
     "baseline" if a.variant == "base" else "chunked",
     "--batch-uri",
@@ -160,7 +160,7 @@ plan = dict(
     training=False,
     secret_names=list(secret_names),
     env_names=sorted(env),
-    output_prefix=BASE + "/pp24-cp4",
+    output_prefix=BASE + "/pp24-cp4-r2",
 )
 if a.phase == "plan":
     (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")

@@ -1015,3 +1015,16 @@ Coordinator646 approved treating the failed10% margin as disqualifying PP16/CP4,
 The run must report balanced and captured-route max cases with GPU peaks and host sampled maxima/cumulative pod peaks. Full matched-batch timing remains pending. .734's held tracker plan now explicitly requires qualified original geometry or a deliberate tested optimizer-checkpoint reshard before a changed-PP full-state native45 continuation; latest-as-initializer is not allowed. No .734 submission or optimizer conversion was performed.
 
 A fresh .735 task0 read at00:00 found current623.024GiB/peak648.141GiB, anonymous294.277GiB, shared-memory298.471GiB, dying0. Anonymous memory is approximatelyflat versus23:51(295.55GiB); no750GiB alert. Existing training and Micro210 jobs stay unchanged.
+
+
+### 2026-11-30 00:37 EST — PP24 balanced case passes; captured-fixture dtype defect
+
+The PP24 probe failed after the balanced cases with `NotImplementedError: min_all not implemented for UInt16`, at `sizing_captured_replay_routes` while entering the first captured85557 case. The immutable NPZ fixture stores unsigned16-bit expert IDs; the earlier test used a signed dtype. HF15 loading,96-rank sliced topology, real-batch forward and balanced max-capacity all succeeded. This is a probe defect, not a GPU/host OOM or failed maximum-length headroom test.
+
+All96 ranks **passed balanced131072-context/98304-response**. Worst rank94: allocated110950619648B (**103.33GiB**), reserved122817609728B (**114.38GiB**), total197890015232B (**184.30GiB**), estimated headroom43391385600B (**40.41GiB,21.93%**). Its synthetic warm duration was92.9799s. All192 balanced85557 cold/warm measurements also passed. Host cumulative pod peak through the attempt was **469.287109375GiB** across24 pods. The PP24 synthetic case fills24 pipeline slots, whereas PP16 fills16, so their sizing durations are not a matched full-step cost comparison.
+
+Forty-six first-captured-case records had erroneously defaulted to `outcome=passed` while setup raised (durations around0.002s). **All captured-case measurements from this attempt are invalid and excluded**. Captured maximum capacity and full real-batch update timing are still unmeasured; no layout is qualified yet. The preserved driver and rank77 worker exception identify the UInt16 reduction directly.
+
+Published fix `af2ba9e0f5e63de567eeaaee7b3932df16d3f234` converts expert-ID templates to signed64-bit before reduction, retaining expert bounds/distinct-topk checks. The regression now loads the canonical unsigned NPZ and expands actual routes, with signed/unsigned cases. Sizing receipts now mark arbitrary sizing exceptions `outcome=error` plus `error_type`, preserving the original exception. Required lint and33 focused tests pass. No layout, GPU threshold, numerical tolerance or optimizer settings changed.
+
+Requested exact rerun root `/benfeuer/mochi-maxlen-pp24-cp4-r2-20261130`: same96GPU INTERACTIVE12+12 slices, HF15/fresh warmed optimizer,813GiB/2TB/2h, distinct output prefix, sourceaf2ba9e0f5. Await coordinator registration before submission; no CP8 probe or further chunking is planned. Fresh .735 cgroup00:35: current613.117GiB/peak676.906GiB,anon291.091GiB,shmem298.471GiB,dying0. Current anonymous memory is below00:00 and no750GiB alert is present; peak monitoring continues. No active training changes.
