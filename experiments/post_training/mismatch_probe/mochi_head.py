@@ -17,6 +17,7 @@ from dataclasses import asdict
 
 import click
 from iris.rpc import job_pb2
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, DAYTONA_TARGET_ENV
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.namespacing import user_owned_name
@@ -55,7 +56,11 @@ LOGPROB_CHUNK_SIZE = 1024
 TOKENIZER = "marin-community/marin-tokenizer-tools"
 TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
 DAYTONA_RL_API_KEY_ENV = "DAYTONA_RL_API_KEY"
-DAYTONA_EVAL_API_KEY_ENV = "DAYTONA_EVAL_API_KEY"
+# Context budget the Pi agent and every turn share: request window, per-turn
+# generation cap, and the reserve kept free for in-context compaction.
+REQUEST_WINDOW_TOKENS = 131072
+MAX_NEW_TOKENS_PER_TURN = 24576
+TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
 
 
 def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
@@ -74,8 +79,8 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
     recipe = SkyRLRecipe(
         entrypoint=RLEntrypoint.TASKCOMPENDIUM,
         context_budget=ContextBudget(
-            request_window_tokens=131072,
-            max_new_tokens_per_turn=24576,
+            request_window_tokens=REQUEST_WINDOW_TOKENS,
+            max_new_tokens_per_turn=MAX_NEW_TOKENS_PER_TURN,
             max_turns=128,
             generated_budget_fraction=0.75,
             overlong_cache_fraction=0.16666666666666666,
@@ -103,7 +108,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                 },
                 "remote_judge": {
                     "base_url": "https://api.together.xyz/v1",
-                    "api_key_env": "TOGETHER_API_KEY",
+                    "api_key_env": TOGETHER_API_KEY_ENV,
                 },
             }
         ),
@@ -233,10 +238,10 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                         "thinking_format": "chat-template",
                         "http_idle_timeout": 1800,
                         "model_info": {
-                            "max_input_tokens": 131072,
-                            "max_output_tokens": 24576,
+                            "max_input_tokens": REQUEST_WINDOW_TOKENS,
+                            "max_output_tokens": MAX_NEW_TOKENS_PER_TURN,
                         },
-                        "compaction_reserve_tokens": 24576,
+                        "compaction_reserve_tokens": MAX_NEW_TOKENS_PER_TURN,
                     },
                 },
                 "setup_timeout": 360,
@@ -248,7 +253,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
             },
         },
         extra_env={
-            "DAYTONA_TARGET": "us",
+            DAYTONA_TARGET_ENV: "us",
             "OT_AGENT_RAY_OBJECT_STORE_CAP_GIB": "32",
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "VERIFYIT_JUDGE_MODEL": "openai/gpt-oss-120b",
@@ -319,8 +324,8 @@ def main(
             required_env_vars=(
                 DAYTONA_RL_API_KEY_ENV,
                 DAYTONA_EVAL_API_KEY_ENV,
-                "DAYTONA_TARGET",
-                "TOGETHER_API_KEY",
+                DAYTONA_TARGET_ENV,
+                TOGETHER_API_KEY_ENV,
                 "MARIN_PREFIX",
             ),
             wandb_entity=None,
