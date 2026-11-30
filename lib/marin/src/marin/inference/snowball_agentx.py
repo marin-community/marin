@@ -9,7 +9,6 @@ from haliax.partitioning import ResourceMapping
 from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
 from levanter.inference.engine import InferenceEngineConfig
 from levanter.inference.snowball_loading import load_snowball_serving_model
-from levanter.layers.sampler import LogprobMode
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 
 from marin.inference.config import SNOWBALL_AGENTX_EXPERT_SHARDS
@@ -47,7 +46,6 @@ def agentx_engine_config(concurrency: int, *, max_rounds: int = 6) -> InferenceE
         prefill_bucket_sizes=_PREFILL_BUCKETS,
         decode_bucket_sizes=tuple(size for size in _DECODE_BUCKETS if size < concurrency),
         compute_dtype=jnp.bfloat16,
-        logprob_mode=LogprobMode.POLICY,
     )
 
 

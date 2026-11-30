@@ -217,8 +217,7 @@ uv run marin-serve iris open-athena/Marin-Snowball-67B-A2B-v0.1 \
 On an allocated v5p-8 host, use `marin-serve local` with the same backend,
 profile, and slot count. Set `LIBTPU_INIT_ARGS` to
 `--xla_tpu_scoped_vmem_limit_kib=50000 --xla_tpu_use_enhanced_launch_barrier=true`
-before launch. Iris sets those flags in the worker environment. The profile uses BF16 weights, four expert shards,
-and raw policy log probabilities. Streaming chat callers can request
-`return_route_captures` to receive a binary generation frame in the final
-choice event. Token-ID clients can request the same frame through
-`POST /v1/levanter/generate`.
+before launch. Iris sets those flags in the worker environment. The profile uses
+BF16 weights, four expert shards, and the standard serving log probabilities.
+The native benchmark probe can enable policy log probabilities and expert
+route capture together with `--capture-routes`.

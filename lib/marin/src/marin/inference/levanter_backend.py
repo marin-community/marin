@@ -267,7 +267,6 @@ class LevanterBackend:
                     server_config,
                     service=agentx_engine_config(self.config.max_seqs),
                     batch_timeout=AGENTX_BATCH_TIMEOUT,
-                    initial_policy_id=str(checkpoint_ref),
                 )
             server = InferenceServer.create(
                 server_config,

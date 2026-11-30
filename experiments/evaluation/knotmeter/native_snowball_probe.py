@@ -20,6 +20,7 @@ from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
 from levanter.inference.engine import Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.openai import InferenceServer, InferenceServerConfig
+from levanter.layers.sampler import LogprobMode
 from levanter.models.snowball import SnowballConfig
 from levanter.tokenizers import load_tokenizer
 from levanter.trainer import TrainerConfig
@@ -79,6 +80,8 @@ def main() -> None:
         if args.max_rounds is None
         else agentx_engine_config(args.concurrency, max_rounds=args.max_rounds)
     )
+    if args.capture_routes:
+        config = dataclasses.replace(config, logprob_mode=LogprobMode.POLICY)
     logging.basicConfig(level=logging.INFO)
     series = load_series()
     if series["max_context"] != AGENTX_CONTEXT:
@@ -98,7 +101,7 @@ def main() -> None:
         model_name=series["model"],
         service=config,
         batch_timeout=AGENTX_BATCH_TIMEOUT,
-        initial_policy_id=args.weights,
+        initial_policy_id=args.weights if args.capture_routes else None,
     )
     with tempfile.TemporaryDirectory(prefix="snowball-agentx-") as directory:
         bundle = Path(directory) / "bundle"
