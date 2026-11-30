@@ -40,7 +40,12 @@ from experiments.post_training.task_curation.datasets.openswe.fidelity_gate impo
     _last_workdir,
     run_arm,
 )
-from experiments.post_training.task_curation.datasets.openswe.sources import OpenSweRow
+from experiments.post_training.task_curation.datasets.openswe.sources import (
+    KEEP_RELEASE_REPO,
+    KEEP_RELEASE_REVISION,
+    PINNED_POPULATION,
+    OpenSweRow,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -314,6 +319,14 @@ def main() -> None:
     parser.add_argument(
         "--limit", type=int, help="Qualify only the first N population rows (the stubbed end-to-end run)."
     )
+    parser.add_argument("--release-repo", default=KEEP_RELEASE_REPO, help="The keep-only release repo.")
+    parser.add_argument("--release-revision", default=KEEP_RELEASE_REVISION, help="The keep-only release revision.")
+    parser.add_argument(
+        "--pinned-population",
+        type=int,
+        default=PINNED_POPULATION,
+        help="The population the licence verification binds (the manifest must record it).",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if args.only_missing:
@@ -342,7 +355,9 @@ def main() -> None:
     from experiments.post_training.task_curation.datasets.openswe.sources import keep_release_rows  # noqa: PLC0415
 
     condensed_bases = bases.load_condensed_bases(args.condensed_bindings)
-    rows = keep_release_rows()
+    rows = keep_release_rows(
+        repo=args.release_repo, revision=args.release_revision, pinned_population=args.pinned_population
+    )
     evidence = load_gate_evidence(args.gate_root)
     # The gate's own sample rows keep their records (qualified and excluded
     # alike); the corpus run covers the rest of the population, so the merged

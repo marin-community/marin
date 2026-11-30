@@ -49,6 +49,16 @@ def main() -> None:
     parser.add_argument("--concurrency-per-shard", default="8")
     parser.add_argument("--cluster", default="cw-us-east-02a")
     parser.add_argument("--timeout", default="86400", help="Per-shard job timeout in seconds (default: 24h).")
+    parser.add_argument("--covered-from", default="", help="The staged report root whose shard rows count as covered.")
+    parser.add_argument("--release-repo", default="", help="The keep-only release repo (empty = the module default).")
+    parser.add_argument(
+        "--release-revision", default="", help="The keep-only release revision (empty = the module default)."
+    )
+    parser.add_argument(
+        "--pinned-population",
+        default="",
+        help="The population the licence verification binds (empty = the module default).",
+    )
     args = parser.parse_args()
 
     script_url = RAW_SCRIPT.format(revision=args.revision)
@@ -58,7 +68,8 @@ def main() -> None:
         command = (
             f"mkdir -p /workspace && curl -fsSL {script_url} -o /workspace/run_corpus_qualification.sh && "
             f"bash /workspace/run_corpus_qualification.sh {args.revision} {args.condensed_bindings} "
-            f"{args.gate_root} {shard_index} {args.shard_count} {args.report_root} {args.concurrency_per_shard}"
+            f"{args.gate_root} {shard_index} {args.shard_count} {args.report_root} {args.concurrency_per_shard} "
+            f"'{args.covered_from}' '{args.release_repo}' '{args.release_revision}' '{args.pinned_population}'"
         )
         argv = [
             "uv",

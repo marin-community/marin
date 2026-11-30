@@ -30,6 +30,9 @@ SHARD_COUNT="${5:?shard count}"
 REPORT_ROOT="${6:?report root}"
 CONCURRENCY="${7:?sandbox concurrency}"
 COVERED_FROM="${8:-}"
+RELEASE_REPO="${9:-}"
+RELEASE_REVISION="${10:-}"
+PINNED_POPULATION="${11:-}"
 WORKDIR="${WORKDIR:-/workspace}"
 
 GAP_ARGS=()
@@ -54,11 +57,22 @@ SHARD_ARGS=()
 if [ -z "$COVERED_FROM" ]; then
   SHARD_ARGS+=(--shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT")
 fi
+RELEASE_ARGS=()
+if [ -n "$RELEASE_REPO" ]; then
+  RELEASE_ARGS+=(--release-repo "$RELEASE_REPO")
+fi
+if [ -n "$RELEASE_REVISION" ]; then
+  RELEASE_ARGS+=(--release-revision "$RELEASE_REVISION")
+fi
+if [ -n "$PINNED_POPULATION" ]; then
+  RELEASE_ARGS+=(--pinned-population "$PINNED_POPULATION")
+fi
 uv run --frozen --prerelease=allow --with-editable ./lib/taskcompendium[pipeline] \
   --with-editable ./lib/shellbox[daytona] python -m \
   experiments.post_training.task_curation.datasets.openswe.corpus_qualification \
   "${SHARD_ARGS[@]+"${SHARD_ARGS[@]}"}" \
   "${GAP_ARGS[@]+"${GAP_ARGS[@]}"}" \
+  "${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"}" \
   --condensed-bindings "$CONDENSED_BINDINGS" \
   --gate-root "$GATE_ROOT" \
   --report-dir "$REPORT_DIR" \
