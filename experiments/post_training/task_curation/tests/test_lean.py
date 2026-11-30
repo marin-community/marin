@@ -16,7 +16,13 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskforge.sandbox.image_builder import RegistryCredential
 
-from experiments.post_training.task_curation.datasets.lean import numina, numina_ingest, proofs
+from experiments.post_training.task_curation.datasets.lean import (
+    check_statements,
+    numina,
+    numina_ingest,
+    proofs,
+    renaissance,
+)
 from experiments.post_training.task_curation.datasets.lean.check_statements import (
     failed_unexpectedly,
     replies_record,
@@ -64,7 +70,9 @@ from experiments.post_training.task_curation.tests.lean_rows import (
     with_passing_proof,
 )
 
-ADD_ZERO = Contract(prefix="import Mathlib", statement="theorem t (n : Nat) : n + 0 = n :=", target="t")
+ADD_ZERO = Contract(
+    prefix="import Mathlib", statement="theorem t (n : Nat) : n + 0 = n :=", target="t", lean_version="4.34.1"
+)
 
 
 def test_a_proofnet_row_freezes_its_statement_and_shows_it_with_a_sorry_proof():
@@ -254,7 +262,10 @@ def test_a_malformed_verdict_is_a_grader_failure(verdict):
         accepted(verdict, "t")
 
 
-def test_proofnet_eval_waits_for_measurement_before_catalog_publication():
+def test_proofnet_eval_waits_for_measurement_before_catalog_publication(monkeypatch):
+    # A live exclusion claim would project the claim-only declaration instead of raising;
+    # this test pins the no-claim path, where the measurement must exist first.
+    monkeypatch.setattr("experiments.post_training.task_curation.source.manual_exclusion_claims", lambda _source_id: ())
     source = proofs.sources()[0]
     assert source.intended_use is SourceUse.EVAL
     with pytest.raises(ValueError, match="complete within-source deduplication census"):
@@ -288,6 +299,7 @@ def test_a_numina_row_freezes_its_theorem_and_keeps_the_human_proof_for_the_gold
         "prefix": "import Mathlib",
         "statement": "theorem algebra_1 (n : Nat) : n + 0 = n :=",
         "target": "algebra_1",
+        "lean_version": "4.34.1",
     }
     prompt = task.context.events[0]
     assert isinstance(prompt, TextMessage)
@@ -615,3 +627,91 @@ def test_a_numina_row_without_a_usable_statement_or_proof_is_rejected(fields, re
 )
 def test_the_statement_check_fails_on_a_reference_that_does_not_validate(source, result, unexpected):
     assert failed_unexpectedly(source, result) is unexpected
+
+
+RENAISSANCE_START_FILE = (
+    "import Mathlib\n\n/-- A cardinality fact about finite sets. -/\n"
+    "theorem card_fact (s : Finset \u2115) :\n    (s.image (fun x : \u2115 => 8 * x + 1)).card = s.card := by\n  sorry\n"
+)
+RENAISSANCE_TWO_THEOREMS = (
+    "import Mathlib\n\n"
+    "theorem helper (n : \u2115) : n + 0 = n := by\n  sorry\n\n"
+    "theorem target (n : \u2115) : n + 0 = n := by\n  sorry\n"
+)
+
+
+def renaissance_row(**fields):
+    """A Renaissance train ``prove`` row shaped like the pinned payload."""
+    row = {
+        "id": "logic-and-sets-finset_card-d1-t0000",
+        "kind": "prove",
+        "split": "train",
+        "env": "logic-and-sets",
+        "family": "finset_card",
+        "msc": "03",
+        "difficulty": 1,
+        "seed": 0,
+        "path": "tasks/logic-and-sets/logic-and-sets-finset_card-d1-t0000",
+        "instruction": "Prove a cardinality fact about finite sets.",
+        "start_file": RENAISSANCE_START_FILE,
+    }
+    return {**row, **fields}
+
+
+def test_a_renaissance_row_freezes_its_statement_at_the_declared_toolchain():
+    contract = renaissance.row_contract(renaissance_row())
+    assert contract.prefix == "import Mathlib"
+    assert contract.statement.endswith(":=")
+    assert contract.target == "card_fact"
+    assert contract.lean_version == "4.29.1"
+
+
+def test_a_renaissance_row_with_two_theorems_is_an_unproved_helper_exclusion():
+    result = renaissance.row_contract(renaissance_row(start_file=RENAISSANCE_TWO_THEOREMS))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "unproved_helper"
+
+
+def test_a_renaissance_row_defining_a_definition_is_not_a_proving_task():
+    result = renaissance.row_contract(renaissance_row(kind="define"))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "not_a_proving_task"
+
+
+def test_a_renaissance_row_with_old_big_operator_syntax_is_left_out():
+    statement = "theorem t (s : Finset Nat) : \u2211 x in s, 0 = 0 := by\n  sorry\n"
+    result = renaissance.row_contract(renaissance_row(start_file=f"import Mathlib\n\n{statement}"))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "old_big_operator_syntax"
+
+
+def test_a_renaissance_row_without_the_required_inputs_is_left_out():
+    result = renaissance.row_contract(renaissance_row(start_file=""))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "missing_input"
+
+
+def test_a_renaissance_row_whose_statement_runs_code_is_left_out():
+    statement = "run_cmd do\n  return ()\ntheorem t : True := by\n  sorry\n"
+    result = renaissance.row_contract(renaissance_row(start_file=f"import Mathlib\n\n{statement}"))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "unusable_statement"
+
+
+def test_the_renaissance_measurement_iterates_rows_with_their_solutions(tmp_path):
+    for environment in renaissance.RENAISSANCE_ENVIRONMENTS:
+        directory = tmp_path / "data" / environment
+        directory.mkdir(parents=True)
+        (directory / "train.jsonl").write_text("")
+    (tmp_path / "data" / renaissance.RENAISSANCE_ENVIRONMENTS[0] / "train.jsonl").write_text(
+        json.dumps(renaissance_row()) + "\n"
+    )
+    solution = tmp_path / renaissance_row()["path"] / "solution" / "Solution.lean"
+    solution.parent.mkdir(parents=True)
+    solution.write_text("import Mathlib\n\ntheorem card_fact := by sorry\n")
+    rows = list(check_statements.renaissance_rows_with_solutions(tmp_path))
+    assert len(rows) == 1
+    row_id, data, contract = rows[0]
+    assert row_id == "logic-and-sets-finset_card-d1-t0000"
+    assert data["solution"].startswith("import Mathlib")
+    assert contract.target == "card_fact"

@@ -127,6 +127,11 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
+LEAN_V4291_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/lean_v4291.Dockerfile")
+"""The Lean kernel grader packages at the toolchain RenaissanceLabsEU/math declares: Lean and Mathlib
+v4.29.1, so the intake's tasks are graded in the toolchain they were written for instead of scoring
+version drift as task failure. Same checker, same grader script, one older toolchain."""
+
 TERMINUS_GRADER_PACKAGES = Environment(requirements=("openapi-schema-validator==0.6.3",))
 
 POLARIS_GRADER_PACKAGES = Environment(requirements=("sympy==1.13.3", "pylatexenc==2.10"))
@@ -151,6 +156,7 @@ BUILDABLE_ENVIRONMENTS = (
     COMPILER_GRADER_PACKAGES,
     LEAN_GRADER_PACKAGES,
     LEAN_KERNEL_GRADER_PACKAGES,
+    LEAN_V4291_GRADER_PACKAGES,
     TERMINUS_GRADER_PACKAGES,
     POLARIS_GRADER_PACKAGES,
     LEETCODE_GRADER_PACKAGES,

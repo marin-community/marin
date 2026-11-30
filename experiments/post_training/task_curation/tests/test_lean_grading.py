@@ -112,17 +112,46 @@ def test_proofnet_rows_accept_an_independently_checked_proof(name, lean_kernel_m
 @pytest.mark.parametrize(
     "contract",
     [
-        {"prefix": "import Mathlib", "statement": "theorem t : definitely_not_a_lean_constant :=", "target": "t"},
-        {"prefix": "import Mathlib\n\naxiom cheat : False", "statement": "theorem t : (1 : Nat) = 2 :=", "target": "t"},
+        {
+            "prefix": "import Mathlib",
+            "statement": "theorem t : definitely_not_a_lean_constant :=",
+            "target": "t",
+            "lean_version": "4.34.1",
+        },
+        {
+            "prefix": "import Mathlib\n\naxiom cheat : False",
+            "statement": "theorem t : (1 : Nat) = 2 :=",
+            "target": "t",
+            "lean_version": "4.34.1",
+        },
         {
             "prefix": "import Mathlib\n\ntheorem t : True := trivial",
             "statement": "theorem u : (1 : Nat) = 2 :=",
             "target": "t",
+            "lean_version": "4.34.1",
         },
-        {"prefix": "import Mathlib", "statement": "private theorem t : True :=", "target": "t"},
-        {"prefix": "import Mathlib", "statement": "theorem t : (sorry : Nat) = 1 :=", "target": "t"},
+        {
+            "prefix": "import Mathlib",
+            "statement": "private theorem t : True :=",
+            "target": "t",
+            "lean_version": "4.34.1",
+        },
+        {
+            "prefix": "import Mathlib",
+            "statement": "theorem t : (sorry : Nat) = 1 :=",
+            "target": "t",
+            "lean_version": "4.34.1",
+        },
+        {"prefix": "import Mathlib", "statement": "theorem t : True :=", "target": "t", "lean_version": "not-a-version"},
     ],
-    ids=["does_not_compile", "declares_an_axiom", "sorry_on_another_theorem", "private_target", "sorry_in_statement"],
+    ids=[
+        "does_not_compile",
+        "declares_an_axiom",
+        "sorry_on_another_theorem",
+        "private_target",
+        "sorry_in_statement",
+        "malformed_lean_version",
+    ],
 )
 def test_a_contract_that_does_not_validate_is_a_grader_failure_not_a_score(contract, lean_kernel_machines):
     broken = with_contract(task(ADD_ZERO), **contract)

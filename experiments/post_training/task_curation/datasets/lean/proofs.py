@@ -42,13 +42,17 @@ from verifyit.spec import DEFAULT_OUTPUT
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     DEADLINE_SECONDS,
-    LEAN_VERSION,
     TARGET_NAME,
     Contract,
     without_comments,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
+
+LEAN_VERSION = "4.34.1"
+"""The Lean release ``lean.Dockerfile`` installs (``LEAN_TOOLCHAIN``) and the proofnet and
+NuminaMath-LEAN families grade at; a family pinned to another toolchain passes its own
+release to ``statement_contract``, which seals it into each task's contract."""
 
 HERE = Path(__file__).resolve().parent
 LEAN_GRADE = grade_script(HERE / "lean_grade.py")
@@ -120,7 +124,9 @@ REPEATED_EXERCISES = {351: 168}
 """ProofNet-Verified rows that state an exercise an earlier row states, mapped to that row."""
 
 
-def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
+def statement_contract(
+    prefix: str, formal_statement: str, target: str, lean_version: str = LEAN_VERSION
+) -> Contract | ImportRejection:
     """The grader's frozen contract for ``target``, or why the statement cannot be frozen."""
     prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
     modules = [module for line in IMPORT.findall(prefix) for module in line.split()]
@@ -147,7 +153,7 @@ def statement_contract(prefix: str, formal_statement: str, target: str) -> Contr
     if found is None or found["name"] != target or len(DECLARATION.findall(declaration)) != 1:
         names = [name for _, name in TARGET.findall(statement)]
         return source_defect("ambiguous_target", f"Expected only the public theorem {target}, found {names}")
-    return Contract(prefix=prefix, statement=statement, target=target)
+    return Contract(prefix=prefix, statement=statement, target=target, lean_version=lean_version)
 
 
 def proof_task(
@@ -155,7 +161,7 @@ def proof_task(
 ) -> TaskSpec:
     """A conversation task asking for a proof of ``contract``, graded by ``lean_grade.py``."""
     prompt = INSTRUCTIONS.format(
-        version=LEAN_VERSION, informal=informal.strip(), prefix=contract.prefix, statement=contract.statement
+        version=contract.lean_version, informal=informal.strip(), prefix=contract.prefix, statement=contract.statement
     )
     package = script_package(
         LEAN_GRADE,
@@ -165,7 +171,7 @@ def proof_task(
         answer_path=DEFAULT_OUTPUT,
     )
     task = conversation_task(row, events=(TextMessage(role="user", content=prompt),), package=package, evidence=evidence)
-    return task.model_copy(update={"tags": ("lean", "proof", "kernel-replay", f"lean-v{LEAN_VERSION}")})
+    return task.model_copy(update={"tags": ("lean", "proof", "kernel-replay", f"lean-v{contract.lean_version}")})
 
 
 def proofnet_contract(data: Mapping[str, Any]) -> Contract | ImportRejection:

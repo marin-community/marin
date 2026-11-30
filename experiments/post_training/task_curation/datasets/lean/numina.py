@@ -57,6 +57,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import TAR
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
     LEAN_GRADER_MEMORY_MB,
+    LEAN_VERSION,
     proof_task,
     statement_contract,
 )
@@ -288,8 +289,11 @@ def excluded_by_prime(uuid: str, context: ConversionContext) -> str | None:
     return None
 
 
-def numina_contract(formal_statement: str) -> Contract | ImportRejection:
-    """The frozen contract of a NuminaMath-LEAN statement: its last theorem, with what precedes it as the prefix."""
+def numina_contract(formal_statement: str, lean_version: str = LEAN_VERSION) -> Contract | ImportRejection:
+    """The frozen contract of a statement's last theorem, with what precedes it as the prefix.
+
+    ``lean_version`` is the Lean release the grading image installs; a family pinned to another
+    toolchain passes its own release, which the contract seals for the grader's health probe."""
     source = without_comments(formal_statement).rstrip()
     declarations = list(DECLARATION_START.finditer(source))
     if not declarations:
@@ -298,7 +302,7 @@ def numina_contract(formal_statement: str) -> Contract | ImportRejection:
     statement = source[target.start() :]
     if OPEN_PROOF.search(statement):
         statement = f"{statement} sorry"
-    contract = statement_contract(source[: target.start()], statement, target["name"])
+    contract = statement_contract(source[: target.start()], statement, target["name"], lean_version)
     if not isinstance(contract, ImportRejection) and len(declarations) > 1:
         return unsupported("solved_helper", "The statement proves other theorems first, which the solver would see")
     return contract
