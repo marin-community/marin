@@ -181,6 +181,7 @@ def trainer(args, cases, samplers):
     original = pickle.loads(raw)
     del raw
     timings = []
+    qualified = {}
     for scale in (1, 2, 4):
         current = case_config(cases[str(scale)], prefix_join(args.output_prefix, f"scale{scale}"))
         ray.get(actors.async_run_ray_method("pass_through", "configure_scale", scale, current.trainer.export_path))
@@ -211,21 +212,19 @@ def trainer(args, cases, samplers):
             write_report(args.output_prefix, "timings.json", {"batch_sha256": batch_hash, "timings": timings})
         del batch
         gc.collect()
-    # The activation guard is followed by a full-resident-input guard. Run after timings
-    # so an OOM preserves all completed timing measurements. No checkpoint is written.
-    qualified = {}
-    for scale in (1, 2, 4):
-        ray.get(
-            actors.async_run_ray_method(
-                "pass_through", "configure_scale", scale, prefix_join(args.output_prefix, f"scale{scale}")
-            )
-        )
-        results = ray.get(actors.async_run_ray_method("pass_through", "profile_full_minibatch"))
+        # Persist each scale's complete verdict before a larger case can fail.
+        ray.get([sampler.reset.remote() for sampler in samplers])
+        results = ray.get(actors.async_run_ray_method("pass_through", "profile_streamed_minibatch"))
         qualified[str(scale)] = all(row["passed"] for row in results)
-        write_report(args.output_prefix, f"scale{scale}-full-minibatch.json", results)
+        write_report(
+            args.output_prefix,
+            f"scale{scale}-streamed-minibatch.json",
+            {"ranks": results, "nodes": ray.get([sampler.result.remote() for sampler in samplers])},
+        )
+        write_report(args.output_prefix, "qualification-progress.json", qualified)
         if not all(row["passed"] for row in results):
             write_report(
-                args.output_prefix, f"scale{scale}-not-qualified.json", {"passed": False, "reason": "resident-input OOM"}
+                args.output_prefix, f"scale{scale}-not-qualified.json", {"passed": False, "reason": "streamed-input OOM"}
             )
     write_report(
         args.output_prefix,

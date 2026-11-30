@@ -45,10 +45,15 @@ The sampling-scale arms increase both prompt batch and group size: scale2 is
 minibatch scales with the prompt batch so one batch remains one optimizer
 update; microbatch size stays one. They retain L3r's staleness3, step0 anchor,
 validation25 and EMA5 on the same in-training subset, for50 steps. Both use
-PP24 and repaired image867. Full scaled minibatch inputs must be measured:
-the activation-slot sizing guard alone does not cover the native GPU-resident
-microbatch buffer. Trainer and rollout qualification jobs use interactive
-priority, write no checkpoint and remain separate from the50-step arms.
+PP24 and repaired image867. The trainer streams host-resident inputs when the
+1F1B scheduler pulls each microbatch. Its qualification reserves distinct
+legal-max input payloads for a conservative PP-size-plus-one window, including
+one transient staging slot, beside the activation guard. It retains full
+48-layer replay routes and TIS weights, the 131072/98304 limits, captured routes
+and 10% GPU headroom requirement. Each scale's timing and guard verdict is
+saved before starting a larger case. Actual full minibatch host peaks and
+2048/8192-update times remain measured separately. Trainer and rollout probes
+use interactive priority and write no checkpoint.
 
 The staleness-1 arm repeats L10r's learning rates and frozen training inputs
 with a maximum rollout staleness of one completed policy update. It validates
