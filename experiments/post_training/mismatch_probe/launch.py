@@ -61,7 +61,6 @@ HEAD_PRECISION = {
 }
 
 FP32_HEAD_DTYPE = "float32"
-BF16_HEAD_DTYPE = "bfloat16"
 # vLLM engine-config keys that select the LM head's dtype on load.
 HF_OVERRIDES_KEY = "hf_overrides"
 HEAD_DTYPE_KEY = "head_dtype"

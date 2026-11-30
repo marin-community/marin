@@ -66,6 +66,9 @@ TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
 # one turn's budget, and the extra allowance a stalled attempt may use.
 TURN_TIMEOUT_SECONDS = 1800
 ATTEMPT_TIMEOUT_SECONDS = 2280
+# Container setup and cleanup budgets shared by trial and agent settings.
+SETUP_TIMEOUT_SECONDS = 360
+CLEANUP_TIMEOUT_SECONDS = 120
 
 
 def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
@@ -108,7 +111,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                         "attempt_timeout": ATTEMPT_TIMEOUT_SECONDS,
                         "total_turn_timeout": TURN_TIMEOUT_SECONDS,
                         "model_turn_timeout": TURN_TIMEOUT_SECONDS,
-                        "cleanup_timeout": 120,
+                        "cleanup_timeout": CLEANUP_TIMEOUT_SECONDS,
                     },
                 },
                 "remote_judge": {
@@ -235,7 +238,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
             "installed_agent": {
                 "agent": {
                     "name": "pi",
-                    "override_setup_timeout_sec": 360,
+                    "override_setup_timeout_sec": SETUP_TIMEOUT_SECONDS,
                     "kwargs": {
                         "version": "0.87.0",
                         "mcp_adapter_version": "7.0.0",
@@ -249,9 +252,9 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                         "compaction_reserve_tokens": MAX_NEW_TOKENS_PER_TURN,
                     },
                 },
-                "setup_timeout": 360,
+                "setup_timeout": SETUP_TIMEOUT_SECONDS,
                 "run_timeout": TURN_TIMEOUT_SECONDS,
-                "cleanup_timeout": 120,
+                "cleanup_timeout": CLEANUP_TIMEOUT_SECONDS,
                 "service_startup_timeout": 60,
                 "service_shutdown_timeout": 60,
                 "trial_reward_key": "reward",

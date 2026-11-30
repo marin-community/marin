@@ -89,7 +89,12 @@ def use_fp32_output_projection(projection: nn.Module) -> None:
 
 
 def install_fp32_output_projection(model_chunks) -> None:
-    """Enable the FP32 head on supported TP1 GPT output layers."""
+    """Install the FP32 head on the PP-last-stage output layer.
+
+    Raises ValueError when the last stage's output layer is not a TP1,
+    non-sequence-parallel ColumnParallelLinear without deferred gradients,
+    since those layouts cannot host the FP32 head.
+    """
     # megatron.core is optional in CPU test environments: tests stub these
     # modules in sys.modules before calling this function, so the imports
     # must stay local to keep this module importable without megatron.
