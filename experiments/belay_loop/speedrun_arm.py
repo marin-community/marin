@@ -146,7 +146,7 @@ LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
 HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
 # AIR joint search: softcap carries the same accepted head law and radius start.
 SOFTCAP_HLW_VARIANTS = {}
-for _setting in ("d512", "speedrun", "d768", "d1024", "d1280"):  # d768-d1280: node scr (softcap at every rung)
+for _setting in ("d512", "speedrun", "d768", "d1024", "d1280", "d1536"):  # d768-d1280: node scr (softcap at every rung)
     _variant = f"softcap-tld-hlw-{_setting}"
     SOFTCAP_HLW_VARIANTS[_variant] = _setting
     VARIANTS[_variant] = (VARIANTS["tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))

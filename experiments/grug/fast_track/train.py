@@ -1095,6 +1095,10 @@ def _run_grug_local(config: GrugRunConfig) -> None:
 
     trainer = config.trainer.trainer
     trainer.initialize()
+    historical_pair = os.environ.get("BELAY_PAIR_VARIANT") == "historical-center"
+    if historical_pair:
+        from experiments.belay import d1536_verify as pair_log
+        pair_log.require_online(config)
     levanter.tracker.log_configuration(config)
 
     run_id = trainer.id
@@ -1160,6 +1164,8 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             batch_schedule=batch_schedule,
             key=data_key,
         )
+        if historical_pair:
+            pair_log.restored_receipt(state.step)
         train_loader = build_train_loader(
             train_dataset,
             batch_schedule=batch_schedule,
@@ -1445,6 +1451,10 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     callbacks.ProgressEvent.CHECKPOINT_FINISHED,
                 ):
                     checkpointer.on_step(tree=step_state, step=step + 1)
+                    if historical_pair and step == 0:
+                        checkpointer.wait_until_finished()
+                        if jax.process_index() == 0:
+                            pair_log.write("started-step-one.json", {"expected_checkpoint": 1})
             if step % GC_EVERY_STEPS == 0:
                 gc.collect()
                 gc.freeze()

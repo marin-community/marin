@@ -50,6 +50,7 @@ SETTINGS: dict[str, tuple[str, int, int, int]] = {
     "d768": ("d768", 768, 128, 30389),
     "d1024": ("d1024", 1024, 256, 39210),
     "d1280": ("d1280", 1280, 1024, 20023),
+    "d1536": ("d1536", 1536, 1024, 35568),
 }
 # Measured MuonC / WN (c = 1) end logit-scale ratios (L170; speedrun tdg r2275 dlog_eff_end -0.79043).
 MEASURED_DEFICIT = {
@@ -106,7 +107,7 @@ def derived_c(setting: str) -> float:
 def fit_params(exclude: str = HELD_OUT) -> tuple[float, float]:
     """(a, b) of log G = a + b log S_A over the measured settings other than ``exclude``."""
     pts = []
-    for s in SETTINGS:
+    for s in MEASURED_DEFICIT:
         if s == exclude:
             continue
         q = quantities(s)
@@ -124,7 +125,7 @@ def fitted_c(setting: str) -> float:
 
 
 def derived_errors() -> dict[str, float]:
-    return {s: abs(math.log(derived_c(s) / MEASURED_DEFICIT[s])) for s in SETTINGS}
+    return {s: abs(math.log(derived_c(s) / MEASURED_DEFICIT[s])) for s in MEASURED_DEFICIT}
 
 
 def derived_passes() -> bool:
@@ -144,7 +145,7 @@ def registration() -> dict:
                  "derived_passes": float(derived_passes()), "training_c_source": 0.0 if derived_passes() else 1.0,
                  "hlw_law_logc_abs_err_max_over_5": max(errs.values()),
                  "hlw_law_settings_over_0.25": float(sum(1 for e in errs.values() if e > FAIL_LOGC))}  # fmt: skip
-    for s in SETTINGS:
+    for s in MEASURED_DEFICIT:
         q = quantities(s)
         for k in ("adam_lr", "S_A", "K", "log_E0", "sigma0"):
             out[f"{s}/{k}"] = q[k]

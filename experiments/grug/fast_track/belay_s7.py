@@ -84,6 +84,7 @@ RUNGS: dict[str, tuple[str, int, tuple[str, ...]]] = {
     "d512": ("d512", 10767, ()),
     "d768": ("d768", 30389, ()),
     "d1024": ("d1024", 39210, ()),
+    "d1536": ("d1536", 35568, ("--nodes", "4", "--expert-axis-size", "8", "--batch-size", "1024", "--loader-buffer-batches", "16", "--model-set", "num_layers=20")),
     "d1280": (
         "d1280",
         20023,

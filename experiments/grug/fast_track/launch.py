@@ -63,7 +63,7 @@ from experiments.grug.fast_track.train import (
 from experiments.grug.moe.launch_datakit_moe_mix import _val_component
 
 # Run defaults.
-LADDER_SIZES = ("d512", "d768", "d1024", "d1280")
+LADDER_SIZES = ("d512", "d768", "d1024", "d1280", "d1536")
 DEFAULT_WANDB_PROJECT = "marin_moe"
 # Default tokens-per-active-param budgets defining each variant's baseline: dense compute-optimal, MoE 3x.
 DENSE_TPP = 20
@@ -226,6 +226,8 @@ def _h100_ladder_rung(size: str) -> H100LadderRung:
         return H100LadderRung(SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, baseline_batch=128)
     if size == "d1024":
         return H100LadderRung(SmallShape(1024, 12, 8, 2, 1), gpus_per_task=8, baseline_batch=256)
+    if size == "d1536":
+        return H100LadderRung(SmallShape(1536, 20, 12, 2, 1), gpus_per_task=8, baseline_batch=1024, attn_res_remat_attention=True)
     if size == "d1280":
         return H100LadderRung(
             SmallShape(1280, 14, 10, 2, 1),
