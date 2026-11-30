@@ -1153,8 +1153,6 @@ def _submit_root(args) -> int:
 
 MODES = (
     "identity-exact",
-
-
     "embedding-cpu",
     "embedding-execution",
     "identity-overlap-refresh",
@@ -1266,7 +1264,6 @@ def build_parser() -> argparse.ArgumentParser:
     exact_parser.add_argument("--job-name")
     exact_parser.add_argument("--output-ref", type=Path)
 
-
     cpu_parser = modes.add_parser("embedding-cpu", help="Fill exact CPU caches with registered partition shards")
     cpu_parser.add_argument(
         "--action",
@@ -1362,8 +1359,6 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "embedding-execution": mode_embedding_execution,
         "identity-exact": mode_identity_exact,
-
-
         "embedding-cpu": mode_embedding_cpu,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,
