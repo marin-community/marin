@@ -186,7 +186,7 @@ def converted_outputs(job: StageJob, result: ConversionResult, grader: dict[str,
 def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Convert staged bytes through QUICK; unsealed attempts cannot mix partial shards."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
-    if job.execution.policy.mode is not IngestMode.INGEST:
+    if job.execution.policy.mode is IngestMode.REPAIR:
         require_starting_state(job.execution.policy, read_ref(job.inputs.artifacts["starting-declarations"]))
     output = prefix_join(job.output_root, "converted.json")
     target = StoragePath(output)

@@ -1,4 +1,4 @@
-# atlas-ingest, atlas-repair and atlas-requalify
+# atlas-ingest and atlas-repair
 
 These commands qualify one source through the same sealed artifact graph. Each
 has its own eligibility gate, checked before a queue claim, issue comment or
@@ -8,17 +8,6 @@ payload transfer:
   its maintained pending intake and metadata exclusions.
 - `atlas-repair` accepts an existing, immutable pinned Excluded source with typed
   Reasons. Its configured dataset and revision must match the declaration.
-- `atlas-requalify` accepts an existing, immutable pinned Admitted (Available) or
-  Pending source whose config carries a typed requalification: a `defect` naming
-  what must be re-proven (for example `changed-bytes-controls` — an admitted or
-  pending release's changed-bytes rows whose outcomes verify only through fresh
-  oracle/noop control pairs), an `evidence` pin of the ruling or defect record, and
-  a `build_context_root` pinning the defect's digest-keyed build-context archives.
-  The defect's scope — the rows the converter selects (a requalify converter selects
-  its pinned release's changed rows) — runs the graph's backend/oracle controls in
-  full, on the x86 CPU nodes through amd64 twins the stage builds from those
-  contexts. An Excluded source belongs to atlas-repair; a source without a typed
-  requalification block is refused, and no mode relabels a status to fit its gate.
 
 An Available, Pending, Deprecated, unpinned or reasonless source cannot enter
 repair. A known source cannot enter ingest. These commands do not change the
