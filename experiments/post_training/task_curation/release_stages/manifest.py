@@ -137,3 +137,17 @@ class HistoryStagingReceipt(Artifact):
 def sealed_contract_rows(document: dict) -> list[dict]:
     """The derived-contract rows of a sealed ``fresh-contracts.json`` (``{"contracts": [...]}``)."""
     return document["contracts"]
+
+
+def seal_json(path: str, value: dict) -> ArtifactRef:
+    """Seal JSON once with digest and byte-identical readback."""
+    raw = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+    target = StoragePath(path)
+    if target.exists():
+        if target.read_bytes() != raw:
+            raise ValueError(f"sealed artifact {path} exists with different content; use a new output root")
+    else:
+        target.write_bytes(raw, auto_mkdir=True)
+    if target.read_bytes() != raw:
+        raise ValueError(f"seal readback mismatch at {path}")
+    return ArtifactRef(uri=str(target), sha256=hashlib.sha256(raw).hexdigest())

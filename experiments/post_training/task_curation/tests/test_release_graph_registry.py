@@ -58,6 +58,7 @@ EXPECTED_NODES = (
     "compose_manifest",
     "curriculum_compose",
     "identity_backend_compose",
+    "identity_review_binding",
     "history_staging",
     "text_scan_region[alpha]",
     "text_scans",
@@ -184,7 +185,7 @@ def test_selected_document_stage_gates_its_dependencies(tmp_path, monkeypatch, r
 def test_independent_stages_run_as_siblings():
     """The parallel stages share no edges: the runner schedules them concurrently."""
     built = release_graph(fixture_plan())
-    names = {handle.name for handle in built.stages.values()}
+    names = {node["name"] for node in graph_nodes(built)}
     for key in ("identity_backend_compose", "history_staging", "qc_browse_plan", "census"):
         handle = built.stages[key]
         for dep in handle.deps:

@@ -24,6 +24,7 @@ mode seals both documents and receipts write-once with byte-identical readback.
 import argparse
 import hashlib
 import json
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,11 +55,18 @@ from experiments.post_training.task_curation.release_stages.fingerprint_index im
     REGISTRY_INDEX_RELPATH,
     registry_index_document,
 )
+from experiments.post_training.task_curation.release_stages.identity_overlap_refresh import (
+    IdentityOverlapScope,
+    refresh_root,
+    verified_refresh,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import seal_json as seal
 from infra.marina.apps.rl_data_catalog.server.duplicate_folding import SourceStanding, fold_groups
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
 STAGE = "identity_backend_compose"
+PAIR_BINDING_STAGE = "identity_review_binding"
 RegistryReader = Callable[[RegistryReference], dict[str, Any]]
 
 
@@ -77,6 +85,8 @@ class IdentityBackendComposeInputs:
     registry_index: ArtifactRef
     expected_target_count: int
     removed_sources: tuple[str, ...] = ()
+    release_plan: ArtifactRef | None = None
+    pair_review_binding: ArtifactRef | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -93,12 +103,13 @@ class IdentityBackendComposeInputs:
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
-def read_bundled_registry_index(pin: ArtifactRef) -> dict:
+def read_bundled_registry_index(pin: ArtifactRef, *, source_revision: str | None = None) -> dict:
     """The registry index travels as a digest, not a path: when the pin matches the
     bundled repo-relative file, the stage reads that file — a deriving machine's
     absolute path never becomes a stage's read path (the in-region bundle has no such
-    filesystem). A pin that does not match the bundled bytes reads through the storage
-    layer (the tests' injected indexes; a genuinely divergent pin fails there)."""
+    filesystem). A continuation on a newer checkout may read the frozen revision's
+    same known files, still requiring exact digest equality. External pins read
+    through the storage layer and retain its digest check."""
     for relative in (REGISTRY_INDEX_RELPATH, LEGACY_REGISTRY_INDEX_RELPATH):
         path = _REPO_ROOT / relative
         if not path.is_file():
@@ -106,6 +117,16 @@ def read_bundled_registry_index(pin: ArtifactRef) -> dict:
         payload = path.read_bytes()
         if hashlib.sha256(payload).hexdigest() == pin.sha256:
             return registry_index_document(json.loads(payload))
+    if source_revision is not None:
+        for relative in (REGISTRY_INDEX_RELPATH, LEGACY_REGISTRY_INDEX_RELPATH):
+            archived = subprocess.run(
+                ["git", "show", f"{source_revision}:{relative.as_posix()}"],
+                cwd=_REPO_ROOT,
+                capture_output=True,
+                check=False,
+            )
+            if archived.returncode == 0 and hashlib.sha256(archived.stdout).hexdigest() == pin.sha256:
+                return registry_index_document(json.loads(archived.stdout))
     return read_ref(pin)
 
 
@@ -115,20 +136,6 @@ def read_ref(ref: ArtifactRef) -> dict[str, Any]:
     if hashlib.sha256(payload).hexdigest() != ref.sha256:
         raise ValueError(f"sealed reference digest mismatch: {ref.uri}")
     return json.loads(payload)
-
-
-def seal(path: str, value: dict[str, Any]) -> ArtifactRef:
-    """Write-once seal with byte-identical readback; returns the artifact reference."""
-    raw = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
-    target = StoragePath(path)
-    if target.exists():
-        if target.read_bytes() != raw:
-            raise ValueError(f"sealed artifact {path} exists with different content; use a new output root")
-    else:
-        target.write_bytes(raw, auto_mkdir=True)
-    if target.read_bytes() != raw:
-        raise ValueError(f"seal readback mismatch at {path}")
-    return ArtifactRef(uri=str(target), sha256=hashlib.sha256(raw).hexdigest())
 
 
 def verify_backend_alignment(
@@ -199,6 +206,19 @@ class ArchivedPairReview(BaseModel):
 
 
 @dataclass(frozen=True)
+class PairReviewSelection:
+    reviews: tuple[DuplicateReview, ...]
+    archived: tuple[ArchivedPairReview, ...]
+    missing: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class TargetPopulationEvidence:
+    fingerprints: dict[str, SourceFingerprint]
+    candidates: tuple[PairReviewCandidate, ...]
+
+
+@dataclass(frozen=True)
 class TargetIdentities:
     fingerprints: dict[str, SourceFingerprint]
     reviews: tuple[DuplicateReview, ...]
@@ -228,7 +248,7 @@ def _review_candidates(
 
 def _select_pair_reviews(
     candidates: list[PairReviewCandidate], fingerprints: dict[str, SourceFingerprint | None]
-) -> tuple[tuple[DuplicateReview, ...], tuple[ArchivedPairReview, ...]]:
+) -> PairReviewSelection:
     """Resolve applicability before conflicts; never serve a stale population measurement."""
     selected: dict[tuple[str, str], DuplicateReview] = {}
     archived = []
@@ -269,20 +289,13 @@ def _select_pair_reviews(
         if key in selected and selected[key] != review:
             raise ValueError(f"conflicting fresh pair reviews for {pair.left}/{pair.right}")
         selected[key] = review
-    missing = sorted(stale_pairs - selected.keys())
-    if missing:
-        raise ValueError(f"fresh review measurement inputs disagree: no current review for {missing}")
-    return tuple(selected.values()), tuple(archived)
+    return PairReviewSelection(tuple(selected.values()), tuple(archived), tuple(sorted(stale_pairs - selected.keys())))
 
 
-def fetch_target_identities(
-    index: dict[str, Any],
-    targets: tuple[str, ...],
-    reader: RegistryReader,
-    *,
-    retained_fingerprints: dict[str, SourceFingerprint | None] | None = None,
-) -> TargetIdentities:
-    """Read pinned target fingerprints and select reviews for the composed populations."""
+def _read_target_records(
+    index: dict[str, Any], targets: tuple[str, ...], reader: RegistryReader
+) -> TargetPopulationEvidence:
+    """Read exact target fingerprints and all candidate review provenance."""
     sources = index.get("sources")
     if not isinstance(sources, dict):
         raise ValueError("registry index carries no sources mapping")
@@ -307,8 +320,128 @@ def fetch_target_identities(
             )
         fingerprints[target] = fingerprint
         candidates.extend(_review_candidates(document, target, _registry_reference(entry)))
-    reviews, archived = _select_pair_reviews(candidates, {**(retained_fingerprints or {}), **fingerprints})
-    return TargetIdentities(fingerprints, reviews, archived)
+    return TargetPopulationEvidence(fingerprints, tuple(candidates))
+
+
+def fetch_target_identities(
+    index: dict[str, Any],
+    targets: tuple[str, ...],
+    reader: RegistryReader,
+    *,
+    retained_fingerprints: dict[str, SourceFingerprint | None],
+    additional_reviews: tuple[PairReviewCandidate, ...] = (),
+) -> TargetIdentities:
+    """Select only reviews applicable to the complete, explicitly selected population map."""
+    records = _read_target_records(index, targets, reader)
+    selection = _select_pair_reviews(
+        [*records.candidates, *additional_reviews], {**retained_fingerprints, **records.fingerprints}
+    )
+    if selection.missing:
+        raise ValueError(f"fresh review measurement inputs disagree: no current review for {selection.missing}")
+    return TargetIdentities(records.fingerprints, selection.reviews, selection.archived)
+
+
+def required_overlap_scope(
+    inputs: IdentityBackendComposeInputs, reader: RegistryReader = read_registry_document
+) -> IdentityOverlapScope:
+    """Derive the missing pair scope exclusively from the release's frozen authority."""
+    if inputs.release_plan is None:
+        raise ValueError("Pair refresh requires the immutable release-plan reference")
+    prior = canonical_identity_survey(read_ref(inputs.prior_identity))
+    retained = {
+        key: fp for key, fp in prior.fingerprints.items() if key not in set(inputs.targets) | set(inputs.removed_sources)
+    }
+    records = _read_target_records(
+        read_bundled_registry_index(inputs.registry_index, source_revision=inputs.source_revision),
+        inputs.targets,
+        reader,
+    )
+    fingerprints = {**retained, **records.fingerprints}
+    selection = _select_pair_reviews(list(records.candidates), fingerprints)
+    needed = {key for pair in selection.missing for key in pair}
+    selected = {}
+    for key in sorted(needed):
+        fingerprint = fingerprints[key]
+        if fingerprint is None:
+            raise ValueError(f"Refresh source has no population fingerprint: {key}")
+        selected[key] = fingerprint
+    return IdentityOverlapScope(
+        plan=inputs.release_plan,
+        release_id=inputs.release_id,
+        snapshot_id=inputs.snapshot_id,
+        source_revision=inputs.source_revision,
+        output_root=inputs.output_root,
+        pairs=selection.missing,
+        fingerprints=selected,
+    )
+
+
+def run_pair_review_binding(
+    inputs: IdentityBackendComposeInputs,
+    *,
+    dry_run: bool,
+    registry_reader: RegistryReader = read_registry_document,
+    feeds: tuple[Path, ...] | None = None,
+) -> dict:
+    """Bind a completed CPU refresh to exactly the pair evidence this release lacks."""
+    alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
+    alerts.stage_started(inputs.release_id, PAIR_BINDING_STAGE, {"dry_run": dry_run}, alert_feeds)
+    try:
+        proof = _pair_review_binding(inputs, dry_run=dry_run, registry_reader=registry_reader)
+        alerts.stage_finished(
+            inputs.release_id,
+            PAIR_BINDING_STAGE,
+            {"pairs": len(proof["scope"]["pairs"]), "dry_run": dry_run},
+            alert_feeds,
+        )
+        return proof
+    except Exception as error:
+        alerts.stage_failed(
+            inputs.release_id, PAIR_BINDING_STAGE, {"error": str(error)[:500], "dry_run": dry_run}, alert_feeds
+        )
+        raise
+
+
+def _pair_review_binding(
+    inputs: IdentityBackendComposeInputs, *, dry_run: bool, registry_reader: RegistryReader
+) -> dict:
+    scope = required_overlap_scope(inputs, registry_reader)
+    survey = None
+    if scope.pairs:
+        survey, _ = verified_refresh(scope, refresh_root(inputs.output_root))
+    document = {
+        "kind": "atlas-identity-pair-binding-v1",
+        "scope": scope.model_dump(mode="json"),
+        "survey": survey.model_dump(mode="json") if survey is not None else None,
+    }
+    if dry_run:
+        return {**document, "dry_run": True}
+    reference = seal(str(StoragePath(inputs.output_root) / "pair-review-binding.json"), document)
+    return {**document, "receipt": reference.model_dump(mode="json"), "dry_run": False}
+
+
+def _bound_review_candidates(
+    inputs: IdentityBackendComposeInputs, reader: RegistryReader
+) -> tuple[PairReviewCandidate, ...]:
+    if inputs.pair_review_binding is None:
+        return ()
+    binding = read_ref(inputs.pair_review_binding)
+    if binding["kind"] != "atlas-identity-pair-binding-v1":
+        raise ValueError("Invalid identity pair binding")
+    scope = required_overlap_scope(inputs, reader)
+    if IdentityOverlapScope.model_validate(binding["scope"]) != scope:
+        raise ValueError("Identity pair binding belongs to another frozen scope")
+    if not scope.pairs:
+        if binding["survey"] is not None:
+            raise ValueError("Unexpected refreshed reviews for an empty scope")
+        return ()
+    reference, reviews = verified_refresh(scope, refresh_root(inputs.output_root))
+    if ArtifactRef.model_validate(binding["survey"]) != reference:
+        raise ValueError("Identity binding survey changed after verification")
+    return tuple(
+        PairReviewCandidate(row.similarity.left, reference, canonical_sha256(row.model_dump(mode="json")), row)
+        for row in reviews
+    )
 
 
 def _registry_reference(entry: dict[str, Any]) -> RegistryReference | ArtifactRef:
@@ -430,7 +563,7 @@ def _compose(
     composed_sources = verify_backend_alignment(prior_backend, fresh, targets, inputs.removed_sources)
     backend_survey = compose_backend_survey(prior_backend, fresh, composed_sources, snapshot_id=inputs.snapshot_id)
 
-    index = read_bundled_registry_index(inputs.registry_index)
+    index = read_bundled_registry_index(inputs.registry_index, source_revision=inputs.source_revision)
     registry_revision = index.get("revision")
     if not isinstance(registry_revision, str) or not registry_revision:
         raise ValueError("registry index carries no revision")
@@ -441,7 +574,11 @@ def _compose(
         if source_id not in set(inputs.removed_sources) | set(targets)
     }
     fresh_identities = fetch_target_identities(
-        index, targets, registry_reader, retained_fingerprints=retained_fingerprints
+        index,
+        targets,
+        registry_reader,
+        retained_fingerprints=retained_fingerprints,
+        additional_reviews=_bound_review_candidates(inputs, registry_reader),
     )
     identity_survey = compose_identity_survey(
         prior_identity, targets, inputs.removed_sources, fresh_identities, inputs.snapshot_id
@@ -470,6 +607,9 @@ def _compose(
         "retained_review_count": len(identity_survey.reviews) - len(fresh_identities.reviews),
         "pair_reviews_touching_targets": len(fresh_identities.reviews),
         "archived_pair_reviews": [review.model_dump(mode="json") for review in fresh_identities.archived_reviews],
+        "pair_review_binding": (
+            inputs.pair_review_binding.model_dump(mode="json") if inputs.pair_review_binding else None
+        ),
     }
     replaced = set(targets) & set(prior_identity.fingerprints)
     if replaced:

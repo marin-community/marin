@@ -39,7 +39,9 @@ release-identifying values never appear in stage source (``guard.py`` enforces i
 """
 
 import argparse
+import hashlib
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -71,6 +73,8 @@ from experiments.post_training.task_curation.release_stages import (
 )
 from experiments.post_training.task_curation.release_stages import (
     guard,
+    identity_backend_compose,
+    identity_overlap_refresh,
     preflight_slices,
     publication_census,
     published_release,
@@ -101,6 +105,7 @@ from experiments.post_training.task_curation.release_stages.guard import (
     repo_head,
 )
 from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_inventory
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref, seal_json
 from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
 from experiments.post_training.task_curation.release_stages.plan_derivation import (
     derive_release_plan,
@@ -381,6 +386,98 @@ def mode_run(args) -> int:
             " continue with the same plan and artifact prefix from a clean landed"
             " workstation checkout using `atlas-release --version <release-id> --plan <plan> run`"
         )
+    return 0
+
+
+def mode_identity_overlap_refresh(args) -> int:
+    """Plan, submit, or execute a registered exact-pair regional measurement."""
+    # This module owns the submission environment; the shared worker helper imports
+    # it, so defer that import until the CLI dispatch has completed initialization.
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        WorkerSubmission,
+        require_clean_landed_checkout,
+        submit_worker,
+    )
+
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        plan = _plan_document(args)
+        revision = require_clean_landed_checkout()
+        config = preflight_slices.identity_graph_config(plan, "identity_review_binding")
+        inputs = typed_inputs(identity_backend_compose.IdentityBackendComposeInputs, config)
+        scope = identity_backend_compose.required_overlap_scope(inputs)
+        if args.pair_count is None or len(scope.pairs) != args.pair_count or not scope.pairs:
+            raise ValueError("Prepared pair scope differs from the registered pair count")
+        if not args.cluster or args.output_ref is None:
+            raise ValueError("Preparation requires --cluster and --output-ref")
+        tree = subprocess.check_output(["git", "rev-parse", f"{revision}^{{tree}}"], cwd=REPO_ROOT, text=True).strip()
+        execution = identity_overlap_refresh.IdentityOverlapInputs(
+            scope=scope,
+            producer_revision=revision,
+            producer_tree_sha=tree,
+            cluster=args.cluster,
+            artifact_root=identity_overlap_refresh.refresh_root(inputs.output_root),
+            expected_pairs=args.pair_count,
+        )
+        digest = hashlib.sha256(
+            (json.dumps(execution.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode()
+        ).hexdigest()
+        reference = seal_json(
+            str(StoragePath(execution.artifact_root) / "inputs" / f"{digest}.json"), execution.model_dump(mode="json")
+        )
+        args.output_ref.write_text(reference.model_dump_json() + "\n")
+        print(
+            json.dumps(
+                {
+                    "inputs": reference.model_dump(mode="json"),
+                    "pairs": len(scope.pairs),
+                    "sources": len(scope.fingerprints),
+                    "population_tasks": sum(fp.task_count for fp in scope.fingerprints.values()),
+                }
+            )
+        )
+        return 0
+    if args.inputs is None:
+        raise ValueError("Refresh submission and execution require --inputs")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    execution = identity_overlap_refresh.IdentityOverlapInputs.model_validate(read_ref(reference))
+    if args.version != execution.scope.release_id or args.plan != execution.scope.plan.uri:
+        raise ValueError("Refresh CLI selection differs from its frozen release scope")
+    if args.action == "run":
+        logging.basicConfig(level=logging.INFO)
+        result = identity_overlap_refresh.run_refresh(reference, repo_root=REPO_ROOT)
+        print("MEASURED_IDENTITY_PAIRS " + result.model_dump_json())
+        return 0
+    if not args.job_name or args.cluster != execution.cluster:
+        raise ValueError("Submission requires the registered job name and exact cluster")
+    if require_clean_landed_checkout() != execution.producer_revision:
+        raise ValueError("Submission checkout differs from the sealed refresh producer")
+    job = submit_worker(
+        execution,
+        WorkerSubmission(
+            name=args.job_name,
+            resources=ResourceSpec(cpu=8, memory="64GiB", disk="200GiB"),
+            timeout=Duration.from_hours(2),
+            secrets=(),
+            references={"identity-overlap-inputs.ref.json": reference},
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "atlas-release",
+                "--version",
+                execution.scope.release_id,
+                "--plan",
+                execution.scope.plan.uri,
+                "identity-overlap-refresh",
+                "--action",
+                "run",
+                "--inputs",
+                "identity-overlap-inputs.ref.json",
+            ),
+        ),
+    )
+    print("SUBMITTED_IDENTITY_PAIRS " + job)
     return 0
 
 
@@ -713,7 +810,17 @@ def _submit_root(args) -> int:
         shutil.rmtree(snapshot, ignore_errors=True)
 
 
-MODES = ("plan", "release", "preflight", "run", "status", "submit", "stage-prior-census", "publication-check")
+MODES = (
+    "identity-overlap-refresh",
+    "plan",
+    "release",
+    "preflight",
+    "run",
+    "status",
+    "submit",
+    "stage-prior-census",
+    "publication-check",
+)
 # Flags that consume the following token (so the selection scan does not read a
 # flag's value as the stage selection).
 _VALUE_FLAGS = ("--version", "--plan", "--source-revision", "--watchdog-feed", "--landing-log")
@@ -795,6 +902,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("plan", help="Print the lowered graph; I/O-free")
+    overlap_parser = modes.add_parser(
+        "identity-overlap-refresh", help="Measure registered exact source pairs at frozen inputs"
+    )
+    overlap_parser.add_argument("--action", choices=("prepare", "submit", "run"), default="prepare")
+    overlap_parser.add_argument("--inputs", type=Path, help="Digest-bound input reference file")
+    overlap_parser.add_argument("--cluster")
+    overlap_parser.add_argument("--job-name")
+    overlap_parser.add_argument("--pair-count", type=int)
+    overlap_parser.add_argument("--output-ref", type=Path)
+
     modes.add_parser("publication-check", help="Validate the complete published cut; no SQL or artifact writes")
     prior_parser = modes.add_parser("stage-prior-census", help="Stage SHA-pinned prior census metadata for a re-cut")
     prior_parser.add_argument("--census-file", type=Path, required=True)
@@ -853,6 +970,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ[guard.ATLAS_PUSH_LOG_ENV] = args.landing_log
     handlers = {
         "run": mode_run,
+        "identity-overlap-refresh": mode_identity_overlap_refresh,
         "plan": mode_plan,
         "preflight": mode_preflight,
         "release": mode_release,

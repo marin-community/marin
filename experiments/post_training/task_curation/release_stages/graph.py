@@ -646,6 +646,11 @@ def _execute_identity_backend_compose(config: dict) -> dict:
     return identity_backend_compose_stage.run_identity_backend_compose(inputs, dry_run=False)
 
 
+def _execute_identity_review_binding(config: dict) -> dict:
+    inputs = typed_inputs(identity_backend_compose_stage.IdentityBackendComposeInputs, config)
+    return identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=False)
+
+
 def _execute_backend_validation(config: dict) -> dict:
     inputs = typed_inputs(backend_validation_stage.BackendValidationInputs, config)
     return backend_validation_stage.run_backend_validation(inputs, dry_run=False, repo_root=REPO_ROOT)
@@ -776,6 +781,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "embed": _execute_embed,
     "curriculum_compose": _execute_curriculum_compose,
     "identity_backend_compose": _execute_identity_backend_compose,
+    "identity_review_binding": _execute_identity_review_binding,
     "backend_validation": _execute_backend_validation,
     "fresh_qc_index": _execute_fresh_qc_index,
     "history_staging": _execute_history_staging,
@@ -1089,6 +1095,13 @@ class StageSpec:
 
 
 _STAGE_SPECS: dict[str, StageSpec] = {
+    "identity_review_binding": StageSpec(
+        "identity_review_binding",
+        "identity_review_binding",
+        identity_backend_compose_stage.__name__,
+        ("backend_validation",),
+        False,
+    ),
     "publication_census": StageSpec(
         "publication_census", "publication_census", publication_census_stage.__name__, ("declarations", "census"), False
     ),
@@ -1119,7 +1132,7 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         "identity_backend_compose",
         "identity_backend_compose",
         identity_backend_compose_stage.__name__,
-        ("backend_validation",),
+        ("backend_validation", "identity_review_binding"),
         True,
         receipt_key="documents.identity_receipt",
     ),
@@ -1749,32 +1762,56 @@ def _backend_validation_step(plan: ReleasePlan, census_inputs: ArtifactStep) -> 
     )
 
 
-def _identity_backend_compose_step(plan: ReleasePlan, backend_validation: ArtifactStep) -> ArtifactStep[StageReceipt]:
-    spec = _STAGE_SPECS["identity_backend_compose"]
-    identity = _identity_fields(plan, "release_id", "snapshot_id", "source_revision", "targets", "expected_source_count")
+def _identity_compose_inputs(
+    plan: ReleasePlan, ctx: StepContext, backend: ArtifactStep, plan_handle: ArtifactStep
+) -> dict:
+    document = ctx.resolved(plan_handle)
+    return {
+        "release_id": plan.release_id,
+        "snapshot_id": plan.snapshot_id,
+        "source_revision": plan.source_revision,
+        "output_root": stage_output_root(plan, "identity-backend"),
+        "targets": plan.targets,
+        "removed_sources": plan.removed_sources,
+        "prior_identity": _ref_dict(plan.pins.prior_identity),
+        "prior_backend": _ref_dict(plan.pins.prior_backend),
+        "fresh_backend_receipt": _resolved_receipt(ctx, backend),
+        "registry_index": _ref_dict(plan.pins.registry_index),
+        "expected_target_count": len(plan.targets),
+        "release_plan": {"uri": document.uri, "sha256": document.sha256},
+    }
 
+
+def _identity_review_binding_step(plan: ReleasePlan, backend: ArtifactStep, plan_handle: ArtifactStep) -> ArtifactStep:
+    return _stage_step(
+        plan,
+        "identity_review_binding",
+        _STAGE_SPECS["identity_review_binding"],
+        (backend, plan_handle),
+        build_inputs=lambda ctx: _identity_compose_inputs(plan, ctx, backend, plan_handle),
+        identity=_identity_fields(plan, "snapshot_id", "source_revision", "targets", "removed_sources", "pins"),
+        inputs_type=identity_backend_compose_stage.IdentityBackendComposeInputs,
+    )
+
+
+def _identity_backend_compose_step(
+    plan: ReleasePlan, backend_validation: ArtifactStep, plan_handle: ArtifactStep, binding: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
     def build_inputs(ctx: StepContext) -> dict:
         return {
-            "release_id": plan.release_id,
-            "snapshot_id": plan.snapshot_id,
-            "source_revision": plan.source_revision,
-            "output_root": stage_output_root(plan, "identity-backend"),
-            "targets": plan.targets,
-            "removed_sources": plan.removed_sources,
-            "prior_identity": _ref_dict(plan.pins.prior_identity),
-            "prior_backend": _ref_dict(plan.pins.prior_backend),
-            "fresh_backend_receipt": _resolved_receipt(ctx, backend_validation),
-            "registry_index": _ref_dict(plan.pins.registry_index),
-            "expected_target_count": len(plan.targets),
+            **_identity_compose_inputs(plan, ctx, backend_validation, plan_handle),
+            "pair_review_binding": _resolved_receipt(ctx, binding),
         }
 
     return _stage_step(
         plan,
         "identity_backend_compose",
-        spec,
-        (backend_validation,),
+        _STAGE_SPECS["identity_backend_compose"],
+        (backend_validation, plan_handle, binding),
         build_inputs=build_inputs,
-        identity=identity,
+        identity=_identity_fields(
+            plan, "release_id", "snapshot_id", "source_revision", "targets", "expected_source_count"
+        ),
         inputs_type=identity_backend_compose_stage.IdentityBackendComposeInputs,
         resources=_sql_stage_resources,
     )
@@ -2711,7 +2748,12 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     stage("main_grader_drift", _main_grader_drift_step(plan, declarations))
     census_inputs = stage("census_inputs", _census_inputs_step(plan, declarations))
     backend_validation = stage("backend_validation", _backend_validation_step(plan, census_inputs))
-    identity_backend = stage("identity_backend_compose", _identity_backend_compose_step(plan, backend_validation))
+    review_binding = stage(
+        "identity_review_binding", _identity_review_binding_step(plan, backend_validation, plan_handle)
+    )
+    identity_backend = stage(
+        "identity_backend_compose", _identity_backend_compose_step(plan, backend_validation, plan_handle, review_binding)
+    )
     admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
     census = stage("census", _census_step(plan, census_inputs))
     publication_census = (

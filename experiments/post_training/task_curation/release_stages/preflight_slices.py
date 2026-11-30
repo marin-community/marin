@@ -31,6 +31,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from marin.execution.artifact import RECORD_FILENAME, read_record
+from marin.execution.lazy import StepContext
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath
 
@@ -81,6 +82,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     package_work_root,
     release_graph,
     stage_output_root,
+    typed_inputs,
 )
 from experiments.post_training.task_curation.release_stages.guard import repo_head
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
@@ -98,6 +100,7 @@ RUNNABLE_NODES = frozenset(
         "backend_validation",
         "history_staging",
         "identity_backend_compose",
+        "identity_review_binding",
         "qc_browse_plan",
         "package_preview",
     }
@@ -263,6 +266,14 @@ def _census_measure_receipt(plan: ReleasePlan, source: str) -> ArtifactRef:
     return _seal_slice_document(f"{source_slice_root(plan, source)}/census-receipt.json", document)
 
 
+def identity_graph_config(plan: ReleasePlan, node: str) -> dict:
+    """Read the real immutable dependency configuration for identity metadata preflight."""
+    handle = release_graph(plan).stages[node]
+    prefix = marin_prefix()
+    context = StepContext.for_run(output_path=handle.path(prefix), prefix=prefix, deps=handle.deps)
+    return handle.build_config(context)
+
+
 def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dict:
     """The plan-derived configuration a node's slice runs against (digest-stable)."""
     root = slice_root(plan)
@@ -294,7 +305,8 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["grading_environments"] = plan.validation_grading_environments
         inputs["integrity_contracts"] = plan.validation_integrity_contracts
         inputs["runtime_defaults"] = plan.validation_runtime_defaults
-    if node == "identity_backend_compose":
+    if node in ("identity_backend_compose", "identity_review_binding"):
+        inputs["identity_inputs"] = identity_graph_config(plan, node)
         inputs["pins"] = {
             name: _ref_dict(getattr(plan.pins, name)) for name in ("prior_identity", "prior_backend", "registry_index")
         }
@@ -532,24 +544,16 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
 
         return run
 
-    if node == "identity_backend_compose":
+    if node in ("identity_backend_compose", "identity_review_binding"):
 
         def run() -> dict:
-            proof = identity_backend_compose_stage.run_identity_backend_compose(
-                identity_backend_compose_stage.IdentityBackendComposeInputs(
-                    release_id=plan.release_id,
-                    snapshot_id=plan.snapshot_id,
-                    source_revision=plan.source_revision,
-                    output_root=f"{root}/identity-backend",
-                    targets=plan.targets,
-                    prior_identity=plan.pins.prior_identity,
-                    prior_backend=plan.pins.prior_backend,
-                    fresh_backend_receipt=ArtifactRef(**_graph_receipt_receipt(plan, "backend_validation")),
-                    registry_index=plan.pins.registry_index,
-                    expected_target_count=len(plan.targets),
-                ),
-                dry_run=True,
+            inputs = typed_inputs(
+                identity_backend_compose_stage.IdentityBackendComposeInputs, identity_graph_config(plan, node)
             )
+            if node == "identity_review_binding":
+                proof = identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=True)
+                return {"pairs": len(proof["scope"]["pairs"]), "mode": "dry-run"}
+            proof = identity_backend_compose_stage.run_identity_backend_compose(inputs, dry_run=True)
             return {
                 "fingerprint_count": proof["identity"]["fingerprint_count"],
                 "backend_source_count": proof["backend"]["source_count"],

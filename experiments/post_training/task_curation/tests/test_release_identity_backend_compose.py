@@ -12,6 +12,7 @@ boundary; the release graph binds the real registry client at run time.
 import dataclasses
 import hashlib
 import json
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -670,6 +671,27 @@ def test_registry_index_reads_the_bundled_file_by_digest(monkeypatch):
     )
 
 
+def test_continuation_reads_the_frozen_index_after_the_branch_advances(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    index = tmp_path / fingerprint_index.LEGACY_REGISTRY_INDEX_RELPATH
+    index.parent.mkdir(parents=True)
+    original = {"revision": "frozen", "sources": {"Test:Frozen": {}}}
+    index.write_text(json.dumps(original))
+    pin = ArtifactRef(uri="unavailable/local/path.json", sha256=hashlib.sha256(index.read_bytes()).hexdigest())
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Freeze"],
+        cwd=tmp_path,
+        check=True,
+    )
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    index.write_text(json.dumps({"revision": "newer", "sources": {"Test:New": {}}}))
+    monkeypatch.setattr(compose_stage, "_REPO_ROOT", tmp_path)
+    assert compose_stage.read_bundled_registry_index(pin, source_revision=revision) == original
+    with pytest.raises((ValueError, FileNotFoundError)):
+        compose_stage.read_bundled_registry_index(pin.model_copy(update={"sha256": "f" * 64}), source_revision=revision)
+
+
 def test_recut_uses_canonical_fingerprints_while_old_sealed_pin_keeps_its_export(tmp_path, monkeypatch):
     source_id = "Lego-X:Terminal-Lego-15k"
     current_doc = _write_json(
@@ -712,13 +734,19 @@ def test_recut_uses_canonical_fingerprints_while_old_sealed_pin_keeps_its_export
     pin = plan_derivation._read_registry_index((source_id,))
     assert pin.uri == fingerprint_index.REGISTRY_INDEX_RELPATH.as_posix()
     current = compose_stage.fetch_target_identities(
-        compose_stage.read_bundled_registry_index(pin), (source_id,), registry_module.read_registry_document
+        compose_stage.read_bundled_registry_index(pin),
+        (source_id,),
+        registry_module.read_registry_document,
+        retained_fingerprints={},
     )
     assert current.fingerprints[source_id].task_count == 1215
 
     old_pin = ArtifactRef(uri="unavailable/old/export.json", sha256=hashlib.sha256(legacy.read_bytes()).hexdigest())
     retained = compose_stage.fetch_target_identities(
-        compose_stage.read_bundled_registry_index(old_pin), (source_id,), registry_module.read_registry_document
+        compose_stage.read_bundled_registry_index(old_pin),
+        (source_id,),
+        registry_module.read_registry_document,
+        retained_fingerprints={},
     )
     assert retained.fingerprints[source_id].task_count == 1216
 

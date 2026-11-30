@@ -262,6 +262,17 @@ review can supersede an archived review of older inputs; the composition receipt
 retains the archived review's original document reference and review digest, plus
 a typed archival reason.
 Contradictory reviews of the same current inputs still fail publication.
+Missing current pair measurements remain blocked until a regional CPU refresh
+completes. Use `atlas-release ... identity-overlap-refresh --action prepare` with
+`--cluster`, the registered `--pair-count`, and `--output-ref` to seal the exact
+frozen scope. After reviewing that manifest and registering the job, use
+`--action submit --inputs <reference-file> --cluster <cluster> --job-name <registered-name>`.
+The worker measures only the named pairs, verifies both complete populations,
+and records its actual producer revision separately from the release's data
+revision. Identity composition consumes the complete digest-bound receipt;
+partial or foreign evidence cannot satisfy it. This refresh does not republish
+data, run QC or oracle controls, or re-embed the corpus.
+
 
 Expand a group to inspect matching members, or enable **Show QUICK-quality,
 BAD-result, Pending and Excluded sources**. Search and filters apply before grouping; a hidden canonical
