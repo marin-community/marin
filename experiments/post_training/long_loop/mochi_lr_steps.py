@@ -158,6 +158,7 @@ def arm_round(
                 retained_checkpoints=1,
                 native_checkpoint_storage=SkyRLCheckpointStorage.PERMANENT,
                 native_checkpoint=native_checkpoint,
+                resume_elapsed=resume_elapsed,
                 role_plan=role_plan,
                 pools={"uri": pool_uri},
                 execution={

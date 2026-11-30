@@ -75,6 +75,35 @@ RL_ROUNDS = [
 
 
 @pytest.mark.parametrize("profile", ["one-rack"])
+def test_native_recovery_uses_only_the_unspent_allocation_budget(local_round, tmp_path):
+    elapsed = 9181
+    checkpoint = str(tmp_path / "global_step_5")
+    spec = dataclasses.replace(
+        local_round,
+        rl=dataclasses.replace(
+            local_round.rl,
+            native_checkpoint=checkpoint,
+            resume_elapsed=elapsed,
+            execution={
+                **local_round.rl.execution,
+                "job_timeout_seconds": local_round.rl.execution["job_timeout_seconds"] - elapsed,
+            },
+        ),
+    )
+    training = adopted_round_rl(spec)
+    context = StepContext.for_run(
+        str(tmp_path / "run"), str(tmp_path), deps=training.deps, runtime_args=training.runtime_args
+    )
+    launch = yaml.safe_load(training.build_config(context).launch_config_yaml)
+    assert launch["iris"]["timeout"] == 48 * 3600 - elapsed
+    assert launch["inputs"]["starting_checkpoint"]["uri"] == checkpoint
+    # A fresh initializer cannot claim that it has already consumed part of a run.
+    fresh = dataclasses.replace(spec, rl=dataclasses.replace(spec.rl, native_checkpoint=None))
+    with pytest.raises(ValueError, match="native checkpoint"):
+        adopted_round_rl(fresh)
+
+
+@pytest.mark.parametrize("profile", ["one-rack"])
 def test_adopted_rl_exports_selected_policy_before_frozen_evaluation(local_round, tmp_path):
     spec = dataclasses.replace(
         local_round,

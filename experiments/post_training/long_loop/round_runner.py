@@ -276,6 +276,7 @@ class RoundRl:
     stopping: RlStopping = RlStopping.WALL_TIME
     native_checkpoint_storage: SkyRLCheckpointStorage = SkyRLCheckpointStorage.PERMANENT
     native_checkpoint: str | None = None
+    resume_elapsed: int = 0
     gpu_variant: str = "GB200"
     recipe_patch: FilePin | None = None
     draft: str | None = None
@@ -664,8 +665,11 @@ def adopted_round_rl(spec: AdoptedRlRound, *, smoke: bool = False, verify_pool_a
     if rl.openresearcher_service is not None:
         execution = service_execution(execution)
     job_limit = 2 * 3600 if smoke else 48 * 3600
+    if not 0 <= rl.resume_elapsed < job_limit or (rl.resume_elapsed and rl.native_checkpoint is None):
+        raise ValueError("Resume elapsed time requires a native checkpoint and remaining training budget")
+    job_limit -= rl.resume_elapsed
     if execution.cluster != spec.cluster or execution.job_timeout_seconds != job_limit:
-        raise ValueError("Adopted RL requires the round cluster and a 48-hour job limit (two hours for smoke)")
+        raise ValueError("Adopted RL requires the round cluster and the remaining 48-hour budget (two hours for smoke)")
     recipe = patched_rl_recipe(json.loads(json.dumps(rl.recipe)), rl.recipe_patch)
     if "eval_drain" not in recipe["trainer"]["rollout_buffer"]:
         raise ValueError("Every adopted RL round must explicitly choose rollout_buffer.eval_drain: wait or abort")
