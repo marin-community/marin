@@ -6,8 +6,9 @@
 Each datakit ferry supplies its normalized sources and a :class:`PipelineScale`;
 the DAG itself comes from :func:`reference_datakit_steps`, so the canaries test
 the production pipeline. Every step output goes to a one-day temporary prefix
-below ``MARIN_PREFIX``. The quality model and the decontamination eval corpus
-resolve against ``MARIN_PREFIX``, so they must be staged in the ferry's region.
+below ``MARIN_PREFIX``. The quality model and base decontamination eval corpus
+resolve against ``MARIN_PREFIX``. The Atlas supplement uses the storage mirror
+on GCS.
 """
 
 import logging
