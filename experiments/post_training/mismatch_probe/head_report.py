@@ -72,7 +72,12 @@ class FrozenIdentity(NamedTuple):
 
 
 class BinaryKLSupportExample(NamedTuple):
-    """One token whose repeat log-prob lost all probability mass."""
+    """One token where the repeat put all probability mass on the chosen token.
+
+    A zero repeat log-prob means the chosen token holds the entire
+    distribution, so the reference's mass on other tokens makes the binary
+    KL infinite.
+    """
 
     sample_id: str
     response_position: int
@@ -270,9 +275,13 @@ def summarize(archives: dict[str, ArchiveData]) -> dict:
             return {"nats": float(reduction[indices].sum() / token_counts[indices].sum())}
 
         paired = prompt_cluster_bootstrap(prompt_ids, paired_reduction, seed=baseline.manifest.bootstrap_seed)
+        if "nats" not in paired.intervals:
+            # A missing interval means every bootstrap draw was non-finite;
+            # record that loudly instead of writing a null CI.
+            raise ValueError(f"{arm} has no finite paired-gap bootstrap draws")
         result["paired_mean_gap_reduction"][arm] = {
             "nats": paired.point["nats"],
-            "prompt_bootstrap_ci95": paired.intervals.get("nats"),
+            "prompt_bootstrap_ci95": paired.intervals["nats"],
         }
     return _finite_json(result)
 
