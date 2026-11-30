@@ -131,7 +131,7 @@ def _mixture_manifest(*, sha256: str, bucket: str) -> bytes:
 def _check_catalog_bucket(catalog_path: str, bucket: str) -> None:
     """Refuse a cache catalog that lists a cache outside ``bucket``.
 
-    Levanter reads every cache from the catalog's cache_dir, not from the manifest's component paths.
+    Levanter loads caches from the catalog's ``cache_dir`` entries.
     """
     root = StoragePath(bucket)
     outside = sorted(

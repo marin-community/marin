@@ -242,7 +242,6 @@ def test_snowball_262k_mixture_follows_the_rl_coordinator_to_its_regional_copy(t
         [published] = Path(config["output"]).iterdir()
         manifests.append(published.read_text())
     source, regional = manifests
-    assert "s3://marin-us-east-02a/" not in regional
     assert regional == source.replace("s3://marin-us-east-02a/", "s3://marin-us-east-08a/")
     with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
         MIXTURE_262K_32NODE.model(coordinator_cluster="cw-us-west-04a")
