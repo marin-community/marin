@@ -8,7 +8,7 @@
   "intended_use": [
     "train"
   ],
-  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_oracle_repair",
   "cluster": "cw-us-east-02a",
   "mode": "repair"
 }
