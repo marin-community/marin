@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repairs for Reasoning Gym 0.1.25 scorers that pay incorrect fixed replies or run the reply as code."""
+"""Repairs for Reasoning Gym 0.1.25 scorers that pay incorrect replies or run the reply as code."""
 
 import ast
 import builtins
@@ -63,6 +63,15 @@ def _parse_expr_non_math_names() -> frozenset[str]:
 
 
 PARSE_EXPR_NON_MATH_NAMES = _parse_expr_non_math_names()
+# SymPy classes the gate allows that do the task on the question's own expression: the integration scorers
+# differentiate the reply, which turns an unevaluated ``Integral`` back into its integrand, and ``Poly`` expands its
+# argument.
+UNEVALUATED_INTEGRAL = re.compile(r"\bIntegral\b")
+TASK_SOLVING_CLASSES = {
+    "intermediate_integration": UNEVALUATED_INTEGRAL,
+    "polynomial_multiplication": re.compile(r"\b(?:Pure)?Poly\b"),
+    "simple_integration": UNEVALUATED_INTEGRAL,
+}
 
 
 def _puzzle24_value(node: ast.expr) -> tuple[Fraction, list[int]]:
@@ -167,7 +176,8 @@ def _evaluates_only_data(dataset: str, answer: str) -> bool:
 def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: Callable[[str, dict], float]) -> float:
     """Score with targeted fixes while retaining unaffected upstream scorers.
 
-    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code.
+    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code. A reply
+    that names a SymPy class of ``TASK_SOLVING_CLASSES`` scores 0 on its task.
     """
     if dataset == "complex_arithmetic":
         # The pinned scorer's min(1, exp(-distance)) turns NaN distance into full reward.
@@ -205,4 +215,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         # Scored as the empty reply, which none of these scorers parses: 0.0, or the 0.01 that countdown gives any
         # reply it cannot parse.
         answer = ""
+    if dataset in TASK_SOLVING_CLASSES and TASK_SOLVING_CLASSES[dataset].search(answer):
+        return 0.0
     return upstream(answer, entry)
