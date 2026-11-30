@@ -1401,6 +1401,13 @@ update timing so a failing baseline still tests the legal maximum. Launch
 qualification at interactive priority. Compare 64-GPU base/chunked results
 before requesting larger pipeline/context-parallel gangs.
 
+The output-projection numerical gate uses the configured chunk size and waits
+for enough real decoder rows to exercise two full chunks and a partial chunk.
+It compares values and hidden/weight gradients against one full projection at
+the same dtype and unchanged error limits. Gradient failures retain reference
+and observed norms, relative L2 and maximum absolute errors in the exception
+receipt. A numerical rejection before sizing provides no capacity result.
+
 Each rank writes `trainer-sizing/rank-<rank>.json` under the run's export root.
 The receipt includes allocator peaks, duration and an estimate of device headroom
 that includes memory outside the allocator at the interval boundaries. Transient

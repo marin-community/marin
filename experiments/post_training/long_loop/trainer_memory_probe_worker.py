@@ -22,8 +22,11 @@ class QualifyingWrapper(MegatronModelWrapper):
     qualification = None
 
     def _output_statistics(self, **kwargs):
-        if self.qualification is None:
-            hidden = kwargs["hidden_states"]
+        hidden = kwargs["hidden_states"]
+        if (
+            self.qualification is None
+            and hidden.numel() // hidden.shape[-1] >= 2 * self._output_projection_chunk_size + 1
+        ):
             sequences, mask, packed, temperature = kwargs["context"]
             targets = self._projection_targets(sequences, mask, packed, kwargs["config"])
             layer = kwargs["output_layer"]
@@ -38,6 +41,7 @@ class QualifyingWrapper(MegatronModelWrapper):
                 weight,
                 targets,
                 project,
+                chunk_size=self._output_projection_chunk_size,
                 temperature=temperature,
                 fused=kwargs["config"].gradient_accumulation_fusion,
             )

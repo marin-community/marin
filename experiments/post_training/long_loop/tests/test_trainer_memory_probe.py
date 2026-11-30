@@ -119,14 +119,23 @@ def test_cpu_driver_publishes_training_or_failure_receipts(tmp_path, monkeypatch
                 return [{"step": 15}]
             if method == "qualify_real_batch":
                 assert args[0].metadata["global_step"] == 0
+                projection_rows = []
+
+                def project(hidden, weight):
+                    projection_rows.append(hidden.shape[0])
+                    return torch.nn.functional.linear(hidden, weight)
+
                 result = probe.compare_projection(
                     torch.randn(19, 3),
                     torch.randn(11, 3),
                     torch.arange(19) % 11,
-                    torch.nn.functional.linear,
+                    project,
+                    chunk_size=7,
                     temperature=0.8,
                     fused=False,
                 )
+                assert result["tokens"] == 15 and result["chunk_size"] == 7
+                assert projection_rows[:4] == [15, 7, 7, 1]
                 return [{"rank": 0, "pipeline_last": True, "projection": result}]
             if method == "ppo_train":
                 if fail_second_update and args[0].metadata["global_step"] == 2:
