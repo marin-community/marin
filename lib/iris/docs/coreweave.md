@@ -203,17 +203,18 @@ then checks whether removing lower-priority candidates creates a compatible
 topology before admitting the waiting Workload.
 
 Each Iris band has three Kueue admission tiers. The controller reconciles the
-twelve `WorkloadPriorityClass` objects at startup.
+fifteen `WorkloadPriorityClass` objects at startup.
 
 | Iris band | Ordinary CPU | Standalone accelerator | Co-scheduled group |
 | --- | ---: | ---: | ---: |
-| batch | 0 | 1 | 2 |
+| scavenger | 0 | 1 | 2 |
+| batch | 5 | 6 | 7 |
 | interactive | 10 | 11 | 12 |
 | production | 1000 | 1000 | 1000 |
 | system | 10000 | 10000 | 10000 |
 
-Batch and interactive workloads are ordered CPU < accelerator < co-scheduled
-group within their band. Kueue can reclaim same-band CPU reservations for one
+Scavenger, batch, and interactive workloads are ordered CPU < accelerator <
+co-scheduled group within their band. Kueue can reclaim same-band CPU reservations for one
 accelerator Pod, or both lower tiers for a co-scheduled GPU group. SYSTEM and
 PRODUCTION workloads share one Kueue priority within their respective bands, so
 request shape cannot cause same-band preemption. A higher band still outranks
@@ -221,15 +222,15 @@ every tier in the band below it. Pod `priorityClassName` remains the ordinary
 Iris band, so this ordering affects Kueue admission and preemption but does not
 change kube-scheduler priority within an admitted workload.
 
-For example, a `batch` CPU coordinator uses tier `0`, its separately admitted
-accelerator child uses tier `1`, and a co-scheduled CPU/GPU group uses tier `2`.
+For example, a `batch` CPU coordinator uses tier `5`, its separately admitted
+accelerator child uses tier `6`, and a co-scheduled CPU/GPU group uses tier `7`.
 Choose the Iris band for operational importance; Iris derives the tier from the
 request shape.
 
-The lowest batch Workload priority is `0`. CoreWeave node-health-check Pods use
-Kubernetes priority `-1`, bypass Kueue, and carry Kueue's unconstrained-topology
-annotation so they do not consume TAS capacity. Iris batch Pods use priority `0`
-with `PreemptLowerPriority`. Kueue can therefore admit Iris work against that
+The lowest scavenger Workload priority is `0`. CoreWeave node-health-check Pods
+use Kubernetes priority `-1`, bypass Kueue, and carry Kueue's unconstrained-topology
+annotation so they do not consume TAS capacity. Iris scavenger Pods use priority
+`0` and batch Pods use priority `5`, both with `PreemptLowerPriority`. Kueue can therefore admit Iris work against that
 capacity, after which kube-scheduler preempts only the lower-priority health-check
 Pods needed for placement. Iris does not delete verification Pods directly.
 

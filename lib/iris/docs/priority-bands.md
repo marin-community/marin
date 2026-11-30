@@ -1,16 +1,18 @@
 # Priority Bands
 
-Iris ranks pending tasks by **priority band** before per-user fairness. Four
+Iris ranks pending tasks by **priority band** before per-user fairness. Five
 bands exist (defined in [`job.proto`](../src/iris/rpc/job.proto)):
-`SYSTEM`, `PRODUCTION`, `INTERACTIVE`, and `BATCH`. Choose the right band for
-what you are running; higher bands can disrupt running work below them.
+`SYSTEM`, `PRODUCTION`, `INTERACTIVE`, `BATCH`, and `SCAVENGER`. Choose the
+right band for what you are running; higher bands can disrupt running work below
+them.
 
 | Band | Selected via | Behavior |
 |---|---|---|
 | `SYSTEM` | `--priority system --system-reason=<reason>` | Admin-only Iris, Finelog, and hero work. Runs before and can preempt every other band. Never downgraded by the budget system. |
-| `PRODUCTION` | `--priority production` | Admin-only critical organizational work. Yields to SYSTEM; preempts INTERACTIVE/BATCH. Never downgraded by the budget system. |
-| `INTERACTIVE` | default (or `--priority interactive`) | Normal work. Yields to SYSTEM/PRODUCTION; preempts BATCH. |
-| `BATCH` | `--priority batch` | Opportunistic. Yields to every higher band. Safe to launch in bulk. |
+| `PRODUCTION` | `--priority production` | Admin-only critical organizational work. Yields to SYSTEM; preempts INTERACTIVE/BATCH/SCAVENGER. Never downgraded by the budget system. |
+| `INTERACTIVE` | default (or `--priority interactive`) | Normal work. Yields to SYSTEM/PRODUCTION; preempts BATCH/SCAVENGER. |
+| `BATCH` | `--priority batch` | Opportunistic. Yields to every higher band; preempts SCAVENGER. Safe to launch in bulk. |
+| `SCAVENGER` | `--priority scavenger` | Idle capacity only. Yields to, and is preempted by, every other band. Never preempts. |
 
 ## When to use each band
 
@@ -44,11 +46,21 @@ Use for work you are happy to have preempted by anyone else. Equivalent to
 
 BATCH jobs are the polite default when you don't strictly need a result soon.
 
+### SCAVENGER
+
+Use for work that should run only on capacity no other band wants. Every other
+band, including BATCH, preempts SCAVENGER work, and SCAVENGER never preempts.
+Expect frequent preemption: keep durable progress outside the task and make
+retries safe.
+
+A budget tier can cap users at `max_band: PRIORITY_BAND_SCAVENGER`. Such users
+can submit only SCAVENGER jobs.
+
 ## How preemption is enforced
 
 The band a job runs at maps to a Kubernetes PriorityClass
-(`iris-{system,production,interactive,batch}`, values 10000/1000/10/0) stamped
-on every pod. How that band turns into actual preemption depends on the backend:
+(`iris-{system,production,interactive,batch,scavenger}`, values
+10000/1000/10/5/0) stamped on every pod. How that band turns into actual preemption depends on the backend:
 
 - **K8s GPU clusters (CoreWeave).** Every pod is admitted through Kueue. Kueue reads
   the pod's PriorityClass as the Workload priority and, with the ClusterQueue's
@@ -56,13 +68,13 @@ on every pod. How that band turns into actual preemption depends on the backend:
   Workloads when binding GPU or RDMA quota is exhausted. Topology-Aware
   Scheduling checks that those victims make a compatible placement available.
   This is what lets a higher-priority multi-host gang reclaim full nodes from
-  running `batch` gangs instead of waiting behind non-binding quota.
+  running `batch` or `scavenger` gangs instead of waiting behind non-binding quota.
   Preemption is whole-Workload (gang-aware): Kueue evicts a full lower-priority gang,
   not a stray pod out of it.
   CoreWeave health-check Pods bypass Kueue and run at Kubernetes priority `-1`;
   their unconstrained-topology annotation keeps them out of TAS capacity accounting.
   Once Kueue admits an Iris workload, kube-scheduler can preempt those Pods because
-  every Iris PriorityClass, including `iris-batch`, uses `PreemptLowerPriority`.
+  every Iris PriorityClass, including `iris-scavenger`, uses `PreemptLowerPriority`.
 - **VM/TPU clusters.** There is no Kueue; the Iris controller's own scheduler ranks
   pending tasks by band and reclaims slices directly.
 
@@ -72,12 +84,12 @@ requeued for retry.
 On Kubernetes, single-task CPU coordinators have a PodDisruptionBudget whose
 availability policy follows the job's band. SYSTEM and PRODUCTION coordinators
 use `minAvailable: 1`, so a voluntary node drain waits for operator action.
-INTERACTIVE and BATCH coordinators use `maxUnavailable: 1`, so a drain may
+INTERACTIVE, BATCH, and SCAVENGER coordinators use `maxUnavailable: 1`, so a drain may
 evict the singleton pod. Iris records that eviction as `PREEMPTED` and retries
 it within `max_retries_preemption`.
 
-An evicted coordinator loses in-memory and node-local state. INTERACTIVE and
-BATCH coordinators must keep durable progress outside the pod and make repeated
+An evicted coordinator loses in-memory and node-local state. INTERACTIVE,
+BATCH, and SCAVENGER coordinators must keep durable progress outside the pod and make repeated
 external writes safe. A PDB cannot protect SYSTEM or PRODUCTION from a hard
 node failure.
 
@@ -86,7 +98,8 @@ node failure.
 Per-user budget tracking lives in
 [`controller/budget.py`](../src/iris/cluster/controller/budget.py). When a user
 exceeds their budget, INTERACTIVE submissions are silently downgraded to BATCH.
-SYSTEM and PRODUCTION are exempt.
+SYSTEM and PRODUCTION are exempt, and SCAVENGER stays SCAVENGER. BATCH and
+SCAVENGER work does not count toward spend.
 
 See [shared budgets](federation.md#shared-budgets) for federation configuration.
 
@@ -101,10 +114,14 @@ downgraded) with `PERMISSION_DENIED`. The tiers reconciled from the cluster
 config at startup are:
 
 - Admins — `SYSTEM`, `PRODUCTION`, and everything below; large budget.
-- Listed researchers — `INTERACTIVE` (plus `BATCH`), large budget.
+- Listed researchers — `INTERACTIVE` (plus `BATCH` and `SCAVENGER`), large budget.
 - Everyone else (including new/unlisted users) — `INTERACTIVE` with a small
   default budget; jobs run INTERACTIVE while within budget and degrade to
   BATCH once exceeded. SYSTEM and PRODUCTION submissions are rejected.
+
+A top-level job submitted with no band runs at INTERACTIVE, or at the owner's
+`max_band` when that band is lower, so a capped user does not need
+`--priority`. A child job with no band inherits its parent's band.
 
 Budget rows are keyed by the job owner stored in `jobs.user_id`: `/power/train`
 uses the `power` budget. Spend, priority limits, scheduling fairness, task caps,
@@ -116,7 +133,8 @@ authorization, but does not determine the budget.
 If a higher-band submission is rejected:
 
 1. **Use the appropriate lower band.** Ordinary research should run at
-   INTERACTIVE or BATCH.
+   INTERACTIVE or BATCH. Omit `--priority` to run at your `max_band` when it
+   is below INTERACTIVE.
 2. **Check your budget identity.** The error reports the job owner used for
    budget lookup. Confirm that exact value appears in the cluster config.
 3. **Request an uplift.** If your work needs INTERACTIVE budget headroom or an

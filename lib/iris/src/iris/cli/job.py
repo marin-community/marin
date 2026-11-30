@@ -994,7 +994,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",

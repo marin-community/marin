@@ -130,11 +130,14 @@ def create_attempt_for_test(ctrl: ControllerTestState, task_id: JobName, worker_
 
 
 def resolve_band_for_test(cur: Tx, job_id: JobName, requested_band: int) -> job_pb2.PriorityBand:
-    """Stand in for ``LaunchJob``'s band resolution, using the open transaction."""
+    """Stand in for ``LaunchJob``'s band resolution, using the open transaction.
+
+    Assumes an uncapped owner, so a root job that asks for no band gets INTERACTIVE.
+    """
     inherited_band: int | None = None
     if requested_band == job_pb2.PRIORITY_BAND_INHERIT and job_id.parent is not None:
         inherited_band = reads.get_priority_bands(cur, [job_id.parent])[job_id.parent]
-    return ops.job.resolve_priority_band(requested_band, inherited_band)
+    return ops.job.resolve_priority_band(requested_band, inherited_band, job_pb2.PRIORITY_BAND_INTERACTIVE)
 
 
 def submit_job_in_tx(

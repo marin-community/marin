@@ -126,12 +126,12 @@ COVERED_RESOURCES = list(NON_BINDING_QUOTA)
 CPU_NOMINAL_QUOTAS = {**NON_BINDING_QUOTA, NVIDIA_GPU_RESOURCE: "0", RDMA_RESOURCE: "0"}
 
 
-# Kueue-only priorities within each Iris band. Batch and interactive Workloads
-# order ordinary, standalone-accelerator, and co-scheduled work consecutively.
-# Production Workloads share one value so their request shape cannot preempt
-# other production work. The lowest batch Workload priority remains 0, above
-# CoreWeave's priority -1 node-health-check Pods even though Kueue and Pod
-# priority are separate scheduling domains.
+# Kueue-only priorities within each Iris band. Scavenger, batch, and interactive
+# Workloads order ordinary, standalone-accelerator, and co-scheduled work
+# consecutively. System and production Workloads each share one value so their
+# request shape cannot preempt other work in the same band. The lowest scavenger
+# Workload priority remains 0, above CoreWeave's priority -1 node-health-check
+# Pods even though Kueue and Pod priority are separate scheduling domains.
 class WorkloadPriorityKind(StrEnum):
     CPU = "cpu"
     ACCELERATOR = "accelerator"

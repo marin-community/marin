@@ -599,19 +599,18 @@ def _resolve_launch_priority(
     if request.priority_band == job_pb2.PRIORITY_BAND_INHERIT and launch.job_id.parent is not None:
         with dependencies.db.read_snapshot() as snapshot:
             inherited_band = reads.get_priority_bands(snapshot, [launch.job_id.parent])[launch.job_id.parent]
-    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band)
+    max_band = dependencies.budgets.snapshot().user(launch.budget_user).max_band
+    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band, max_band)
     request.priority_band = band
     if launch.received_handoff and (
         not dependencies.budgets.parent_id or request.federation.requester_id == dependencies.budgets.parent_id
     ):
         return band
-    budget_context = dependencies.budgets.snapshot()
     if band in ADMIN_PRIORITY_BAND_VALUES and dependencies.auth.provider and not launch.received_handoff:
         parent = _task_caller_parent(dependencies, launch.job_id)
         if parent is None or priority_band_rank(band) < priority_band_rank(int(parent.priority_band)):
             authorize(AuthzAction.MANAGE_BUDGETS)
         return band
-    max_band = budget_context.user(launch.budget_user).max_band
     if priority_band_rank(band) < priority_band_rank(max_band):
         raise ConnectError(
             Code.PERMISSION_DENIED,

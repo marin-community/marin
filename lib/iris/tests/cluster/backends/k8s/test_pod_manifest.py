@@ -1759,6 +1759,7 @@ def test_build_pdb_manifest_selector_and_cleanup_labels():
         (job_pb2.PRIORITY_BAND_PRODUCTION, {"minAvailable": 1}),
         (job_pb2.PRIORITY_BAND_INTERACTIVE, {"maxUnavailable": 1}),
         (job_pb2.PRIORITY_BAND_BATCH, {"maxUnavailable": 1}),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, {"maxUnavailable": 1}),
     ],
 )
 def test_build_pdb_manifest_applies_band_availability_policy(band, expected_availability):
@@ -1827,6 +1828,7 @@ def test_kueue_priority_class_orders_cpu_below_standalone_accelerator(device, ex
     [
         (job_pb2.PRIORITY_BAND_SYSTEM, "iris-coscheduled-system", "iris-system"),
         (job_pb2.PRIORITY_BAND_BATCH, "iris-coscheduled-batch", "iris-batch"),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, "iris-coscheduled-scavenger", "iris-scavenger"),
     ],
 )
 def test_kueue_coscheduled_gang_uses_band_priority_classes(band, workload_class, pod_class):

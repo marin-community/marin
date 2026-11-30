@@ -82,6 +82,7 @@ class PriorityBand(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PRIORITY_BAND_SYSTEM: _ClassVar[PriorityBand]
     PRIORITY_BAND_INTERACTIVE: _ClassVar[PriorityBand]
     PRIORITY_BAND_BATCH: _ClassVar[PriorityBand]
+    PRIORITY_BAND_SCAVENGER: _ClassVar[PriorityBand]
 
 class ContainerProfile(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -150,6 +151,7 @@ PRIORITY_BAND_PRODUCTION: PriorityBand
 PRIORITY_BAND_SYSTEM: PriorityBand
 PRIORITY_BAND_INTERACTIVE: PriorityBand
 PRIORITY_BAND_BATCH: PriorityBand
+PRIORITY_BAND_SCAVENGER: PriorityBand
 CONTAINER_PROFILE_UNSPECIFIED: ContainerProfile
 CONTAINER_PROFILE_RESTRICTED: ContainerProfile
 CONTAINER_PROFILE_DEFAULT: ContainerProfile
