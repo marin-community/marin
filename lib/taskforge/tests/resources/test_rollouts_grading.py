@@ -48,10 +48,10 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.resources import inline_resource
 
+from taskforge.effects.cache import MemoryCache
 from taskforge.effects.context import Context
 from taskforge.effects.events import Event, Retrying
 from taskforge.effects.issues import OutputBudgetExhausted, Restart, Transient
-from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import (
@@ -153,17 +153,15 @@ async def test_early_grader_cut_is_not_cached_for_stage_replay(solver: bool) -> 
     cut = RolloutInterrupted(Rollout("cut", (), "interrupted"), RolloutOperation.GRADE)
     cut.__cause__ = MachineTerminated("cut")
     engine = FakeEngine((cut, GradedRollout(Rollout("ok", (), "stop"), GradeResult(Outcome.GRADED, 1))))
-    ctx = Context(log=EventLog())
+    ctx = Context(cache=MemoryCache())
     spec = rollout_spec(arithmetic_task())
     if solver:
         res = RolloutResource(engine, fixed_model, "cut-test")
-        ctx.resource(res, res.fingerprint)
-        ctx.handle(SolverRollout, partial(run_rollout, notify=ctx.emit), uses=(res,))
+        ctx.handle(SolverRollout, partial(run_rollout, notify=ctx.notify), res)
         event: Event[object] = SolverRollout(spec, 0, 0)
     else:
         res_g = GradingResource(engine, "cut-test")
-        ctx.resource(res_g, res_g.fingerprint)
-        ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(res_g,))
+        ctx.handle(GradeCandidate, partial(grade, notify=ctx.notify), res_g)
         event = GradeCandidate(spec, Candidate("12"))
     with pytest.raises(Restart):
         await ctx.emit(event)
@@ -190,14 +188,13 @@ async def test_grade_tool_stages_candidate_file_at_workspace_path(path: str) -> 
         output_paths=("/workspace/answer.py",),
     )
     resource = GradingResource(rollout_engine({"shellsim": shellsim_factory()}, command_timeout=None), "test")
-    ctx = Context(log=EventLog())
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
+    ctx = Context(cache=MemoryCache())
+    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.notify).create(
         requirements(image=None)
     )
     try:
         install_env(ctx, env)
-        ctx.resource(resource, resource.fingerprint)
-        ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(resource,))
+        ctx.handle(GradeCandidate, partial(grade, notify=ctx.notify), resource)
         await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), task.model_dump_json().encode()))
         await ctx.emit(WriteFile(PurePosixPath("/workspace/answer.py"), b"print(12)"))
         await ctx.emit(WriteFile(PurePosixPath("/elsewhere/answer.py"), b"print(12)"))

@@ -1,30 +1,35 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Summarize published Taskforge workpiece statuses, token usage, and latency quantiles."""
+"""Summarize published Taskforge workpiece states, token usage, and latency quantiles."""
 
 import asyncio
 import math
 import re
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict
+from collections.abc import Mapping
+from pathlib import PurePosixPath
+from types import MappingProxyType
 
-from pydantic import TypeAdapter
 from rigging.filesystem.factory import open_url, url_to_fs
+from rigging.filesystem.storage_path import prefix_join
 
-from taskforge.effects.events import Resolved, ScopeEntered, ScopeExited, StageCompleted
-from taskforge.effects.log import JsonlSink, Status
-from taskforge.models import WORKPIECE, Stage, Terminal, Workpiece
-from taskforge.resources.inference import InferenceRequest
-from taskforge.resources.rollouts import SolverRollout
+from taskforge.effects.cache import TRACE_DIR, TRACE_ROW, TraceRow
+from taskforge.effects.events import Billing
+from taskforge.effects.issues import UnsupportedFormat
+from taskforge.legacy_report import read_legacy_root
+from taskforge.models import Stage, Terminal
+from taskforge.state import FORMAT_1_FILES, LEGACY_JOURNAL_FILE, STATE_FILE, read_state
 
-
-def _artifacts(path: str) -> tuple[Status, Workpiece]:
-    with open_url(path + "/status.json", "rb") as source:
-        status = TypeAdapter(Status).validate_json(source.read())
-    with open_url(path + "/workpiece.json", "rb") as source:
-        return status, WORKPIECE.validate_json(source.read())
+EVENT_GAPS: Mapping[str, str] = MappingProxyType(
+    {
+        "env.run": "RunCommand",
+        "env.write": "WriteFile",
+        "inference.request": "InferenceRequest",
+    }
+)
+"""Effect kinds whose wall-clock gaps are reported for dashboards."""
 
 
 def _reason_class(reason: str) -> str:
@@ -36,73 +41,122 @@ def _reason_class(reason: str) -> str:
     return reason.split(":", 1)[0].split(" <- ", 1)[0].strip()
 
 
+def _read_trace_rows(directory: str, chunks: tuple[str, ...]) -> list[TraceRow]:
+    rows: list[TraceRow] = []
+    for name in chunks:
+        with open_url(prefix_join(directory, f"{TRACE_DIR}/{name}"), "rb") as source:
+            for line in source:
+                if line.strip():
+                    rows.append(TRACE_ROW.validate_json(line))
+    return rows
+
+
 async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]:
-    """Summarize all workpiece directories published under ``root``."""
+    """Summarize all format-2 ``state.json`` and legacy format 8-16 roots under ``root``."""
     if since_hours is not None and (not math.isfinite(since_hours) or since_hours <= 0):
         raise ValueError("since-hours must be finite and positive")
     now = time.time()
     cutoff = now - since_hours * 3600 if since_hours is not None else -math.inf
     fs, prefix = url_to_fs(root.rstrip("/"))
-    paths = await asyncio.to_thread(fs.glob, prefix + "/**/status.json")
-    if not paths:
-        raise ValueError(f"No workpiece status files at {root}")
-    counts = Counter[str]()
-    reasons = Counter[tuple[str, str]]()
+
+    state_roots: list[PurePosixPath] = []
+    legacy_journal_roots: list[PurePosixPath] = []
+    format_1_roots: set[PurePosixPath] = set()
+    for path in map(PurePosixPath, await asyncio.to_thread(fs.find, prefix)):
+        if path.name == STATE_FILE:
+            state_roots.append(path.parent)
+        elif path.name == LEGACY_JOURNAL_FILE:
+            legacy_journal_roots.append(path.parent)
+        elif path.name in FORMAT_1_FILES:
+            format_1_roots.add(path.parent)
+        elif path.parent.name in FORMAT_1_FILES:
+            format_1_roots.add(path.parent.parent)
+    known = set(state_roots) | set(legacy_journal_roots)
+    format_1_roots -= known
+    named_legacy = ", ".join(sorted(map(str, format_1_roots))[:5]) + (
+        f" and {len(format_1_roots) - 5} more" if len(format_1_roots) > 5 else ""
+    )
+    if not state_roots and not legacy_journal_roots:
+        found = f"; it holds {len(format_1_roots)} journal format 1 roots ({named_legacy})" if format_1_roots else ""
+        raise ValueError(f"No workpiece states at {root}{found}")
+
+    counts: Counter[str] = Counter()
+    reasons: Counter[tuple[str, str]] = Counter()
     tokens: dict[str, Counter[str]] = defaultdict(Counter)
     durations: dict[str, list[float]] = defaultdict(list)
     accepted: list[float] = []
+    unsupported: list[str] = []
     gate = asyncio.Semaphore(32)
 
-    async def collect(path: str) -> None:
+    async def collect_state(path: PurePosixPath) -> None:
         async with gate:
-            directory = fs.unstrip_protocol(path).removesuffix("/status.json")
-            (status, workpiece), records = await asyncio.gather(
-                asyncio.to_thread(_artifacts, directory), JsonlSink(directory + "/events.jsonl").read()
-            )
-            if not records or records[-1].wall_time < cutoff:
+            directory = fs.unstrip_protocol(str(path))
+            try:
+                record = await asyncio.to_thread(read_state, directory)
+            except UnsupportedFormat as error:
+                unsupported.append(str(error))
                 return
+            if record is None:
+                return
+            head = record.head
+            rows = await asyncio.to_thread(_read_trace_rows, directory, head.trace_chunks)
+            latest = rows[-1].wall_time if rows else -math.inf
+            if max(latest, head.published_at) < cutoff:
+                return
+            status = head.status
             terminal = str(status.terminal or "running")
             counts[terminal] += 1
             if status.terminal in (Terminal.HELD, Terminal.ABANDONED):
-                last = workpiece.decisions[-1] if workpiece.decisions else None
+                last = head.workpiece.decisions[-1] if head.workpiece.decisions else None
                 for reason in {_reason_class(value) for value in getattr(last, "reasons", ())} or {"unknown"}:
                     reasons[terminal, reason] += 1
-            decision_time = None
-            scopes: dict[str, list[float]] = defaultdict(list)
-            previous = records[0].wall_time
-            for record in records:
-                event = record.event
-                stamp = record.wall_time
-                if isinstance(event, StageCompleted) and event.terminal is Terminal.ACCEPTED:
-                    decision_time = stamp
-                if isinstance(event, ScopeEntered):
-                    if event.name == "workpiece":
-                        scopes.clear()
-                    scopes[event.name].append(stamp)
-                elif isinstance(event, ScopeExited) and scopes[event.name]:
-                    start = scopes[event.name].pop()
-                    if event.name in Stage and stamp >= cutoff:
-                        durations[f"stage={event.name}"].append(max(0, stamp - start))
-                elif isinstance(event, Resolved) and not event.replayed and stamp >= cutoff:
-                    name = type(event.request).__name__
-                    if name in {"RunCommand", "WriteFile", "InferenceRequest"}:
-                        durations[f"event_gap={name}"].append(max(0, stamp - previous))
-                    if isinstance(event.request, InferenceRequest):
-                        adversary = any(v for k, v in scopes.items() if k.startswith("adversary:"))
-                        role = "judge" if scopes["judge"] else "adversary" if adversary else "author"
-                        tokens[role].update(asdict(event.value.usage))
-                    elif isinstance(event.request, SolverRollout):
-                        for conversation in event.value.rollout.conversations:
-                            for step in conversation.steps:
-                                tokens["solver"].update(
-                                    step.turn.metadata.get("usage", asdict(step.turn.usage) if step.turn.usage else {})
-                                )
+            if status.terminal is Terminal.ACCEPTED:
+                accepted.append(head.published_at)
+            previous = rows[0].wall_time if rows else head.published_at
+            for row in rows:
+                stamp = row.wall_time
+                if row.kind == "scope.exit" and row.name in Stage and row.duration is not None and stamp >= cutoff:
+                    durations[f"stage={row.name}"].append(max(0.0, row.duration))
+                elif not row.replayed and stamp >= cutoff:
+                    if label := EVENT_GAPS.get(row.kind):
+                        durations[f"event_gap={label}"].append(max(0.0, stamp - previous))
+                    if row.prompt_tokens or row.cached_tokens or row.completion_tokens:
+                        payer = str(row.billed or Billing.UNATTRIBUTED)
+                        tokens[payer]["prompt_tokens"] += row.prompt_tokens
+                        tokens[payer]["cached_tokens"] += row.cached_tokens
+                        tokens[payer]["completion_tokens"] += row.completion_tokens
                 previous = stamp
-            if status.terminal is Terminal.ACCEPTED and decision_time is not None:
-                accepted.append(decision_time)
 
-    await asyncio.gather(*(collect(path) for path in sorted(paths)))
+    async def collect_legacy(path: PurePosixPath) -> None:
+        async with gate:
+            directory = fs.unstrip_protocol(str(path))
+            try:
+                summary = await asyncio.to_thread(read_legacy_root, directory, cutoff)
+            except UnsupportedFormat as error:
+                unsupported.append(str(error))
+                return
+            if summary is None:
+                return
+            counts[summary.terminal] += 1
+            if summary.terminal in (Terminal.HELD, Terminal.ABANDONED):
+                for reason in {_reason_class(value) for value in summary.reasons} or {"unknown"}:
+                    reasons[summary.terminal, reason] += 1
+            if summary.terminal == Terminal.ACCEPTED and summary.accepted_time is not None:
+                accepted.append(summary.accepted_time)
+            for payer, usage in summary.tokens.items():
+                tokens[payer].update(usage)
+            for key, values in summary.durations.items():
+                durations[key].extend(values)
+
+    await asyncio.gather(
+        *(collect_state(path) for path in sorted(state_roots)),
+        *(collect_legacy(path) for path in sorted(legacy_journal_roots)),
+    )
+
     lines = [f"workpieces={sum(counts.values())} since_hours={since_hours if since_hours is not None else 'all'}"]
+    if format_1_roots:
+        lines.append(f"skipped journal_format=1 count={len(format_1_roots)} roots={named_legacy}")
+    lines += [f"skipped unsupported_format {error}" for error in sorted(unsupported)]
     lines += [f"terminal={terminal} count={counts[terminal]}" for terminal in ("running", *Terminal)]
     lines += [
         f"terminal={terminal} reason={reason} count={count}" for (terminal, reason), count in sorted(reasons.items())
@@ -111,12 +165,12 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
         count = sum(max(cutoff, now - hours * 3600) <= stamp <= now for stamp in accepted)
         rate = count / min(hours, since_hours or hours)
         lines.append(f"accepted_per_hour window_hours={hours} count={count} rate={rate:.3f}")
-    for role in ("author", "solver", "adversary", "judge"):
+    for role in [r for r in Billing if r is not Billing.UNATTRIBUTED or r in tokens]:
         usage = " ".join(f"{name}={tokens[role][name + '_tokens']}" for name in ("prompt", "cached", "completion"))
         lines.append(f"tokens role={role} {usage}")
     for key in (
         *[f"stage={stage}" for stage in Stage],
-        *[f"event_gap={name}" for name in ("RunCommand", "WriteFile", "InferenceRequest")],
+        *[f"event_gap={label}" for label in EVENT_GAPS.values()],
     ):
         values = sorted(durations[key])
         quantiles = [f"{values[math.ceil(len(values) * q) - 1]:.3f}" if values else "n/a" for q in (0.5, 0.9)]

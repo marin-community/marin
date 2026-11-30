@@ -12,7 +12,7 @@ from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
-from taskforge.effects.events import Note, Resolved
+from taskforge.effects.events import Billing, Note, Resolved
 from taskforge.effects.issues import Hold, OutputBudgetExhausted, exception_reasons
 from taskforge.effects.retry import close_resource
 from taskforge.harness.protocol import Returned, Stopped, StopReason
@@ -62,7 +62,7 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
         try:
             result = await ctx.emit(SolverRollout(spec, trial, attempt))
         except* OutputBudgetExhausted:
-            await ctx.emit(Note(f"Solver {trial}: output budget exhausted on attempt {retry + 1} of 2"))
+            ctx.notify(Note(f"Solver {trial}: output budget exhausted on attempt {retry + 1} of 2"))
         if result is not None:
             return TrialResult(trial, result.grade, trial_cause(result, spec.task))
     return TrialResult(trial, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted"))
@@ -79,7 +79,7 @@ async def adversary_result(
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), exception_reasons(error))
         if result is not None:
             return result
-        await ctx.emit(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
+        ctx.notify(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
     return _exhausted(name, SearchLimit.OUTPUT_BUDGET)
 
 
@@ -129,7 +129,7 @@ async def _run_adversary(
     files = (*spec.task.resources.all, *spec.task.resources.worker)
     env = await resources.envs.create(host_requirements(requested))
     try:
-        async with ctx.scope(f"adversary:{name}"):
+        async with ctx.scope(f"adversary:{name}", bills=Billing.ADVERSARY):
             install_env(ctx, env)
             task_json = spec.task.model_dump_json().encode()
             await ctx.emit(
@@ -193,7 +193,7 @@ async def _run_adversary(
             status = AdversaryStatus.FAILED if reasons else AdversaryStatus.REPORTED
             return AdversaryResult(name, status, tuple(finding for finding, _ in results), reasons)
     finally:
-        await close_resource(env.close, ctx.emit)
+        await close_resource(env.close, ctx.notify)
 
 
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
@@ -218,7 +218,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             )
         )
     k = config.policy.settings.solver.k
-    async with ctx.scope("validate"):
+    async with ctx.scope("validate", bills=Billing.SOLVER):
         ctx.observe(Resolved, grader_infra_unavailable)
         async with asyncio.TaskGroup() as group:
             controls = [

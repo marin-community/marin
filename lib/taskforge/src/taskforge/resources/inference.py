@@ -7,7 +7,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Protocol, override
 
-from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, Retrying, digest
+from taskforge.content_hash import digest
+from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, Retrying
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
 from taskforge.effects.retry import Notify, retry_effect
 from taskforge.llm.client import (
@@ -26,6 +27,7 @@ from taskforge.models import TOOL_SCHEMA, Completion, FinishReason, Message, Too
 
 @dataclass(frozen=True, slots=True)
 class InferenceRequest(Event[Completion]):
+    kind = "inference.request"
     messages: tuple[Message, ...]
     tools: tuple[ToolSchema, ...]
     sampling: LLMPolicy

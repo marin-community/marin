@@ -3,10 +3,14 @@
 
 """Lower authored tasks to Taskforge machine factories and RolloutEngine limits."""
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import override
 
 import shellsim
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
+from pydantic_core import core_schema
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
@@ -30,7 +34,7 @@ from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
 
-from taskforge.models import DEFAULT_WORKDIR, Candidate
+from taskforge.models import CONTROL, DEFAULT_WORKDIR, Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, Policy
 
 SHELL_CAPABILITY = "shell"
@@ -62,6 +66,28 @@ def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
     if isinstance(grader, ScriptGrader) or (isinstance(grader, VerifyitGrader) and not grades_with_judge(grader)):
         return grader.environment
     return None
+
+
+class _AuthorTaskSchema(GenerateJsonSchema):
+    allow_decision_model: bool = False
+
+    @override
+    def tagged_union_schema(self, schema: core_schema.TaggedUnionSchema) -> JsonSchemaValue:
+        if not self.allow_decision_model and "decision_model" in schema["choices"]:
+            choices = {k: v for k, v in schema["choices"].items() if k != "decision_model"}
+            schema = {**schema, "choices": choices}
+        return super().tagged_union_schema(schema)
+
+
+class _DecisionModelAuthorSchema(_AuthorTaskSchema):
+    allow_decision_model: bool = True
+
+
+def authored_task_schema(*, allow_decision_model: bool = False) -> str:
+    """Compact JSON schema of ``TaskSpec`` and ``Control`` matching ``check_authored``."""
+    generator = _DecisionModelAuthorSchema if allow_decision_model else _AuthorTaskSchema
+    schema = TaskSpec.model_json_schema(schema_generator=generator)
+    return json.dumps({"TaskSpec": schema, "Control": CONTROL.json_schema()}, sort_keys=True, separators=(",", ":"))
 
 
 def check_authored(task: TaskSpec) -> None:

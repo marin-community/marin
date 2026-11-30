@@ -350,7 +350,7 @@ def fake_resources(ctx: Context, *, restart_trial: int | None = None, solver_cou
 
 @dataclass
 class DriverHarness:
-    """Temp proposal, policy overlay, output, and work directories for driver tests."""
+    """Temp proposal, policy overlay, and output directories for driver tests."""
 
     root: Path
     proposal: TaskProposal = field(default_factory=sample_proposal)
@@ -363,14 +363,22 @@ class DriverHarness:
         self.policy_path = self.root / "policy.json"
         self.policy_path.write_text(json.dumps(dict(self.overlay)))
         self.output_dir = self.root / "output"
-        self.work_dir = self.root / "work"
 
-    def args(self, *, resume_held: bool = False) -> Namespace:
+    def args(
+        self,
+        *,
+        resume_held: bool = False,
+        glm_base_url: str | None = "http://fake/v1",
+        glm_relay_job: str | None = None,
+        controller_url: str | None = None,
+    ) -> Namespace:
         return Namespace(
             proposals=str(self.proposal_path),
             output=str(self.output_dir),
             policy=str(self.policy_path),
-            work_dir=str(self.work_dir),
+            glm_base_url=glm_base_url,
+            glm_relay_job=glm_relay_job,
+            controller_url=controller_url,
             resume_held=resume_held,
         )
 
@@ -380,11 +388,12 @@ class DriverHarness:
 
     def fake_runtime(
         self, factory: Callable[[object], tuple[TaskforgeConfig, Resources]]
-    ) -> Callable[[object, object, str], AbstractAsyncContextManager[tuple[TaskforgeConfig, Resources]]]:
+    ) -> Callable[..., AbstractAsyncContextManager[tuple[TaskforgeConfig, Resources]]]:
         @asynccontextmanager
         async def _runtime(
-            policy: object, _source: object, _key: str
+            policy: object, _source: object, _key: str, *, controller_url: str | None = None
         ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
+            _ = controller_url
             yield factory(policy)
 
         return _runtime

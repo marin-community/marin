@@ -39,7 +39,6 @@ def main() -> None:
         raise ValueError(f"Export {', '.join(missing)}")
     # By reference only: Iris delivers them as secret files and records this argv in MARIN_PROVENANCE.
     credentials = [item for key in SECRETS if os.environ.get(key) for item in ("--secret", key, f"env:{key}")]
-    credentials += ["-e", endpoint[0], os.environ[endpoint[0]]]
     options = {
         "target-cluster": args.target_cluster,
         "cpu": str(args.cpu),
@@ -49,6 +48,7 @@ def main() -> None:
         "sync-package": "marin-taskforge",
     }
     driver = {name: str(getattr(args, name)) for name in ("proposals", "output", "policy", "concurrency")}
+    driver["glm-relay-job" if endpoint[0] == "GLM_RELAY_JOB" else "glm-base-url"] = os.environ[endpoint[0]]
     driver["buckets"] = "4096"
     if args.ranks:
         driver["ranks"] = args.ranks

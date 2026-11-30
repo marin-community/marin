@@ -12,10 +12,9 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ScriptGrader
 from verifyit.spec import JudgeSpec
 
+from taskforge.effects.cache import MemoryCache, MemoryTraceSink
 from taskforge.effects.context import Context
-from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Restart
-from taskforge.effects.log import EventLog
 from taskforge.lowering import InvalidTaskSpec, lower_with_settings, lowering_settings, requirements, rollout_engine
 from taskforge.models import Candidate, Completion
 from taskforge.policy import DEFAULT_POLICY
@@ -39,7 +38,7 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
                 cancelled.set()
             raise AssertionError("unreachable")
 
-    ctx = Context(log=EventLog())
+    ctx = Context()
     client = BlockingInference(())
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
     spec = lower_with_settings(task, lowering_settings(DEFAULT_POLICY.overlaid({"judge.model": "glm-5.3"})), {})
@@ -57,7 +56,7 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
 
 
 async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> None:
-    ctx = Context(log=EventLog())
+    ctx = Context()
     error = Restart("GLM exhausted availability window")
     client = FakeInference((error,))
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
@@ -85,11 +84,11 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
     task = arithmetic_task(grader=verifyit_package(judge).grader)
     policy = DEFAULT_POLICY.overlaid({"judge.model": "glm-5.3"})
     spec = lower_with_settings(task, lowering_settings(policy), {}).model_copy(update={"trace": TraceMode.MESSAGES})
-    history = ()
+    cache = MemoryCache()
     for replay in (False, True):
         client = FakeInference(() if replay else (Completion("PASS" if labels else "SCORE: 1"),), identity="judge")
-        log = EventLog(replay_from=history)
-        ctx = Context(log=log)
+        trace = MemoryTraceSink()
+        ctx = Context(cache=cache, trace=trace)
         bundle = replace(
             fake_resources(ctx),
             grading=GradingResource(rollout_engine({}, command_timeout=None), "judge"),
@@ -101,13 +100,8 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
         await ctx.drain()
         assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
         assert len(client.requests) == (0 if replay else 1)
-        recorded = [
-            record.event
-            for record in log.records
-            if isinstance(record.event, Resolved) and isinstance(record.event.request, InferenceRequest)
-        ]
+        recorded = [row for row in trace.rows if row.kind == InferenceRequest.kind]
         assert recorded[-1].replayed is replay
-        history = log.records
 
 
 @pytest.mark.parametrize("script", [False, True])

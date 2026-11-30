@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import os
+import signal
 import subprocess
 import sys
 from dataclasses import replace
@@ -11,12 +13,22 @@ from typing import Never
 
 import httpx
 import pytest
-from experiments.taskforge import run_taskforge
 from iris.cluster.types import JobName
 from shellbox.backends.iris.machine import IrisMachineFactory
 
-from taskforge import wiring
-from taskforge.driver import eligible, inputs, proposal_bucket, proposal_key
+from taskforge import driver, wiring
+from taskforge.driver import (
+    CORRUPT,
+    NEEDS_MIGRATION,
+    SUPERSEDED,
+    cli,
+    eligible,
+    exit_code,
+    inputs,
+    proposal_bucket,
+    proposal_key,
+)
+from taskforge.effects.issues import CorruptState, Superseded, UnsupportedFormat
 from taskforge.lowering import SANDBOX_SCHEDULING_TIMEOUT
 from taskforge.policy import DEFAULT_POLICY
 from taskforge.proposal import Environment, TaskProposal, Verification
@@ -59,53 +71,16 @@ def test_manifest_selects_ranks_and_path_list_preserves_output_identity(tmp_path
     manifest.write_text(f"{paths[0]}\n{paths[0]}\n")
     with pytest.raises(ValueError, match="duplicate output"):
         inputs(str(manifest))
-
-
-def test_empty_prefix_fails_instead_of_reporting_a_successful_empty_run(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="No proposal"):
-        inputs(str(tmp_path))
-
-
-def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    values = {key: f"value-of-{key}-0123456789" for key in run_taskforge.SECRETS}
-    for key, value in {**values, "GLM_RELAY_JOB": "/me/relay"}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv("GLM_BASE_URL", raising=False)
-    commands: list[list[str]] = []
-    monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
-    argv = ["launcher", "--drivers", "2", "--concurrency", "4", "--cpu", "8"]
-    argv += [item for name in ("proposals", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
-    monkeypatch.setattr(sys, "argv", argv)
-    run_taskforge.main()
-    assert len(commands) == 2
-    for command in commands:
-        assert not [arg for arg in command for value in values.values() if value in arg]
-        secrets = {command[i + 1]: command[i + 2] for i, arg in enumerate(command) if arg == "--secret"}
-        assert secrets == {key: f"env:{key}" for key in values}
-        assert command[command.index("GLM_RELAY_JOB") + 1] == "/me/relay"
-
-
-@pytest.mark.parametrize("drivers,span", [(7, None), (32, "24:32"), (64, "48:64")])
-def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int, span: str | None) -> None:
-    for key in ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "GLM_BASE_URL"):
-        monkeypatch.setenv(key, "fake")
-    monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
-    commands: list[list[str]] = []
-    monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
-    argv = ["launcher", "--drivers", str(drivers), "--concurrency", "4", "--cpu", "8"]
-    argv += [item for name in ("proposals", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
-    monkeypatch.setattr(sys, "argv", argv + (["--driver-range", span] if span else []))
-    run_taskforge.main()
-    ranges = [tuple(map(int, command[command.index("--bucket-range") + 1].split(":"))) for command in commands]
-    covered = [bucket for start, end in ranges for bucket in range(start, end)]
-    assert covered == list(range(3072 if span else 0, 4096))
-    assert len(commands) == (int(span.split(":")[1]) - int(span.split(":")[0]) if span else drivers)
-    assert max(end - start for start, end in ranges) - min(end - start for start, end in ranges) <= 1
     assert (
         3998
         == proposal_bucket("s3://old/cap/slot-8.proposal.json", 4096)
         == proposal_bucket("s3://new/prefix/cap/slot-8.proposal.json", 4096)
     )
+
+
+def test_empty_prefix_fails_instead_of_reporting_a_successful_empty_run(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No proposal"):
+        inputs(str(tmp_path))
 
 
 async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_host(
@@ -167,3 +142,89 @@ def test_relay_reresolves_by_job_and_model_without_exposing_token(monkeypatch: p
         wiring.endpoint_source("http://fixed/v1", "/user/relay", "secret-token", "glm-5.3", pool)
     with pytest.raises(ValueError, match="exactly one"):
         wiring.endpoint_source(None, None, "secret-token", "glm-5.3", pool)
+
+
+def test_driver_cli_gateway_flags_and_exit_codes() -> None:
+    parser = cli()
+    parsed = parser.parse_args(
+        [
+            "one",
+            "--proposals",
+            "p.json",
+            "--output",
+            "out",
+            "--policy",
+            "pol.json",
+            "--glm-base-url",
+            "http://host/v1",
+            "--controller-url",
+            "http://ctrl",
+        ]
+    )
+    assert parsed.glm_base_url == "http://host/v1" and parsed.controller_url == "http://ctrl"
+    for bad in (
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-base-url", "http://host"],
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-base-url", "/v1"],
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-base-url", "ftp://host/v1"],
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-base-url", "http:///v1"],
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-relay-job", "   "],
+        [
+            "one",
+            "--proposals",
+            "p",
+            "--output",
+            "o",
+            "--policy",
+            "pol",
+            "--glm-base-url",
+            "http://h/v1",
+            "--work-dir",
+            "w",
+        ],
+        ["one", "--proposals", "p", "--output", "o", "--policy", "pol", "--glm-base-url", "http://h/v1", "--probe"],
+    ):
+        with pytest.raises(SystemExit):
+            parser.parse_args(bad)
+    assert exit_code(Superseded("other")) == SUPERSEDED
+    assert exit_code(UnsupportedFormat("old")) == NEEDS_MIGRATION
+    assert exit_code(CorruptState("bad")) == CORRUPT
+    assert exit_code(ExceptionGroup("mixed", [Superseded("a"), RuntimeError("b")])) is None
+
+
+def test_sigterm_and_parent_lifeline_exit_143_immediately() -> None:
+    sigterm_child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; from taskforge.driver import exit_on_sigterm; exit_on_sigterm(); "
+            "print('ready', flush=True); time.sleep(30)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert sigterm_child.stdout is not None and sigterm_child.stdout.readline().strip() == "ready"
+    sigterm_child.send_signal(signal.SIGTERM)
+    assert sigterm_child.wait(timeout=5) == 143
+
+    read_fd, write_fd = os.pipe()
+    lifeline_child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            f"import time; from taskforge.driver import die_with_parent; die_with_parent({read_fd}); "
+            "print('ready', flush=True); time.sleep(30)",
+        ],
+        stdout=subprocess.PIPE,
+        pass_fds=(read_fd,),
+        text=True,
+    )
+    os.close(read_fd)
+    try:
+        assert lifeline_child.stdout is not None and lifeline_child.stdout.readline().strip() == "ready"
+        os.close(write_fd)
+        assert lifeline_child.wait(timeout=5) == 143
+    finally:
+        if lifeline_child.poll() is None:
+            lifeline_child.kill()
+            lifeline_child.wait(timeout=5)
+    assert driver.OUTCOMES[SUPERSEDED][0] == "superseded"

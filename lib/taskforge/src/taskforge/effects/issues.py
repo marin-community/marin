@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Typed execution and persistence issue hierarchy for Taskforge effects."""
+
 
 class EffectIssue(Exception):
-    """A typed execution decision with provider retry history for the event log."""
+    """A typed execution decision with provider retry history."""
 
     def __init__(self, message: str, *, retries: tuple[str, ...] = ()) -> None:
         super().__init__(message)
@@ -11,14 +13,11 @@ class EffectIssue(Exception):
 
 
 class Transient(EffectIssue):
-    """Retry this effect inside its executor; interrupted startup replays its stage."""
+    """Retry this effect inside its executor; interrupted startup restarts its stage."""
 
 
 class Restart(EffectIssue):
-    """Reconstruct an interrupted stage on a fresh machine, replaying resolved effects.
-
-    Lost containers and failed verifier resets need replacement, never a score.
-    """
+    """Reconstruct an interrupted stage on a fresh machine; cached effects hit by key."""
 
 
 class OutputBudgetExhausted(Restart):
@@ -26,22 +25,31 @@ class OutputBudgetExhausted(Restart):
 
 
 class Hold(EffectIssue):
-    """Publish held until explicit resume; exhausted resources require human review.
-
-    Refusals by the host hold; defects in authored work go back to the author for repair, not an effect retry.
-    """
+    """Publish held until explicit resume; exhausted resources require human review."""
 
 
 class LogFailure(EffectIssue):
-    """Event log encoding, decoding, or persistence failed."""
+    """Effect cache, trace, or state encoding, decoding, or persistence failed."""
+
+
+class Superseded(LogFailure):
+    """Another writer took ownership of the published root; stop and publish nothing."""
+
+
+class UnsupportedFormat(LogFailure):
+    """The root holds another state or journal format; leave it untouched."""
+
+
+class CorruptState(LogFailure):
+    """The committed state or cache entry failed to decode; leave the root unclaimed."""
+
+
+class PublicationFailed(LogFailure):
+    """Storage refused publication or exhausted retries; the head stays at its last version."""
 
 
 class ContextExceeded(Exception):
-    """The provider rejected the conversation because its context window is full.
-
-    Not an effect decision: retrying or replacing the machine cannot shrink the conversation, so the
-    agent loop that owns it catches this and ends the session with a context-limit stop.
-    """
+    """The provider rejected the conversation because its context window is full."""
 
 
 def describe_exception(error: BaseException) -> str:

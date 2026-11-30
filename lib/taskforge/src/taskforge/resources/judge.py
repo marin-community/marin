@@ -15,6 +15,7 @@ from pydantic import TypeAdapter
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 
 from taskforge.effects.context import Context
+from taskforge.effects.events import Billing
 from taskforge.llm.policy import LLMPolicy
 from taskforge.models import FinishReason, Message, Role
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
@@ -61,9 +62,8 @@ class JudgeEngine:
             )
             event = InferenceRequest(messages, (), sampling, sample=sample)
             sample += 1
-            async with self.ctx.scope("judge"):
-                self.ctx.resource(self.client, self.client.fingerprint)
-                self.ctx.handle(InferenceRequest, partial(complete, notify=self.ctx.emit), uses=(self.client,))
+            async with self.ctx.scope("judge", bills=Billing.JUDGE):
+                self.ctx.handle(InferenceRequest, partial(complete, notify=self.ctx.notify), self.client)
                 result = await self.ctx.emit(event)
             common = {"id": "forge-judge", "model": payload["model"], "created": 0}
             if responses:
