@@ -476,9 +476,12 @@ def moe_mlp(
     stays in the caller (e.g. model MLP block). Pass packed gate/up weights or
     the separate `(gate, up)` matrices to defer packing until dispatch.
 
-    `implementation="selected_ep_decode"` slices resident expert matrices for
-    one token row per shard on an EP-only mesh. The fallback uses grouped
-    ring dispatch with expert parallelism and scatter on local experts.
+    Opt in with `implementation="selected_ep_decode"`. It slices resident expert
+    matrices on an expert-only mesh with one token row per shard and an evenly
+    sharded expert bank. It requires `expert_chunks=1`, `capacity_factor` at least
+    the expert axis size, and combine weights with the same dtype as `x`, with
+    `combine_in_fp32=False`. Other supported inputs use ring dispatch with
+    expert parallelism or scatter with local experts.
 
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.

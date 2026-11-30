@@ -2608,38 +2608,33 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
 
 @pytest.mark.multidevice
 @pytest.mark.parametrize("packed", [False, True])
-def test_small_ep_decode_matches_ring_with_a_padded_token(packed):
+def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
     with use_test_devices(2) as devices, jax.set_mesh(Mesh(devices, ("expert",), axis_types=(AxisType.Explicit,))):
         mesh = jax.sharding.get_abstract_mesh()
         expert_spec = P("expert", None, None)
         identity = jnp.eye(8, 16, dtype=jnp.bfloat16)
         bank = jnp.broadcast_to(identity, (4, 8, 16))
         scales = jnp.arange(1, 5, dtype=jnp.bfloat16)
-        mlp = MoEExpertMlp(
-            w_gate=jax.sharding.reshard(scales[:, None, None] * bank, expert_spec),
-            w_up=jax.sharding.reshard(bank, expert_spec),
-            w_down=jax.sharding.reshard(bank.swapaxes(1, 2), expert_spec),
-            implementation="ring",
-            activation=ActivationFunctionEnum.relu,
-            capacity_factor=2.0,
-        )
+        w_gate = jax.sharding.reshard(scales[:, None, None] * bank, expert_spec)
+        w_up = jax.sharding.reshard(bank, expert_spec)
+        w_down = jax.sharding.reshard(bank.swapaxes(1, 2), expert_spec)
         token_spec = P("expert", None)
         rows = jnp.array([[1, -1, 2, 0, 0, 0, 0, 0], [1] * 8], dtype=jnp.bfloat16)
         tokens = jax.sharding.reshard(rows, token_spec)
         indices = jax.sharding.reshard(jnp.array([[0, 3], [2, 1]], dtype=jnp.int32), token_spec)
         combine = jax.sharding.reshard(jnp.array([[0.25, 0.75], [0.5, 0.5]], dtype=jnp.bfloat16), token_spec)
         valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
-        args = (tokens, indices, combine)
-        reference = mlp(*args, token_valid=valid, mesh=mesh)
-        gate_up = jnp.concatenate((mlp.w_gate, mlp.w_up), axis=-1) if packed else (mlp.w_gate, mlp.w_up)
+        gate_up = jnp.concatenate((w_gate, w_up), axis=-1) if packed else (w_gate, w_up)
         decoded, counts = grug_moe.moe_mlp(
-            *args,
+            tokens,
+            indices,
+            combine,
             gate_up,
-            mlp.w_down,
-            activation=mlp.activation,
+            w_down,
+            activation=ActivationFunctionEnum.relu,
             token_valid=valid,
             mesh=mesh,
-            capacity_factor=mlp.capacity_factor,
+            capacity_factor=2.0,
             implementation="selected_ep_decode",
             report_capacity_overflow=True,
         )
@@ -2649,5 +2644,4 @@ def test_small_ep_decode_matches_ring_with_a_padded_token(packed):
     # Both dots and the weighted accumulation are exact in BF16 for these inputs.
     # The valid row combines expert scales 1 and 4 into 3.25 * relu(x) * x.
     expected = np.array([[3.25, 0, 13, 0, 0, 0, 0, 0], [0] * 8], dtype=np.float32)
-    np.testing.assert_array_equal(reference, expected)
     np.testing.assert_array_equal(decoded, expected)
