@@ -114,6 +114,23 @@ def test_failed_control_keeps_grader_exit_code_and_output_tails():
     assert "skyrl_gym" not in passed.detail
 
 
+def test_failing_control_renders_the_verifier_log_output():
+    diagnostics = {
+        "stdout": "",
+        "stderr": "",
+        "exit_code": 0,
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "verifier_output": "--- /logs/verifier\n" + "verifier line\n" * 2000 + "answer parse error: no JSON",
+    }
+    failed = GradeResult(Outcome.GRADED, 0.0, diagnostics=diagnostics)
+    check = control_result(failed, "golden", 1.0)
+    assert check.status == CheckStatus.FAIL
+    assert "verifier_output=" in check.detail
+    assert "answer parse error: no JSON" in check.detail
+    assert len(check.detail) < len(json.dumps(diagnostics))
+
+
 @pytest.fixture
 def reusable_schema_row():
     task = schema_task("reusable-schema", OBJECT_SCHEMA)

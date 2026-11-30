@@ -67,6 +67,9 @@ def control_result(grade: GradeResult, name: str, expected_reward: float) -> Che
             f"; stdout_tail={diagnostics['stdout'][-DIAGNOSTIC_TAIL_CHARS:]}"
             f"; stderr_tail={diagnostics['stderr'][-DIAGNOSTIC_TAIL_CHARS:]}"
         )
+        verifier_output = diagnostics.get("verifier_output")
+        if verifier_output:
+            detail += f"; verifier_output={verifier_output[-DIAGNOSTIC_TAIL_CHARS:]}"
     return CheckResult(check=name, status=status, detail=detail)
 
 

@@ -335,6 +335,34 @@ async def _file_reward(
     return _infra_error("Grader did not write a reward file", GradingFailure.MISSING_REWARD, diagnostics)
 
 
+def _verifier_output_probe(reward: FileReward, timeout: float | None) -> Command:
+    """The empty control's post-mortem probe, parameterized by the declared reward directories.
+
+    A script grader's own diagnostics usually live beside its reward files (test.sh redirects
+    the verifier's stdout into ``test-stdout.txt`` there), so a graded zero or an infra error
+    without this output is undiagnosable: the grader command's own streams are empty because
+    the redirection consumed them.
+    """
+    directories = sorted({str(PurePosixPath(file.path).parent) for file in reward.files})
+    sections = []
+    for directory in directories:
+        sections.append(
+            f"echo '--- {directory}'; ls -la {directory} 2>&1 | tail -8; "
+            f"echo '--- exit-code:'; tail -1 {directory}/exit-code.txt 2>&1; "
+            f"echo '--- verifier stdout tail:'; tail -20 {directory}/test-stdout.txt 2>&1"
+        )
+    return Command(("bash", "-c", "; ".join(sections)), timeout=timeout, output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES)
+
+
+async def _probe_verifier_output(machine: Machine, reward: FileReward, timeout: float | None) -> str:
+    """The grader machine's verifier log directory output, empty when the probe itself fails."""
+    try:
+        result = await machine.run(_verifier_output_probe(reward, timeout))
+    except (RuntimeError, OSError):
+        return ""
+    return result.stdout.decode(errors="replace")
+
+
 async def _script_reward(
     machine: Machine, grader: ScriptGrader, timeout: float | None, preparation_timeout: float | None
 ) -> GradeResult:
@@ -357,7 +385,14 @@ async def _script_reward(
             return _infra_error(
                 f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
             )
-        return await _file_reward(machine, grader.reward, timeout, diagnostics)
+        grade = await _file_reward(machine, grader.reward, timeout, diagnostics)
+        if grade.status is Outcome.INFRA_ERROR or grade.reward == 0.0:
+            # A zero or errored outcome needs the grader machine's own verifier output: the
+            # empty control's post-mortem probes the same directory, and without it a graded
+            # zero whose streams the grader redirected is undiagnosable.
+            probe = await _probe_verifier_output(machine, grader.reward, preparation_timeout)
+            grade = replace(grade, diagnostics={**grade.diagnostics, "verifier_output": probe})
+        return grade
     if result.exit_code != 0:
         return _infra_error(
             f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics

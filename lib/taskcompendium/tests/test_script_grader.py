@@ -663,6 +663,69 @@ async def test_verifyit_grader_receives_extracted_conversation_answer_without_ac
 
 
 @pytest.mark.asyncio
+async def test_graded_zero_probes_the_verifier_log_directory():
+    """A graded zero archives the grader machine's own verifier output beside the reward.
+
+    test.sh redirects the verifier's diagnostics into ``/logs/verifier/test-stdout.txt``, so
+    the grader command's own streams are empty exactly when the verdict is undiagnosable; the
+    empty control's post-mortem reads that directory and the golden path must too.
+    """
+    grader = ScriptGrader(
+        argv=(
+            "sh",
+            "-c",
+            f"mkdir -p /logs/verifier && echo 'answer parse error: no JSON' > /logs/verifier/test-stdout.txt"
+            f" && echo 0 > {REWARD_TXT}",
+        ),
+        environment=GRADER_ENVIRONMENT,
+        reward=FileReward(files=NUMBER_FILE),
+    )
+    task = arithmetic_task(grader)
+
+    result = await grade_in_sandbox(task, answered(task, "wrong"), FixtureImageFactory(), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result.error
+    probe = result.diagnostics["verifier_output"]
+    assert "answer parse error: no JSON" in probe
+    assert "/logs/verifier" in probe
+
+
+@pytest.mark.asyncio
+async def test_reward_file_infra_error_probes_the_verifier_log_directory():
+    grader = ScriptGrader(
+        argv=(
+            "sh",
+            "-c",
+            "mkdir -p /logs/verifier"
+            " && echo 'verifier crashed: ModuleNotFoundError' >> /logs/verifier/test-stdout.txt; exit 2",
+        ),
+        environment=GRADER_ENVIRONMENT,
+        reward=FileReward(files=NUMBER_FILE),
+    )
+    task = arithmetic_task(grader)
+
+    result = await grade_in_sandbox(task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE)
+
+    assert result.status is Outcome.INFRA_ERROR, result.error
+    assert "verifier crashed: ModuleNotFoundError" in result.diagnostics["verifier_output"]
+
+
+@pytest.mark.asyncio
+async def test_positive_reward_skips_the_verifier_probe():
+    grader = ScriptGrader(
+        argv=("sh", "-c", f"echo 1 > {REWARD_TXT}"),
+        environment=GRADER_ENVIRONMENT,
+        reward=FileReward(files=NUMBER_FILE),
+    )
+    task = arithmetic_task(grader)
+
+    result = await grade_in_sandbox(task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+    assert "verifier_output" not in result.diagnostics
+
+
+@pytest.mark.asyncio
 async def test_setup_commands_see_the_candidate_answer_before_setup(tmp_path: Path):
     """Script graders that read the answer in a setup command get it before setup.
 
