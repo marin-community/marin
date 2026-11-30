@@ -7,7 +7,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from finestore.rl.curation import OversightLevel
+from finestore.rl.curation import OversightLevel, WithinSourceDedupEvidence
 from finestore.rl.status_taxonomy import ExclusionReason
 
 from experiments.post_training.task_curation.census_binding import bind_actor_census
@@ -586,7 +586,9 @@ declaration, recorded by the population build for the declaration audit (ruling
 instead of failing the run."""
 
 
-def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
+def bind_measured_receipts(
+    sources: list[RlDataSource], candidate_dedup: dict[str, WithinSourceDedupEvidence] | None = None
+) -> list[RlDataSource]:
     """Bind each source's measurement receipts and retained release, in serving order.
 
     A claims-carrying source skips strict measurement bindings unless its
@@ -594,6 +596,12 @@ def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
     claims-registry exclusion is the status, and the measurement chain re-seals
     at its declared pin through atlas-repair (the measurement-receipts-incomplete
     ruling 2026-11-30).
+
+    ``candidate_dedup`` carries the repair execution's own conversion dedup
+    output: for THE SOURCE UNDER REPAIR it supersedes that source's stale
+    registry receipt (the two-gate ruling 2026-11-30 — the served pin is the
+    authority, and the landing registers the conversion's fresh receipt). Every
+    other source keeps the strict registry binding; no general tolerance.
     """
     actor_receipts = actor_census_receipts()
     lexical_receipts = lexical_measurements()
@@ -602,6 +610,8 @@ def bind_measured_receipts(sources: list[RlDataSource]) -> list[RlDataSource]:
     dedup_receipts = read_dedup_receipts(
         Path(__file__).with_name("datasets") / "within_source_dedup.json", load_json=read_registry_json
     )
+    if candidate_dedup:
+        dedup_receipts = {**dedup_receipts, **candidate_dedup}
     dispositioned = {
         source.info.id
         for source in sources
