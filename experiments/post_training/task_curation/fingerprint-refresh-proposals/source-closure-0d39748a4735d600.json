@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+      "previous_input_sha256": "82c864bd49f5a9be06f0c5ae87142594659bf6c4a2ff9c38df311ad302bf7a14",
+      "refreshed_input_sha256": "0aa884fe74f56551513fee21474190734106e632209eb453ff76998bdf7cca4f",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/taskspec-repin-20261126/source-identities-a076735b7baf39a8.json",
+      "survey_sha256": "a076735b7baf39a8eadd140a85ade3ab198d7567b725a639a1953cbd020e070c"
+    }
+  ]
+}
