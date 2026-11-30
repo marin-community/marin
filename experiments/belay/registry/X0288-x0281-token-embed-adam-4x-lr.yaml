@@ -4,7 +4,7 @@ name: X0281 + token_embed Adam 4x LR, no decay
 category: Embeddings and inputs
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: approved
+status: running
 track: competitive-d768
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7266596382
@@ -12,3 +12,24 @@ intake:
   approved_by: armorfaye (trusted)
 code_commits:
 - dc41649838c90fa11d40569fac1c8ebab4b0163d
+trials:
+- id: t001
+  variant: X0281 d768 + token_embed Adam 4x LR, no decay
+  rung: competitive-d768
+  protocol: equal_steps
+  batch: X0288
+  date: '2026-11-30'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0288
+  wandb: []
+  settings:
+    muonc_anneal_decay: '0.2'
+    muonc_anneal_adamc: '12.5'
+    adamc_adam_decay: '0.3'
+    muonc_anneal_decay_floor_frac: '0.05'
+    muonc_anneal_air: 'true'
+    muonc_anneal_decay_lr_steps: '145.16257629560624'
+    muonc_anneal_embed_no_decay: 'true'
+    muonc_anneal_embed_no_decay_lr_mult: '4.0'
+  commit: 425b6bbac7
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
