@@ -30,6 +30,9 @@ NODE_JOBS_MIN_BUCKET_MS = 60_000
 # A Kubernetes node name or an Iris worker id.
 _NODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _JOB_KEY = '"cluster", root_job_id, root_submitted_at_ms, job_id, submitted_at_ms'
+# Every other task state is terminal. A terminal attempt can still lack a finish time: Iris stamps a
+# coscheduled sibling's only when its worker confirms the stop, which may never be written.
+_IN_FLIGHT_STATES = ("TASK_STATE_PENDING", "TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUNNING")
 
 
 def _validate_node_scope(clusters: tuple[str, ...], node: str) -> None:
@@ -51,11 +54,16 @@ def _controller_window(start_ms: int, end_ms: int) -> str:
 
 
 def _attempts_on_node(clusters: tuple[str, ...], node: str, start_ms: int, end_ms: int) -> str:
-    """The newest row of each attempt on the node that overlaps the range."""
+    """The newest row of each attempt on the node that overlaps the range.
+
+    A terminal attempt with no finish time ends at its newest row, not at the range end.
+    """
     return f"""
 SELECT {_JOB_KEY}, task_id, attempt_id, attempt_uid, state, started_at, finished_at
 FROM (
-    SELECT {_JOB_KEY}, task_id, attempt_id, attempt_uid, state, started_at, finished_at,
+    SELECT {_JOB_KEY}, task_id, attempt_id, attempt_uid, state, started_at,
+           COALESCE(finished_at, CASE WHEN state IN ({sql_values(_IN_FLIGHT_STATES)}) THEN NULL ELSE ts END)
+               AS finished_at,
            row_number() OVER (PARTITION BY attempt_uid ORDER BY ts DESC, seq DESC) AS rn
     FROM "iris.controller_db__task_attempts"
     WHERE (node_name = {sql_string(node)} OR worker_id = {sql_string(node)})

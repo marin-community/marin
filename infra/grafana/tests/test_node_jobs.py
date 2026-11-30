@@ -104,3 +104,21 @@ def test_node_jobs_rejects_a_bad_node_or_cluster_before_any_hub_query(params):
 
     assert response.status_code == 400
     assert queries == []
+
+
+def test_node_jobs_ends_a_terminal_attempt_without_a_finish_time_at_its_newest_row():
+    database = _database()
+    at = "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL {} MINUTE"
+    # A coscheduled sibling: started at minute 1, marked terminal at minute 3, never given a finish time.
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__task_attempts" VALUES ('{CLUSTER}', '/u/d', 0, '/u/d', 0,
+               '/u/d/0', 0, 'uid-d', 'TASK_STATE_COSCHED_FAILED', {at.format(1)}, NULL, '{NODE}', '',
+               {at.format(3)}, 4)"""
+    )
+    client, _ = _client(database)
+    with client:
+        response = client.get("/finelog/marin/v1/node/jobs", params={**PARAMS, "view": "job_activity"})
+
+    assert response.status_code == 200, response.text
+    active = {row["bucket"] // MINUTE for row in response.json() if row["job_id"] == "/u/d" and row["active"]}
+    assert active == {1, 2}
