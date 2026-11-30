@@ -71,6 +71,25 @@ class FrozenIdentity(NamedTuple):
     native_micro_batch_size: int
 
 
+class BinaryKLSupportExample(NamedTuple):
+    """One token whose repeat log-prob lost all probability mass."""
+
+    sample_id: str
+    response_position: int
+    token_id: int
+    baseline_logprob: float
+    repeat_logprob: float
+
+    def as_report(self) -> dict:
+        return {
+            "sample_id": self.sample_id,
+            "response_position": self.response_position,
+            "token_id": self.token_id,
+            "baseline_logprob": self.baseline_logprob,
+            "repeat_logprob": self.repeat_logprob,
+        }
+
+
 def frozen_identity(archive: ArchiveData) -> FrozenIdentity:
     manifest = archive.manifest
     batch = json.loads(manifest.batch_layout_json)
@@ -123,17 +142,19 @@ def repeat_metrics(baseline: ArchiveData, repeat: ArchiveData, scoring: str) -> 
                 # The reference assigns mass to other tokens and the target assigns none.
                 if valid and original < 0.0 and repeated == 0.0:
                     support_examples.append(
-                        {
-                            "sample_id": row.sample_id,
-                            "response_position": position,
-                            "token_id": row.vllm_output_ids[position],
-                            "baseline_logprob": original,
-                            "repeat_logprob": repeated,
-                        }
+                        BinaryKLSupportExample(
+                            sample_id=row.sample_id,
+                            response_position=position,
+                            token_id=row.vllm_output_ids[position],
+                            baseline_logprob=original,
+                            repeat_logprob=repeated,
+                        )
                     )
             if len(support_examples) >= SUPPORT_EXAMPLE_CAP:
                 break
-        summary["binary_kl_support_examples"] = support_examples[:SUPPORT_EXAMPLE_CAP]
+        summary["binary_kl_support_examples"] = [
+            example.as_report() for example in support_examples[:SUPPORT_EXAMPLE_CAP]
+        ]
     return summary
 
 

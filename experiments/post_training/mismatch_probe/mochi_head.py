@@ -60,9 +60,10 @@ TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c711b9d8c6faf09"
 # generation cap, and the reserve kept free for in-context compaction.
 REQUEST_WINDOW_TOKENS = 131072
 MAX_NEW_TOKENS_PER_TURN = 24576
+MAX_TURNS = 128
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
 # Session timeouts shared by the task session, harbor trial, and Pi agent:
-# one turn's budget, and the extra allowance a stalled attempt may use.
+# one turn's budget, and the ceiling on a whole attempt including retries.
 TURN_TIMEOUT_SECONDS = 1800
 ATTEMPT_TIMEOUT_SECONDS = 2280
 # Container setup and cleanup budgets shared by trial and agent settings.
@@ -88,7 +89,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
         context_budget=ContextBudget(
             request_window_tokens=REQUEST_WINDOW_TOKENS,
             max_new_tokens_per_turn=MAX_NEW_TOKENS_PER_TURN,
-            max_turns=128,
+            max_turns=MAX_TURNS,
             generated_budget_fraction=0.75,
             overlong_cache_fraction=0.16666666666666666,
             max_new_tokens_per_trajectory=98304,
@@ -106,7 +107,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                     "harness_by_dataset": {"long-loop-smartie-swesmith": "harbor_trial"},
                     "session": {
                         "repeat_stall_batches": 3,
-                        "max_turns": 128,
+                        "max_turns": MAX_TURNS,
                         "attempt_timeout": ATTEMPT_TIMEOUT_SECONDS,
                         "total_turn_timeout": TURN_TIMEOUT_SECONDS,
                         "model_turn_timeout": TURN_TIMEOUT_SECONDS,
