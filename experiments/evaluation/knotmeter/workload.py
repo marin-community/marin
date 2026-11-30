@@ -13,13 +13,15 @@ from pathlib import Path
 from marin.profiling.trace_summary import sha256_for_path
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.transfer import copy_atomic
 
 from experiments.evaluation.knotmeter.artifacts import (
-    copy_file,
+    MANIFEST_DIRECTORY,
+    WORKLOAD_RECEIPT,
     read_record,
     retain_artifacts,
     unpack,
-    write_record,
+    write_manifest,
 )
 from experiments.evaluation.knotmeter.processes import run_logged
 from experiments.evaluation.knotmeter.recipe import (
@@ -86,7 +88,7 @@ def restore_workload(receipt: dict, bundle: Path, *, series: dict) -> None:
         raise ValueError("Strict workload restore cannot reuse a corpus with filtered sessions")
     bundle.mkdir(parents=True, exist_ok=False)
     archive = bundle.parent / "workload.tar.zst"
-    copy_file(receipt["archive_uri"], str(archive))
+    copy_atomic(receipt["archive_uri"], str(archive))
     digest = sha256_for_path(archive)
     if digest != receipt["archive_sha256"]:
         raise ValueError("Prepared workload bundle differs from its retained digest")
@@ -100,7 +102,7 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
     recipe = preparation_recipe(series)
     key = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
     root = cache_root or marin_temp_bucket(WORKLOAD_TTL_DAYS, "agentx-workload")
-    pointer = prefix_join(root, f"{key}/workload.json")
+    pointer = prefix_join(root, key, MANIFEST_DIRECTORY)
     bundle = work / "bundle"
     try:
         receipt = read_record(pointer)
@@ -117,9 +119,9 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
         check_native_cache(bundle, series_path, work / "native-cache-check.log")
         # Renew the 30-day lifetime before a child can spend 48 hours queued.
         # The URI remains content-addressed and these are the verified same bytes.
-        copy_file(str(work / "workload.tar.zst"), receipt["archive_uri"])
-        write_record(pointer, receipt)
-        return receipt | {"cache_status": "hit"}
+        copy_atomic(str(work / "workload.tar.zst"), receipt["archive_uri"])
+        write_manifest(pointer, receipt)
+        return receipt | {"manifest_uri": pointer, "cache_status": "hit"}
     logger.info("AgentX workload cache MISS: preparing all %s sessions on CPU", series["sessions"])
     bundle.mkdir()
     environment = workload_environment(bundle, series) | {
@@ -147,9 +149,9 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
         "archive_bytes": archive.stat().st_size,
         "lineage": json.loads((bundle / "lineage.json").read_text()),
     }
-    write_record(pointer, receipt)
-    logger.info("Published AgentX workload: %s", uri)
-    return receipt | {"cache_status": "built"}
+    write_manifest(pointer, receipt)
+    logger.info("Published AgentX workload manifest: %s", pointer)
+    return receipt | {"manifest_uri": pointer, "cache_status": "built"}
 
 
 def main() -> None:
@@ -160,8 +162,9 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     receipt = prepare_workload(args.output, series_path=args.series, cache_root=args.cache_root)
-    write_record(str(args.output / "workload.json"), receipt)
-    print(f"Prepared workload receipt: {args.output / 'workload.json'}", flush=True)
+    local_receipt = args.output / WORKLOAD_RECEIPT
+    local_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+    logger.info("Exported AgentX workload receipt to %s", local_receipt)
 
 
 if __name__ == "__main__":
