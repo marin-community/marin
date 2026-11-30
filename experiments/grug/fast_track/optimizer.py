@@ -1005,6 +1005,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """With ``muonc_anneal_adamc``: ``token_embed`` moves from the ``adamc_adam`` group to the ``embed`` group, Adam at
     the Adam LR with no weight decay. The MoE router weights keep the ``adamc_adam`` decay; everything else keeps
     ``muonc_anneal_adamc``'s rules."""
+    muonc_anneal_embed_no_decay_lr_mult: float = 0.0
+    """With ``muonc_anneal_embed_no_decay``: ``token_embed``'s Adam step (no decay) takes
+    ``muonc_anneal_embed_no_decay_lr_mult x adam_lr_t``; the router and every other leaf keep their LR. 0: off (1x)."""
     muonc_anneal_embed_row_adamh: bool = False
     """With ``muonc_anneal_adamc``: ``token_embed`` moves from the ``adamc_adam`` group to the ``embed`` group, which
     takes ``scale_by_row_sphere_adam`` at the Adam LR (each row held at its norm, rows absent from the batch untouched,
@@ -1391,6 +1394,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 if self.muonc_anneal_embed_row_adamh_exp_tau:
                     row_lr = embed_exp_lr
                 transforms["embed"] = scale_by_row_sphere_adam(self.beta1, self.beta2, self.epsilon, row_lr)
+            if self.muonc_anneal_embed_no_decay_lr_mult:
+                transforms["embed"] = embed_at(adam_lr * self.muonc_anneal_embed_no_decay_lr_mult)
             if self.muonc_anneal_law_cap_ball:
                 transforms["muonh"] = muon_law_cap_at(matrix_lr)
                 transforms["kda_beta"] = muon_law_cap_at(matrix_lr * KDA_BETA_LR_MULT)
@@ -1488,6 +1493,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc_anneal_embed_no_decay needs muonc_anneal_adamc and excludes embed_row_hyperball")
         if self.muonc_anneal_embed_row_adamh and (not self.muonc_anneal_adamc or self.embed_row_hyperball):
             raise ValueError("muonc_anneal_embed_row_adamh needs muonc_anneal_adamc and excludes embed_row_hyperball")
+        if self.muonc_anneal_embed_no_decay_lr_mult < 0 or (
+            self.muonc_anneal_embed_no_decay_lr_mult
+            and (not self.muonc_anneal_embed_no_decay or self.muonc_anneal_embed_row_adamh)
+        ):
+            raise ValueError(
+                "muonc_anneal_embed_no_decay_lr_mult must be non-negative, needs muonc_anneal_embed_no_decay and "
+                "excludes muonc_anneal_embed_row_adamh"
+            )
         if self.muonc_anneal_embed_row_adamh_lr_div < 0 or (
             self.muonc_anneal_embed_row_adamh_lr_div and not self.muonc_anneal_embed_row_adamh
         ):
