@@ -144,6 +144,28 @@ def append_license_receipt(index_path: Path, receipt: LicenseReceipt, *, message
     )
 
 
+def bind_license_lineage(
+    receipts: dict[str, LicenseReceipt], source_id: str, parent_source_id: str
+) -> dict[str, LicenseReceipt]:
+    """Apply one declared license lineage: the parent's reviewed receipt re-keyed to
+    the declared source identity (the same licensed upstream; a license never changes
+    after ingest).
+
+    Fails closed: a missing parent receipt refuses the lineage, and a source that
+    already has its own reviewed receipt refuses the derivation — drop the lineage
+    from the config once the receipt exists in the registry.
+    """
+    parent = receipts.get(parent_source_id)
+    if parent is None:
+        raise ValueError(f"the license lineage's parent receipt is missing: {source_id} <- {parent_source_id}")
+    if source_id in receipts:
+        raise ValueError(
+            f"the license lineage shadows a reviewed receipt in the registry: {source_id}; "
+            "drop the lineage from its ingest config"
+        )
+    return {**receipts, source_id: parent.model_copy(update={"source_id": source_id})}
+
+
 def bind_license_receipt[ConfigT: CatalogConfig](
     source: RlDataSource[ConfigT], receipt: LicenseReceipt | None
 ) -> RlDataSource[ConfigT]:

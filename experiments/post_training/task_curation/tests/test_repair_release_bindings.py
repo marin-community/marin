@@ -45,6 +45,18 @@ def test_binding_config_pins_the_sealed_cohort_identity():
     assert config.mode.value == "repair"
 
 
+def test_binding_config_declares_the_sealed_license_lineage():
+    """The reviewed config's typed license lineage: the cohort's license receipt is
+    the tracked parent's reviewed receipt re-keyed to the sealed identity, consumed
+    by the maintained license gate."""
+    config = repair_releases.sealed_receipt_config()
+    assert config.license_lineage is not None
+    assert config.license_lineage.parent_source_id == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"
+    assert repair_releases.license_lineage() == (
+        (SEALED_ID, "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"),
+    )
+
+
 def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
     pins = repair_releases.sealed_receipt_pins()
     receipts = {

@@ -120,6 +120,7 @@ from experiments.post_training.task_curation.lexical_binding import bind_lexical
 from experiments.post_training.task_curation.lexical_policy import source_lexical_use
 from experiments.post_training.task_curation.license_binding import (
     LICENSE_RECEIPT_INDEX,
+    bind_license_lineage,
     bind_license_receipt,
     read_license_receipts,
 )
@@ -676,11 +677,6 @@ def all_sources() -> dict[str, RlDataSource]:
     for source_id, receipt in admitted.items():
         if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
-        if sources[source_id].info.oracle_filtration is not None:
-            # the receipt-binding admission already bound this cohort's filtration
-            # evidence (the repair_releases cohort entry's constants) — the bind's
-            # identity check would refuse the already-admitted pin
-            continue
         sources[source_id] = bind_oracle_admitted_release(sources[source_id], receipt)
     sources = {source_id: crosscode_python_repair.bind_source(source) for source_id, source in sources.items()}
     # The oracle-flow conversion admissions (the 2026-11-26 base-pinned conversions):
@@ -720,17 +716,11 @@ def all_sources() -> dict[str, RlDataSource]:
         for source_id, source in sources.items()
     }
     license_receipts = read_license_receipts(LICENSE_RECEIPT_INDEX)
-    # The @sealed cohort's own license receipt: the tracked parent's sealed
-    # upstream receipt re-keyed to the sealed identity (the same upstream pin and
-    # evidence — the repaired sub-population of the same licensed upstream).
-    license_receipts = {
-        **license_receipts,
-        "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": (
-            license_receipts["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"].model_copy(
-                update={"source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"}
-            )
-        ),
-    }
+    # The typed license lineages from the reviewed ingest configs: a cohort's license
+    # receipt is its tracked parent's reviewed receipt re-keyed to the cohort's
+    # identity (the same licensed upstream; a license never changes after ingest).
+    for source_id, parent_source_id in repair_releases.license_lineage():
+        license_receipts = bind_license_lineage(license_receipts, source_id, parent_source_id)
     selected = {
         source_id: bind_license_receipt(source, license_receipts.get(source_id))
         for source_id, source in selected.items()

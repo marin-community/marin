@@ -116,6 +116,17 @@ class CarryForward(BaseModel):
         return value
 
 
+class LicenseLineage(BaseModel):
+    """The declared license lineage: this source's license receipt is the named
+    parent's reviewed receipt, re-keyed to this source's identity (the repaired
+    sub-population of the same licensed upstream; a license never changes after
+    ingest). Consumed by the maintained license gate."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    parent_source_id: SourceId = Field(min_length=1)
+
+
 class UpstreamPin(BaseModel):
     """An immutable HF repository revision and its source file or folder."""
 
@@ -150,6 +161,7 @@ class IngestConfig(BaseModel):
     # resume at roots that no longer compute (the multiturnchat run #9 resume).
     improvement: Improvement | None = Field(default=None, exclude_if=lambda value: value is None)
     carry_forward: CarryForward | None = Field(default=None, exclude_if=lambda value: value is None)
+    license_lineage: LicenseLineage | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("converter_module")
     @classmethod
@@ -165,6 +177,13 @@ class IngestConfig(BaseModel):
             raise ValueError("the improve workflow requires a typed improvement block")
         if self.mode is not IngestMode.IMPROVE and self.improvement is not None:
             raise ValueError("only the improve workflow carries an improvement block")
+        return self
+
+    @model_validator(mode="after")
+    def lineage_names_another_source(self) -> "IngestConfig":
+        """A license lineage derives this source's receipt from another source's."""
+        if self.license_lineage is not None and self.license_lineage.parent_source_id == self.source_id:
+            raise ValueError("the license lineage's parent must name another source")
         return self
 
     def digest(self) -> str:

@@ -107,6 +107,31 @@ def test_config_accepts_the_block_in_every_mode(tmp_path) -> None:
     assert "carry_forward" not in IngestConfig.model_validate(config()).model_dump(mode="json")
 
 
+def test_config_accepts_a_license_lineage_and_keeps_the_absent_block_out_of_digests(tmp_path) -> None:
+    receipt = sealed_stage_receipt(tmp_path, IngestStage.CENSUS)
+    lineage = {"parent_source_id": "RST:laion/rts-1k-parent"}
+    payload = config(mode="repair", receipts={"census": [receipt.model_dump(mode="json")]}, license_lineage=lineage)
+    policy = IngestConfig.model_validate(payload)
+    assert policy.license_lineage is not None
+    assert policy.license_lineage.parent_source_id == "RST:laion/rts-1k-parent"
+    # the lineage is part of this config's digest payload
+    assert "license_lineage" in policy.model_dump(mode="json")
+    # an absent lineage stays out of the digest payload (the optional-block rule)
+    plain = IngestConfig.model_validate(config(mode="repair", receipts={"census": [receipt.model_dump(mode="json")]}))
+    assert "license_lineage" not in plain.model_dump(mode="json")
+
+
+def test_config_refuses_a_self_license_lineage(tmp_path) -> None:
+    receipt = sealed_stage_receipt(tmp_path, IngestStage.CENSUS)
+    payload = config(
+        mode="repair",
+        receipts={"census": [receipt.model_dump(mode="json")]},
+        license_lineage={"parent_source_id": SOURCE},
+    )
+    with pytest.raises(ValueError, match="parent must name another source"):
+        IngestConfig.model_validate(payload)
+
+
 def test_config_refuses_unknown_stage_keys_and_empty_cover(tmp_path) -> None:
     receipt = sealed_stage_receipt(tmp_path, IngestStage.CENSUS)
     with pytest.raises(ValueError, match=r"carry_forward.receipts.nope"):

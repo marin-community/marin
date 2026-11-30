@@ -9,6 +9,9 @@
   "converter_module": "experiments.post_training.task_curation.datasets.repair_releases",
   "cluster": "cw-us-east-02a",
   "mode": "repair",
+  "license_lineage": {
+    "parent_source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"
+  },
   "carry_forward": {
     "receipts": {
       "census": [

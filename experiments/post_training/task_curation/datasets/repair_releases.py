@@ -68,6 +68,18 @@ def sealed_receipt_pins() -> dict[str, dict[str, str]]:
     return pins
 
 
+def license_lineage() -> tuple[tuple[str, str], ...]:
+    """The reviewed config's typed license lineage: (source_id, parent_source_id).
+
+    The cohort's license receipt is the tracked parent's reviewed receipt re-keyed
+    to the cohort's identity — the maintained license gate consumes this.
+    """
+    config = sealed_receipt_config()
+    if config.license_lineage is None:
+        return ()
+    return ((config.source_id, config.license_lineage.parent_source_id),)
+
+
 def verify_cohort_receipts(receipts: dict[str, dict[str, str]] | None = None) -> None:
     """Fetch every bound receipt and fail closed on a hash mismatch.
 

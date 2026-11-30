@@ -34,6 +34,7 @@ from experiments.post_training.task_curation.license_binding import (
     LICENSE_RECEIPT_INDEX,
     append_license_receipt,
     append_variant_license_receipt,
+    bind_license_lineage,
     bind_license_receipt,
     read_license_receipts,
 )
@@ -409,6 +410,31 @@ def test_source_rename_carries_its_license_receipt(tmp_path):
     assert bound.info.license_receipt is not None
     assert bound.info.license_receipt.evidence == receipt.evidence
     bound.require_license()
+
+
+def test_license_lineage_rekeys_the_parent_receipt():
+    """The typed license lineage: the parent's reviewed receipt re-keyed to the
+    declared identity — every other field identical, the license unchanged."""
+    parent = fixture_license("TaskTrove:parent@repaired-20261119", "parent/dataset", "abc123")
+    sealed_id = "TaskTrove:parent@sealed-20261124"
+    receipts = bind_license_lineage({"TaskTrove:parent@repaired-20261119": parent}, sealed_id, parent.source_id)
+    own = receipts[sealed_id]
+    assert own.source_id == sealed_id
+    assert own.dataset_id == parent.dataset_id
+    assert own.revision == parent.revision
+    assert own.evidence == parent.evidence
+    assert own.model_dump(mode="json", exclude={"source_id"}) == parent.model_dump(mode="json", exclude={"source_id"})
+
+
+def test_license_lineage_fails_closed_on_a_missing_parent_or_a_shadowed_receipt():
+    parent = fixture_license("TaskTrove:parent@repaired-20261119", "parent/dataset", "abc123")
+    sealed_id = "TaskTrove:parent@sealed-20261124"
+    with pytest.raises(ValueError, match="parent receipt is missing"):
+        bind_license_lineage({}, sealed_id, "TaskTrove:missing@x")
+    with pytest.raises(ValueError, match="shadows a reviewed receipt"):
+        bind_license_lineage(
+            {"TaskTrove:parent@repaired-20261119": parent, sealed_id: parent}, sealed_id, parent.source_id
+        )
 
 
 def test_license_gate_precedes_recipe_validation_and_ingestion(tmp_path, monkeypatch):
