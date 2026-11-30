@@ -130,7 +130,7 @@ def test_policy_recut_conserves_payload_and_preserves_all_data_inputs(policy):
     assert document["curriculum_target_load_id"] != parent.curriculum_target_load_id
     assert document["release_root"] != parent.release_root
     assert recut.payload(ref) == {"Marin:fixture": declarations["Marin:fixture"]}
-    census = recut.projection_document(ref, census=True)
+    census = recut.project_census(ref)
     assert (census["sources"], census["tasks"]) == (1, 2)
     assert census["results"][0]["declaration"] == declarations["Marin:fixture"]
     projected = recut.catalog_projection(ref)

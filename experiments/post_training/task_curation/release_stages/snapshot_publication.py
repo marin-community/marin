@@ -180,7 +180,7 @@ def frozen_publication_sources(inputs: SnapshotPublicationInputs, live_sources: 
         verified,
     )
 
-    _cut, parent, _ = verified(inputs.policy_recut)
+    parent = verified(inputs.policy_recut).parent
     if parent["source_revision"] != inputs.source_revision:
         raise ValueError("Policy snapshot source execution changed")
     frozen = catalog_projection(inputs.policy_recut)

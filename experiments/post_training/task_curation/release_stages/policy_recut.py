@@ -5,6 +5,7 @@
 
 import hashlib
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -96,7 +97,14 @@ def pin(row: dict) -> dict[str, str]:
     return {key: row[key] for key in ("dataset_id", "dataset_revision")}
 
 
-def verified(reference: ArtifactRef) -> tuple[PolicyRecut, dict, dict]:
+@dataclass(frozen=True)
+class VerifiedCut:
+    cut: PolicyRecut
+    parent: dict
+    declarations: dict
+
+
+def verified(reference: ArtifactRef) -> VerifiedCut:
     """Verify the complete parent and decision; never infer authority from a path."""
     cut = PolicyRecut.model_validate(read_ref(reference))
     parent = read_ref(cut.parent)
@@ -175,11 +183,12 @@ def verified(reference: ArtifactRef) -> tuple[PolicyRecut, dict, dict]:
         proof = graph_proof(graph_ref, node, parent["release_id"])
         if proof["proof"].get("source_revision") != parent["source_revision"]:
             raise ValueError("Reused stage executed another source definition")
-    return cut, parent, declarations
+    return VerifiedCut(cut=cut, parent=parent, declarations=declarations)
 
 
 def catalog_projection(reference: ArtifactRef) -> dict:
-    cut, parent, declarations = verified(reference)
+    result = verified(reference)
+    cut, parent, declarations = result.cut, result.parent, result.declarations
     catalog = read_ref(cut.frozen_catalog)
     catalog.update(declarations)
     lifecycle = {row["id"]: row for row in parent["lifecycle_inventory"]}
@@ -212,13 +221,14 @@ def overlay_catalog(cut: PolicyRecut, catalog: dict) -> dict:
 
 
 def payload(reference: ArtifactRef) -> dict:
-    cut, _parent, declarations = verified(reference)
-    return {key: row for key, row in declarations.items() if key != cut.decision.source_id}
+    result = verified(reference)
+    return {key: row for key, row in result.declarations.items() if key != result.cut.decision.source_id}
 
 
 def derive_document(reference: ArtifactRef) -> dict:
     """Recompute every changed count and identity from pinned parent evidence."""
-    cut, parent, declarations = verified(reference)
+    result = verified(reference)
+    cut, parent, declarations = result.cut, result.parent, result.declarations
     source = cut.decision.source_id
     census = read_ref(cut.parent_census)
     selected = {key: row for key, row in declarations.items() if key != source}
@@ -290,36 +300,36 @@ def validate_document(document: dict) -> None:
         raise ValueError("Publication plan differs from its immutable derived policy re-cut")
 
 
-def projection_document(reference: ArtifactRef, *, census: bool = False) -> dict:
-    """Verify a publication projection in memory, without executing or writing data."""
-    cut, parent, _ = verified(reference)
+def project_census(reference: ArtifactRef) -> dict:
+    """Verify the full census projection in memory without executing or writing data."""
+    result = verified(reference)
     declarations = payload(reference)
-    if census:
-        old = read_ref(cut.parent_census)
-        rows = [row for row in old["results"] if row["source_id"] in declarations]
-        document = compose_census(
-            declarations,
-            {**old, "sources": len(rows), "results": rows},
-            {"sources": 0, "results": []},
-            len(declarations),
-        )
-        document.update(
-            kind="atlas-policy-recut-census",
-            release_id=parent["release_id"],
-            source_revision=parent["source_revision"],
-            policy=reference.model_dump(mode="json"),
-        )
-        return document
-    return declarations
+    old = read_ref(result.cut.parent_census)
+    rows = [row for row in old["results"] if row["source_id"] in declarations]
+    document = compose_census(
+        declarations,
+        {**old, "sources": len(rows), "results": rows},
+        {"sources": 0, "results": []},
+        len(declarations),
+    )
+    document.update(
+        kind="atlas-policy-recut-census",
+        release_id=result.parent["release_id"],
+        source_revision=result.parent["source_revision"],
+        policy=reference.model_dump(mode="json"),
+    )
+    return document
 
 
-def seal_projection(reference: ArtifactRef, *, output_root: str, census: bool = False) -> dict:
-    """Seal the same projection the read-only preflight verifies."""
-    _cut, parent, _ = verified(reference)
-    document = projection_document(reference, census=census)
-    if census:
-        target = seal_json(str(StoragePath(output_root) / "receipt.json"), document)
-        return {**document, "receipt": target.model_dump(mode="json")}
+def seal_census(reference: ArtifactRef, *, output_root: str) -> dict:
+    document = project_census(reference)
+    target = seal_json(str(StoragePath(output_root) / "receipt.json"), document)
+    return {**document, "receipt": target.model_dump(mode="json")}
+
+
+def seal_declarations(reference: ArtifactRef, *, output_root: str) -> dict:
+    parent = verified(reference).parent
+    document = payload(reference)
     target = seal_json(str(StoragePath(output_root) / "declarations.json"), document)
     return {
         "kind": "atlas-policy-recut-declarations",

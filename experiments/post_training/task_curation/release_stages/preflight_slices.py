@@ -346,17 +346,20 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
     if plan.policy_recut is not None and node in {"declarations", "census", "backend_validation", "corpus_assembly"}:
         from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
             graph_proof,
-            projection_document,
+            payload,
+            project_census,
             verified,
         )
 
         def verify_policy() -> dict:
-            cut, _, _ = verified(plan.policy_recut)
+            cut = verified(plan.policy_recut).cut
             if node in {"declarations", "census"}:
-                document = projection_document(plan.policy_recut, census=node == "census")
+                count = (
+                    project_census(plan.policy_recut)["sources"] if node == "census" else len(payload(plan.policy_recut))
+                )
                 return {
                     "mode": "verified-policy-projection",
-                    "source_count": document["sources"] if node == "census" else len(document),
+                    "source_count": count,
                     "sql_writes": 0,
                     "source_commands": 0,
                 }

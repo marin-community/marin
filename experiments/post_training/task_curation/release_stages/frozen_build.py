@@ -129,7 +129,7 @@ def measure_frozen(scope: BuildExecutionScope, release_id: str, evidence: Artifa
             verified,
         )
 
-        cut, _, _ = verified(ArtifactRef.model_validate(plan["policy_recut"]))
+        cut = verified(ArtifactRef.model_validate(plan["policy_recut"])).cut
         declared = overlay_catalog(cut, document["frozen_declarations"])
         evidence_document = document["drift"]["current_evidence"]
         report = measure_drift(declared, DriftEvidence.model_validate(evidence_document)).model_copy(

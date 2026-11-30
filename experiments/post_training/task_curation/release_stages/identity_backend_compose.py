@@ -374,7 +374,8 @@ def required_overlap_scope(
             verified,
         )
 
-        cut, parent, _ = verified(inputs.policy_recut)
+        result = verified(inputs.policy_recut)
+        cut, parent = result.cut, result.parent
         publication = derive_document(inputs.policy_recut)
         if (
             read_ref(inputs.release_plan) != publication

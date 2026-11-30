@@ -1686,7 +1686,7 @@ def _embedding_execution_step(
             **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
         }
         if data_parent is not None:
-            cut, _, _ = policy_recut_stage.verified(plan.policy_recut)
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
             result.update(
                 plan=cut.parent.model_dump(mode="json"),
                 selection_root=stage_output_root(data_parent, "embedding-execution"),
@@ -2810,18 +2810,15 @@ def _publication_census_step(
     )
 
 
-def _policy_projection_step(
-    plan: ReleasePlan, plan_handle: ArtifactStep, node: str, *, census_projection: bool = False
-) -> ArtifactStep:
+def _policy_projection_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
     if plan.policy_recut is None:
         raise ValueError("Policy projection requires its sealed decision")
     reference = plan.policy_recut
 
     def run(_config: dict) -> StageReceipt:
-        proof = policy_recut_stage.seal_projection(
-            reference, output_root=stage_output_root(plan, node), census=census_projection
-        )
-        result = _stage_receipt(node, proof, "receipt" if census_projection else "declarations")
+        seal = {"census": policy_recut_stage.seal_census, "declarations": policy_recut_stage.seal_declarations}[node]
+        proof = seal(reference, output_root=stage_output_root(plan, node))
+        result = _stage_receipt(node, proof, {"census": "receipt", "declarations": "declarations"}[node])
         _seal_document(
             f"{plan.release_root}/graph/{node}.json",
             {
@@ -2847,7 +2844,7 @@ def _policy_projection_step(
 def _policy_data_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
     if plan.policy_recut is None:
         raise ValueError("Data reuse requires its sealed decision")
-    cut, _, _ = policy_recut_stage.verified(plan.policy_recut)
+    cut = policy_recut_stage.verified(plan.policy_recut).cut
     reference = cut.data_graph[node]
 
     def run(_config: dict) -> StageReceipt:
@@ -2891,7 +2888,7 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
 
     data_parent = None
     if plan.policy_recut is not None:
-        _cut, parent_document, _ = policy_recut_stage.verified(plan.policy_recut)
+        parent_document = policy_recut_stage.verified(plan.policy_recut).parent
         data_parent = ReleasePlan.model_validate(parent_document)
 
     declarations = stage(
@@ -2922,11 +2919,7 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
     census = stage(
         "census",
-        (
-            _policy_projection_step(plan, plan_handle, "census", census_projection=True)
-            if data_parent
-            else _census_step(plan, census_inputs)
-        ),
+        (_policy_projection_step(plan, plan_handle, "census") if data_parent else _census_step(plan, census_inputs)),
     )
     publication_census = (
         stage("publication_census", _publication_census_step(plan, declarations, census)) if plan.recut else census
