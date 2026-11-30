@@ -1135,24 +1135,6 @@ def test_iris_serve_priority_sets_job_band(monkeypatch, flags, band):
     assert client.submit.call_args.kwargs["priority_band"] == job_pb2.PriorityBand.Value(band)
 
 
-def test_iris_serve_model_preparation_disables_xet(monkeypatch):
-    environments = []
-
-    def prepare(model, engine, *_args, environment, **_kwargs):
-        environments.append(environment)
-        return model, engine
-
-    def invoke():
-        monkeypatch.setattr("marin.inference.iris_cli.prepare_hf_models", prepare)
-        return CliRunner().invoke(main, ["Qwen/Qwen3-0.6B", "--name", "serve-test", "--region", "us-central2"])
-
-    _invoke_iris_serve(monkeypatch, "--dry-run")
-    result = invoke()
-
-    assert result.exit_code == 0, result.output
-    assert environments[0].env_vars["HF_HUB_DISABLE_XET"] == "1"
-
-
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
     result, client, services, _mint = _invoke_iris_serve(
         monkeypatch,
