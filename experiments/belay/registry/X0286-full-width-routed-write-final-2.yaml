@@ -4,7 +4,7 @@ name: Full-width routed write, final 2 layers
 category: MoE and routing
 summary: 🤖
 source: intake
-status: done
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7265635909
@@ -35,6 +35,18 @@ trials:
   steps: 3030
   baseline: belay-X0286-control 3.0456 (same commit, seed 0)
   step_time_change: +6%
+- id: t002
+  variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'
+  rung: speedrun
+  protocol: fixed_time
+  batch: X0286
+  date: '2026-11-30'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0286
+  wandb: []
+  settings:
+    latent_out_full_final_layers: '2'
+  commit: 92c962297e
+  priority: interactive
 potential:
   score: 5
   rationale: 'No result yet: seed0 crashed in dropless eval at step 3029; repaired (scatter for full-width banks) and relaunched
