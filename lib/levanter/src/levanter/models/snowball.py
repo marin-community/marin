@@ -965,8 +965,8 @@ class SnowballTransformer(eqx.Module):
         stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.blocks)
         long_schedule = long_attention_layer_mask(num_blocks)
 
-        def _scan_layer(carry: Float[Array, "B S D"], layer_and_flag):
-            layer, use_long, layer_replay = layer_and_flag
+        def _scan_layer(carry: Float[Array, "B S D"], layer_inputs):
+            layer, use_long, layer_replay = layer_inputs
             if token_valid is not None or collect_counts or layer_replay is not None:
                 result = layer._forward(
                     carry,
