@@ -31,7 +31,7 @@ from experiments.post_training.long_loop.trainer_memory_probe_config import comp
 
 HERE = Path("/Users/benfeuer/Documents/experiments/active/rl-data-campaign/lr-step-count")
 SOURCE = "af2ba9e0f5e63de567eeaaee7b3932df16d3f234"
-REGISTRATION = "PENDING"
+REGISTRATION = "e2986ab06c4e62b26a830e4cb9a4a24c"
 BASE = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-maxlen"
 MANIFEST = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261129-oom-shapes-r2/router-stress-manifest.json"
 MANIFEST_SHA = "aa6b902f8b5ae11749a630d69120ab4ed4bd2d3f1d4d8896a13e6f8249cbd76a"
