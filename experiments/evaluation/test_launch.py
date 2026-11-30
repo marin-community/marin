@@ -580,6 +580,31 @@ def test_curated_group_submission_declares_resources_and_source_egress(
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
 
 
+def test_the_orchestrator_is_tagged_evaluation_with_the_launch_description(tmp_path, monkeypatch):
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description="Made-up sweep note."))
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert request.tags == job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION, description="Made-up sweep note.")
+
+
+def test_a_description_iris_cannot_store_is_refused_before_planning(tmp_path):
+    with pytest.raises(ValueError, match="an Iris job description takes at most 1000"):
+        prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description="x" * 1001))
+
+
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])
 def test_changed_runtime_creates_new_steps_and_preserves_partial_archive(tmp_path, monkeypatch, cache_key):
     spec = replace(

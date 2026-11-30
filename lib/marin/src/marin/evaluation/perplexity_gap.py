@@ -28,6 +28,7 @@ from levanter.tokenizers import TokenizerBackend
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 
+from marin.evaluation.tracking import TRACKING_CATEGORY
 from marin.processing.tokenize import HfDatasetSpec
 from marin.utilities.wandb_utils import init_wandb
 
@@ -201,6 +202,7 @@ def find_model_perplexity_scores(config: ModelPerplexityScoreConfig) -> None:
         resources=config.resource_config,
         entrypoint=Entrypoint.from_callable(score_main, args=[levanter_config]),
         environment=create_environment(extras=["tpu"]),
+        tracking_category=TRACKING_CATEGORY,
     )
     job = client.submit(job_request)
     job.wait(raise_on_failure=True)

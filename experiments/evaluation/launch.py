@@ -71,6 +71,7 @@ from marin.evaluation.runner import (
 )
 from marin.evaluation.serving_config import resolved_serve_config
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
+from marin.evaluation.tracking import check_description, evaluation_job_tags
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.inference.iris import RemoteInferenceSession
@@ -410,6 +411,8 @@ def build_evaluation_batch(
     user: str,
 ) -> EvaluationBatch:
     """Resolve experiment names into one configurable evaluation batch."""
+    # The description becomes the orchestrator's job tag; refuse an over-long one before planning.
+    check_description(spec.description)
     if spec.run_id is not None:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec.run_id) is None:
             raise ValueError("--run-id must contain only letters, digits, dots, underscores, and hyphens")
@@ -782,6 +785,7 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
         priority_band=batch.priority_band,
+        tags=evaluation_job_tags(batch.description),
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(
