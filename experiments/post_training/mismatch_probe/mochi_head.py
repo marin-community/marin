@@ -85,7 +85,9 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
     )
     settings = scoring_probe_settings(PROMPT_COUNT, SAMPLES_PER_PROMPT, reuse_probe, SEED)
     recipe = SkyRLRecipe(
-        entrypoint=RLEntrypoint.TASKCOMPENDIUM,
+        # The mismatch probe's validation requires the synchronous trainer
+        # entrypoint (main_base); TASKCOMPENDIUM is the same BasePPOExp run.
+        entrypoint=RLEntrypoint.STANDARD,
         context_budget=ContextBudget(
             request_window_tokens=REQUEST_WINDOW_TOKENS,
             max_new_tokens_per_turn=MAX_NEW_TOKENS_PER_TURN,
