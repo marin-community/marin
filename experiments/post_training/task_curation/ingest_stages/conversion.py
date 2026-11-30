@@ -4,12 +4,15 @@
 """Bind sealed upstream files to maintained TaskSpec conversion and its drop evidence."""
 
 import importlib
+import io
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import pyarrow.parquet as pq
 from iris.cluster.client.job_info import get_job_info
 from marin.execution.artifact import RECORD_FILENAME
 from marin.execution.lazy import run as run_artifacts
@@ -294,6 +297,56 @@ def improve_conversion_diff(job: StageJob, converted: ConvertedPopulation) -> di
     return {"improve-diff": reference}
 
 
+# Prefix form: the templates carry ${VAR} or ${VAR:-default}, so the marker
+# is the "${" + name prefix and the declared variable is marker[2:].
+JUDGE_SUBSTITUTION_MARKERS = ("${OPENAI_API_KEY", "${OPENAI_BASE_URL", "${JUDGE_MODEL", "${REWARDKIT_JUDGE")
+
+
+def _staged_task_specs(override: SourceFileOverride):
+    """The staged file's serialized TaskSpecs, by the staged file's format."""
+    name = override.path.rsplit("/", 1)[-1].lower()
+    if name.endswith(".parquet"):
+        payload = StoragePath(override.path).read_bytes()
+        try:
+            table = pq.read_table(io.BytesIO(payload), columns=["task_spec"])
+        except Exception:
+            return
+        for row in table.column("task_spec").to_pylist():
+            if row:
+                yield row
+    elif name.endswith(".jsonl"):
+        for line in StoragePath(override.path).read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            spec = row.get("task_spec")
+            if isinstance(spec, str):
+                yield spec
+
+
+def judge_substitution_marker(job: StageJob) -> dict[str, ArtifactRef]:
+    """The declared OpenAI judge env templates in the staged tasks, when present.
+
+    The source-judge-substitution ruling routes a task-declared OpenAI-compatible
+    judge to the served Together route at the grading environment; the marker
+    records which declared variables the staged tasks template, so the published
+    declaration records the protocol difference.
+    """
+    detected: list[str] = []
+    for override in staged_conversion_inputs(job).values():
+        for spec in _staged_task_specs(override):
+            for marker in JUDGE_SUBSTITUTION_MARKERS:
+                if marker in spec and marker[2:] not in detected:
+                    detected.append(marker[2:])
+    if not detected:
+        return {}
+    reference = seal_manifest(
+        {"source_id": job.execution.policy.source_id, "declared_env_vars": detected},
+        prefix_join(job.output_root, "judge-substitution.json"),
+    )
+    return {"judge-substitution": reference}
+
+
 def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Convert staged bytes through QUICK; unsealed attempts cannot mix partial shards."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
@@ -348,6 +401,7 @@ def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
         converted = converted_outputs(job, result, references)
     reference = seal_manifest(converted.model_dump(mode="json"), output)
     outputs = {"converted": reference, **converted.artifacts()}
+    outputs.update(judge_substitution_marker(job))
     if job.execution.policy.mode is IngestMode.IMPROVE:
         outputs.update(improve_conversion_diff(job, converted))
     return outputs

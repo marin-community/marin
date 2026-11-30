@@ -4,7 +4,7 @@
 """Publish through the maintained retention path and remeasure the private pin."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfileobj
@@ -112,7 +112,6 @@ SOURCE_CONTRACT_ID = "shared-source"
 
 def shared_source_gap_note(notes: str, group_ids: Iterable[str | None]) -> str:
     """Append the shared-source residual-risk note to a shared-source population's notes.
-
     Coordinator ruling 2026-11-28: test-path tampering is detection-enforced at
     grading rather than filesystem-blocked; the note states that explicitly and
     cites the tamper-agent QA receipts.
@@ -120,6 +119,27 @@ def shared_source_gap_note(notes: str, group_ids: Iterable[str | None]) -> str:
     if SOURCE_CONTRACT_ID in set(group_ids):
         return f"{notes} {TEST_PATH_DETECTION_GAP}".strip()
     return notes
+
+
+def declaration_notes(
+    starting_notes: str | None,
+    group_ids: Iterable[str | None],
+    substitution: Mapping[str, object] | None,
+) -> str:
+    """The published declaration's notes: the starting notes, the shared-source
+    residual-risk note, and the judge-substitution protocol difference when the
+    conversion's marker rides."""
+    notes = shared_source_gap_note("" if starting_notes is None else starting_notes, group_ids)
+    if substitution is None:
+        return notes
+    declared = ", ".join(str(name) for name in substitution.get("declared_env_vars") or ())
+    return (
+        f"{notes} Protocol difference (the source-judge-substitution ruling 2026-11-23): the staged tasks "
+        f"declare the OpenAI-compatible judge environment variables ({declared}); the grading environment "
+        "routes them to the served Together GLM-5.3-Flash (OPENAI_BASE_URL=api.together.xyz/v1, "
+        "JUDGE_MODEL=zai-org/GLM-5.3-Flash, the Together grant as the endpoint credential); the grader "
+        "payloads, rubric and contract are untouched."
+    )
 
 
 class DeclarationOutputs(BaseModel):
@@ -171,6 +191,13 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
     notes = shared_source_gap_note(
         "" if starting is None else starting["notes"],
         (group.get("id") for group in census.integrity_contracts.get("groups") or ()),
+    )
+    substitution = job.inputs.artifacts.get("convert/judge-substitution")
+    record = read_ref(substitution) if substitution is not None else None
+    notes = declaration_notes(
+        None if starting is None else starting["notes"],
+        (group.get("id") for group in census.integrity_contracts.get("groups") or ()),
+        record,
     )
     info = SourceInfo(
         id=policy.source_id,

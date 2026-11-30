@@ -58,8 +58,13 @@ def next_job(job, handler, stage):
     return replace(job, inputs=inputs, output_root=str(StoragePath(job.output_root).parent / stage.value)), receipt
 
 
-@pytest.fixture
-def staged_job(tmp_path, monkeypatch):
+def build_staged_job(tmp_path, monkeypatch, raw_payload: bytes, raw_name: str = "train.jsonl"):
+    """Build the staged conversion chain for one raw upstream payload.
+
+    The staged_job fixture calls this with the litmus rows; tests that need
+    different upstream bytes (the judge-substitution scan) build their own chain
+    with the same sealed shape instead of overwriting the shared file.
+    """
     # Placement and environment provisioning are the external boundaries. The
     # converter, Zephyr execution, dedup, parquet writers and census are real.
     monkeypatch.setattr(conversion, "regional_worker", lambda *args: "fixture")
@@ -84,6 +89,39 @@ def staged_job(tmp_path, monkeypatch):
         worker_argv_sha256=canonical_sha256({"argv": list(execution.worker_argv)}),
     )
     parent_inputs = StageInputs(stage=IngestStage.STAGE_UPSTREAM, dependencies={}, artifacts={}, **common)
+    raw = tmp_path / raw_name
+    raw.write_bytes(raw_payload if isinstance(raw_payload, bytes) else raw_payload.encode())
+    raw_ref = ArtifactRef(uri=str(raw), sha256=hashlib.sha256(raw.read_bytes()).hexdigest())
+    inventory = UpstreamInventory(
+        input_sha256=parent_inputs.digest(),
+        source_id=policy.source_id,
+        upstream=policy.upstream,
+        private=False,
+        files=(
+            UpstreamFile(
+                path=raw_name, size=len(raw.read_bytes()), algorithm=SourceDigest.LFS_SHA256, digest=raw_ref.sha256
+            ),
+        ),
+    )
+    inventory_ref = seal_manifest(inventory.model_dump(mode="json"), str(tmp_path / "inventory.json"))
+    staged = StagedUpstream(inventory=inventory_ref, worker_region="fixture", files={raw_name: raw_ref})
+    outputs = {
+        "inventory": inventory_ref,
+        "staged": seal_manifest(staged.model_dump(mode="json"), str(tmp_path / "staged.json")),
+        f"raw/{raw_name}": raw_ref,
+    }
+    parent = seal_receipt(str(tmp_path / "upstream"), StageReceipt(inputs=parent_inputs, outputs=outputs))
+    inputs = StageInputs(
+        stage=IngestStage.CONVERT,
+        dependencies={IngestStage.STAGE_UPSTREAM: parent},
+        artifacts={f"stage-upstream/{name}": ref for name, ref in outputs.items()},
+        **common,
+    )
+    return StageJob(execution, inputs, str(tmp_path / "convert"))
+
+
+@pytest.fixture
+def staged_job(tmp_path, monkeypatch):
     row = {
         "agent_ref": {"name": "litmus_agent_agent"},
         "responses_create_params": {"input": [{"role": "user", "content": "Report the value as [[value]]."}]},
@@ -94,35 +132,7 @@ def staged_job(tmp_path, monkeypatch):
         "match": {"rule": "abs_window", "abs_tol": 0.2},
     }
     payload = (json.dumps(row) + "\n") * 2
-    raw = tmp_path / "train.jsonl"
-    raw.write_text(payload)
-    raw_ref = ArtifactRef(uri=str(raw), sha256=hashlib.sha256(raw.read_bytes()).hexdigest())
-    inventory = UpstreamInventory(
-        input_sha256=parent_inputs.digest(),
-        source_id=policy.source_id,
-        upstream=policy.upstream,
-        private=False,
-        files=(
-            UpstreamFile(
-                path="train.jsonl", size=len(raw.read_bytes()), algorithm=SourceDigest.LFS_SHA256, digest=raw_ref.sha256
-            ),
-        ),
-    )
-    inventory_ref = seal_manifest(inventory.model_dump(mode="json"), str(tmp_path / "inventory.json"))
-    staged = StagedUpstream(inventory=inventory_ref, worker_region="fixture", files={"train.jsonl": raw_ref})
-    outputs = {
-        "inventory": inventory_ref,
-        "staged": seal_manifest(staged.model_dump(mode="json"), str(tmp_path / "staged.json")),
-        "raw/train.jsonl": raw_ref,
-    }
-    parent = seal_receipt(str(tmp_path / "upstream"), StageReceipt(inputs=parent_inputs, outputs=outputs))
-    inputs = StageInputs(
-        stage=IngestStage.CONVERT,
-        dependencies={IngestStage.STAGE_UPSTREAM: parent},
-        artifacts={f"stage-upstream/{name}": ref for name, ref in outputs.items()},
-        **common,
-    )
-    return StageJob(execution, inputs, str(tmp_path / "convert"))
+    return build_staged_job(tmp_path, monkeypatch, payload)
 
 
 @pytest.fixture
