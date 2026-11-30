@@ -4,7 +4,7 @@ name: 512 routed experts on current recipe
 category: MoE and routing
 summary: 🤖 Drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7249742254
@@ -24,3 +24,10 @@ trials:
     num_experts: '512'
   commit: 060f7e2277
   priority: interactive
+  loss:
+  - 3.0313
+  delta:
+  - -0.0143
+  steps: 3030
+  baseline: belay-X0285-control 3.0457 (same commit, seed 0)
+  step_time_change: 0%
