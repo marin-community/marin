@@ -4,7 +4,7 @@ name: X0250 + width-dependent logit multiplier
 category: Output head and loss
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: competitive-d1024
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7252926655
@@ -29,3 +29,10 @@ trials:
   commit: df9b84ed13
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.3979
+  delta:
+  - -0.0127
+  steps: 39210
+  baseline: s7n-d1024 2.4106 (same commit, seed 0)
+  step_time_change: 0%
