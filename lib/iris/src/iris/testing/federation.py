@@ -49,6 +49,13 @@ class InProcessPeerConnection:
         with identity_scope(PEER_IDENTITY):
             return self._service.launch_job(request, WIRE_CONTEXT)
 
+    def submit_job(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        self.launch_calls += 1
+        with identity_scope(PEER_IDENTITY):
+            return self._service.submit_job(request, WIRE_CONTEXT)
+
     def federation_sync(
         self, request: controller_pb2.Controller.FederationSyncRequest
     ) -> controller_pb2.Controller.FederationSyncResponse:
@@ -64,6 +71,10 @@ class UnreachablePeerConnection(InProcessPeerConnection):
     """Peer connection whose launch fails and whose terminate reports not found."""
 
     def launch_job(self, request):
+        self.launch_calls += 1
+        raise ConnectionError("peer unreachable")
+
+    def submit_job(self, request):
         self.launch_calls += 1
         raise ConnectionError("peer unreachable")
 
@@ -106,6 +117,10 @@ class RefusingPeerConnection(InProcessPeerConnection):
         self.message = message
 
     def launch_job(self, request):
+        self.launch_calls += 1
+        raise ConnectError(self.code, self.message)
+
+    def submit_job(self, request):
         self.launch_calls += 1
         raise ConnectError(self.code, self.message)
 

@@ -113,13 +113,3 @@ def record_receipt(
         )
     )
     return receipt
-
-
-def replay_response(tx: Tx, submission: SubmissionIdentity | None) -> controller_pb2.Controller.LaunchJobResponse | None:
-    """Return a launch response for a matching receipt, or None if there is no receipt."""
-    if submission is None:
-        return None
-    receipt = find_receipt(tx, submission)
-    if receipt is None:
-        return None
-    return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)

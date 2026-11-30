@@ -804,6 +804,20 @@ def _validate_launch_capacity(
         )
 
 
+def _replay_submission(cur: Tx, launch: LaunchIdentity) -> controller_pb2.Controller.LaunchJobResponse | None:
+    if launch.submission is None:
+        return None
+    receipt = submissions.find_receipt(cur, launch.submission)
+    if receipt is None:
+        return None
+    if launch.received_handoff:
+        current = reads.get_job_detail(cur, JobName.from_wire(receipt.job_id))
+        # A retained receipt cannot re-report a replacement using the same name.
+        if current is not None and current.admission_id == receipt.admission_id:
+            writes.record_federation_change(cur, current.job_id)
+    return controller_pb2.Controller.LaunchJobResponse(job_id=receipt.job_id)
+
+
 def _prepare_job_slot(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
@@ -813,7 +827,7 @@ def _prepare_job_slot(
     needs_drain = False
     record_tombstone = not launch.received_handoff
     with dependencies.db.transaction() as cur:
-        replay = submissions.replay_response(cur, launch.submission)
+        replay = _replay_submission(cur, launch)
         if replay is not None:
             return replay
         existing_state = reads.get_job_state(cur, launch.job_id)
@@ -966,7 +980,7 @@ def _insert_local_job(
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
-        replay = submissions.replay_response(cur, launch.submission)
+        replay = _replay_submission(cur, launch)
         if replay is not None:
             return replay
         if reads.get_job_state(cur, launch.job_id) is not None:
@@ -1045,8 +1059,9 @@ def _launch_job(
     launch = _launch_identity(dependencies, request, ctx, requested_job_id)
     launch = replace(launch, submission=submission)
     if submission is not None:
-        with dependencies.db.read_snapshot() as snapshot:
-            replay = submissions.replay_response(snapshot, submission)
+        snapshot_context = dependencies.db.transaction if launch.received_handoff else dependencies.db.read_snapshot
+        with snapshot_context() as snapshot:
+            replay = _replay_submission(snapshot, launch)
         if replay is not None:
             return replay
     band = _resolve_launch_priority(dependencies, request, launch)

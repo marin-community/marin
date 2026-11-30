@@ -48,6 +48,13 @@ class InProcessPeerConnection:
         with identity_scope(_PEER_IDENTITY):
             return self._controller.launch_job(request)
 
+    def submit_job(
+        self, request: controller_pb2.Controller.LaunchJobRequest
+    ) -> controller_pb2.Controller.SubmissionReceipt:
+        self._require_reachable()
+        with identity_scope(_PEER_IDENTITY):
+            return self._controller.submit_job(request)
+
     def federation_sync(
         self, request: controller_pb2.Controller.FederationSyncRequest
     ) -> controller_pb2.Controller.FederationSyncResponse:
