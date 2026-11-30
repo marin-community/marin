@@ -20,6 +20,7 @@ from finestore.rl.status_taxonomy import (
 )
 from taskcompendium.pipeline.models import IntendedUse
 
+from experiments.post_training.task_curation import exclusion_registry
 from experiments.post_training.task_curation import sources as source_catalog
 from experiments.post_training.task_curation.census_binding import ActorCensusReceipt
 from experiments.post_training.task_curation.datasets import native_releases
@@ -28,7 +29,6 @@ from experiments.post_training.task_curation.datasets.mcp_atlas_easy import task
 from experiments.post_training.task_curation.datasets.mimo import tasks as mimo
 from experiments.post_training.task_curation.datasets.tasktrove import judged
 from experiments.post_training.task_curation.datasets.terminal_lego import tasks as terminal_lego
-from experiments.post_training.task_curation.exclusion_registry import MANUAL_EXCLUSION_CLAIMS
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.retained_release import RetainedCohort
 from experiments.post_training.task_curation.source import (
@@ -404,7 +404,11 @@ def test_marked_demotion_preserves_sealed_measurements_without_changing_other_di
             sha256="a" * 64,
         ),
     )
-    monkeypatch.setitem(MANUAL_EXCLUSION_CLAIMS, source.info.id, (claim,))
+    monkeypatch.setattr(
+        exclusion_registry,
+        "_claims_document",
+        lambda: {source.info.id: (claim,)},
+    )
     binding = measured.info.actor_census_input
     actor = ActorCensusReceipt(
         source_id=source.info.id,

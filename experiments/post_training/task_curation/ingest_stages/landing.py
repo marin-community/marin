@@ -20,6 +20,11 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.claim_retirement import (
+    CLAIMS_DOCUMENT_RELPATH,
+    RECORD_DIRECTORY,
+    retire_claim,
+)
 from experiments.post_training.task_curation.ingest_registration import (
     REGISTRATION_DIRECTORY,
     IngestAdmission,
@@ -28,6 +33,7 @@ from experiments.post_training.task_curation.ingest_registration import (
 from experiments.post_training.task_curation.ingest_stages import resurvey
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.host_inputs import catalog_snapshot
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
     RegistryPointers,
     pointers_at_revision,
@@ -40,6 +46,7 @@ from experiments.post_training.task_curation.ingest_stages.submission import (
     run_resurvey,
 )
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
+from experiments.post_training.task_curation.record_family_supersession import fold_family_supersession
 from experiments.post_training.task_curation.reference_data import commit_reference_documents
 from experiments.post_training.task_curation.registry import RegistryReference, archive_registry_documents
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
@@ -168,6 +175,20 @@ def stage_qualification(
     if current is not None and current != receipt:
         raise ValueError("Publication attempted to replace the original ingest license record")
     changed = [registration]
+    if admission.policy.mode is IngestMode.REPAIR:
+        # The typed claim retirement rides the same landing: the checked-in
+        # claims document loses the superseded row and a content-addressed
+        # decision records the retirement (the workflow replacement for hand
+        # edits to the exclusion registry). A source with no manual claim row
+        # is a no-op; the family-supersession record folds in when the
+        # retained-receipt family holds an older row.
+        retirement = retire_claim(checkout, admission.source_id, admission.policy, pointer)
+        if retirement is not None:
+            changed.append(CLAIMS_DOCUMENT_RELPATH)
+            changed.append(RECORD_DIRECTORY / (retirement.digest + ".json"))
+        supersession = fold_family_supersession(checkout, admission.source_id, pointer)
+        if supersession is not None:
+            changed.append(supersession.relative_to(checkout))
     if current is None:
         body = (
             json.dumps({admission.source_id: receipt.model_dump(mode="json")}, sort_keys=True, indent=2) + "\n"

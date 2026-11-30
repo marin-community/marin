@@ -41,7 +41,6 @@ from finestore.rl.status_taxonomy import (
 from experiments.post_training.task_curation import source as source_module
 from experiments.post_training.task_curation import source_status
 from experiments.post_training.task_curation.exclusion_registry import (
-    MANUAL_EXCLUSION_CLAIMS,
     NEEDS_RULING_SOURCES,
     manual_exclusion_claims,
 )
@@ -182,8 +181,8 @@ def test_enum_covers_every_blocker_code_path():
 @pytest.mark.data_integration
 def test_every_manual_exclusion_registry_row_is_excluded_with_its_claims():
     for source in all_sources().values():
-        claims = MANUAL_EXCLUSION_CLAIMS.get(source.info.id)
-        if claims is None:
+        claims = manual_exclusion_claims(source.info.id)
+        if not claims:
             continue
         declaration = source.declaration
         assert declaration.status == SourceStatus.EXCLUDED, declaration.id
