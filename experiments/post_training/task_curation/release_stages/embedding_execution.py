@@ -468,7 +468,7 @@ def _seal_parquet(uri: str, rows: list[dict]) -> ArtifactRef:
     return ArtifactRef(uri=uri, sha256=hashlib.sha256(raw).hexdigest())
 
 
-def _parity_bundle(inputs: EmbeddingExecutionInputs, corpus: dict, tasks: list[dict], root: str) -> ArtifactRef:
+def _parity_bundle(inputs: EmbeddingExecutionInputs, tasks: list[dict], root: str) -> ArtifactRef:
     path = _regional(inputs, inputs.curriculum_root)
     if EmbeddingSpec.model_validate_json((path / "embedding_spec.json").read_bytes()) != inputs.spec:
         raise ValueError("Parity anchors use another embedding specification")
@@ -509,7 +509,7 @@ def _parity_bundle(inputs: EmbeddingExecutionInputs, corpus: dict, tasks: list[d
 def run_inventory(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
     """Measure exact reusable keys without inference or modifying any vector cache."""
     inputs = EmbeddingExecutionInputs.model_validate(read_ref(reference))
-    corpus = _worker(inputs, repo_root)
+    _worker(inputs, repo_root)
     started = time.monotonic()
     root = str(StoragePath(inputs.artifact_root) / "inventory-attempts" / uuid4().hex)
     with TemporaryDirectory(prefix="atlas-embedding-keys-") as temporary:
@@ -517,7 +517,7 @@ def run_inventory(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
             counts = _populate_texts(inputs, database)
             unique = database.execute("SELECT count(*) FROM texts").fetchone()[0]
             measured = _cache_inventory(inputs, database)
-    bundle = _parity_bundle(inputs, corpus, measured.parity_tasks, str(StoragePath(root) / "parity"))
+    bundle = _parity_bundle(inputs, measured.parity_tasks, str(StoragePath(root) / "parity"))
     result = EmbeddingCacheInventory(
         inputs=reference,
         scanned_tasks=counts.scanned,

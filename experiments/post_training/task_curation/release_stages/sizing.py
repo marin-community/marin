@@ -44,7 +44,7 @@ def history_staging_sizing(total_items: int) -> HistoryStagingSizing:
 
 @dataclass(frozen=True)
 class StageResources:
-    """Cluster resources for one stage run; every value derives from the population."""
+    """Cluster resources from a measured population curve or an explicit bounded profile."""
 
     cpu: int
     memory_gb: int
