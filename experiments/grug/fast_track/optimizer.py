@@ -103,10 +103,11 @@ def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate)
 # Power iterations per step for sigma_1 (warm-started from the previous step's vector), and at init (cold).
 
 
-# KDA-layer leaves (``kda_blocks.stacked.attn.<leaf>``) and their update rules. The q/k/v/o and
+# KDA-layer leaves (``kda_blocks.stacked.attn.<leaf>``, and ``full_out_kda_blocks`` under
+# ``latent_out_full_final_layers``) and their update rules. The q/k/v/o and
 # output-gate matrices take the MuonH catch-all, and the ShortConv kernels and output-norm scale are ``.weight``
 # leaves (Adam).
-_KDA_ATTN_LEAF = re.compile(r"kda_blocks\.stacked\.attn\.(\w+)")
+_KDA_ATTN_LEAF = re.compile(r"(?:full_out_)?kda_blocks\.stacked\.attn\.(\w+)")
 # Low-rank forget gate, per-head A_log and per-channel dt_bias: Adam (no weight decay).
 _KDA_ADAM_LEAVES = frozenset({"w_a_down", "w_a_up", "a_log", "dt_bias"})
 # Write-strength projection: MuonH at ``KDA_BETA_LR_MULT`` x the MuonH LR, or Adam (``kda_beta_group``).
@@ -882,7 +883,9 @@ FULL_BANDWIDTH_MUON_GROUP = "full_bandwidth_muon"
 # q/k projections under the q/k norms (``qk_norm``, or ``mla_q_norm``/``mla_k_norm``), the MLA KV down-projection
 # (``kv_latent_norm``) and the MoE latent down-projection (``latent_norm``). They keep plain MuonH under
 # ``muonh_radial_softcap`` and ``muonh_nonsi_anneal``.
-_RADIUS_FROZEN = re.compile(r"(?:^|\.)(?:stacked_blocks\.stacked\.attn\.(?:w_q|w_k|w_uk|w_dkv)|mlp\.w_latent_down)$")
+_RADIUS_FROZEN = re.compile(
+    r"(?:^|\.)(?:(?:stacked_blocks|full_out_blocks)\.stacked\.attn\.(?:w_q|w_k|w_uk|w_dkv)|mlp\.w_latent_down)$"
+)
 
 
 @OptimizerConfig.register_subclass("grug_fast_track_muonh_v1")
