@@ -28,6 +28,7 @@ from experiments.post_training.task_curation.ingest_stages.registry_update impor
     publish_update,
     receipt_family_head,
     stage_update,
+    verify_update,
 )
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
 from experiments.post_training.task_curation.ruled_subset_landing import ReceiptFamily, stage_receipt_families
@@ -233,6 +234,85 @@ def test_subset_receipt_family_keeps_old_bytes_and_refuses_concurrent_tail_point
     git(checkout, "checkout", "-q", "worker")
     with pytest.raises(ValueError, match="Receipt family selection moved"):
         check_landing(checkout, peer, proposal)
+
+
+def content_addressed_pointers(archive) -> RegistryPointers:
+    """Content-addressed fingerprint and locator pointers, as production landings propose."""
+    fingerprint = FingerprintReference(uri="s3://fixture/survey.json", sha256="a" * 64, input_sha256="b" * 64)
+    prepared = PreparedPopulation(
+        uri="s3://fixture/prepared.parquet", sha256="c" * 64, inputs_sha256="d" * 64, task_count=3
+    )
+    fingerprints = archive.store({"Source:first": fingerprint.model_dump(mode="json")})
+    locators = archive.store(
+        PopulationLocations(
+            files={"e" * 64: "s3://fixture/first.parquet"}, prepared={"Source:first": prepared}
+        ).model_dump(mode="json")
+    )
+    return RegistryPointers(fingerprints=fingerprints, locators=locators)
+
+
+def test_a_judged_dedup_pointer_unchanged_passes_with_its_legacy_path(archive):
+    """Coordinator ruling 2026-11-30: an ingest landing without dedup rows proposes the
+    expected dedup pointer unchanged, and the pointer's document may predate the
+    content-addressed convention — preserved evidence, not new content."""
+    pointers = content_addressed_pointers(archive)
+    legacy = archive.store({"Source:first": {"value": 1}}, DEDUP_POINTER.as_posix())
+    update = RegistryUpdate(
+        expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=legacy),
+        proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=legacy),
+    )
+    verify_update(update)
+
+
+def test_a_new_dedup_document_off_the_content_address_refuses(archive):
+    pointers = content_addressed_pointers(archive)
+    legacy = archive.store({"Source:first": {"value": 1}}, DEDUP_POINTER.as_posix())
+    moved = archive.store({"Source:first": {"value": 2}}, "datasets/moved-dedup.json")
+    assert moved.path != (OBJECT_DIRECTORY / f"{moved.sha256}.json").as_posix()
+    update = RegistryUpdate(
+        expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=legacy),
+        proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=moved),
+    )
+    with pytest.raises(ValueError, match="content-addressed"):
+        verify_update(update)
+
+
+def test_dedup_preservation_still_refuses_dropped_receipts(archive):
+    pointers = content_addressed_pointers(archive)
+    legacy = archive.store({"Source:first": {"value": 1}, "Source:second": {"value": 2}}, DEDUP_POINTER.as_posix())
+    narrowed = archive.store({"Source:first": {"value": 1}})
+    update = RegistryUpdate(
+        expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=legacy),
+        proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=narrowed),
+    )
+    with pytest.raises(ValueError, match="registry update drops"):
+        verify_update(update)
+
+
+def test_a_new_content_addressed_dedup_document_passes(archive):
+    pointers = content_addressed_pointers(archive)
+    legacy = archive.store({"Source:first": {"value": 1}}, DEDUP_POINTER.as_posix())
+    merged = archive.store({"Source:first": {"value": 1}, "Source:new": {"value": 3}})
+    assert merged.path == (OBJECT_DIRECTORY / f"{merged.sha256}.json").as_posix()
+    update = RegistryUpdate(
+        expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=legacy),
+        proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=merged),
+    )
+    verify_update(update)
+
+
+def test_a_dedup_receipt_registers_in_place_at_its_established_path(archive):
+    """The repair landing's own rule (2026-11-30): a fresh dedup receipt updates the
+    dedup document in place at its established archive path, without moving it."""
+    pointers = content_addressed_pointers(archive)
+    established = archive.store({"Source:first": {"value": 1}}, DEDUP_POINTER.as_posix())
+    updated = archive.store({"Source:first": {"value": 1}, "Source:repaired": {"value": 5}}, DEDUP_POINTER.as_posix())
+    assert updated.path == established.path and updated.sha256 != established.sha256
+    update = RegistryUpdate(
+        expected=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=established),
+        proposed=RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=updated),
+    )
+    verify_update(update)
 
 
 @pytest.mark.parametrize("dropped_map", ["fingerprints", "files", "prepared"])

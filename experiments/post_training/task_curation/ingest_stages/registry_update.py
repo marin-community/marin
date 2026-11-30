@@ -133,8 +133,21 @@ def verify_update(update: RegistryUpdate) -> None:
     if update.expected.dedup is not None and update.proposed.dedup is not None:
         if update.proposed.dedup.repo != update.expected.dedup.repo:
             raise ValueError("registry update cannot change the archive repository")
-        if update.proposed.dedup.path != update.expected.dedup.path:
-            raise ValueError("registry update cannot move the dedup document path")
+        if update.proposed.dedup != update.expected.dedup:
+            # An unchanged dedup pointer is preserved evidence, so the path check is
+            # skipped only when nothing new is proposed. A changed pointer keeps the
+            # repair landing's fixed-path convention — the document registers in
+            # place at its established archive path — and a path move is permitted
+            # only to the content address, the migration direction for documents
+            # that predate the content-addressed convention.
+            if (
+                update.proposed.dedup.path != update.expected.dedup.path
+                and update.proposed.dedup.path != (OBJECT_DIRECTORY / f"{update.proposed.dedup.sha256}.json").as_posix()
+            ):
+                raise ValueError(
+                    "registry update cannot move the dedup document path: "
+                    "a moved dedup document must be content-addressed"
+                )
         old_dedup = read_registry_document(update.expected.dedup)
         new_dedup = read_registry_document(update.proposed.dedup)
         require_preserved_entries(old_dedup, new_dedup, "dedup receipt")
