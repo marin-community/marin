@@ -38,7 +38,8 @@ trials:
   batch: X0287
   date: '2026-11-30'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0287
-  wandb: []
+  wandb:
+  - belay-X0287v2-seed0
   settings:
     muonc_anneal_decay: '0.2'
     muonc_anneal_adamc: '12.5'
