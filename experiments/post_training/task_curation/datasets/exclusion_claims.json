@@ -864,6 +864,16 @@
           "uri": null
         },
         "reason": "no-supported-backend"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "check-output",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-QA-Abstention-v1\"; the canonical original Nvidia:Nemotron-RL-QA-Abstention-v1 serves Available. Verified against the pinned conversion 3150 rows at open-athena/task-trove-laion-nemotron-gym-qa-abstention-v4-da254a94-taskcompendium-20261112 @ ffd2a82011192c8ae2896ea37065ae3e1eb04987. The provenance receipt (bf37f1bf2505f467\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-QA-Abstention-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-qa-abstention-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-QA-Abstention-v1 in favor of TaskTrove:laion__nemotron-gym-qa-abstention-v4.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96.json",
+          "sha256": "bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:laion__nemotron-gym-sysbench-v4": [
