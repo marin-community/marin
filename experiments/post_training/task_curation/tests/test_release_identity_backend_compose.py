@@ -344,6 +344,82 @@ def test_planned_removals_leave_both_surveys(tmp_path):
         compose_stage.run_identity_backend_compose(unknown, dry_run=True, registry_reader=reader, feeds=_feeds(tmp_path))
 
 
+def _bind_withdrawal_inventory(tmp_path, inputs, source_ids=PRIOR_IDS):
+    inventory = _write_json(tmp_path, "prior-payload.json", {"inventory": [{"id": source} for source in source_ids]})
+    plan = {
+        "release_id": inputs.release_id,
+        "snapshot_id": inputs.snapshot_id,
+        "source_revision": inputs.source_revision,
+        "targets": list(inputs.targets),
+        "removed_sources": list(inputs.removed_sources),
+        "pins": {
+            "prior_release": inventory.model_dump(mode="json"),
+            "prior_identity": inputs.prior_identity.model_dump(mode="json"),
+            "prior_backend": inputs.prior_backend.model_dump(mode="json"),
+        },
+    }
+    return dataclasses.replace(inputs, release_plan=_write_json(tmp_path, "withdrawal-plan.json", plan)), inventory
+
+
+def test_withdrawal_of_unaligned_prior_payload_records_its_exact_inventory_provenance(tmp_path):
+    prior = _identity_survey({source: _fingerprint(source) for source in PRIOR_IDS[:2]}, [])
+    inputs, reader = _build(tmp_path, prior_identity=prior)
+    inputs = dataclasses.replace(inputs, removed_sources=(PRIOR_IDS[2],))
+    inputs, inventory = _bind_withdrawal_inventory(tmp_path, inputs)
+    original_identity = Path(inputs.prior_identity.uri).read_bytes()
+    proof = compose_stage.run_identity_backend_compose(
+        inputs, dry_run=False, registry_reader=reader, feeds=_feeds(tmp_path)
+    )
+    assert proof["identity"]["removed_fingerprints"] == []
+    assert proof["identity"]["withdrawals_without_prior_fingerprint"] == [
+        {
+            "source_id": PRIOR_IDS[2],
+            "reason": "absent-from-prior-identity",
+            "release_plan": inputs.release_plan.model_dump(mode="json"),
+            "prior_release": inventory.model_dump(mode="json"),
+            "prior_identity": inputs.prior_identity.model_dump(mode="json"),
+            "prior_backend": inputs.prior_backend.model_dump(mode="json"),
+        }
+    ]
+    assert proof["backend"]["source_count"] == 4
+    assert proof["identity"]["fingerprint_count"] == 4
+    assert Path(inputs.prior_identity.uri).read_bytes() == original_identity
+    result = compose_stage.read_ref(ArtifactRef.model_validate(proof["documents"]["identity_survey"]))
+    assert PRIOR_IDS[2] not in result["fingerprints"]
+
+
+@pytest.mark.parametrize("foreign", ["inventory", "identity", "backend", "scope", "inventory-bytes"])
+def test_withdrawal_inventory_refuses_foreign_or_changed_evidence(tmp_path, foreign):
+    prior = _identity_survey({source: _fingerprint(source) for source in PRIOR_IDS[:2]}, [])
+    inputs, reader = _build(tmp_path, prior_identity=prior)
+    inputs = dataclasses.replace(inputs, removed_sources=(PRIOR_IDS[2],))
+    inputs, inventory = _bind_withdrawal_inventory(tmp_path, inputs)
+    plan = compose_stage.read_ref(inputs.release_plan)
+    if foreign == "inventory":
+        plan["pins"]["prior_release"] = _write_json(
+            tmp_path, "foreign-payload.json", {"inventory": [{"id": source} for source in PRIOR_IDS[:2]]}
+        ).model_dump(mode="json")
+    elif foreign in {"identity", "backend"}:
+        plan["pins"][f"prior_{foreign}"]["sha256"] = "0" * 64
+    elif foreign == "scope":
+        plan["source_revision"] = "0" * 40
+    else:
+        Path(inventory.uri).write_text(Path(inventory.uri).read_text() + " ")
+    inputs = dataclasses.replace(inputs, release_plan=_write_json(tmp_path, "selected-plan.json", plan))
+    with pytest.raises(ValueError, match=r"prior payload/backend membership|does not bind|digest mismatch"):
+        compose_stage.run_identity_backend_compose(inputs, dry_run=True, registry_reader=reader, feeds=_feeds(tmp_path))
+
+
+def test_unaligned_withdrawal_also_requires_the_bound_prior_backend_membership(tmp_path):
+    prior = _identity_survey({source: _fingerprint(source) for source in PRIOR_IDS[:2]}, [])
+    backend = _backend_survey([_measured_source(source) for source in PRIOR_IDS[:2]])
+    inputs, reader = _build(tmp_path, prior_identity=prior, prior_backend=backend)
+    inputs = dataclasses.replace(inputs, removed_sources=(PRIOR_IDS[2],))
+    inputs, _ = _bind_withdrawal_inventory(tmp_path, inputs)
+    with pytest.raises(ValueError, match="prior payload/backend membership"):
+        compose_stage.run_identity_backend_compose(inputs, dry_run=True, registry_reader=reader, feeds=_feeds(tmp_path))
+
+
 def test_metadata_snapshot_rebind_preserves_measurements_and_their_provenance(tmp_path):
     fingerprints = {source_id: _fingerprint(source_id) for source_id in PRIOR_IDS}
     inputs, reader = _build(tmp_path, targets=(PRIOR_IDS[0],), prior_identity=_identity_survey(fingerprints, []))

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -500,6 +500,66 @@ def _registry_document(entry: dict[str, Any], reader: RegistryReader) -> dict[st
     return json.loads(payload)
 
 
+class IdentityWithdrawal(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    reason: Literal["absent-from-prior-identity"] = "absent-from-prior-identity"
+    release_plan: ArtifactRef
+    prior_release: ArtifactRef
+    prior_identity: ArtifactRef
+    prior_backend: ArtifactRef
+
+
+def verified_identity_removals(
+    inputs: IdentityBackendComposeInputs, prior: SourceIdentitySurvey, backend: BackendSurvey
+) -> tuple[tuple[str, ...], tuple[IdentityWithdrawal, ...]]:
+    """Bind withdrawals to prior payload membership, including its unaligned sources."""
+    removed = set(inputs.removed_sources)
+    missing = removed - set(prior.fingerprints)
+    if not removed:
+        return (), ()
+    if inputs.release_plan is None:
+        if missing:
+            raise ValueError(f"planned removals are absent from the retained identity: {sorted(missing)[:4]}")
+        return inputs.removed_sources, ()
+    plan = read_ref(inputs.release_plan)
+    if any(
+        plan.get(name) != expected
+        for name, expected in (
+            ("release_id", inputs.release_id),
+            ("snapshot_id", inputs.snapshot_id),
+            ("source_revision", inputs.source_revision),
+            ("targets", list(inputs.targets)),
+            ("removed_sources", list(inputs.removed_sources)),
+        )
+    ) or any(
+        plan.get("pins", {}).get(name) != ref.model_dump(mode="json")
+        for name, ref in (("prior_identity", inputs.prior_identity), ("prior_backend", inputs.prior_backend))
+    ):
+        raise ValueError("Withdrawal inventory does not bind this release and its prior surveys")
+    inventory_ref = ArtifactRef.model_validate(plan["pins"]["prior_release"])
+    inventory = read_ref(inventory_ref)["inventory"]
+    source_ids = [canonical_source_id(row["id"]) for row in inventory]
+    if len(set(source_ids)) != len(source_ids):
+        raise ValueError("Prior payload inventory repeats source identities")
+    foreign = removed - set(source_ids)
+    without_backend = missing - {row.source_id for row in backend.sources}
+    if foreign or without_backend:
+        raise ValueError(f"planned removals lack prior payload/backend membership: {sorted(foreign | without_backend)}")
+    withdrawals = tuple(
+        IdentityWithdrawal(
+            source_id=source_id,
+            release_plan=inputs.release_plan,
+            prior_release=inventory_ref,
+            prior_identity=inputs.prior_identity,
+            prior_backend=inputs.prior_backend,
+        )
+        for source_id in sorted(missing)
+    )
+    return tuple(source_id for source_id in inputs.removed_sources if source_id not in missing), withdrawals
+
+
 def compose_identity_survey(
     prior: SourceIdentitySurvey,
     targets: tuple[str, ...],
@@ -591,6 +651,8 @@ def _compose(
         raise ValueError("fresh backend receipt carries no survey reference")
     fresh = canonical_backend_survey(read_ref(ArtifactRef(**survey_ref)))
     prior_backend = canonical_backend_survey(read_ref(inputs.prior_backend))
+    prior_identity = canonical_identity_survey(read_ref(inputs.prior_identity))
+    identity_removals, identity_withdrawals = verified_identity_removals(inputs, prior_identity, prior_backend)
     composed_sources = verify_backend_alignment(prior_backend, fresh, targets, inputs.removed_sources)
     backend_survey = compose_backend_survey(prior_backend, fresh, composed_sources, snapshot_id=inputs.snapshot_id)
 
@@ -598,7 +660,6 @@ def _compose(
     registry_revision = index.get("revision")
     if not isinstance(registry_revision, str) or not registry_revision:
         raise ValueError("registry index carries no revision")
-    prior_identity = canonical_identity_survey(read_ref(inputs.prior_identity))
     retained_fingerprints = {
         source_id: fingerprint
         for source_id, fingerprint in prior_identity.fingerprints.items()
@@ -612,7 +673,7 @@ def _compose(
         additional_reviews=_bound_review_candidates(inputs, registry_reader),
     )
     identity_survey = compose_identity_survey(
-        prior_identity, targets, inputs.removed_sources, fresh_identities, inputs.snapshot_id
+        prior_identity, targets, identity_removals, fresh_identities, inputs.snapshot_id
     )
 
     # Composed counts shared by the dry-run proof and the sealed receipts.
@@ -632,7 +693,8 @@ def _compose(
     }
     identity_counts = {
         "retained_fingerprints_unchanged": len(identity_survey.fingerprints) - len(targets),
-        "removed_fingerprints": sorted(inputs.removed_sources),
+        "removed_fingerprints": sorted(identity_removals),
+        "withdrawals_without_prior_fingerprint": [row.model_dump(mode="json") for row in identity_withdrawals],
         "added_fingerprints": sorted(targets),
         "fingerprint_count": len(identity_survey.fingerprints),
         "retained_review_count": len(identity_survey.reviews) - len(fresh_identities.reviews),
