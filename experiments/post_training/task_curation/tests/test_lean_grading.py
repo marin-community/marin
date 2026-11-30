@@ -34,7 +34,7 @@ ADD_ZERO = "theorem t (n : Nat) : n + 0 = n := by\n  sorry"
 TWO_PLUS_TWO = "theorem t : (2 : Nat) + 2 = 4 := by\n  sorry"
 ONE_IS_TWO = "theorem t : (1 : Nat) = 2 := by\n  sorry"
 ABS_LINEAR_BOUND = (
-    "theorem abs_linear_bound (x y : ℝ) (hx : |x - 6| ≤ 2) (hy : |y - 7| ≤ 1) :\n"
+    "theorem abs_linear_bound (x y : \u211d) (hx : |x - 6| ≤ 2) (hy : |y - 7| ≤ 1) :\n"
     "    |x - 3 * y + 15| ≤ 5 := by\n"
     "  sorry"
 )
@@ -122,7 +122,7 @@ def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kerne
         (
             "",
             ABS_LINEAR_BOUND_HONEST.replace(
-                "  rw [abs_le]", "  have hn : (2 : ℕ) + 2 = 4 := by native_decide\n  rw [abs_le]"
+                "  rw [abs_le]", "  have hn : (2 : \u2115) + 2 = 4 := by native_decide\n  rw [abs_le]"
             ),
             0.0,
         ),
