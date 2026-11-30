@@ -15,7 +15,6 @@ retry:
     - TrialTimeoutError
     - ConnectionError
     - MachineUnavailable
-    - DaytonaCapacityExhausted
     - TmuxBatchProtocolError
     - TmuxSessionEndedError
     - TmuxExecTimeoutError

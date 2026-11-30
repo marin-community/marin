@@ -172,23 +172,24 @@ uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
 machine-readable report. The reading moves as lanes start and stop, so re-read
 before large submissions.
 
-Limit exhaustion can fail every trial before scoring. A full concurrent-sandbox
-or image limit raises `DaytonaCapacityExhausted`; Shellbox retries throttled
-creation until the create deadline. A lost or timed-out provider request raises
-`ConnectionError`, and any other provisioning failure `DaytonaProvisioningError`;
-each keeps the SDK error as its cause. Inspect an actual trial exception and
+Limit exhaustion can fail every trial before scoring. Shellbox retries throttled
+creation until the create deadline. A full concurrent-sandbox or image limit, a
+lost or timed-out request, a conflict or a server error while preparing, creating
+or deleting a sandbox raises `MachineUnavailable`, which task retry policies retry;
+any other provisioning failure raises `DaytonaProvisioningError`. Each keeps the SDK
+error as its cause, and SkyRL records its error code (`LIMIT_EXCEEDED` for a full
+limit) as `provider_error_code`. Inspect an actual trial exception and
 preserve it separately from model errors. After any backend or image change, run the campaign's
 end-to-end smoke before scaling collection.
 
 ## Sandbox lifecycle and idle cleanup
 
-Shellbox creates each sandbox with a 15-minute auto-stop and deletion on stop,
-and an open machine renews the sandbox's activity every five minutes. Daytona
-does not count a running command as activity. A sandbox stops only when its
-owning process stops renewing it, and Daytona then deletes it. Many stopped
-`shellbox-` sandboxes that each lived 15 to 20 minutes mean the renewal is
-missing. Long commands then fail mid-trial with `failed to resolve container IP
-... Is the Sandbox started?`. A provider failure on a sandbox that is no longer
+Shellbox creates each sandbox with a 30-minute idle timeout that deletes it, and
+an open machine resets the idle timer every ten minutes. Daytona does not count a
+running command as activity. A sandbox expires only when its owning process stops
+resetting the timer, or at its TTL (360 minutes by default). Many `shellbox-`
+sandboxes deleted about 30 minutes after creation mean the renewal is missing;
+long commands then fail mid-trial. A provider failure on a sandbox that is no longer
 started surfaces as `MachineTerminated`. So does a timed-out command that Shellbox
 cannot stop or clean up, because Shellbox then closes the machine. A lost
 provider connection, or a 502, 503 or 504 from Daytona's proxy for a started

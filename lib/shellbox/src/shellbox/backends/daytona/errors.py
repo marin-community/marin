@@ -6,21 +6,16 @@
 Callers classify persisted failures by exception class name, and the v2 SDK's
 names (``ConnectionError``, ``RateLimitError``, ``ConflictError``) also name
 other libraries' errors, so provisioning failures leave the machine factory
-under Shellbox types with the SDK error as their cause.
+as ``MachineUnavailable`` or ``DaytonaProvisioningError`` with the SDK error as
+their cause.
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
-from daytona import (
-    DaytonaConflictError,
-    DaytonaConnectionError,
-    DaytonaError,
-    DaytonaRateLimitError,
-    DaytonaTimeoutError,
-)
+from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError, DaytonaTimeoutError
 from daytona.v2 import DaytonaError as DaytonaV2Error
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
@@ -79,23 +74,34 @@ DAYTONA_DIAGNOSTIC_CALLS = frozenset(
 )
 
 
-class DaytonaErrorDiagnostics(TypedDict):
+class DaytonaErrorDiagnostics(TypedDict, total=False):
     provider_sdk_call: str
-    provider_retry_after_seconds: NotRequired[int]
-    provider_error_code: NotRequired[str]
+    provider_retry_after_seconds: int
+    provider_error_code: str
 
 
-def daytona_error_diagnostics(error: DaytonaV2Error) -> DaytonaErrorDiagnostics:
-    """Return the SDK call, retry hint and error code without response text."""
+def daytona_error_diagnostics(error: BaseException) -> DaytonaErrorDiagnostics:
+    """Return the SDK call, retry hint and error code of the first Daytona error in ``error``'s causes.
+
+    Shellbox raises provider failures under its own types, so the SDK error can be a cause
+    of the error a caller sees. Response text is never read.
+    """
+    provider_error: BaseException | None = error
+    seen = set()
+    while not isinstance(provider_error, DaytonaV2Error):
+        if provider_error is None or id(provider_error) in seen:
+            return {}
+        seen.add(id(provider_error))
+        provider_error = provider_error.__cause__
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
-    retry_after = error.retry_after_seconds
+    retry_after = provider_error.retry_after_seconds
     if type(retry_after) is int and retry_after >= 0:
         diagnostics["provider_retry_after_seconds"] = retry_after
-    code = error.code
+    code = provider_error.code
     if isinstance(code, str) and code.isascii() and code.isidentifier() and len(code) <= ERROR_CODE_LIMIT:
         diagnostics["provider_error_code"] = code
     # This identifies an SDK call, not the HTTP phase of a compound operation.
-    nested_error: BaseException | None = error
+    nested_error: BaseException | None = provider_error
     seen = set()
     while nested_error is not None and id(nested_error) not in seen:
         seen.add(id(nested_error))
@@ -111,27 +117,20 @@ def daytona_error_diagnostics(error: DaytonaV2Error) -> DaytonaErrorDiagnostics:
     return diagnostics
 
 
-class DaytonaCapacityExhausted(RuntimeError):
-    """Daytona refused a sandbox or image for the account's capacity or request rate."""
-
-
 class DaytonaProvisioningError(RuntimeError):
-    """Daytona could not prepare, create or delete a sandbox, or an image or sandbox failed."""
+    """Daytona refused to prepare, create or delete a sandbox, or an image or sandbox failed."""
 
 
 @asynccontextmanager
 async def provisioning_failures(action: str) -> AsyncIterator[None]:
-    """Raise a provider error from ``action`` under a Shellbox type.
+    """Raise a provider error from ``action`` as ``MachineUnavailable`` when a retry may succeed.
 
-    A lost or timed-out request, or a server error, raises ``MachineUnavailable``, as a command's
-    does; a capacity or rate refusal raises ``DaytonaCapacityExhausted``; any other failure raises
-    ``DaytonaProvisioningError``.
+    A lost or timed-out request, a throttle, a full limit, a conflict and a server error
+    are transient; any other failure raises ``DaytonaProvisioningError``.
     """
     try:
         yield
-    except DaytonaRateLimitError as error:
-        raise DaytonaCapacityExhausted(f"Daytona cannot {action}: {error}") from error
     except DaytonaError as error:
-        if is_ambiguous_daytona_error(error) or (error.status_code or 0) >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            raise MachineUnavailable(f"Lost the connection to Daytona while trying to {action}: {error}") from error
+        if daytona_error_identity(error, operation=action).retry_disposition is RetryDisposition.TRANSIENT:
+            raise MachineUnavailable(f"Daytona cannot {action}: {error}") from error
         raise DaytonaProvisioningError(f"Daytona could not {action}: {error}") from error

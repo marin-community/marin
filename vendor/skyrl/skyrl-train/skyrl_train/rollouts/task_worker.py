@@ -225,8 +225,7 @@ def _failure_diagnostics(
         diagnostics["status_code"] = error.status_code
     if isinstance(error, TaskMachineError) and error.__cause__ is not None:
         diagnostics["machine_operation"] = error.operation.value
-        if isinstance(error.__cause__, DaytonaError):
-            diagnostics.update(daytona_error_diagnostics(error.__cause__))
+        diagnostics.update(daytona_error_diagnostics(error.__cause__))
     if isinstance(error, TimeoutError):
         exception_type = {
             RolloutOperation.ATTEMPT: TRIAL_TIMEOUT_ERROR,

@@ -25,7 +25,6 @@ from pathlib import Path, PurePosixPath
 
 from daytona import (
     AsyncDaytonaV2Client,
-    DaytonaConflictError,
     DaytonaConnectionError,
     DaytonaError,
     DaytonaNotFoundError,
@@ -43,7 +42,7 @@ from shellbox.backends.daytona.errors import (
     is_ambiguous_daytona_error,
     provisioning_failures,
 )
-from shellbox.backends.daytona.images import ensure_image, image_request_for_spec, validate_source
+from shellbox.backends.daytona.images import ImageRequest, ensure_image, validate_source
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
@@ -261,11 +260,8 @@ async def _delete_sandbox(client: AsyncDaytonaV2Client, claim: _SandboxClaim) ->
                         return
                 except DaytonaNotFoundError:
                     return
-                except DaytonaConflictError as error:
-                    # Daytona refuses deletion while the sandbox is still changing state.
-                    logger.warning("Retrying Daytona sandbox deletion during a state change: %s: %s", name, error)
-                    retried = error
                 except DaytonaError as error:
+                    # Daytona refuses deletion with a conflict while the sandbox is still changing state.
                     if (
                         daytona_error_identity(error, operation=DAYTONA_DELETE_OPERATION).retry_disposition
                         is not RetryDisposition.TRANSIENT
@@ -521,21 +517,20 @@ class DaytonaMachine:
         prefix: str,
         pidfile: str,
         completed_path: str,
-        launch_requested: bool,
+        stop_command: bool,
         cancellation: asyncio.CancelledError,
     ) -> None:
         try:
-            if launch_requested:
+            if stop_command:
                 await finish_owned(own_cleanup(self._stop_command(pidfile, completed_path)))
-            # Cancellation during staging leaves only private files. Keeping the machine
-            # available lets the verifier grade work from commands that already finished.
+            # Keeping the machine available lets the verifier grade completed work.
             await finish_owned(own_cleanup(self._remove_command_files(prefix)))
         except BaseException as cleanup_error:
             cancellation.add_note(f"Daytona command cancellation cleanup failed ({type(cleanup_error).__name__})")
             try:
                 await finish_owned(own_cleanup(self._close_after(cleanup_error)))
             except BaseException as close_error:
-                cancellation.add_note(f"Daytona machine cleanup failed ({type(close_error).__name__})")
+                cancellation.add_note(f"Daytona machine cleanup failed: {close_error!r}")
 
     @asynccontextmanager
     async def _provider_failures(self) -> AsyncIterator[None]:
@@ -697,7 +692,8 @@ class DaytonaMachine:
                 try:
                     await self._remove_command_files(prefix)
                 except asyncio.CancelledError as cancellation:
-                    await self._close_preserving_failure(cancellation)
+                    stop_needed = launch_requested and primary_error is not None and exit_code is None
+                    await self._cleanup_cancelled_command(prefix, pidfile, completed_path, stop_needed, cancellation)
                     raise
                 except Exception as error:
                     if primary_error is None:
@@ -879,8 +875,7 @@ class DaytonaMachineFactory:
         """
         client_factory = self._clients()
         timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-        self._check_spec(spec)
-        request = image_request_for_spec(spec)
+        request = ImageRequest(self._check_spec(spec))
         async with provisioning_failures("prepare the image"), client_factory() as client, asyncio.timeout(timeout):
             return await ensure_image(client, request)
 
@@ -894,8 +889,7 @@ class DaytonaMachineFactory:
             client = await lifetime.enter_async_context(self._clients()())
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
             async with asyncio.timeout(timeout):
-                self._check_spec(spec)
-                image = await ensure_image(client, image_request_for_spec(spec))
+                image = await ensure_image(client, ImageRequest(self._check_spec(spec)))
                 name = f"shellbox-{uuid.uuid4().hex}"
                 claim = _SandboxClaim(name)
                 lifetime.push_async_callback(_release_sandbox, client, claim)

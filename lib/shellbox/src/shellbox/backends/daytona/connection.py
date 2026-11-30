@@ -20,9 +20,8 @@ class DaytonaConnection:
     exposes the API key through ``repr``, and this module imports without the
     optional Daytona SDK, which is only loaded when a client is created.
 
-    The v2 API has no client-side region or endpoint setting: sandboxes and
-    images use the project's default region, and only ``DAYTONA_V2_API_URL``
-    overrides the endpoint.
+    The v2 API has no client-side region setting: sandboxes and images use the
+    project's default region.
     """
 
     api_key: str | None = field(default=None, repr=False)

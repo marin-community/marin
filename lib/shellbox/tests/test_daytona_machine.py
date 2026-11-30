@@ -40,7 +40,7 @@ from daytona.v2 import (
 from daytona.v2 import ConnectionError as ProviderConnectionError
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.errors import DaytonaCapacityExhausted, DaytonaProvisioningError, daytona_error_identity
+from shellbox.backends.daytona.errors import DaytonaProvisioningError, daytona_error_identity
 from shellbox.backends.daytona.images import ImageRequest, PruneAction, ensure_image, image_name, prune_images
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
@@ -513,8 +513,8 @@ def test_daytona_creation_reports_a_sandbox_removed_while_starting_as_unavailabl
 @pytest.mark.parametrize(
     ("provider_error", "expected"),
     [
-        (LimitExceededError("image limit reached", status_code=429), DaytonaCapacityExhausted),
-        (RateLimitError("too many requests", status_code=429), DaytonaCapacityExhausted),
+        (LimitExceededError("image limit reached", status_code=429), MachineUnavailable),
+        (RateLimitError("too many requests", status_code=429), MachineUnavailable),
         (ProviderConnectionError("Connection reset by peer"), MachineUnavailable),
         (ClientTimeoutError("Request timed out", status_code=408), MachineUnavailable),
         (DaytonaError("Internal server error", status_code=500), MachineUnavailable),
@@ -523,7 +523,8 @@ def test_daytona_creation_reports_a_sandbox_removed_while_starting_as_unavailabl
     ids=["limit", "throttled", "lost-connection", "timed-out", "server-error", "refused"],
 )
 def test_daytona_factory_raises_provider_failures_under_shellbox_types(no_retry_wait, provider_error, expected):
-    # Callers classify failures by name, and the SDK's names (ConnectionError, RateLimitError) are shared.
+    # Callers classify failures by name, and the SDK's names (ConnectionError, RateLimitError) are shared;
+    # a failure a retry may outlast is MachineUnavailable, as a command's is.
     class FailingImages(LocalImages):
         async def get(self, name_or_id, *, wait=None):
             raise provider_error
@@ -572,7 +573,7 @@ def test_image_preparation_waits_out_a_throttle_but_not_a_full_limit(no_retry_wa
     client.images.add(image_name(RegistryImage("fixture:tag")), "fixture:tag")
     prepare = DaytonaMachineFactory(lambda: client).prepare(MachineSpec(source=RegistryImage("fixture:tag")))
     if refusal == "limit":
-        with pytest.raises(DaytonaCapacityExhausted):
+        with pytest.raises(MachineUnavailable):
             asyncio.run(prepare)
     else:
         assert asyncio.run(prepare) == image_name(RegistryImage("fixture:tag"))
@@ -590,7 +591,7 @@ def test_daytona_refused_creation_skips_the_name_search():
             return ()
 
     client = RefusedCreate()
-    with pytest.raises(DaytonaCapacityExhausted) as caught:
+    with pytest.raises(MachineUnavailable) as caught:
         asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(source=RegistryImage("fixture:tag"))))
     assert isinstance(caught.value.__cause__, LimitExceededError)
     # A refused create made no sandbox, so cleanup does not wait out eventually consistent search.
@@ -1403,6 +1404,43 @@ def test_daytona_cancellation_during_failed_command_cleanup_remains_cancellation
         if deletion_failure:
             assert any(str(deletion_error) in note for note in caught.value.__notes__)
         assert client.closed and client.deleted == (not deletion_failure)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_cancellation_during_command_file_removal_preserves_machine(tmp_path):
+    removing = asyncio.Event()
+
+    class InterruptedRemoval(LocalProcess):
+        interrupted = False
+
+        async def run(self, *, argv, **kwargs):
+            if "rm -rf /tmp/.shellbox-" in argv[2] and not self.interrupted:
+                self.interrupted = True
+                await super().run(argv=argv, **kwargs)
+                removing.set()
+                await asyncio.Future()
+            return await super().run(argv=argv, **kwargs)
+
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = InterruptedRemoval()
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        )
+        try:
+            pending = asyncio.create_task(machine.run(Command(("sh", "-c", "echo 12 > answer"))))
+            await asyncio.wait_for(removing.wait(), timeout=5)
+            pending.cancel("agent deadline")
+            with pytest.raises(asyncio.CancelledError, match="agent deadline"):
+                await pending
+            # The verifier still grades the completed command's work.
+            graded = await machine.run(Command(("sh", "-c", 'test "$(cat answer)" = 12 && printf 1.0')))
+            assert (graded.exit_code, graded.stdout) == (0, b"1.0")
+            assert not client.deleted and not client.closed
+        finally:
+            await machine.close()
 
     asyncio.run(scenario())
 
