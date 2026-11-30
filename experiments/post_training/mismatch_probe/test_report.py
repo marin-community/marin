@@ -20,6 +20,7 @@ from finestore.rl.mismatch_probe import (
 from finestore.store import DataStore
 
 from experiments.post_training.mismatch_probe import report as report_module
+from experiments.post_training.mismatch_probe.head_report import summarize
 from experiments.post_training.mismatch_probe.metrics import comparison_metrics
 from experiments.post_training.mismatch_probe.report import (
     analyze_archive,
@@ -28,7 +29,6 @@ from experiments.post_training.mismatch_probe.report import (
     render_markdown,
     write_plots,
 )
-from experiments.post_training.mismatch_probe.head_report import summarize
 
 
 def _archive(

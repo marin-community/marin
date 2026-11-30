@@ -163,10 +163,7 @@ def _check_routes(archive: ArchiveData, arm: str) -> None:
 
 def arm_metrics(archive: ArchiveData) -> dict:
     timing = json.loads(archive.manifest.timing_json)
-    scores = (
-        _comparison_rows(archive.probes, archive.scores, REPLAY, SERVING)
-        .metrics(list(range(len(archive.probes))))
-    )
+    scores = _comparison_rows(archive.probes, archive.scores, REPLAY, SERVING).metrics(list(range(len(archive.probes))))
     counts, _ = _route_counts(archive.probes, archive.scores[REPLAY])
     return {
         "archive": archive.manifest.archive,

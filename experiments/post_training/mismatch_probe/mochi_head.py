@@ -40,6 +40,7 @@ from experiments.post_training.mismatch_probe.launch import (
     head_probe_step,
     require_head_reuse,
 )
+
 GPUS_PER_NODE = 4
 POLICY_NUM_NODES = 24
 INFERENCE_DP = 16
@@ -265,6 +266,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
         },
     )
     return head_probe_recipe(recipe, settings, arm)
+
 
 @click.command(help=__doc__)
 @click.option("--arm", type=click.Choice(tuple(HEAD_PRECISION)), required=True)
