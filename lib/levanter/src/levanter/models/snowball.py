@@ -726,6 +726,7 @@ class SnowballMoEMLP(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
+        replay_experts: Array | None = None,
     ) -> MoeForwardOutput:
         b, s, _ = x.shape
         x_flat = jnp.reshape(x, (b * s, x.shape[-1]), out_sharding=_token_spec())
@@ -735,13 +736,13 @@ class SnowballMoEMLP(eqx.Module):
             router_input = router_input.astype(jnp.float32)
             router_weight = router_weight.astype(jnp.float32)
         router_logits = jnp.einsum("td,de->te", router_input, router_weight).astype(jnp.float32)
-        # router_bias is [E]; replicate it (like the norm weights) so the add keeps the expert axis
-        # unsharded. A safetensors load auto-shards [E] over `data` when E % data == 0, which would
-        # otherwise make router_logits + router_bias illegally sharded on multi-device meshes.
-        biased_logits = router_logits + unshard(self.router_bias)
-        # Select top-(K+1) on biased logits; the (K+1)-th is only the QB threshold (unused at inference).
-        _topk_logits, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
-        selected_experts = selected_experts[:, :-1]
+        if replay_experts is None:
+            # Safetensors loading can shard the bias over data. Replicate it to keep the expert axis unsharded.
+            biased_logits = router_logits + unshard(self.router_bias)
+            _, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
+            selected_experts = selected_experts[:, :-1]
+        else:
+            selected_experts = reshard(replay_experts, P(_token_spec()[0], None))
         # Sigmoid combine weights on UNbiased logits for the selected experts, renormed to sum to 2.5.
         unbiased_topk = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
         combine_weights_f = jax.nn.sigmoid(unbiased_topk)
@@ -836,6 +837,7 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
+        replay_experts: Array | None = None,
     ) -> MoeForwardOutput:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
         # ``lax.cond`` keeps a uniform per-layer body so the transformer can scan the layers:
@@ -847,7 +849,9 @@ class SnowballBlock(eqx.Module):
             lambda _: self.attn(attn_in, short_mask, disable_rope=False),
             operand=None,
         )
-        return self._after_attention(x, attn_out, return_routes, token_valid, collect_counts=collect_counts)
+        return self._after_attention(
+            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
+        )
 
     def _after_attention(
         self,
@@ -857,10 +861,13 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
+        replay_experts: Array | None = None,
     ) -> MoeForwardOutput:
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
-        routed = self.mlp._forward(mlp_in, return_routes, token_valid, collect_counts=collect_counts)
+        routed = self.mlp._forward(
+            mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
+        )
         return MoeForwardOutput(x + (routed.output + self.shared(mlp_in)), routed.routes, routed.counts)
 
     def decode(
@@ -951,6 +958,7 @@ class SnowballTransformer(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
+        replay_experts: Array | None = None,
     ) -> MoeForwardOutput:
         cfg = self.config
         if mask is None:
@@ -973,11 +981,18 @@ class SnowballTransformer(eqx.Module):
         stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.blocks)
         long_schedule = long_attention_layer_mask(num_blocks)
 
-        def _scan_layer(carry: Float[Array, "B S D"], layer_and_flag):
-            layer, use_long = layer_and_flag
-            if token_valid is not None or collect_counts:
+        def _scan_layer(carry: Float[Array, "B S D"], layer_inputs):
+            layer, use_long, layer_replay = layer_inputs
+            if token_valid is not None or collect_counts or layer_replay is not None:
                 result = layer._forward(
-                    carry, short_mask, long_mask, use_long, return_routes, token_valid, collect_counts=collect_counts
+                    carry,
+                    short_mask,
+                    long_mask,
+                    use_long,
+                    return_routes,
+                    token_valid,
+                    collect_counts=collect_counts,
+                    replay_experts=layer_replay,
                 )
                 return result.output, (result.routes, result.counts)
             if return_routes:
@@ -986,7 +1001,9 @@ class SnowballTransformer(eqx.Module):
             return layer(carry, short_mask, long_mask, use_long), (None, None)
 
         # Bound routed-expert activation memory during the backward pass as well as forward.
-        hidden, (routes, counts) = jax.lax.scan(jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule))
+        hidden, (routes, counts) = jax.lax.scan(
+            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, replay_experts)
+        )
         return MoeForwardOutput(self.final_gated_norm(self.final_norm(hidden)), routes, counts)
 
 
@@ -1106,6 +1123,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         attn_mask: LmHeadAttentionMask | NamedArray | None,
         *,
         collect_counts: bool = False,
+        route_replay: SnowballRouteReplay | None = None,
     ) -> tuple[NamedArray, Array | None, MoeDispatchCounts | None]:
         Pos = input_ids.resolve_axis(self.Pos.name)
         raw = input_ids.array
@@ -1115,22 +1133,49 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         tokens = reshard(raw.reshape(b, s), P(_BATCH_AXES, _context_axis()))
         # [B, S, D], and [L, B, S, K] with return_routes
         mask = self._attention_mask(input_ids, attn_mask)
-        result = self.transformer._forward(tokens, mask, return_routes, collect_counts=collect_counts)
+        token_valid = replay_experts = None
+        if route_replay is not None:
+            if route_replay.token_valid.axes != input_ids.axes:
+                raise ValueError("Route replay must use the learner's token axes")
+            token_valid = route_replay.token_valid.array.reshape(b, s)
+            replay_experts = route_replay.expert_ids.reshape(
+                self.config.num_layers, b * s, self.config.num_experts_per_token
+            )
+        result = self.transformer._forward(
+            tokens,
+            mask,
+            return_routes,
+            token_valid,
+            collect_counts=collect_counts,
+            replay_experts=replay_experts,
+        )
         hidden = (
             result.output.reshape(*lead, s, self.Embed.size) if lead else result.output.reshape(s, self.Embed.size)
         )
         out_axes = (*input_ids.axes, self.Embed) if lead else (Pos, self.Embed)
         return hax.named(hidden, out_axes), result.routes, result.counts
 
-    def next_token_loss_and_metrics(self, example: LmExample, *, key=None, **kwargs):
-        """Return loss and the dropped assignment fraction over all positions, including padding."""
-        activations, _, counts = self._activations(example.tokens, False, example.attn_mask, collect_counts=True)
+    def next_token_loss_and_metrics(
+        self, example: LmExample, *, key=None, route_replay: SnowballRouteReplay | None = None, **kwargs
+    ):
+        """Return loss and the dropped-assignment fraction.
+
+        The drop fraction excludes padding during route replay.
+        """
+        activations, _, counts = self._activations(
+            example.tokens, False, example.attn_mask, collect_counts=True, route_replay=route_replay
+        )
         assert counts is not None
         loss = self._loss_from_activations(example, activations, **kwargs)
-        assignments = example.tokens.array.size * self.config.num_experts_per_token * self.config.num_layers
+        num_tokens = (
+            float(example.tokens.array.size)
+            if route_replay is None
+            else jnp.sum(route_replay.token_valid.array, dtype=jnp.float32)
+        )
+        assignments = num_tokens * self.config.num_experts_per_token * self.config.num_layers
         return loss, {
             "moe/dropped_assignment_fraction": Metric.from_value(
-                counts.dropped.sum(dtype=jnp.float32) / float(assignments), ReductionType.MEAN
+                counts.dropped.sum(dtype=jnp.float32) / jnp.maximum(assignments, 1.0), ReductionType.MEAN
             )
         }
 

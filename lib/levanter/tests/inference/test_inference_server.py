@@ -14,6 +14,7 @@ import pytest
 
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.llama import LlamaLMHeadModel
+from levanter.models.lm_model import LmExample
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.testing.devices import use_cpu_devices
 from levanter.testing.helpers import skip_if_no_torch
@@ -736,7 +737,14 @@ def test_grpc_snowball_generation_returns_exact_expert_routes(local_gpt2_tokeniz
             experts, valid = read_router_replay(response, 0, inputs)
             tokens = hax.named(jnp.asarray(inputs[None]), ("batch", "position"))
             _, expected_routes = model.activations_with_routes(tokens)
+            replay = model.prepare_route_replay(jnp.asarray(experts[:, None]), hax.named(valid[None], tokens.axes))
+            learner_loss, _ = model.next_token_loss_and_metrics(
+                LmExample(tokens, hax.ones(tokens.axes)), route_replay=replay, reduction=None
+            )
 
+    np.testing.assert_allclose(
+        choice.behavior_logprobs, -np.asarray(learner_loss.array)[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
+    )
     np.testing.assert_array_equal(valid, [True] * (len(inputs) - 1) + [False])
     np.testing.assert_array_equal(experts[:, valid], np.asarray(expected_routes)[:, 0, valid])
     np.testing.assert_allclose(choice.behavior_logprobs, plain.choices[0].behavior_logprobs, atol=1e-5, rtol=0)
