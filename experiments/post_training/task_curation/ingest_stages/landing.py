@@ -35,6 +35,7 @@ from experiments.post_training.task_curation.ingest_stages.graph import IngestEx
 from experiments.post_training.task_curation.ingest_stages.host_inputs import catalog_snapshot
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
+    DEDUP_POINTER,
     RegistryPointers,
     pointers_at_revision,
     publish_update,
@@ -45,6 +46,7 @@ from experiments.post_training.task_curation.ingest_stages.resurvey import Resur
 from experiments.post_training.task_curation.ingest_stages.submission import (
     run_resurvey,
 )
+from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
 from experiments.post_training.task_curation.record_family_supersession import fold_family_supersession
 from experiments.post_training.task_curation.reference_data import commit_reference_documents
@@ -52,6 +54,7 @@ from experiments.post_training.task_curation.registry import RegistryReference, 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source_duplicate_ci import FingerprintReference, fingerprint_input
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
+from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 # The canonical CI environment (pyproject.toml documents the marin-lint job syncing
 # exactly this shape); ephemeral ingest worktrees sync it themselves at their heads.
@@ -260,12 +263,28 @@ def stage_qualification(
         changed.append(license_index)
     fingerprint = FingerprintReference.model_validate(read_ref(outputs["fingerprint-reference"]))
     locations = PopulationLocations.model_validate(read_ref(outputs["locators"]))
+    population = SourceTextPopulation.model_validate(read_ref(outputs["population"]))
+    # The repair execution's fresh dedup receipt registers at the landing: the
+    # dedup document's new revision carries the repaired source's row, and the
+    # proposal's pointer lets the declaration audit bind the source under repair
+    # to its own run's receipt (the two-gate ruling 2026-11-30).
+    dedup_evidence = population.within_source_dedup
+    dedup_rows = (
+        {canonical_source_id(admission.source_id): dedup_evidence.model_dump(mode="json")}
+        if dedup_evidence is not None
+        else None
+    )
     update = publish_update(
         expected,
         {admission.source_id: fingerprint},
         locations,
         registry_head=api.repo_info(expected.fingerprints.repo, repo_type="dataset").sha,
+        dedup_rows=dedup_rows,
     )
+    if update.proposed.dedup is not None:
+        dedup_pointer = checkout / DEDUP_POINTER
+        dedup_pointer.write_text(update.proposed.dedup.model_dump_json(indent=2) + "\n")
+        changed.append(DEDUP_POINTER)
     relative_root = Path("experiments/post_training/task_curation/ingest_stages/landing_proposals")
     registry_proposal = relative_root / f"{execution.policy.digest()}-registry.json"
     stage_update(checkout, update, registry_proposal)

@@ -641,14 +641,21 @@ def bind_measured_receipts(
     return [by_id.get(source.info.id, source) for source in sources]
 
 
-def sources_before_oracle_filtration() -> dict[str, RlDataSource]:
+def sources_before_oracle_filtration(
+    candidate_dedup: dict[str, dict] | None = None,
+) -> dict[str, RlDataSource]:
     """Return configured populations before selecting oracle-filtered private pins."""
     archived = {
         source_id: receipt.archived_original
         for source_id, receipt in oracle_admitted_release_receipts().items()
         if receipt.archived_original is not None
     }
-    sources = bind_measured_receipts([source for source in configured_sources() if source.info.id not in archived])
+    sources = bind_measured_receipts(
+        [source for source in configured_sources() if source.info.id not in archived],
+        candidate_dedup={
+            key: WithinSourceDedupEvidence.model_validate(row) for key, row in (candidate_dedup or {}).items()
+        },
+    )
     sources.extend(bind_archived_retained_release(binding) for binding in archived.values())
     identifiers = [source.info.id for source in sources]
     if len(set(identifiers)) != len(identifiers):
@@ -663,12 +670,12 @@ def sources_before_oracle_filtration() -> dict[str, RlDataSource]:
     }
 
 
-def all_sources() -> dict[str, RlDataSource]:
+def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlDataSource]:
     receipts = oracle_release_receipts()
     admitted = oracle_admitted_release_receipts()
     if receipts.keys() & admitted.keys():
         raise ValueError("A source cannot select both empty and admitted oracle releases")
-    originals = sources_before_oracle_filtration()
+    originals = sources_before_oracle_filtration(candidate_dedup=candidate_dedup)
     sources = dict(originals)
     # Ordinary claims skip admission-evidence bindings. Explicit execution and
     # license exclusions preserve those bindings as population lineage. The

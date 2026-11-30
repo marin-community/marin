@@ -134,6 +134,13 @@ if grep -qE '^(experiments/post_training/task_curation/|lib/taskcompendium/src/t
     if [[ -n $waiver_file ]]; then
       audit_cmd+=(--waivers "$waiver_file")
     fi
+    # The landing's staged registry proposal carries the fresh dedup receipt rows:
+    # the audit binds the proposal's source to its own run's output (the two-gate
+    # ruling 2026-11-30). The proposal exists only in qualification landings.
+    proposal_glob=(experiments/post_training/task_curation/ingest_stages/landing_proposals/*-registry.json)
+    for proposal_file in "${proposal_glob[@]}"; do
+      [[ -f $proposal_file ]] && audit_cmd+=(--registry-proposal "$proposal_file")
+    done
     ( set -a; source "$HOME/Documents/secrets.env"; set +a
       "${audit_cmd[@]}" ) \
       || { echo "ABORTED: an Atlas receipt family names a source or pin the declarations do not carry (ruling row 51); update the RlDataSource layer in this landing" >&2; exit 9; }

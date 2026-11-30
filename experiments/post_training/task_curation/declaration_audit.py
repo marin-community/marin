@@ -394,9 +394,15 @@ def selected_pins(sources) -> dict[str, ReleasePin]:
     return pins
 
 
-def canonical_layer() -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]], dict[str, ReleasePin], dict]:
-    """Assemble the canonical layer, the receipt family rows, the release rows and the sources."""
-    """Assemble the canonical layer and every receipt family's rows, and the release rows."""
+def canonical_layer(
+    candidate_dedup: dict[str, dict] | None = None,
+) -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]], dict[str, ReleasePin], dict]:
+    """Assemble the canonical layer, the receipt family rows, the release rows and the sources.
+
+    ``candidate_dedup`` carries the landing proposal's fresh dedup receipts (the
+    repaired source's own run output), superseding that source's stale registry
+    receipt for the audit's assembly only (the two-gate ruling 2026-11-30).
+    """
     from experiments.post_training.task_curation.datasets.daytona_measurements import (  # noqa: PLC0415
         actor_census_receipts,
     )
@@ -426,7 +432,7 @@ def canonical_layer() -> tuple[CanonicalLayer, dict[str, dict[str, DeclaredPin]]
         read_dedup_receipts,
     )
 
-    sources = all_sources()
+    sources = all_sources(candidate_dedup=candidate_dedup)
     configured = configured_sources()
     declared = declared_pins(configured)
     selected = selected_pins(sources.values())
@@ -742,6 +748,12 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Write the audit summary JSON here")
+    parser.add_argument(
+        "--registry-proposal",
+        type=Path,
+        help="The landing's staged registry proposal: its fresh dedup receipt rows become the "
+        "candidate bindings for the proposal's source only (the two-gate ruling 2026-11-30)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--waivers", type=Path, help="Projection landing rule with strict refresh-seal expiry")
     mode.add_argument(
@@ -750,7 +762,22 @@ def main() -> None:
     args = parser.parse_args()
     waivers = ProjectionWaivers.model_validate_json(args.waivers.read_bytes()) if args.waivers else None
 
-    layer, families, release_rows, sources = canonical_layer()
+    candidate_dedup = None
+    if args.registry_proposal is not None:
+        update = json.loads(args.registry_proposal.read_text())
+        expected = (update.get("expected") or {}).get("dedup")
+        proposed = (update.get("proposed") or {}).get("dedup")
+        if expected and proposed:
+            from experiments.post_training.task_curation.registry import (  # noqa: PLC0415
+                RegistryReference,
+                read_registry_document,
+            )
+
+            old_rows = read_registry_document(RegistryReference.model_validate(expected))
+            new_rows = read_registry_document(RegistryReference.model_validate(proposed))
+            candidate_dedup = {key: row for key, row in new_rows.items() if old_rows.get(key) != row}
+
+    layer, families, release_rows, sources = canonical_layer(candidate_dedup=candidate_dedup)
 
     from experiments.post_training.task_curation.sources import configured_sources  # noqa: PLC0415
 
