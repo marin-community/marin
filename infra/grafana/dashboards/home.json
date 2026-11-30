@@ -114,7 +114,7 @@
       "includeVars": false,
       "keepTime": false,
       "targetBlank": false,
-      "title": "Utilization",
+      "title": "Fleet utilization",
       "type": "link",
       "url": "/d/marin-utilization"
     },

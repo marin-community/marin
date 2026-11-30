@@ -1,6 +1,6 @@
 {
   "uid": "marin-utilization",
-  "title": "Utilization",
+  "title": "Fleet utilization",
   "description": "Which node to look at: GPU use per cluster, GPU nodes ranked by busy share whose names open Node details (hardware and jobs), and TPU VMs held. Two hub queries per load.",
   "tags": [
     "marin"
