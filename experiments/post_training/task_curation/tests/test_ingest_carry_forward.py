@@ -243,3 +243,18 @@ def test_carry_stage_refuses_an_uncovered_stage(tmp_path) -> None:
     )
     with pytest.raises(ValueError, match="does not cover stage license"):
         carry_forward_stage(uncovered)
+
+
+def test_carry_stage_binds_a_raw_byte_artifact(tmp_path) -> None:
+    """A raw non-JSON receipt (an upstream LICENSE file) rides on its verified byte
+    identity alone, recorded as a sealed document (the RST prepare's LICENSE carry)."""
+    raw = tmp_path / "LICENSE"
+    raw.write_text('Creative Commons Corporation ("Creative Commons") is not a law firm.\n')
+    digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+    listing = {"census": [{"uri": str(raw), "sha256": digest}]}
+    policy = IngestConfig.model_validate(config(receipts=listing))
+    outputs = carry_forward_stage(stage_job(tmp_path, policy, {}))
+    entry = read_ref(outputs["carry-bindings"])["receipts"][0]
+    assert entry["kind"] == "sealed-document"
+    assert entry["sha256"] == digest
+    assert entry["uri"] == str(raw)

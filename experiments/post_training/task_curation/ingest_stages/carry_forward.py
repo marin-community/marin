@@ -14,7 +14,8 @@ receipt. A receipt that parses as this graph's ``StageReceipt`` is additionally 
 exact-input digest: its recorded stage and source identity must match the covered stage,
 and every artifact (and dependency) digest it records must be provided by this execution
 unchanged — the execution must literally supply the recorded inputs; nothing is carried
-by assertion. Receipts of other machinery (release censuses, oracle-filter receipts) bind
+by assertion. Receipts of other machinery (release censuses, oracle-filter receipts) and
+raw byte artifacts (an upstream LICENSE file) bind
 by byte identity and are recorded as sealed documents; the lane composing the config owns
 their semantic applicability, and the sealed carry binding carries their identity for
 review.
@@ -84,7 +85,13 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
     bindings: list[CarryReceiptBinding] = []
     for entry in listed:
         reference = ArtifactRef(uri=entry.uri, sha256=entry.sha256)
-        document = read_ref(reference)
+        try:
+            document = read_ref(reference)
+        except ValueError:
+            # Not a sealed JSON document: a raw byte artifact (an upstream LICENSE file)
+            # rides on its verified byte identity alone, recorded for review.
+            bindings.append(CarryReceiptBinding(uri=entry.uri, sha256=entry.sha256, kind="sealed-document"))
+            continue
         try:
             receipt = StageReceipt.model_validate(document)
         except ValidationError:
