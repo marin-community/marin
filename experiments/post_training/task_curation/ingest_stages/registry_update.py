@@ -79,6 +79,14 @@ def optional_dedup_pointer(checkout: Path, revision: str) -> RegistryReference |
         return None
 
 
+def optional_dedup_pointer_file(checkout: Path) -> RegistryReference | None:
+    """The worktree's dedup pointer, or None when the checkout predates the file."""
+    try:
+        return RegistryReference.model_validate_json((checkout / DEDUP_POINTER).read_bytes())
+    except FileNotFoundError:
+        return None
+
+
 def receipt_family_head(checkout: Path, revision: str, directory: Path) -> dict[str, str]:
     """Bind the complete committed pointer family, including its set of parts."""
     if directory.is_absolute() or ".." in directory.parts:
@@ -246,6 +254,7 @@ def stage_update(checkout: Path, update: RegistryUpdate, proposal: Path) -> None
     actual = RegistryPointers(
         fingerprints=RegistryReference.model_validate_json((checkout / FINGERPRINT_POINTER).read_bytes()),
         locators=RegistryReference.model_validate_json((checkout / LOCATOR_POINTER).read_bytes()),
+        dedup=optional_dedup_pointer_file(checkout),
     )
     if actual != update.expected:
         raise ValueError("registry pointers moved; rebase and rebuild the update from the new selection")
@@ -253,6 +262,7 @@ def stage_update(checkout: Path, update: RegistryUpdate, proposal: Path) -> None
     for path, reference in (
         (FINGERPRINT_POINTER, update.proposed.fingerprints),
         (LOCATOR_POINTER, update.proposed.locators),
+        *(((DEDUP_POINTER, update.proposed.dedup),) if update.proposed.dedup is not None else ()),
     ):
         (checkout / path).write_text(reference.model_dump_json(indent=2) + "\n")
     destination = checkout / proposal

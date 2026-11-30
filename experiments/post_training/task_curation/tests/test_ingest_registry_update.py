@@ -18,6 +18,7 @@ from experiments.post_training.task_curation import registry
 from experiments.post_training.task_curation.declaration_audit import committed_receipt_family
 from experiments.post_training.task_curation.ingest_stages import registry_update
 from experiments.post_training.task_curation.ingest_stages.registry_update import (
+    DEDUP_POINTER,
     FINGERPRINT_POINTER,
     LOCATOR_POINTER,
     OBJECT_DIRECTORY,
@@ -355,3 +356,49 @@ def test_publish_update_refuses_fresh_rows_without_a_registered_dedup_pointer(ar
             registry_head=archive.head,
             dedup_rows={"Source:repaired": {"receipt": "fresh"}},
         )
+
+
+def test_stage_update_compares_the_dedup_pointer_it_reads(archive, selected):
+    checkout, pointers, fingerprint = selected
+    dedup_reference = archive.store(
+        {"Source:first": {"receipt": "old"}},
+        "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+    )
+    (checkout / DEDUP_POINTER).parent.mkdir(parents=True, exist_ok=True)
+    (checkout / DEDUP_POINTER).write_text(dedup_reference.model_dump_json(indent=2) + "\n")
+    expected = RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=dedup_reference)
+    # A verifiable update: publish_update keeps the dedup pointer and emits
+    # content-addressed fingerprints and locators.
+    update = publish_update(expected, {"Source:second": fingerprint}, PopulationLocations(), registry_head=archive.head)
+    # The worktree carries the same dedup pointer, so the comparison must pass;
+    # a stage_update that ignores the dedup field failed every landing here.
+    stage_update(checkout, update, Path("proposal.json"))
+    proposal = json.loads((checkout / "proposal.json").read_text())
+    assert proposal["proposed"]["dedup"] == dedup_reference.model_dump(mode="json")
+
+
+def test_stage_update_writes_a_moved_dedup_pointer(archive, selected):
+    checkout, pointers, fingerprint = selected
+    registered = archive.store(
+        {"Source:first": {"receipt": "old"}},
+        "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+    )
+    (checkout / DEDUP_POINTER).parent.mkdir(parents=True, exist_ok=True)
+    (checkout / DEDUP_POINTER).write_text(registered.model_dump_json(indent=2) + "\n")
+    expected = RegistryPointers(fingerprints=pointers.fingerprints, locators=pointers.locators, dedup=registered)
+    moved = archive.store(
+        {"Source:first": {"receipt": "old"}, "Source:repaired": {"receipt": "fresh"}},
+        "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+    )
+    baseline = publish_update(
+        expected, {"Source:second": fingerprint}, PopulationLocations(), registry_head=archive.head
+    )
+    update = RegistryUpdate(
+        expected=baseline.expected,
+        proposed=RegistryPointers(
+            fingerprints=baseline.proposed.fingerprints, locators=baseline.proposed.locators, dedup=moved
+        ),
+    )
+    stage_update(checkout, update, Path("proposal.json"))
+    written = json.loads((checkout / DEDUP_POINTER).read_text())
+    assert written["sha256"] == moved.sha256
