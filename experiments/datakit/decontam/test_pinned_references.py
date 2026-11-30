@@ -17,7 +17,7 @@ from marin.datakit.decon import EvalBloom, NGramConfig, RequiredEvalManifest, bu
 from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import read_artifact
 from marin.execution.step_runner import StepRunner
-from rigging.filesystem import mirror
+from rigging.filesystem import factory, mirror
 
 from experiments.datakit import reference_pipeline
 from experiments.datakit.decontam import pinned_references
@@ -150,7 +150,7 @@ def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monke
     local = tmp_path / "eu-west4"
     remote = tmp_path / "us-west4"
     release = remote / pinned_references.COVERAGE_RELATIVE
-    source = replace(SOURCES[0], expected_records=1)
+    source = replace(next(source for source in SOURCES if source.name in SAMPLES), expected_records=1)
     monkeypatch.setattr(pinned_references, "_reference_rows", lambda _: iter([SAMPLES[source.name]["row"]]))
     manifest = prepare_references(str(release), (source,))
 
@@ -158,7 +158,12 @@ def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monke
     monkeypatch.setattr(mirror, "marin_prefix", lambda: str(local))
     monkeypatch.setattr(mirror, "_mirror_remote_prefixes", lambda _: [str(remote)])
     monkeypatch.setattr(mirror.MirrorFileSystem, "cachable", False)
-    monkeypatch.setattr(reference_pipeline, "marin_prefix", lambda: "gs://marin-eu-west4")
+    regional_prefix = "gs://marin-eu-west4"
+    resolve = factory.url_to_fs
+    monkeypatch.setattr(
+        factory, "url_to_fs", lambda url, **kwargs: resolve(url.replace(regional_prefix, str(local), 1), **kwargs)
+    )
+    monkeypatch.setattr(reference_pipeline, "marin_prefix", lambda: regional_prefix)
     monkeypatch.setattr(reference_pipeline, "reference_catalog", lambda: (source,))
     monkeypatch.setattr(reference_pipeline, "ESTIMATED_DOC_COUNT", 1000)
 
@@ -167,32 +172,19 @@ def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monke
     monkeypatch.setattr(reference_pipeline, "AA_BENCHMARK_NAMES", ())
     monkeypatch.setattr(reference_pipeline, "UNCHEATABLE_BENCHMARK_NAMES", ())
     monkeypatch.setattr(reference_pipeline, "required_lmh_tasks", dict)
-    for name in (reference_pipeline.AA_MANIFEST_RELATIVE, reference_pipeline.UNCHEATABLE_MANIFEST_RELATIVE):
+    complete = {"corpus_version": reference_pipeline.EVAL_CORPUS_VERSION, "status": "complete"}
+    required = {**complete, "required": True, "benchmarks": []}
+    for name, data in (
+        (reference_pipeline.AA_MANIFEST_RELATIVE, required),
+        (reference_pipeline.UNCHEATABLE_MANIFEST_RELATIVE, required),
+        (
+            reference_pipeline.LMH_MANIFEST_RELATIVE,
+            {**complete, "required": False, "included_leaf_tasks": [], "artifacts": []},
+        ),
+    ):
         path = base_evals / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "corpus_version": reference_pipeline.EVAL_CORPUS_VERSION,
-                    "required": True,
-                    "status": "complete",
-                    "benchmarks": [],
-                }
-            )
-        )
-    lmh = base_evals / reference_pipeline.LMH_MANIFEST_RELATIVE
-    lmh.parent.mkdir(parents=True, exist_ok=True)
-    lmh.write_text(
-        json.dumps(
-            {
-                "corpus_version": reference_pipeline.EVAL_CORPUS_VERSION,
-                "required": False,
-                "status": "complete",
-                "included_leaf_tasks": [],
-                "artifacts": [],
-            }
-        )
-    )
+        path.write_text(json.dumps(data))
 
     bloom = reference_pipeline.decontamination_steps({}, output_prefix=str(local)).bloom
     with set_current_client(LocalClient()):
