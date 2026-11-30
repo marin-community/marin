@@ -23,6 +23,7 @@ from marina.client import applet_query
 from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
 from marina.db import UrlDatabase
 from marina.server import MarinaConfig, create_app
+from marina.testing import isolated_database
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -30,8 +31,16 @@ DEMO_APPLET = Path(__file__).parents[1] / "examples" / "problem-set-app"
 
 
 @pytest.fixture()
-def store(tmp_path: Path, database_url: str) -> Iterator[AppletStore]:
-    database = UrlDatabase(database_url)
+def isolated_url(database_url: str) -> Iterator[str]:
+    # One throwaway database per test: these tests publish applets, and a shared
+    # database would leak them into other tests' directory listings.
+    with isolated_database(database_url) as url:
+        yield url
+
+
+@pytest.fixture()
+def store(tmp_path: Path, isolated_url: str) -> Iterator[AppletStore]:
+    database = UrlDatabase(isolated_url)
     applet_store = AppletStore(database)
     ensure_applet_provisioning(applet_store.engine)
     applet_store.migrate()
@@ -48,8 +57,8 @@ def applet_id(store: AppletStore) -> Iterator[uuid.UUID]:
 
 
 @pytest.fixture()
-def client(tmp_path: Path, database_url: str) -> Iterator[TestClient]:
-    database = UrlDatabase(database_url)
+def client(tmp_path: Path, isolated_url: str) -> Iterator[TestClient]:
+    database = UrlDatabase(isolated_url)
     applet_store = AppletStore(database)
     ensure_applet_provisioning(applet_store.engine)
     applet_store.migrate()
@@ -76,6 +85,19 @@ def http_problem_count(client: TestClient, applet_id: str) -> int:
     )
     assert response.status_code == 200
     return int(response.json()["rows"][0]["count"])
+
+
+def test_read_only_role_reads_tables_created_after_publish(store: AppletStore, applet_id: str) -> None:
+    """Tables the app adds later through its writable transport stay readable read-only.
+
+    The catalog release guard reads lifecycle rows the loader staged through the
+    writer transport after the last publish, so the publish-time default
+    privileges must keep granting the reader role SELECT on those tables.
+    """
+    store.query(applet_id, "CREATE TABLE staged_rows (id INTEGER PRIMARY KEY, label TEXT)", {})
+    store.query(applet_id, "INSERT INTO staged_rows VALUES (1, 'later')", {})
+    rows = store.query(applet_id, "SELECT label FROM staged_rows WHERE id = 1", {}, read_only=True)
+    assert rows["rows"] == [{"label": "later"}]
 
 
 def test_read_only_query_serves_select_and_with(store: AppletStore, applet_id: str) -> None:
