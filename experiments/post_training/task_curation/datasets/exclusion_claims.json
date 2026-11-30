@@ -784,6 +784,16 @@
           "uri": null
         },
         "reason": "no-supported-backend"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "check-output",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-InverseIFEval-v1\"; the canonical original Nvidia:Nemotron-RL-InverseIFEval-v1 serves Available. Verified against the pinned conversion 1000 rows at open-athena/task-trove-laion-nemotron-gym-inverse-ifeval-v4-ed4f230d-taskcompendium-20261112 @ bdd5f7ede9001a8e4ce2edf07f8d98402b73c96b. The provenance receipt (95b14730a59fa5bc\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-InverseIFEval-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-inverse-ifeval-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-InverseIFEval-v1 in favor of TaskTrove:laion__nemotron-gym-inverse-ifeval-v4.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195.json",
+          "sha256": "95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2": [
