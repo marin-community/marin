@@ -333,6 +333,7 @@ def eurus2_stdin_row(statement: str) -> dict:
             "characters.",
             "any_valid_output",
         ),
+        ("If possible, construct any valid sequence of moves.", "any_valid_output"),
         ("Print the distance. It is considered correct if its absolute error is below 1e-6.", "float_tolerance"),
         ("Your answer is considered correct if |a - b| <= 10^{-6}, where b is the jury's answer.", "float_tolerance"),
         (
@@ -379,6 +380,7 @@ def test_eurus2_row_that_one_stored_output_cannot_check_is_rejected(statement, r
         "A bracket sequence is considered correct if inserting '1' and '+' makes it an expression. Print YES or NO.",
         "Read n and print n*n. Your answer will be considered correct if it equals n*n.",
         "Print YES if there is any valid solution, otherwise print NO.",
+        'If the given grid can be achieved by any valid sequence of operations, output "Yes"; otherwise output "No".',
         "Print a/b with two digits after the point. Your answer is considered correct if it equals a/b.\n\n"
         "Example output: 0.50",
         "Complete the function solve() to read an integer and print its square.\n\n### Input\n\nOne integer n.",

@@ -39,9 +39,11 @@ _ANY_VALID_OUTPUT = re.compile(
     r"|\b(answers?|solutions?)\s+(is|are)\s+not\s+unique\b",
     re.IGNORECASE,
 )
-_EXISTENCE_BEFORE = re.compile(r"\b(if|whether|there\s+(is|are|exists?))\b[^.\n]*$", re.IGNORECASE)
-"""A condition or existence claim earlier in the sentence, which makes "any valid ..." a quantifier rather than a
-choice the reply makes ("Print YES if there is any valid solution, otherwise print NO")."""
+_EXISTENCE_BEFORE = re.compile(r"\b(if|whether|there\s+(is|are|exists?))\b[^.\n,;:]*$", re.IGNORECASE)
+"""A condition or existence claim earlier in the same clause, which makes "any valid ..." a quantifier rather than a
+choice the reply makes ("Print YES if there is any valid solution, otherwise print NO"). A comma, semicolon or colon
+ends the clause, so a condition placed before an instruction does not exempt it ("If possible, construct any valid
+sequence")."""
 _ONE_ANSWER_CHOSEN = re.compile(
     r"\blexicographically\s+(smallest|minimal|minimum|least|largest|maximal|maximum|greatest|first|last)\b",
     re.IGNORECASE,
