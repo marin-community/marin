@@ -504,8 +504,7 @@ class _Classified:
     docs/observability-rows.md ("Which columns are copied")."""
 
     row_class: type
-    # DB column -> the Finelog field it is copied to; "<table>.<field>" for a
-    # field of another table's rows.
+    # DB column -> the Finelog field it is copied to.
     copied: dict[str, str]
     # DB column -> why it is not copied.
     excluded: dict[str, str]
@@ -662,13 +661,7 @@ def test_every_controller_db_column_is_classified(tmp_path, table):
         f"see {_RULE}"
     )
     fields = {field.name: field for field in dataclasses.fields(classified.row_class)}
-    copied_here = {target for target in copied.values() if "." not in target} | {
-        target.removeprefix(f"{table}.")
-        for other in _COLUMNS.values()
-        for target in other.copied.values()
-        if target.startswith(f"{table}.")
-    }
-    sources = copied_here | classified.derived
+    sources = set(copied.values()) | classified.derived
     # Exact, so an EXCLUDED column copied anyway, or under a new name, fails too.
     assert fields.keys() == sources, (
         f"{classified.row_class.__name__} fields without a classified source: {sorted(fields.keys() - sources)}; "

@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from iris.cluster.types import JOB_CATEGORIES, job_tags_from_dict
+from iris.rpc import job_pb2
 
 
 def _migration():
@@ -17,14 +18,18 @@ def _migration():
     return migration
 
 
-def test_every_category_the_migration_keeps_is_still_accepted():
-    # Categories may be added but never renamed or removed.
-    assert _migration().CATEGORIES <= set(JOB_CATEGORIES)
+def test_every_category_the_migration_keeps_or_renames_to_is_still_accepted():
+    # Once released, categories may be added but never renamed or removed, so every
+    # name the migration leaves in a row must stay a JobCategory.
+    migration = _migration()
+    assert migration.CATEGORIES <= set(JOB_CATEGORIES)
+    assert set(migration.RENAMED.values()) <= migration.CATEGORIES
 
 
 def test_tags_stored_by_earlier_builds_are_cut_to_what_the_controller_accepts():
     stored = {
-        "/u/listed": {"project": "made-up", "category": "testing", "description": "made-up text"},
+        "/u/listed": {"project": "made-up", "category": "data-processing", "description": "made-up text"},
+        "/u/renamed": {"category": "testing", "description": "made-up text"},
         "/u/unlisted": {"project": "made-up", "category": "post-training", "description": "made-up text"},
         "/u/project-only": {"project": "made-up"},
         "/u/current": {"category": "evaluation"},
@@ -41,12 +46,13 @@ def test_tags_stored_by_earlier_builds_are_cut_to_what_the_controller_accepts():
         }
 
     assert after == {
-        "/u/listed": {"category": "testing", "description": "made-up text"},
+        "/u/listed": {"category": "data-processing", "description": "made-up text"},
+        "/u/renamed": {"category": "ci-testing", "description": "made-up text"},
         "/u/unlisted": {"description": "made-up text"},
         "/u/project-only": None,
         "/u/current": {"category": "evaluation"},
         "/u/untagged": None,
     }
-    for tags in after.values():
-        if tags is not None:
-            job_tags_from_dict(tags)
+    # Each row rebuilds into the request the controller serves; an unknown name would raise.
+    rebuilt = {job_id: job_tags_from_dict(tags) for job_id, tags in after.items() if tags is not None}
+    assert rebuilt["/u/renamed"].category == job_pb2.JOB_CATEGORY_CI_TESTING
