@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hydrate a fresh environment and continue the author's saved conversation."""
+"""Hydrate a fresh workspace and run the author session."""
 
 import json
 from functools import partial
@@ -12,15 +12,11 @@ from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
+from taskforge.effects.retry import close_resource
 from taskforge.lowering import host_requirements, lowering_settings, requirements
-from taskforge.model.controls import CONTROL, CONTROLS
-from taskforge.model.llm import Message, Role
-from taskforge.model.proposal import render
-from taskforge.model.review import VALIDATION_RESULT
-from taskforge.model.stage import Exit
-from taskforge.model.workpiece import Conversation, Workpiece
+from taskforge.models import CONTROL, CONTROLS, VALIDATION_RESULT, Conversation, Exit, Message, Role, Workpiece
 from taskforge.policy import GRADER_BASE_IMAGE, Policy
-from taskforge.resources.bundle import Resources
+from taskforge.proposal import render
 from taskforge.resources.env import (
     Env,
     ReadFile,
@@ -32,12 +28,12 @@ from taskforge.resources.env import (
     write_file,
     write_files,
 )
-from taskforge.resources.execution import close_resource
-from taskforge.stages.summary import validation_path
+from taskforge.resources.runtime import Resources
+from taskforge.stages.rules import validation_path
 
 
 def system_prompt(policy: Policy) -> str:
-    """Render the author reference from the current task and control schemas."""
+    """Render the author system prompt with live TaskSpec and Control JSON schemas."""
     reference = json.dumps(
         {"TaskSpec": TaskSpec.model_json_schema(), "Control": CONTROL.json_schema()},
         sort_keys=True,
@@ -50,7 +46,8 @@ def system_prompt(policy: Policy) -> str:
             EnvironmentRequirements(docker_image=None, command_semantics=CommandSemantics.SHELL_SIMULATOR),
         )
     )
-    image = policy.setting("author.image", str)
+    author_cfg = policy.settings.author
+    image = author_cfg.image
     environment = (
         "Python 3.12 Debian container" if image == GRADER_BASE_IMAGE else ("container" if image else "ShellSim")
     )
@@ -58,8 +55,8 @@ def system_prompt(policy: Policy) -> str:
         reference=reference,
         environment=environment,
         author_image=image or "none (ShellSim)",
-        workdir=policy.setting("author.workdir", str),
-        output_chars=policy.setting("tools.output_chars", int),
+        workdir=author_cfg.workdir,
+        output_chars=policy.settings.tools.output_chars,
         grader_environments=json.dumps(environments, sort_keys=True),
         sandbox_limits=sandbox_limits(policy),
         task_environments=json.dumps(
@@ -69,18 +66,21 @@ def system_prompt(policy: Policy) -> str:
 
 
 def sandbox_limits(policy: Policy) -> str:
+    """Format human-readable sandbox and timeout limits for agent system prompts."""
     limits = lowering_settings(policy).task_machine.limits
+    solver = policy.settings.solver
     return (
         f"Sandbox memory limit: {limits.memory_mb} MiB; CPU request: {limits.cpus}. "
-        f"ShellSim cumulative output budget: {policy.setting('sandbox.output_budget_mb', int)} MiB. "
-        f"The shell tool defaults to {policy.setting('solver.command_timeout', float):g} seconds per command; "
-        f"Its maximum timeout is {policy.setting('solver.tool_timeout', float):g} seconds. "
-        f"Solver commands default to {policy.setting('solver.command_timeout', float):g} seconds. "
+        f"ShellSim cumulative output budget: {policy.settings.sandbox.output_budget_mb} MiB. "
+        f"The shell tool defaults to {solver.command_timeout:g} seconds per command; "
+        f"Its maximum timeout is {solver.tool_timeout:g} seconds. "
+        f"Solver commands default to {solver.command_timeout:g} seconds. "
         "The grader command uses the task's declared grader timeout."
     )
 
 
 def install_env(ctx: Context, env: Env) -> None:
+    """Register sandbox command and file handlers on ``ctx``."""
     ctx.resource(env, env.fingerprint)
     ctx.handle(RunCommand, partial(run_command, notify=ctx.emit), uses=(env,))
     ctx.handle(ReadFile, partial(read_file, notify=ctx.emit), uses=(env,))
@@ -89,11 +89,13 @@ def install_env(ctx: Context, env: Env) -> None:
 
 
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
+    """Create a fresh author environment, hydrate artifacts, and run the author harness."""
     policy = config.policy
-    workdir = PurePosixPath(policy.setting("author.workdir", str))
+    author_cfg = policy.settings.author
+    workdir = PurePosixPath(author_cfg.workdir)
     requested = requirements(
-        image=policy.setting("author.image", str) or None,
-        packages=policy.setting("author.packages", tuple),
+        image=author_cfg.image or None,
+        packages=author_cfg.packages,
         workdir=str(workdir),
     )
     env = await resources.envs.create(host_requirements(requested))

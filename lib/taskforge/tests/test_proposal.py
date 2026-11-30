@@ -11,9 +11,8 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
-from lib.taskforge.tests.proposal_fakes import BODY
 
-from taskforge.model.proposal import (
+from taskforge.proposal import (
     BuildItem,
     ProposalFormatError,
     ResearchNeed,
@@ -23,6 +22,7 @@ from taskforge.model.proposal import (
     parse,
     render,
 )
+from taskforge.test_support import SAMPLE_PROPOSAL_BODY as BODY
 
 
 def test_json_round_trip_preserves_typed_content_and_digest(proposal: TaskProposal) -> None:

@@ -17,10 +17,9 @@ from shellbox.backends.iris.machine import IrisMachineFactory
 
 from taskforge import wiring
 from taskforge.driver import eligible, inputs, proposal_bucket, proposal_key
-from taskforge.model.proposal import Environment, TaskProposal, Verification
-from taskforge.policy import load_policy
-from taskforge.policy.defaults import DEFAULTS_DIR
-from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT
+from taskforge.lowering import SANDBOX_SCHEDULING_TIMEOUT
+from taskforge.policy import DEFAULT_POLICY
+from taskforge.proposal import Environment, TaskProposal, Verification
 
 
 @pytest.mark.parametrize("verification", list(Verification))
@@ -30,7 +29,7 @@ def test_proposal_verification_policy_filters_before_execution(
     proposal = replace(
         proposal, header=replace(proposal.header, environment=Environment.SHELLSIM, verification=verification)
     )
-    policy = load_policy(DEFAULTS_DIR)
+    policy = DEFAULT_POLICY
     allowed = verification.value in {"code", "decision_model", "answer_in_box"}
     assert eligible(proposal, policy) is allowed
     assert eligible(proposal, policy.overlaid({"proposals.verifications": [verification.value]}))
@@ -74,7 +73,7 @@ def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPat
     monkeypatch.delenv("GLM_BASE_URL", raising=False)
     commands: list[list[str]] = []
     monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
-    argv = ["launcher", "--arm", "S", "--drivers", "2", "--concurrency", "4", "--cpu", "8"]
+    argv = ["launcher", "--drivers", "2", "--concurrency", "4", "--cpu", "8"]
     argv += [item for name in ("proposals", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
     monkeypatch.setattr(sys, "argv", argv)
     run_taskforge.main()
@@ -93,7 +92,7 @@ def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int,
     monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
     commands: list[list[str]] = []
     monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
-    argv = ["launcher", "--arm", "S", "--drivers", str(drivers), "--concurrency", "4", "--cpu", "8"]
+    argv = ["launcher", "--drivers", str(drivers), "--concurrency", "4", "--cpu", "8"]
     argv += [item for name in ("proposals", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
     monkeypatch.setattr(sys, "argv", argv + (["--driver-range", span] if span else []))
     run_taskforge.main()
@@ -120,9 +119,9 @@ async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_ho
     monkeypatch.setattr(wiring, "get_job_info", lambda: SimpleNamespace(controller_address="http://controller"))
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
-    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
-    source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.setting("provider.pool", str))
-    async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
+    policy = DEFAULT_POLICY
+    source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.settings.provider.pool)
+    async with wiring.runtime(policy, source, "fake") as (_, resources):
         assert set(resources.factories) == {"gvisor", "shellsim"}
         factory = resources.factories["gvisor"]
         assert isinstance(factory, IrisMachineFactory)

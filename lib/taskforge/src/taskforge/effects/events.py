@@ -6,20 +6,19 @@ from enum import StrEnum
 from types import get_original_bases
 from typing import ClassVar, Generic, TypeVar, get_args, get_origin
 
-from taskforge.model.content_hash import (
+from taskforge.content_hash import (
     BYTES_TAG as BYTES_TAG,
 )
-from taskforge.model.content_hash import (
+from taskforge.content_hash import (
     MAPPING_TAG as MAPPING_TAG,
 )
-from taskforge.model.content_hash import (
+from taskforge.content_hash import (
     digest as digest,
 )
-from taskforge.model.content_hash import (
+from taskforge.content_hash import (
     json_value as json_value,
 )
-from taskforge.model.stage import Stage
-from taskforge.model.workpiece import Terminal
+from taskforge.models import Stage, Terminal
 
 
 class ReplayPolicy(StrEnum):

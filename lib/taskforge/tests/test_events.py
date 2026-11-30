@@ -7,9 +7,9 @@ from dataclasses import dataclass
 import pytest
 from taskcompendium.identity import canonical_sha256
 
+from taskforge.content_hash import json_value
 from taskforge.effects.events import StageCompleted, digest, event_digest
-from taskforge.model.content_hash import json_value
-from taskforge.model.stage import Stage
+from taskforge.models import Stage
 
 
 def test_event_digest_distinguishes_content_and_type() -> None:

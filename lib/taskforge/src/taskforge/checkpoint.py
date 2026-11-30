@@ -19,6 +19,8 @@ from s3fs.core import S3_RETRYABLE_ERRORS
 
 from taskforge.effects.log import JsonlSink, Record, Sink
 
+logger = logging.getLogger(__name__)
+
 CHECKPOINT_EVENTS = 25
 CHECKPOINT_SECONDS = 60
 # s3fs translates service errors into OSError but re-raises its retryable transport errors (botocore
@@ -82,7 +84,7 @@ class CheckpointSink(Sink):
         try:
             await self._upload()
         except UPLOAD_ERRORS as error:
-            logging.warning("Checkpoint upload to %s failed; retrying on the next upload: %r", self.destination, error)
+            logger.warning("Checkpoint upload to %s failed; retrying on the next upload: %r", self.destination, error)
 
     async def _periodic(self, stop: asyncio.Event) -> None:
         while True:

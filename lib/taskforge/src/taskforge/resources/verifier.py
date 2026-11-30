@@ -11,7 +11,9 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from shellbox.machine import Machine, MachineSpec, MachineTerminated, ResettableMachine
 
-from taskforge.resources.execution import Notify, close_resource
+from taskforge.effects.retry import Notify, close_resource
+
+logger = logging.getLogger(__name__)
 
 
 class RoundVerifier:
@@ -25,12 +27,13 @@ class RoundVerifier:
     """
 
     def __init__(self, engine: RolloutEngine, cleanup_timeout: float) -> None:
-        self.engine, self.cleanup_timeout = engine, cleanup_timeout
+        self.engine = engine
+        self.cleanup_timeout = cleanup_timeout
         self.machine: Machine | None = None
         self.key: tuple[str, MachineSpec] | None = None
         self.lock = asyncio.Lock()
         self.index = 0
-        self.notify: Notify = logging.warning
+        self.notify: Notify = logger.warning
         self.rollouts = LeaseAtGrade(self)
         self.grades = LeaseFirst(self)
 

@@ -10,9 +10,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import override
 
+from rigging.timing import ExponentialBackoff
+
 from taskforge.llm.client import Attempt, Completion, ModelUnavailable
 from taskforge.llm.policy import LLMPolicy
 from taskforge.resources.inference import CompletionBackend
+
+logger = logging.getLogger(__name__)
 
 
 class WaitingBackend(CompletionBackend):
@@ -29,9 +33,13 @@ class WaitingBackend(CompletionBackend):
     ) -> None:
         if unavailable_wait <= 0 or initial <= 0 or maximum <= 0 or factor < 1:
             raise ValueError("Provider availability window and backoff must be positive; factor must be at least 1")
-        self.client, self.unavailable_wait = client, unavailable_wait
-        self.initial, self.maximum, self.factor = initial, maximum, factor
-        self.clock, self.sleep = clock, sleep
+        self.client = client
+        self.unavailable_wait = unavailable_wait
+        self.initial = initial
+        self.maximum = maximum
+        self.factor = factor
+        self.clock = clock
+        self.sleep = sleep
 
     @property
     @override
@@ -47,21 +55,24 @@ class WaitingBackend(CompletionBackend):
     ) -> Completion:
         started = self.clock()
         deadline = started + self.unavailable_wait
-        delay = min(self.initial, self.maximum)
+        backoff = ExponentialBackoff(
+            initial=min(self.initial, self.maximum),
+            maximum=self.maximum,
+            factor=self.factor,
+            jitter=0.0,
+        )
         attempts: list[Attempt] = []
         while (remaining := deadline - self.clock()) > 0:
             try:
-                # The deadline bounds unavailable retries, not a healthy streaming response.
                 result = await self.client.complete(messages, policy, request_fields)
             except ModelUnavailable as error:
                 attempts.extend(error.attempts)
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     raise ModelUnavailable(f"GLM unavailable for {self.unavailable_wait}s", attempts) from error
-                wait = min(delay, remaining)
-                logging.warning("GLM unavailable; %.1fs left in availability window, retrying in %.1fs", remaining, wait)
+                wait = min(backoff.next_interval(), remaining)
+                logger.warning("GLM unavailable; %.1fs left in availability window, retrying in %.1fs", remaining, wait)
                 await self.sleep(wait)
-                delay = min(delay * self.factor, self.maximum)
             else:
                 return replace(result, attempts=(*attempts, *result.attempts), wall_time=self.clock() - started)
         raise ModelUnavailable(f"GLM unavailable for {self.unavailable_wait}s", attempts)

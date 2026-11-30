@@ -17,7 +17,7 @@ from shellbox.machine import (
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy
 from taskforge.effects.issues import OutputBudgetExhausted, Restart, Transient, describe_exception
-from taskforge.resources.execution import Notify, has_cause, retry_effect
+from taskforge.effects.retry import Notify, has_cause, retry_effect
 
 
 @dataclass(frozen=True, slots=True)

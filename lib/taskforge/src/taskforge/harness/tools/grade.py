@@ -1,24 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Candidate grading tool for author and adversary sessions."""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from types import MappingProxyType
 from typing import override
 
 from shellbox.machine import MachineFactory
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
+from taskforge.content_hash import pretty_json
 from taskforge.effects.context import Context
 from taskforge.effects.issues import Hold, OutputBudgetExhausted
 from taskforge.harness.protocol import ToolResult
-from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
+from taskforge.harness.tools.standard import FILE_ERRORS, ValidatedTool
 from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower_with_settings
-from taskforge.model.content_hash import pretty_json
-from taskforge.model.controls import Candidate
-from taskforge.model.verdict import grader_checks
+from taskforge.models import Candidate, grader_checks
 from taskforge.resources.env import ReadFile
 from taskforge.resources.grading import GradeCandidate, candidate_root
 
@@ -30,7 +30,7 @@ class CandidateArgs:
 
 
 def resource_path(path: str, root: PurePosixPath) -> str:
-    """``path`` relative to ``root``, the directory grading stages candidate files under."""
+    """Resolve ``path`` relative to ``root`` where grading stages candidate files."""
     absolute = PurePosixPath(path)
     if not absolute.is_absolute():
         return path
@@ -59,9 +59,6 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
-
     @override
     async def run(self, ctx: Context, args: CandidateArgs) -> ToolResult:
         try:
@@ -75,13 +72,10 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:
-            # A host that cannot run a valid draft is not the author's defect; submit's gate holds the same way.
             raise Hold(f"Lowering failed: {error}") from error
         try:
             result = await ctx.emit(GradeCandidate(spec, candidate))
         except OutputBudgetExhausted as error:
-            # The grading machine's budget, not the caller's session: raised, it would read as the caller's own
-            # exhausted search. The caller may grade another candidate; reproducing this one stays inconclusive.
             return ToolResult(f"Grading this candidate failed and produced no grade: {error} on the grading machine")
         try:
             checks = grader_checks(result)

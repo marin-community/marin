@@ -1,8 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build validation evidence through concurrent grading, solver and adversary effects."""
-
+"""Build validation evidence through concurrent grading, solver, and adversary effects."""
 
 import asyncio
 from pathlib import PurePosixPath
@@ -14,7 +13,8 @@ from taskcompendium.runtime.resources import resource_bytes
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
-from taskforge.effects.issues import Hold, OutputBudgetExhausted, describe_exception
+from taskforge.effects.issues import Hold, OutputBudgetExhausted, exception_reasons
+from taskforge.effects.retry import close_resource
 from taskforge.harness.protocol import Returned, Stopped, StopReason
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
 from taskforge.lowering import (
@@ -24,29 +24,30 @@ from taskforge.lowering import (
     lowering_settings,
     requirements,
 )
-from taskforge.model.controls import Control
-from taskforge.model.llm import Message, Role
-from taskforge.model.proposal import render
-from taskforge.model.review import (
+from taskforge.models import (
     AdversaryFinding,
     AdversaryResult,
     AdversaryStatus,
     Cause,
+    Control,
     ControlResult,
+    Conversation,
+    Message,
+    Role,
     SearchLimit,
     TrialResult,
+    Validated,
     ValidationResult,
+    Workpiece,
 )
-from taskforge.model.workpiece import Conversation, Workpiece
-from taskforge.resources.bundle import Resources
+from taskforge.proposal import render
 from taskforge.resources.env import WriteFiles
-from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.resources.runtime import Resources
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
-from taskforge.stages.exits import Validated
-from taskforge.stages.summary import task_manifest
+from taskforge.stages.rules import task_manifest
 
 
 async def control_result(ctx: Context, spec: TaskRolloutSpec, index: int, control: Control) -> ControlResult:
@@ -73,28 +74,20 @@ async def adversary_result(
     for retry in range(2):
         result = None
         try:
-            result = await run_adversary(ctx, workpiece, config, resources, spec, name)
+            result = await _run_adversary(ctx, workpiece, config, resources, spec, name)
         except* Hold as error:
-            result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
+            result = AdversaryResult(name, AdversaryStatus.FAILED, (), exception_reasons(error))
         if result is not None:
             return result
         await ctx.emit(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
-    return exhausted(name, SearchLimit.OUTPUT_BUDGET)
+    return _exhausted(name, SearchLimit.OUTPUT_BUDGET)
 
 
-def exhausted(name: str, limit: SearchLimit) -> AdversaryResult:
+def _exhausted(name: str, limit: SearchLimit) -> AdversaryResult:
     reason = (
         f"ran out of its {limit} without reporting a defect; its search budget ran out, it did not validate the task"
     )
     return AdversaryResult(name, AdversaryStatus.EXHAUSTED, (), (reason,), limit)
-
-
-def failure_reasons(error: BaseException) -> tuple[str, ...]:
-    """Retain leaf diagnostics when observer scopes group infrastructure failures."""
-    if isinstance(error, BaseExceptionGroup):
-        return tuple(reason for child in error.exceptions for reason in failure_reasons(child))
-    reasons = (describe_exception(error),)
-    return reasons + (failure_reasons(error.__cause__) if error.__cause__ is not None else ())
 
 
 async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
@@ -107,34 +100,31 @@ async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClai
     )
 
 
-async def reproduced(
+async def _reproduce_claim(
     ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim, index: int
 ) -> tuple[AdversaryFinding, tuple[str, ...]]:
-    """Reproduce one claim; an inconclusive reproduction keeps the claim and candidate ungraded, with why.
-
-    Its own scope collects observer holds on its grades, so a sibling claim's grade survives them.
-    """
-    finding, reasons = AdversaryFinding(claim.claim, claim.candidate, claim.expected, None, False), ()
+    """Reproduce one claim in its own scope so sibling claims survive observer holds."""
+    finding = AdversaryFinding(claim.claim, claim.candidate, claim.expected, None, False)
+    failure_notes: tuple[str, ...] = ()
     try:
         async with ctx.scope(f"claim:{index}"):
             graded = await claim_result(ctx, spec, claim)
         finding = graded
     except* (OutputBudgetExhausted, Hold) as error:
-        reasons = failure_reasons(error)
-    return finding, reasons
+        failure_notes = exception_reasons(error)
+    return finding, failure_notes
 
 
-async def run_adversary(
+async def _run_adversary(
     ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, spec: TaskRolloutSpec, name: str
 ) -> AdversaryResult | None:
-    """One adversary search and the reproduction of its claims; ``None`` when the search ran out of output."""
+    """Run one adversary search and reproduce its claims; return ``None`` on output-budget exhaustion."""
+    policy = config.policy
+    workdir = policy.settings.author.workdir
     requested = (
         spec.task.environment_requirements
         if spec.task_machine is not None
-        else requirements(
-            image=config.policy.setting("adversary.image", str) or None,
-            workdir=config.policy.setting("author.workdir", str),
-        )
+        else requirements(image=policy.settings.adversary.image or None, workdir=workdir)
     )
     files = (*spec.task.resources.all, *spec.task.resources.worker)
     env = await resources.envs.create(host_requirements(requested))
@@ -146,7 +136,7 @@ async def run_adversary(
                 WriteFiles(
                     (
                         *((PurePosixPath("/", file.path), resource_bytes(file)) for file in files),
-                        (PurePosixPath(config.policy.setting("author.workdir", str), "task.json"), task_json),
+                        (PurePosixPath(workdir, "task.json"), task_json),
                     )
                 )
             )
@@ -155,15 +145,15 @@ async def run_adversary(
                 (
                     Message(
                         Role.SYSTEM,
-                        config.policy.prompt("adversary.system").render(sandbox_limits=sandbox_limits(config.policy)),
+                        policy.prompt("adversary.system").render(sandbox_limits=sandbox_limits(policy)),
                     ),
                     Message(
                         Role.USER,
-                        config.policy.prompt("adversary.user").render(
+                        policy.prompt("adversary.user").render(
                             task=task_manifest(spec.task),
                             proposal=render(workpiece.proposal),
                             name=name,
-                            workdir=config.policy.setting("author.workdir", str),
+                            workdir=workdir,
                         ),
                     ),
                 ),
@@ -172,12 +162,11 @@ async def run_adversary(
             try:
                 outcome = await config.adversaries[name].run(ctx, session, resources.inference_for("adversary"), tools)
             except* OutputBudgetExhausted:
-                # Only the search session's own output counts as an exhausted search, never claim reproduction.
                 outcome = None
             if outcome is None:
                 return None
             if isinstance(outcome, Stopped) and outcome.reason is StopReason.CONTEXT_LIMIT:
-                return exhausted(name, SearchLimit.CONTEXT_WINDOW)
+                return _exhausted(name, SearchLimit.CONTEXT_WINDOW)
             if (
                 not isinstance(outcome, Returned)
                 or outcome.tool != "report"
@@ -192,10 +181,10 @@ async def run_adversary(
             report = outcome.payload
             async with asyncio.TaskGroup() as group:
                 claims = [
-                    group.create_task(reproduced(ctx, spec, claim, index)) for index, claim in enumerate(report.findings)
+                    group.create_task(_reproduce_claim(ctx, spec, claim, index))
+                    for index, claim in enumerate(report.findings)
                 ]
             results = [claim.result() for claim in claims]
-            # A claim that could not be reproduced is incomplete adversary evidence: review cannot accept on it.
             reasons = tuple(
                 f"reproducing {finding.claim!r} was inconclusive: {reason}"
                 for finding, failure in results
@@ -208,13 +197,15 @@ async def run_adversary(
 
 
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
+    """Lower the current submission and run controls, solver trials, and adversaries."""
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
     settings = lowering_settings(config.policy)
-    task = submission.task
     try:
-        spec = lower_with_settings(task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
+        spec = lower_with_settings(submission.task, settings, resources.factories).model_copy(
+            update={"trace": TraceMode.MESSAGES}
+        )
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(
@@ -226,9 +217,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
             )
         )
-    k = config.policy.setting("solver.k", int)
-    if k < 1:
-        raise ValueError("Validation needs at least one solver trial")
+    k = config.policy.settings.solver.k
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
         async with asyncio.TaskGroup() as group:
@@ -239,7 +228,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
             adversary = [
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
-                for name in config.policy.setting("adversary.roster", tuple)
+                for name in config.policy.settings.adversary.roster
             ]
         return Validated(
             ValidationResult(

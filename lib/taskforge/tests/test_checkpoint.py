@@ -13,7 +13,7 @@ from taskforge import checkpoint
 from taskforge.checkpoint import CheckpointSink
 from taskforge.effects.events import StageCompleted
 from taskforge.effects.log import EventLog, JsonlSink
-from taskforge.model.stage import Stage
+from taskforge.models import Stage
 
 
 @pytest.mark.parametrize("by_count", [True, False])

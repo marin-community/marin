@@ -1,11 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-
 """Classify completed grades and interrupted trials without discarding evidence."""
 
 import math
-from types import MappingProxyType
+from collections.abc import Mapping
 
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
@@ -18,32 +17,28 @@ from taskcompendium.models import NoGrader, TaskSpec
 
 from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Hold
-from taskforge.model.review import Cause, Incomplete, Modify, Reject, Retry
-from taskforge.model.verdict import grader_checks
+from taskforge.models import Cause, Incomplete, Modify, Reject, Retry, grader_checks
 
-# One review disposition per cause; solver generation limits are handled as failed trials. GRADER_INFRA
-# has none: the grader_infra_unavailable observer holds validation before review sees such a grade.
-CAUSE_DECISIONS = MappingProxyType(
-    {
-        None: None,
-        Cause.AGENT_TIMEOUT: Retry,
-        Cause.NO_GRADE: Retry,
-        Cause.BUDGET_EXHAUSTED: Reject,
-        Cause.GENERATION_LIMIT: Incomplete,
-        Cause.GRADER_MISSING_REWARD: Modify,
-        Cause.GRADER_EMPTY_REWARD: Modify,
-        Cause.GRADER_INVALID_REWARD: Modify,
-        Cause.GRADER_INVALID_CHECKS: Modify,
-        Cause.GRADER_TIMEOUT: Modify,
-        Cause.GRADER_EXECUTION: Modify,
-        Cause.GRADER_REWARD_RANGE: Modify,
-        Cause.INVALID_TASK: Modify,
-        Cause.VERIFIER_SKIPPED: Modify,
-    }
-)
+CAUSE_DECISIONS: Mapping[Cause | None, type[Modify] | type[Reject] | type[Retry] | type[Incomplete] | None] = {
+    None: None,
+    Cause.AGENT_TIMEOUT: Retry,
+    Cause.NO_GRADE: Retry,
+    Cause.BUDGET_EXHAUSTED: Reject,
+    Cause.GENERATION_LIMIT: Incomplete,
+    Cause.GRADER_MISSING_REWARD: Modify,
+    Cause.GRADER_EMPTY_REWARD: Modify,
+    Cause.GRADER_INVALID_REWARD: Modify,
+    Cause.GRADER_INVALID_CHECKS: Modify,
+    Cause.GRADER_TIMEOUT: Modify,
+    Cause.GRADER_EXECUTION: Modify,
+    Cause.GRADER_REWARD_RANGE: Modify,
+    Cause.INVALID_TASK: Modify,
+    Cause.VERIFIER_SKIPPED: Modify,
+}
 
 
 def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | None:
+    """Return the failure ``Cause`` for ``grade``, or ``None`` if the grade is usable."""
     try:
         grader_checks(grade)
     except ValueError:
@@ -73,6 +68,7 @@ def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | Non
 
 
 def trial_cause(result: GradedRollout, task: TaskSpec) -> Cause | None:
+    """Classify a solver trial from its rollout stop reason and grade."""
     stop = result.rollout.stop_reason
     if stop == TOTAL_TURN_TIMEOUT_STOP_REASON:
         return Cause.AGENT_TIMEOUT
@@ -84,6 +80,7 @@ def trial_cause(result: GradedRollout, task: TaskSpec) -> Cause | None:
 
 
 async def grader_infra_unavailable(event: Resolved[object]) -> None:
+    """Observer that raises ``Hold`` when grading fails due to infrastructure unavailability."""
     value = event.value
     grade = value.grade if isinstance(value, GradedRollout) else value
     if isinstance(grade, GradeResult) and grade_cause(grade) is Cause.GRADER_INFRA:
@@ -91,7 +88,7 @@ async def grader_infra_unavailable(event: Resolved[object]) -> None:
 
 
 def replayable_grade(event: Resolved[object]) -> bool:
-    """Resume successful evidence, but reevaluate unavailable infrastructure."""
+    """Return whether a recorded grade may be replayed rather than re-evaluated."""
     value = event.value
     grade = value.grade if isinstance(value, GradedRollout) else value
     return not isinstance(grade, GradeResult) or grade_cause(grade) not in (Cause.GRADER_INFRA, Cause.NO_GRADE)

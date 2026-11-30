@@ -9,8 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path, PurePosixPath
-from types import MappingProxyType
+from pathlib import PurePosixPath
 from typing import override
 
 import httpx
@@ -18,25 +17,26 @@ from iris.client.client import iris_ctx
 from iris.cluster.client import get_job_info
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
-from pydantic import TypeAdapter
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import EnvironmentRequirements
 
-from taskforge.arms import transitions
 from taskforge.config import TaskforgeConfig
+from taskforge.content_hash import digest
+from taskforge.coordinator import transitions
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
+from taskforge.harness.protocol import Tool
 from taskforge.harness.tools import adversary_tools, standard_tools
-from taskforge.harness.tools.validate import ValidateTool
 from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
 from taskforge.llm.wire import model_turn
 from taskforge.lowering import (
+    SANDBOX_SCHEDULING_TIMEOUT,
     InvalidTaskSpec,
     LoweringSettings,
     host_requirements,
@@ -45,33 +45,28 @@ from taskforge.lowering import (
     machine_backend,
     machine_runtime,
     rollout_engine,
+    shellsim_factory,
 )
-from taskforge.model.content_hash import digest
-from taskforge.model.review import BandOutcome, BandRules, Budget
-from taskforge.model.workpiece import Submission
-from taskforge.policy import Policy, load_policy, resolution_lines
+from taskforge.models import CONTROLS_FILENAME, TASK_FILENAME, Submission
+from taskforge.policy import DEFAULTS_DIR, Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
-from taskforge.resources.bundle import Resources
-from taskforge.resources.clock import Clock, Now, now
 from taskforge.resources.env import Env, EnvFactory, ShellboxEnvFactory
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
-from taskforge.resources.ids import Ids, NewId, new_id
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
 from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
-from taskforge.resources.sandbox.factories import (
-    SANDBOX_SCHEDULING_TIMEOUT,
-    shellsim_factory,
-)
+from taskforge.resources.runtime import Clock, Now, Resources, now
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class RelayEndpoint(EndpointSource):
-    """The endpoint that the Iris relay job ``job`` registers for ``model``, resolved on every call."""
+    """Endpoint resolved lazily from an Iris relay job for ``model``."""
 
     job: str
     token: str = field(repr=False)
@@ -104,17 +99,21 @@ class PooledEndpoint(EndpointSource):
     source: EndpointSource
     pool: Pool
 
+    @override
     def current(self) -> GlmEndpoint:
         return replace(self.source.current(), pool=self.pool)
 
 
 def install(ctx: Context, resources: Resources) -> None:
+    """Register resource handlers and cleanup observers on ``ctx``."""
+
     async def cleanup_notes(event: Resolved[object]) -> None:
         value = event.value.grade if isinstance(event.value, GradedRollout) else event.value
         if isinstance(value, GradeResult) and value.diagnostics.get("cleanup_errors"):
             await ctx.emit(Note(f"Cleanup failed: {value.diagnostics['cleanup_errors']}"))
 
-    rollouts, grading = resources.rollouts, resources.grading
+    rollouts = resources.rollouts
+    grading = resources.grading
     if (judge := resources.role_inference.get("judge")) is not None:
         rollouts = replace(rollouts, engine=JudgeEngine(rollouts.engine, ctx, judge))
         grading = replace(
@@ -130,7 +129,6 @@ def install(ctx: Context, resources: Resources) -> None:
         (SolverRollout, partial(run_rollout, notify=ctx.emit), rollouts),
         (GradeCandidate, partial(grade, notify=ctx.emit), grading),
         (Now, now, resources.clock),
-        (NewId, new_id, resources.ids),
         (WebSearch, partial(search, notify=ctx.emit), resources.web),
         (WebFetch, partial(fetch, notify=ctx.emit), resources.web),
     ):
@@ -143,18 +141,15 @@ class Environments(EnvFactory):
     factories: Mapping[str, MachineFactory]
     settings: LoweringSettings
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
-
     @override
     async def create(self, requirements: EnvironmentRequirements) -> Env:
         requirements = host_requirements(requirements)
-        runtime = machine_runtime(self.settings.task_machine, requirements)
+        runtime_spec = machine_runtime(self.settings.task_machine, requirements)
         factory = self.factories[machine_backend(requirements).value]
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
-        return await ShellboxEnvFactory(factory, runtime, cleanup, logging.info).create(requirements)
+        return await ShellboxEnvFactory(factory, runtime_spec, cleanup, logger.info).create(requirements)
 
 
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
@@ -166,24 +161,18 @@ async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: M
 def build_resources(
     policy: Policy, clients: Mapping[str, CompletionBackend], factories: Mapping[str, MachineFactory], web: WebClient
 ) -> Resources:
+    """Assemble live ``Resources`` from ``policy``, model clients, factories, and web client."""
     settings = lowering_settings(policy)
-    command_timeout = policy.setting("solver.command_timeout", float)
+    command_timeout = policy.settings.solver.command_timeout
     base_engine = rollout_engine(factories, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest((settings, command_timeout))
-    provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
+    provider = policy.settings.provider
     sampling = policy_sampling(policy)
     inference = {
         role: GlmInference(
             client,
-            digest(
-                (
-                    provider,
-                    role,
-                    policy.setting(f"{'solver' if role == 'judge' else role}.context_tokens", int),
-                    policy.entries.get(f"{role}.pool", policy.setting("provider.pool", str)),
-                )
-            ),
+            digest((provider, role, policy.settings.role_context_tokens(role), policy.settings.role_pool(role))),
         )
         for role, client in clients.items()
     }
@@ -197,7 +186,6 @@ def build_resources(
         ),
         GradingResource(verifiers.grades, execution, base_engine),
         Clock(),
-        Ids(),
         factories,
         web,
         inference,
@@ -219,33 +207,24 @@ def submit_gate(
     return ()
 
 
-def prompt_limit(policy: Policy, role: str = "author") -> int:
-    """Use the served model context without reserving an output allowance."""
-    return policy.setting(f"{role}.context_tokens", int)
-
-
-def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactory]) -> TaskforgeConfig:
+def build_config(policy: Policy, factories: Mapping[str, MachineFactory]) -> TaskforgeConfig:
+    """Assemble ``TaskforgeConfig`` for the single-arm workflow."""
+    cfg = policy.settings
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, factories=factories)
-    author = AgenticHarness(
-        prompt_limit(policy),
-        sampling,
-        policy.prompt("author.nudge").template,
-        policy.setting("tools.output_chars", int),
-    )
+    output_chars = cfg.tools.output_chars
+    author = AgenticHarness(cfg.author.context_tokens, sampling, policy.prompt("author.nudge").template, output_chars)
     adversaries = {
         name: AgenticHarness(
-            prompt_limit(policy, "adversary"),
-            sampling,
-            policy.prompt("adversary.nudge").template,
-            policy.setting("tools.output_chars", int),
+            cfg.adversary.context_tokens, sampling, policy.prompt("adversary.nudge").template, output_chars
         )
-        for name in policy.setting("adversary.roster", tuple)
+        for name in cfg.adversary.roster
     }
-    root = PurePosixPath(policy.setting("author.workdir", str))
-    task_path, controls_path = str(root / "task.json"), str(root / "controls.json")
-    tools = {
+    root = PurePosixPath(cfg.author.workdir)
+    task_path = str(root / TASK_FILENAME)
+    controls_path = str(root / CONTROLS_FILENAME)
+    tools: dict[str, Mapping[str, Tool[object]]] = {
         "author": standard_tools(
             task_path=task_path,
             controls_path=controls_path,
@@ -255,29 +234,10 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
             gate=gate,
         )
     }
-    if arm == "T":
-        tools["author"] = {
-            **tools["author"],
-            "validate": ValidateTool(gate, task_path, controls_path),
-        }
-    tools.update(
-        {
-            name: adversary_tools(task_path=task_path, policy=policy, factories=factories, settings=settings)
-            for name in adversaries
-        }
-    )
-    budget = Budget(
-        policy.setting("budget.max_modify_rounds", int), policy.setting("budget.max_validation_retries", int)
-    )
-    band = BandRules(
-        policy.setting("band.low", float),
-        policy.setting("band.high", float),
-        (
-            frozenset({BandOutcome.IN_BAND, BandOutcome.TOO_EASY})
-            if policy.setting("band.accept_too_easy", bool)
-            else frozenset({BandOutcome.IN_BAND})
-        ),
-    )
+    for name in adversaries:
+        tools[name] = adversary_tools(task_path=task_path, policy=policy, factories=factories, settings=settings)
+    budget = cfg.budget.to_budget()
+    band = cfg.band.to_rules()
     return TaskforgeConfig(
         policy,
         author,
@@ -287,41 +247,24 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
         default_review,
         band,
         budget,
-        transitions(arm, budget, policy),
+        transitions(budget, policy),
     )
-
-
-def provider_policy(policy: Policy) -> Policy:
-    """Reject deadlines that expire before the declared provider availability window."""
-    window = policy.setting("provider.unavailable_wait", float)
-    turn = policy.setting("solver.turn_timeout", float)
-    if turn < window + policy.setting("provider.stall_timeout", float):
-        raise ValueError("solver.turn_timeout must cover provider.unavailable_wait plus provider.stall_timeout")
-    if policy.setting("solver.attempt_timeout", float) < 2 * turn:
-        raise ValueError("solver.attempt_timeout must cover two solver.turn_timeout windows")
-    return policy
 
 
 @asynccontextmanager
 async def runtime(
-    policy: Policy, arm: str, source: EndpointSource, parallel_api_key: str
+    policy: Policy, source: EndpointSource, parallel_api_key: str
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
-    policy = provider_policy(policy)
-    declared = load_policy(Path(__file__).parent / "policy/defaults")
-    logging.info("\n".join(resolution_lines(declared, policy)))
-    logging.info(
+    """Open live model clients, sandbox factories, and web client for a run."""
+    cfg = policy.settings
+    declared = load_policy(DEFAULTS_DIR)
+    logger.info("\n".join(resolution_lines(declared, policy)))
+    logger.info(
         "provider.unavailable_wait declared=%s resolved=%s iris_call_cap=%gs",
-        declared.setting("provider.unavailable_wait", float),
-        policy.setting("provider.unavailable_wait", float),
+        declared.settings.provider.unavailable_wait,
+        cfg.provider.unavailable_wait,
         DEFAULT_RETRY_MAX_ELAPSED,
     )
-    provider_fields = {
-        key.removeprefix("provider."): value
-        for key, value in policy.entries.items()
-        if key.startswith("provider.") and key not in ("provider.unavailable_wait", "provider.pool")
-    }
-    # The wrapper owns both busy retries and empty-pool waits under one deadline.
-    provider_fields.update(max_attempts=1, hold_timeout=0)
     job = get_job_info()
     controller = os.environ.get("IRIS_CONTROLLER_URL") or (job.controller_address if job else None)
     if not controller:
@@ -329,27 +272,32 @@ async def runtime(
     container = IrisMachineFactory(controller_url=controller, scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT)
     factories: dict[str, MachineFactory] = {
         container.backend.value: container,
-        "shellsim": shellsim_factory(output_budget_mb=policy.setting("sandbox.output_budget_mb", int)),
+        "shellsim": shellsim_factory(output_budget_mb=cfg.sandbox.output_budget_mb),
     }
     headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
-        roles = (
-            ("author", "solver", "adversary", "judge")
-            if policy.setting("judge.model", str)
-            else ("author", "solver", "adversary")
-        )
+        roles = ("author", "solver", "adversary", "judge") if cfg.judge.model else ("author", "solver", "adversary")
         for role in roles:
-            model = policy.setting(f"{role}.model", str)
-            provider = TypeAdapter(LLMProviderConfig).validate_python({**provider_fields, "model": model})
+            model = cfg.role_model(role)
+            provider = LLMProviderConfig(
+                model=model,
+                max_attempts=1,
+                hold_timeout=0,
+                backoff_initial=cfg.provider.backoff_initial,
+                backoff_maximum=cfg.provider.backoff_maximum,
+                backoff_factor=cfg.provider.backoff_factor,
+                stall_timeout=cfg.provider.stall_timeout,
+                max_connections=cfg.provider.max_connections,
+            )
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
             if role == "judge":
-                role_source = PooledEndpoint(role_source, Pool(policy.setting("judge.pool", str)))
-            logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
+                role_source = PooledEndpoint(role_source, Pool(cfg.judge.pool))
+            logger.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
             client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
             clients[role] = WaitingBackend(
                 client,
-                policy.setting("provider.unavailable_wait", float),
+                cfg.provider.unavailable_wait,
                 provider.backoff_initial,
                 provider.backoff_maximum,
                 provider.backoff_factor,
@@ -357,4 +305,4 @@ async def runtime(
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
-        yield build_config(policy, arm, factories), build_resources(policy, clients, factories, ParallelWeb(http))
+        yield build_config(policy, factories), build_resources(policy, clients, factories, ParallelWeb(http))

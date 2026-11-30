@@ -14,8 +14,8 @@ from taskcompendium.grading_result import GradeResult, GradingFailure
 from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_digest
-from taskforge.model.controls import Candidate
-from taskforge.resources.execution import Notify, retry_effect
+from taskforge.effects.retry import Notify, retry_effect
+from taskforge.models import Candidate
 from taskforge.resources.rollouts import Engine, interruption
 
 

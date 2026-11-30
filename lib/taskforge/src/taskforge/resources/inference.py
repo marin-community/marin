@@ -9,6 +9,7 @@ from typing import Protocol, override
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, Retrying, digest
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
+from taskforge.effects.retry import Notify, retry_effect
 from taskforge.llm.client import (
     RETRYABLE_STATUSES,
     Attempt,
@@ -20,8 +21,7 @@ from taskforge.llm.client import (
 from taskforge.llm.client import Completion as ProviderCompletion
 from taskforge.llm.policy import LLMPolicy
 from taskforge.llm.wire import replay_arguments
-from taskforge.model.llm import TOOL_SCHEMA, Completion, FinishReason, Message, ToolCall, ToolSchema, Usage
-from taskforge.resources.execution import Notify, retry_effect
+from taskforge.models import TOOL_SCHEMA, Completion, FinishReason, Message, ToolCall, ToolSchema, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,30 +133,6 @@ class GlmInference(InferenceClient):
             result.reasoning,
             _retries(result.attempts),
         )
-
-
-class FakeInference(InferenceClient):
-    def __init__(
-        self, completions: Sequence[Completion | Transient | Restart | Hold | ContextExceeded], *, identity: str = "fake"
-    ) -> None:
-        self.script = tuple(completions)
-        self.requests: list[InferenceRequest] = []
-        self.identity = identity
-
-    @override
-    def fingerprint(self) -> Fingerprint:
-        return Fingerprint("inference", self.identity, ReplayPolicy.CACHE)
-
-    @override
-    async def complete(self, request: InferenceRequest) -> Completion:
-        index = len(self.requests)
-        self.requests.append(request)
-        if index >= len(self.script):
-            raise RuntimeError("Fake inference script exhausted")
-        result = self.script[index]
-        if isinstance(result, Transient | Restart | Hold | ContextExceeded):
-            raise result
-        return result
 
 
 def _retries(attempts: Sequence[Attempt]) -> tuple[str, ...]:
