@@ -23,6 +23,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
 )
+from taskcompendium.pipeline.models import CheckStatus
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec, McqSpec
 
@@ -109,3 +110,48 @@ def test_a_forwarded_secret_bundle_binds_the_route(monkeypatch, tmp_path) -> Non
 
 def test_worker_jobs_receive_the_judge_credential() -> None:
     assert "TOGETHER_API_KEY" in WORKER_SECRETS
+
+
+def test_a_judged_noop_control_passes_on_its_local_fail_closed_zero(monkeypatch, tmp_path) -> None:
+    """Coordinator ruling 2026-11-30: the judged noop arm's local zero or rejected
+    submission IS the fail-closed proof. The production judged empty control runs the
+    real grade path — an empty reply is decided locally (the submission rejection or
+    the spec's own empty-output policy) — and the stage passes it. A judge grades
+    nothing on an empty candidate."""
+    from taskcompendium.pipeline.models import Controls
+
+    task = judged_task()
+    monkeypatch.setenv(TOGETHER_API_KEY_ENV, "credential")
+    judge = served_judge([task])
+    assert isinstance(judge, JudgeConnection)
+    from experiments.post_training.task_curation.ingest_stages.backend import sampled_task_controls
+
+    oracle_bearing, checks = sampled_task_controls(task, Controls(), None, judge)
+    assert oracle_bearing is False
+    assert [(check.check, check.status) for check in checks] == [("empty", CheckStatus.PASS)]
+
+
+def test_a_judged_nonempty_local_zero_still_refuses_control_pass(monkeypatch, tmp_path) -> None:
+    """The exemption is scoped to the empty arm: a non-empty judged submission decided
+    by a local gate still fails the stage closed. The golden arm runs on an
+    oracle-bearing judged task."""
+    import taskcompendium.pipeline.controls as controls_module
+    from taskcompendium.grading_result import GradeResult, Outcome
+    from taskcompendium.models import ResourceGroups
+    from taskcompendium.pipeline.models import Controls, Reply
+    from taskcompendium.runtime.resources import inline_resource
+
+    task = judged_task().model_copy(
+        update={"resources": ResourceGroups(oracle=(inline_resource("solution/answer.txt", b"the answer"),))}
+    )
+    monkeypatch.setenv(TOGETHER_API_KEY_ENV, "credential")
+    judge = served_judge([task])
+    monkeypatch.setattr(controls_module, "grades_with_judge", lambda grader: True)
+    monkeypatch.setattr(
+        controls_module, "grade_task", lambda task, attempt, judge_connection=None: GradeResult(Outcome.GRADED, 0.0)
+    )
+    controls = Controls(golden=lambda task: Reply(TextMessage(role="assistant", content="a real reply")))
+    from experiments.post_training.task_curation.ingest_stages.backend import control_pass
+
+    with pytest.raises(ValueError, match="reference or noop grading control failed"):
+        control_pass([task], controls, None, judge, str(tmp_path), "reference or noop grading control failed")

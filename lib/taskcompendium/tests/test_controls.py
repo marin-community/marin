@@ -21,6 +21,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import SchemaFormat
 
 from taskcompendium.convert.answers import (
@@ -28,6 +29,7 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.harbor.oracle import OracleCommandBinding, write_oracle_command
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
@@ -46,6 +48,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline import controls as controls_module
 from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
 from taskcompendium.runtime.local import LocalGraderMachines
@@ -427,3 +430,48 @@ def test_the_oracle_command_binding_delivers_number_and_json_replies(tmp_path):
     )
     with pytest.raises(ValueError, match="requires a reply-graded answer"):
         binding.require_task(workspace)
+
+
+JUDGE_CONNECTION = JudgeConnection("https://judge.invalid/v1", "credential")
+
+
+def patch_judged_grade(monkeypatch, result: GradeResult) -> None:
+    """Grade every control locally with ``result`` on a task the gate treats as judge-graded."""
+    monkeypatch.setattr(controls_module, "grades_with_judge", lambda grader: True)
+    monkeypatch.setattr(
+        controls_module, "grade_task", lambda task, attempt, judge_connection=None: result
+    )
+
+
+def judged_checks(task: TaskSpec, controls: Controls, monkeypatch, result: GradeResult) -> list:
+    patch_judged_grade(monkeypatch, result)
+    return control_suite(controls, None, JUDGE_CONNECTION).run(task).checks
+
+
+def test_a_judged_empty_arm_passes_on_its_local_zero(monkeypatch):
+    # Coordinator ruling 2026-11-30: an empty reply scored 0 locally IS the noop
+    # arm's fail-closed proof — a judge grades nothing on an empty candidate.
+    checks = judged_checks(in_process_task("numeric"), Controls(), monkeypatch, GradeResult(Outcome.GRADED, 0.0))
+    assert [(check.check, check.status) for check in checks] == [("empty", PASS)]
+
+
+def test_a_judged_empty_arm_passes_on_a_rejected_submission(monkeypatch):
+    checks = judged_checks(
+        in_process_task("numeric"), Controls(), monkeypatch, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0)
+    )
+    assert [(check.check, check.status) for check in checks] == [("empty", PASS)]
+
+
+def test_a_judged_nonempty_reply_still_needs_a_remote_verdict(monkeypatch):
+    # A real reply's local-gate zero is never a judge verdict: it refuses.
+    controls = Controls(golden=lambda task: Reply(TextMessage(role="assistant", content="a real reply")))
+    checks = judged_checks(in_process_task("numeric"), controls, monkeypatch, GradeResult(Outcome.GRADED, 0.0))
+    assert [(check.check, check.status) for check in checks] == [("golden", FAIL)]
+    assert "local gate" in checks[0].detail
+
+
+def test_a_judged_empty_arm_with_a_nonzero_local_score_refuses(monkeypatch):
+    # A nonzero local score on the empty arm is not a fail-closed zero: it refuses.
+    checks = judged_checks(in_process_task("numeric"), Controls(), monkeypatch, GradeResult(Outcome.GRADED, 0.7))
+    assert [(check.check, check.status) for check in checks] == [("empty", FAIL)]
+    assert "local gate" in checks[0].detail

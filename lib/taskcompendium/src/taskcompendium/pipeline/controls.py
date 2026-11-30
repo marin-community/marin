@@ -15,7 +15,7 @@ from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
 
 from taskcompendium.chat import CONTROL_REPLY_STATUS
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ConversationTrace,
@@ -210,6 +210,20 @@ class _Sandbox:
     grader: tuple[MachineFactory, MachineSpec]
 
 
+def _empty_arm_fail_closed(name: str, grade: GradeResult) -> bool:
+    """Whether the noop arm's local grade is itself the fail-closed proof.
+
+    The source-judge-substitution ruling (coordinator, 2026-11-30): an empty reply
+    scored 0 locally, or rejected at submission, IS the empty arm's fail-closed
+    proof — a judge grades nothing on an empty candidate, so the remote-verdict
+    demand applies only to non-empty judged submissions. A nonzero local score on
+    the empty arm is not a fail-closed zero and still refuses.
+    """
+    if name != "empty":
+        return False
+    return grade.status == Outcome.SUBMISSION_FAILURE or (grade.status == Outcome.GRADED and grade.reward == 0.0)
+
+
 async def _control(
     task: TaskSpec,
     name: str,
@@ -246,6 +260,7 @@ async def _control(
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
+        and not _empty_arm_fail_closed(name, grade)
     ):
         return CheckResult(
             check=name,
