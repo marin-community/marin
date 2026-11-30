@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from experiments.grug.fast_track.optimizer import (
+    AIR_ALPHA_FRAC,
     AIR_CUMULATIVE_MULT,
     LATE_ANNEAL_FRAC,
     GrugMoeMuonHConfig,
@@ -57,7 +58,7 @@ def test_speedrun_path_matches_the_idea_numbers():
     warmup = int(0.01 * num_train_steps)
     late = round(LATE_ANNEAL_FRAC * num_train_steps)
     recipe = _power_decay_schedule(peak_lr, floor * peak_lr, warmup, num_train_steps, 0.7)
-    schedule, peak = _control_matched_air_matrix_lr(recipe, num_train_steps, warmup, late)
+    schedule, peak = _control_matched_air_matrix_lr(recipe, num_train_steps, warmup, late, AIR_ALPHA_FRAC)
     got = np.asarray(jax.vmap(schedule)(jnp.arange(num_train_steps)), np.float64)
     base = np.asarray(jax.vmap(recipe)(jnp.arange(num_train_steps)), np.float64)
     control = np.where(np.arange(num_train_steps) >= late, base * base / base[late], base)
@@ -74,7 +75,11 @@ def test_matrix_steps_and_decays_on_the_air_path():
     off = dataclasses.replace(on, muonc_anneal_air=False)
     params, grads = _params(1), _params(2)
     path, _ = _control_matched_air_matrix_lr(
-        on.lr_scheduler(num_train_steps), num_train_steps, 0, round(LATE_ANNEAL_FRAC * num_train_steps)
+        on.lr_scheduler(num_train_steps),
+        num_train_steps,
+        0,
+        round(LATE_ANNEAL_FRAC * num_train_steps),
+        AIR_ALPHA_FRAC,
     )
     air_lr = float(path(step))
 

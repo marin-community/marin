@@ -416,21 +416,21 @@ def _air_matrix_lr(learning_rate_schedule, num_train_steps: int, warmup_steps: i
 
 
 def _control_matched_air_matrix_lr(
-    learning_rate_schedule, num_train_steps: int, warmup_steps: int, late_anneal_start: int
+    learning_rate_schedule, num_train_steps: int, warmup_steps: int, late_anneal_start: int, alpha_frac: float
 ):
     """``muonh_air_control_matched``'s matrix LR: the AIR path matched to the late-annealed control
     ``c(t) = lr_t`` before ``t0 = late_anneal_start`` and ``lr_t^2 / lr_t0`` from it.
 
     The warmup keeps ``c(t)``. Over the post-warmup steps ``k = 0..K``, ``K = N - 1 - warmup_steps``, it is
     ``eta(k) = c(N - 1) + (peak - c(N - 1)) f(k)`` with ``f(k) = (q(k) - q(K)) / (1 - q(K))``,
-    ``q(k) = (1 + k / alpha)^(-1/2)`` and ``alpha = AIR_ALPHA_FRAC K``, so the last step lands on ``c(N - 1)``.
+    ``q(k) = (1 + k / alpha)^(-1/2)`` and ``alpha = alpha_frac K``, so the last step lands on ``c(N - 1)``.
     ``peak`` is solved so the LR summed over every step (warmup included) is ``AIR_CUMULATIVE_MULT`` x that of
     ``c(t)``. Returns the schedule and ``peak``."""
     steps = np.arange(num_train_steps, dtype=np.float64)
     base = np.asarray(jax.vmap(learning_rate_schedule)(jnp.arange(num_train_steps)), np.float64)
     control = np.where(steps >= late_anneal_start, base * base / base[late_anneal_start], base)
     last = max(num_train_steps - 1 - warmup_steps, 1)
-    alpha = AIR_ALPHA_FRAC * last
+    alpha = alpha_frac * last
     q_end = (1.0 + last / alpha) ** -0.5
 
     def shape(k):
@@ -869,6 +869,8 @@ AIR_ALPHA_FRAC = 0.25
 AIR_CUMULATIVE_MULT = 1.05
 """``muonh_air``: the AIR decay's ``alpha`` as a fraction of the post-warmup steps, and the matrix LR summed over the
 run as a multiple of the recipe's."""
+MUONC_AIR_ALPHA_DECAY_CAP = 0.3
+"""``muonc_anneal_air_alpha_frac``: the upper bound on the matrix decay ``lambda_t``."""
 _INIT_SCALED_GROUPS = ("muonh", "kda_beta", "muonh_radial", "kda_beta_radial")
 _ADAM_LEAVES = re.compile(
     r"(?:^|\.)(value_embed|ve_lambda|ve_gate|head_ve_lambda|head_ve_gate|head_ve_gain|qk_mult"
@@ -1035,6 +1037,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
     to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
     LRs are unchanged."""
+    muonc_anneal_air_alpha_frac: float = 0.0
+    """With ``muonc_anneal_air``: the AIR decay's ``alpha`` is this fraction of the post-warmup steps in place of
+    ``AIR_ALPHA_FRAC`` (``peak`` re-solved to the same summed LR), and the matrix decay is capped,
+    ``lambda_t <= MUONC_AIR_ALPHA_DECAY_CAP``. 0: off."""
     muonh_law_cap_ball: bool = False
     """Law-cap ball (``scale_with_grug_muon_law_cap``) in place of the MuonH sphere for the ``muonh`` and ``kda_beta``
     groups, ``s(t) = lr_t / lr_max`` of the MuonH schedule: a plain Muon step at the matrix LR ``lr_m = lr_t`` until
@@ -1136,6 +1142,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 num_train_steps,
                 _convert_frac_or_steps(self.warmup, num_train_steps),
                 round(LATE_ANNEAL_FRAC * num_train_steps),
+                AIR_ALPHA_FRAC,
             )
         elif self.muonh_air:
             hyperparams["matrix_lr"], _ = _air_matrix_lr(
@@ -1150,6 +1157,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 num_train_steps,
                 _convert_frac_or_steps(self.warmup, num_train_steps),
                 round(LATE_ANNEAL_FRAC * num_train_steps),
+                self.muonc_anneal_air_alpha_frac or AIR_ALPHA_FRAC,
             )
 
         def muonh_radial_at(lr, radius_lr, softcap, b1, b2):
@@ -1361,6 +1369,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 if self.muonc_anneal_decay_floor_frac:
                     floor_frac = self.muonc_anneal_decay_floor_frac
                     decay = matrix_decay * ((1 - floor_frac) * matrix_lr / self.learning_rate + floor_frac)
+                if self.muonc_anneal_air_alpha_frac:
+                    decay = jnp.minimum(decay, MUONC_AIR_ALPHA_DECAY_CAP)
                 step_lr = matrix_lr * self.muonc_matrix_lr_mult if self.muonc_matrix_lr_mult else matrix_lr
                 transforms["muonh"] = muonc_annealed_at(step_lr, decay)
                 transforms["kda_beta"] = muonc_annealed_at(step_lr * KDA_BETA_LR_MULT, decay)
@@ -1483,6 +1493,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "muonc_anneal_air needs muonc_anneal_decay and excludes muonc_anneal_lr_floor and "
                 "muonc_anneal_front_heavy"
             )
+        if self.muonc_anneal_air_alpha_frac < 0 or (self.muonc_anneal_air_alpha_frac and not self.muonc_anneal_air):
+            raise ValueError("muonc_anneal_air_alpha_frac must be non-negative and needs muonc_anneal_air")
         if self.muonc_anneal_head_token_norm and not self.muonc_anneal_adamc:
             raise ValueError("muonc_anneal_head_token_norm needs muonc_anneal_adamc")
         if self.muonc_anneal_head_adamw and (not self.muonc_anneal_adamc or self.muonc_anneal_head_token_norm):

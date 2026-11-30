@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from experiments.grug.fast_track.optimizer import (
+    AIR_ALPHA_FRAC,
     AIR_CUMULATIVE_MULT,
     LATE_ANNEAL_FRAC,
     GrugMoeMuonHConfig,
@@ -44,7 +45,7 @@ def test_path_ends_at_the_control_and_sums_to_5pct_more():
     warmup = int(0.01 * num_train_steps)
     late_anneal_start = round(LATE_ANNEAL_FRAC * num_train_steps)
     recipe = _power_decay_schedule(peak_lr, floor * peak_lr, warmup, num_train_steps, 0.7)
-    schedule, peak = _control_matched_air_matrix_lr(recipe, num_train_steps, warmup, late_anneal_start)
+    schedule, peak = _control_matched_air_matrix_lr(recipe, num_train_steps, warmup, late_anneal_start, AIR_ALPHA_FRAC)
     got = np.asarray(jax.vmap(schedule)(jnp.arange(num_train_steps)), np.float64)
     base = np.asarray(jax.vmap(recipe)(jnp.arange(num_train_steps)), np.float64)
     control = np.where(np.arange(num_train_steps) >= late_anneal_start, base * base / base[late_anneal_start], base)
@@ -71,7 +72,11 @@ def test_sphere_follows_the_path_and_radius_keeps_the_muonh_schedule():
     )
     params, grads = _params(1), _params(2)
     path, _ = _control_matched_air_matrix_lr(
-        on.lr_scheduler(num_train_steps), num_train_steps, 0, round(LATE_ANNEAL_FRAC * num_train_steps)
+        on.lr_scheduler(num_train_steps),
+        num_train_steps,
+        0,
+        round(LATE_ANNEAL_FRAC * num_train_steps),
+        AIR_ALPHA_FRAC,
     )
     matrix_lr, radius_lr = float(path(step)), float(on.lr_scheduler(num_train_steps)(step))
     assert matrix_lr != pytest.approx(radius_lr, rel=0.05)
