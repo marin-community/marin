@@ -3,7 +3,10 @@
 
 """Continuation scope follows the executed cut even after new admissions land."""
 
+import subprocess
+import sys
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -134,3 +137,23 @@ def test_continuation_bundles_its_landed_producer_when_other_lanes_advance(monke
     monkeypatch.setattr(entry.subprocess, "run", git)
     assert entry._bundle_revision(plan, "s3://fixture/plan.json") == "b" * 40
     assert ancestry == [("b" * 40, "c" * 40), ("a" * 40, "b" * 40)]
+
+
+def test_receipt_validation_does_not_import_the_current_release_execution_graph():
+    # The frozen data tree can predate metadata-only embedding helper additions.
+    # Proof validation must not import the forward producer's inference graph.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys;"
+            "sys.modules['experiments.post_training.task_curation.release_stages.graph']=None;"
+            "from experiments.post_training.task_curation.release_stages.reverification_ownership "
+            "import validate_creation_discovery;"
+            "assert callable(validate_creation_discovery)",
+        ],
+        cwd=Path(__file__).resolve().parents[4],
+        capture_output=True,
+        text=True,
+        check=True,
+    )

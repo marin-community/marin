@@ -27,7 +27,6 @@ from taskcompendium.identity import canonical_sha256
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.release_stages import guard
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
-from experiments.post_training.task_curation.release_stages.graph import materialize_job_credentials
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification import (
     AccountIsolationRuling,
@@ -353,6 +352,11 @@ def main() -> None:
             command.add_argument("--driver-ref", type=Path, required=True)
     args = parser.parse_args()
     configure_coreweave_s3()
+    # CLI execution needs graph credentials; pure receipt readers do not.
+    from experiments.post_training.task_curation.release_stages.graph import (  # noqa: PLC0415
+        materialize_job_credentials,
+    )
+
     materialize_job_credentials()
     if args.mode == "plan":
         triggers = ArtifactRef.model_validate_json(args.triggers_ref.read_text())
