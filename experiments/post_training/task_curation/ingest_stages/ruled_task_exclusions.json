@@ -4,7 +4,7 @@
       {
         "task_id": "tasks.parquet:18",
         "reason": "environment/build-blocked",
-        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it — the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-0e00a6e483fc283adc79051ba3842301812ebd91833c0d77ede0bc2b92ff2fb2 at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest dedc7f107bbc37996bfa2291dd04f7e103d186e9304e7ce67a9fbf14d0fa35cb); the v4 repaired release records the same typed exclusion in its lineage at …repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
+        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it \u2014 the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-0e00a6e483fc283adc79051ba3842301812ebd91833c0d77ede0bc2b92ff2fb2 at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest dedc7f107bbc37996bfa2291dd04f7e103d186e9304e7ce67a9fbf14d0fa35cb); the v4 repaired release records the same typed exclusion in its lineage at \u2026repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
         "evidence": [
           {
             "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json",
@@ -19,7 +19,7 @@
       {
         "task_id": "tasks.parquet:89",
         "reason": "environment/build-blocked",
-        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it — the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest 5f996a5affb4bce8ab35b0b3a6f91b092450875a44eb0c7754bdf182cf8ce0f3); the v4 repaired release records the same typed exclusion in its lineage at …repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
+        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it \u2014 the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest 5f996a5affb4bce8ab35b0b3a6f91b092450875a44eb0c7754bdf182cf8ce0f3); the v4 repaired release records the same typed exclusion in its lineage at \u2026repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
         "evidence": [
           {
             "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json",
@@ -63,6 +63,38 @@
           {
             "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/78daeae2926abde04d933742c2e7f4c5dcfa0eda/atlas-ingest/31188f16c9c30bfb8216c3f40f9ff6eb2898231f75c33bfae1c041fe6013240b/backend-oracle/2026.11.29.1225/attempts/b64c1822b19b4dc781c950397a905590/refused-controls.json",
             "sha256": "4f670e9d2aafa17030f7c9c3b8534467cc94aab89de941df347a75d7c355e4de"
+          }
+        ]
+      }
+    ],
+    "TaskTrove:smartie-swesmith-admitted": [
+      {
+        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:760",
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-30 (difficulty-lane finding, ses_dd84428f): the task package's own pytest producer fails at conftest import inside its /testbed environment \u2014 ModuleNotFoundError: No module named 'yaml' at /testbed/test/conftest.py:9 \u2014 so the grader crashes before any candidate can be scored. Three attempts, all infra/absent, under v7 and pre-v7 (pre-existing, not the grader-runtime repair). The row is excluded from the qualification and drops from the retained population at the source's next improve pass.",
+        "evidence": [
+          {
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/bc6424cad8077f738515ffe99105b74827b211d36f2d02bff8b4324ddbd71e35/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
+            "sha256": "374cd13a7ddc9ba53fb3721301e05424fbef153020d52b02593ea20cdf0a749c"
+          },
+          {
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
+            "sha256": "6ef1cf45d8c1526b08f2885bc0452f5c3da9a61549a17571e6b599a4db44fff1"
+          },
+          {
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/9b9c8d195dd92a3776a42877684477ecc372a926189078875dd2fa2da736eeff/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
+            "sha256": "e8e643263e951b3464872932757cb0b46a2967fa6eb9972f8f4d43718af1db21"
+          }
+        ]
+      },
+      {
+        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:586",
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-30 (difficulty-lane finding, ses_dd84428f): the task package's own pytest producer fails at conftest import inside its /testbed environment \u2014 ModuleNotFoundError: No module named 'apispec' at /testbed/tests/conftest.py:5 (from apispec import APISpec) \u2014 so the grader crashes before any candidate can be scored. One attempt under v7, infra/absent. The row is excluded from the qualification and drops from the retained population at the source's next improve pass.",
+        "evidence": [
+          {
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/e25b982afb39a5036582c3922d45e0d2fbfdb726b353e655053e24d6da636eee/00/attempt.json",
+            "sha256": "a4c2b173d2f95cd8631ce3a790a8461c0efdbf063a3ad9e8a59dc2e1bb6c13ed"
           }
         ]
       }
