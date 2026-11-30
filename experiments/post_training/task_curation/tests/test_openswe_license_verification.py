@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.datasets.openswe.license_verificati
     stage_keep_only_rows,
     verify_keep_rows,
 )
+from experiments.post_training.task_curation.datasets.openswe.sources import keep_release_rows
 
 
 def sha(text: str) -> str:
@@ -231,3 +232,40 @@ def test_stage_keep_only_rows_fails_closed_on_an_upstream_gap(tmp_path):
     verification = verify_keep_rows(partition, {"01-ai/YiDong": repo}, "openswe_other.jsonl", fetch=lambda *_: None)
     with pytest.raises(ValueError, match="does not carry"):
         stage_keep_only_rows(verification, partition, "openswe_other.jsonl", [], tmp_path)
+
+
+def test_keep_release_rows_loads_the_sibling_release_from_a_local_checkout(tmp_path):
+    """The keep-only population load parameterizes the release pin: the rows file
+    derives from the manifest's own source file, and the pinned-population check
+    binds the manifest to the licence verification's population."""
+
+    def row(instance: str) -> dict:
+        return {
+            "instance_id": instance,
+            "repo": "01-ai/YiDong",
+            "base_commit": "a" * 40,
+            "problem_statement": "s",
+            "patch": "p",
+            "test_patch": "t",
+            "eval_script": "e",
+            "Dockerfile": "FROM openswe-python-3.12",
+            "image_name": "openswe--01-ai__YiDong-26",
+            "license_partition": {"repo_license_ids": ["MIT"], "repo_rule": "P1", "repo_verdict": "PASS"},
+        }
+
+    manifest = {
+        "rows": 2,
+        "source_file": "openswe_other.jsonl",
+        "admission_boundary": "s3://partition.json",
+        "upstream": {"dataset_id": "GAIR/OpenSWE", "revision": "a" * 40},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "openswe_other-keep-only.jsonl").write_text(
+        json.dumps(row("01-ai__YiDong-26")) + "\n" + json.dumps(row("01-ai__YiDong-27")) + "\n"
+    )
+    rows = keep_release_rows(str(tmp_path), pinned_population=2)
+    assert [r.instance_id for r in rows] == ["01-ai__YiDong-26", "01-ai__YiDong-27"]
+    assert rows[0].dockerfile == "FROM openswe-python-3.12"
+    # the pinned-population check fails closed against the manifest's own claim
+    with pytest.raises(ValueError, match="pinned population is"):
+        keep_release_rows(str(tmp_path))

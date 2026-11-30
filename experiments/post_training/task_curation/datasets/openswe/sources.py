@@ -42,35 +42,49 @@ class OpenSweRow:
     license_partition: dict
 
 
-def keep_release_rows(release_dir: str | None = None) -> list[OpenSweRow]:
+def _keep_release_rows_filename(manifest: dict) -> str:
+    """The release's rows file: the manifest's own source file, the oss file by default."""
+    source_file = manifest.get("source_file")
+    if not source_file:
+        return KEEP_RELEASE_ROWS
+    return f"{str(source_file).removesuffix('.jsonl')}-keep-only.jsonl"
+
+
+def keep_release_rows(
+    release_dir: str | None = None,
+    *,
+    repo: str = KEEP_RELEASE_REPO,
+    revision: str = KEEP_RELEASE_REVISION,
+    pinned_population: int = PINNED_POPULATION,
+) -> list[OpenSweRow]:
     """Load the keep-only population from the pinned release.
 
     ``release_dir`` reads a local checkout of the release (the Hub download stays
-    the default). The manifest's row count must match the pinned population and
-    the loaded rows must match it too: the license verification binds this
-    exact population, so a changed release fails instead of converting.
+    the default). ``repo``/``revision``/``pinned_population`` select the release
+    pin and the population the licence verification binds — the openswe_oss
+    keep-only release by default, the sibling source file's release by explicit
+    argument. The manifest's row count must match the pinned population and the
+    loaded rows must match it too: the license verification binds this exact
+    population, so a changed release fails instead of converting. The rows file
+    derives from the manifest's own source file.
     """
     from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     if release_dir is not None:
         root = Path(release_dir)
-        rows_path = root / KEEP_RELEASE_ROWS
         manifest = json.loads((root / KEEP_RELEASE_MANIFEST).read_text())
+        rows_path = root / _keep_release_rows_filename(manifest)
     else:
-        rows_path = Path(
-            hf_hub_download(KEEP_RELEASE_REPO, KEEP_RELEASE_ROWS, repo_type="dataset", revision=KEEP_RELEASE_REVISION)
-        )
         manifest = json.loads(
-            Path(
-                hf_hub_download(
-                    KEEP_RELEASE_REPO, KEEP_RELEASE_MANIFEST, repo_type="dataset", revision=KEEP_RELEASE_REVISION
-                )
-            ).read_text()
+            Path(hf_hub_download(repo, KEEP_RELEASE_MANIFEST, repo_type="dataset", revision=revision)).read_text()
+        )
+        rows_path = Path(
+            hf_hub_download(repo, _keep_release_rows_filename(manifest), repo_type="dataset", revision=revision)
         )
     recorded = manifest.get("rows")
-    if recorded != PINNED_POPULATION:
+    if recorded != pinned_population:
         raise ValueError(
-            f"The keep-only release manifest records {recorded} rows; the pinned population is {PINNED_POPULATION}"
+            f"The keep-only release manifest records {recorded} rows; the pinned population is {pinned_population}"
         )
     rows: list[OpenSweRow] = []
     seen: set[str] = set()
@@ -95,7 +109,7 @@ def keep_release_rows(release_dir: str | None = None) -> list[OpenSweRow]:
                     license_partition=payload["license_partition"],
                 )
             )
-    if len(rows) != PINNED_POPULATION:
-        raise ValueError(f"The keep-only release carries {len(rows)} rows; the pinned population is {PINNED_POPULATION}")
+    if len(rows) != pinned_population:
+        raise ValueError(f"The keep-only release carries {len(rows)} rows; the pinned population is {pinned_population}")
     LOGGER.info("keep-only population loaded: %d rows", len(rows))
     return rows
