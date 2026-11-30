@@ -20,7 +20,8 @@ _MATH_DELIMITERS = ((r"\[", r"\]"), (r"\(", r"\)"), ("$$", "$$"), ("$", "$"))
 _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
-_CLAIM_LABEL = r"(?:the\s+)?(?:final\s+)?(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
+CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
+_CLAIM_LABEL = rf"{CLAIM_QUALIFIERS}(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
 _FINAL_CLAIM = re.compile(
     rf"(?:^|(?<=[.?!,])\s+)(?:(?:so|therefore|thus|hence)\b[,\s]+)?" rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})\s*",
     re.IGNORECASE,
@@ -100,7 +101,7 @@ def _outside_braces(text: str) -> str:
 
 
 def final_math_claim(line: str) -> str:
-    """Extract a supported claim or return the line for whole-expression parsing."""
+    """Normalize the explicit claim or, in its absence, the whole final line."""
     outside = _outside_braces(line)
     if claim := _FINAL_CLAIM.search(outside):
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())

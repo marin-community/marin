@@ -38,7 +38,14 @@ from verifyit.grade import (
     read_output,
     scored,
 )
-from verifyit.modes.extract import BOXED, extract_boxed, final_math_claim, last_line, strip_math_delimiters
+from verifyit.modes.extract import (
+    BOXED,
+    CLAIM_QUALIFIERS,
+    extract_boxed,
+    final_math_claim,
+    last_line,
+    strip_math_delimiters,
+)
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 
@@ -96,7 +103,7 @@ _CHOICE_REFERENCE = re.compile(
 _CHOICE_CANDIDATE = re.compile(
     rf"{_CHOICE_FORMATTED_MARKER}|{_CHOICE_FORMATTED_LETTER}|{_CHOICE_MARKER}|{_CHOICE_LETTER}(?={_CHOICE_GAP}|$)"
 )
-_CHOICE_ANSWER_PREFIX = re.compile(r"^(?:the\s+)?(?:final\s+)?answer(?:\s+is\b|\s*:)\s*", re.IGNORECASE)
+_CHOICE_ANSWER_PREFIX = re.compile(rf"^{CLAIM_QUALIFIERS}answer(?:\s+is\b|\s*:)\s*", re.IGNORECASE)
 _CHOICE_CONNECTOR = rf"(?:{_CHOICE_COMMAND}\s*\{{{TEXT_CONNECTOR_CONTENT}\}}|\b(?:and|or)\b)"
 _CHOICE_LIST_SEPARATOR = re.compile(rf"(?:,(?:{_CHOICE_GAP}*{_CHOICE_CONNECTOR})?|{_CHOICE_CONNECTOR}){_CHOICE_GAP}*")
 _CHOICE_VARIABLE = re.compile(rf"{_CHOICE_LETTER}|\(\s*{_CHOICE_LETTER}\s*\)")
@@ -243,9 +250,9 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
         use_stripped = False
     if not use_stripped:
         # Other normalization changes, such as \dfrac -> \frac, do not imply a stripped unit.
-        unitless = normalize_latex(value, config=replace(latex.normalization_config, units=False))
-        use_stripped = strip_units and not symbolic_text_group and normalized == unitless
-        normalized = unitless
+        with_units = normalize_latex(value, config=replace(latex.normalization_config, units=False))
+        use_stripped = strip_units and not symbolic_text_group and normalized == with_units
+        normalized = with_units
     return normalized, use_stripped
 
 
@@ -568,7 +575,7 @@ def validate_math(spec: MathSpec) -> None:
 
 
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
-    """Score extracted math content; backend deadlines become infrastructure failures."""
+    """Score extracted math content under the task's parsing profile."""
     return _grade_extracted_math(spec, candidate, _parse)
 
 
