@@ -79,19 +79,23 @@ from taskforge.wiring import build_config, install, submit_gate
 
 
 @pytest.fixture
-def workpiece(proposal: TaskProposal) -> Workpiece:
-    proposal = replace(
+def author_proposal(proposal: TaskProposal) -> TaskProposal:
+    return replace(
         proposal,
         header=replace(proposal.header, id="sum", research=(), research_need=ResearchNeed.NOT_NEEDED),
         body="\n\n".join(
             f"## {heading}\n" + "Compute the exact sum using a script. " * 7 for heading in REQUIRED_HEADINGS
         ),
     )
+
+
+@pytest.fixture
+def workpiece(author_proposal: TaskProposal) -> Workpiece:
     controls = tuple(
         Control(Candidate(reply), RewardBand(Outcome.GRADED, reward_min=lo, reward_max=hi), kind)
         for reply, lo, hi, kind in (("12", 1, None, ControlKind.POSITIVE), ("9", None, 0, ControlKind.NEGATIVE))
     )
-    return Workpiece("test", Generated(proposal), submission=Submission(arithmetic_task(), controls, "authored"))
+    return Workpiece("test", Generated(author_proposal), submission=Submission(arithmetic_task(), controls, "authored"))
 
 
 def config(harness: RecordingHarness | None = None) -> TaskforgeConfig:
@@ -111,7 +115,9 @@ def adversary_config(harness: RecordingHarness) -> TaskforgeConfig:
     )
 
 
-async def test_author_hydrates_revision_and_preserves_saved_session(workpiece: Workpiece) -> None:
+async def test_author_hydrates_revision_and_preserves_saved_session(
+    workpiece: Workpiece, author_proposal: TaskProposal
+) -> None:
     assert workpiece.submission is not None
     task = workpiece.submission.task
     task = task.model_copy(
@@ -135,12 +141,7 @@ async def test_author_hydrates_revision_and_preserves_saved_session(workpiece: W
         CONTROLS.validate_json(bundle.envs.created[0].files[PurePosixPath("/workspace/controls.json")])
         == submission.controls
     )
-    assert isinstance(bundle.envs, Environments)
-    assert isinstance(workpiece.origin, Generated)
-    assert (
-        bundle.envs.created[0].files[PurePosixPath("/workspace/proposal.json")]
-        == render(workpiece.origin.proposal).encode()
-    )
+    assert bundle.envs.created[0].files[PurePosixPath("/workspace/proposal.json")] == render(author_proposal).encode()
     assert bundle.envs.created[0].closed
 
 
@@ -161,7 +162,9 @@ async def test_author_workspace_holds_caller_files_on_fresh_and_revision_entries
         assert files[PurePosixPath("/workspace/reference/id.txt")] == workpiece.id.encode()
 
 
-async def test_author_new_session_and_failed_harness_close_environment(workpiece: Workpiece) -> None:
+async def test_author_new_session_and_failed_harness_close_environment(
+    workpiece: Workpiece, author_proposal: TaskProposal
+) -> None:
     harness = RecordingHarness(Restart("machine gone"))
     ctx = Context(log=EventLog())
     author_client = FakeInference(())
@@ -171,9 +174,8 @@ async def test_author_new_session_and_failed_harness_close_environment(workpiece
     await ctx.drain()
     assert harness.session is not None
     assert harness.client is author_client
-    assert isinstance(workpiece.origin, Generated)
     assert harness.session.messages[-1].content == config(harness).policy.prompt("author.user").render(
-        proposal=render(workpiece.origin.proposal)
+        proposal=render(author_proposal)
     )
     assert isinstance(bundle.envs, Environments)
     assert bundle.envs.created[0].closed
