@@ -16,6 +16,7 @@ from experiments.post_training.task_curation.datasets.terminal_lego.requalify im
 from experiments.post_training.task_curation.datasets.terminal_lego.requalify import REPOSITORY as LEGO_REPO
 from experiments.post_training.task_curation.datasets.terminal_lego.requalify import REVISION as LEGO_REV
 from experiments.post_training.task_curation.ingest_stages.eligibility import eligible_requalify
+from experiments.post_training.task_curation.ingest_stages.host_inputs import metadata_inputs
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     IngestConfig,
     IngestMode,
@@ -23,6 +24,7 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
     RequalifyDefect,
     load_ingest_config,
 )
+from experiments.post_training.task_curation.ingest_stages.queue import select_queue
 
 REVISION = "0" * 40
 REQUALIFICATION = {
@@ -147,3 +149,19 @@ def test_pinned_heredoc_ids_match_the_pinned_inventories() -> None:
             if json.loads(line).get("heredoc_repaired")
         }
         assert ids == pinned
+
+
+def test_requalify_work_claim_names_the_candidate_pin(tmp_path) -> None:
+    """The requalify claim derives from the declaration plus the requalification policy:
+    its row names the candidate release's HF tree link and passes select_queue."""
+    policy = IngestConfig.model_validate(config("requalify", requalification=REQUALIFICATION))
+    references = metadata_inputs(policy, Path(__file__).resolve().parents[3], tmp_path / "queue", tmp_path)
+    # The reference is an ArtifactRef over a local file in preflight; read the selection back.
+    payload = json.loads(Path(references["queue-claim"].uri).read_text())
+    selection = payload["selection"] if "selection" in payload else payload
+    row = selection["row"]
+    assert policy.upstream.repository in row
+    assert policy.upstream.revision in row
+    assert "Requalify changed-bytes-controls" in row
+    revalidated = select_queue(row.encode(), policy)
+    assert revalidated.row == row
