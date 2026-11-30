@@ -75,6 +75,7 @@ class WorkerSubmission:
     references: dict[str, ArtifactRef]
     secrets: tuple[str, ...]
     extras: tuple[str, ...] = ()
+    max_retries_preemption: int = 0
 
 
 class RegionalWorkerTarget(Protocol):
@@ -85,8 +86,8 @@ class RegionalWorkerTarget(Protocol):
     def artifact_root(self) -> str: ...
 
 
-def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -> str:
-    """Bundle a clean landed driver and only its explicitly selected authority."""
+def submit_workers(plan: RegionalWorkerTarget, specifications: tuple[WorkerSubmission, ...]) -> list[str]:
+    """Bundle one clean landed driver for a registered batch of regional workers."""
     # Break the CLI -> proof reader -> ownership -> submission cycle.
     from experiments.post_training.task_curation.release_stages.__main__ import (  # noqa: PLC0415
         _bundled_landing_log,
@@ -94,6 +95,14 @@ def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -
         _submit_secrets,
     )
 
+    if not specifications or len({s.name for s in specifications}) != len(specifications):
+        raise ValueError("Worker batch requires distinct registered names")
+    references = {}
+    for specification in specifications:
+        for name, reference in specification.references.items():
+            if name in references and references[name] != reference:
+                raise ValueError("Worker batch has conflicting bundled references")
+            references[name] = reference
     revision = require_clean_landed_checkout()
     if not guard.sha_is_ancestor(revision, guard.atlas_landed_tip(REPO_ROOT), REPO_ROOT):
         raise ValueError("The control driver is not landed on the maintained integration branch")
@@ -103,7 +112,7 @@ def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -
     subprocess.run(["git", "worktree", "add", "--detach", str(bundle), revision], cwd=REPO_ROOT, check=True)
     try:
         (bundle / "atlas-landing-log.jsonl").write_bytes(_bundled_landing_log(guard.landing_log_path(), revision))
-        for name, reference in specification.references.items():
+        for name, reference in references.items():
             (bundle / name).write_text(reference.model_dump_json() + "\n")
         environment = _submit_environment()
         environment.update(
@@ -115,30 +124,43 @@ def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -
             }
         )
         environment[guard.ATTESTED_REVISION_ENV] = revision
-        secrets = {**_submit_secrets(), **{name: require_secret(name) for name in specification.secrets}}
+        base_secrets = _submit_secrets()
         with connect_controller(cluster_name=plan.cluster) as endpoint:
             with IrisClient.remote(
                 endpoint.url,
                 credentials=endpoint.credentials,
                 workspace=bundle,
-                extra_bundle_includes=["atlas-landing-log.jsonl", *specification.references],
+                extra_bundle_includes=["atlas-landing-log.jsonl", *references],
             ) as client:
-                job = client.submit(
-                    entrypoint=Entrypoint.from_command(*specification.command),
-                    name=specification.name,
-                    resources=specification.resources,
-                    environment=EnvironmentSpec(env_vars=environment, secrets=secrets, extras=specification.extras),
-                    priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
-                    scheduling_timeout=Duration.from_hours(1),
-                    timeout=specification.timeout,
-                    max_retries_failure=0,
-                    max_retries_preemption=0,
-                    max_task_failures=0,
-                )
-        return str(job.job_id)
+                jobs = []
+                for specification in specifications:
+                    job = client.submit(
+                        entrypoint=Entrypoint.from_command(*specification.command),
+                        name=specification.name,
+                        resources=specification.resources,
+                        environment=EnvironmentSpec(
+                            env_vars=environment,
+                            secrets={**base_secrets, **{name: require_secret(name) for name in specification.secrets}},
+                            extras=specification.extras,
+                        ),
+                        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+                        scheduling_timeout=Duration.from_hours(1),
+                        timeout=specification.timeout,
+                        max_retries_failure=0,
+                        max_retries_preemption=specification.max_retries_preemption,
+                        max_task_failures=0,
+                    )
+                    jobs.append(str(job.job_id))
+                    print("SUBMITTED_REGISTERED_WORKER " + str(job.job_id), flush=True)
+        return jobs
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(bundle)], cwd=REPO_ROOT, check=False)
         shutil.rmtree(bundle, ignore_errors=True)
+
+
+def submit_worker(plan: RegionalWorkerTarget, specification: WorkerSubmission) -> str:
+    """Submit one registered worker through the shared bundle path."""
+    return submit_workers(plan, (specification,))[0]
 
 
 def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:

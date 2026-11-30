@@ -226,6 +226,7 @@ class EmbeddingSelection(BaseModel):
     inventory: ArtifactRef
     parity_receipt: ArtifactRef | None = None
     parity_driver: ArtifactRef | None = None
+    cpu_completion: ArtifactRef | None = None
     gpu_runtime: Literal["H100"] | None = None
 
     @model_validator(mode="after")
@@ -710,6 +711,18 @@ def execution_binding(config: ExecutionBindingInputs, *, dry_run: bool = False) 
         or inputs.artifact_root != config.output_root
     ):
         raise ValueError("Embedding runtime selection belongs to another frozen plan or inventory")
+    if selected.cpu_completion is not None:
+        completion = read_ref(selected.cpu_completion)
+        if (
+            selected.gpu_runtime is not None
+            or completion["kind"] != "atlas-cpu-embedding-completion-v1"
+            or completion["inputs"] != selected.inputs.model_dump(mode="json")
+            or completion["inventory"] != selected.inventory.model_dump(mode="json")
+            or completion["unique_texts"] != verified.inventory.unique_texts
+            or completion["partitions"] != EMBEDDING_CACHE_SHARDS
+            or completion["embedding_spec_sha256"] != canonical_sha256(inputs.spec.model_dump(mode="json"))
+        ):
+            raise ValueError("CPU completion differs from the selected exact-key inventory")
     if selected.parity_receipt is not None:
         if selected.parity_driver is None:
             raise ValueError("GPU selection lacks its attested numerical driver")
@@ -730,6 +743,7 @@ def execution_binding(config: ExecutionBindingInputs, *, dry_run: bool = False) 
         "plan": plan_ref.model_dump(mode="json"),
         "corpus": corpus_ref.model_dump(mode="json"),
         "selection": selected_ref.model_dump(mode="json"),
+        "cpu_completion": selected.cpu_completion.model_dump(mode="json") if selected.cpu_completion else None,
         "cache_root": inputs.cache_root,
         "cache_read_roots": list(inputs.cache_read_roots),
         "spec": inputs.spec.model_dump(mode="json"),

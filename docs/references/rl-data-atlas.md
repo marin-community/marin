@@ -1102,6 +1102,22 @@ against its canonical source. Partial overlaps remain visible as directional
 notes with evidence links, and never chain into a folded group. These display
 groups do not authorize cross-source task deletion.
 
+Exact CPU cache continuations use `atlas-release embedding-cpu`. Its `prepare`
+action records the original embedding inventory and unchanged cache-key code.
+`submit-prepare` verifies all text coverage and writes a deterministic map of the
+1,024 existing cache partitions. `submit-shards --job-prefix <registered-prefix>`
+launches 16 registered CPU jobs; partition `p` belongs only to shard `p % 16`.
+The CPU model, revision, BF16 computation, tokenizer and text keys are unchanged.
+Each job reuses existing cache batches and verifies a completed partition before
+checkpointing it. A preempted worker skips verified checkpoints and resumes its
+unfinished partitions. `submit-complete` requires all 16 shard receipts, complete coverage of the
+expected model-and-text keys, and finite nonzero vectors of the declared dimension.
+It writes the embedding execution `selection.ref.json` pointer that the release
+graph consumes to select the shared CPU cache. This creates no GPU job and
+changes neither the frozen plan nor source status. All submission modes require
+clean landed code and names registered by the release coordinator in the job
+watchdog. Obtain the approved root names and common shard prefix before submitting.
+
 ## Curriculum coverage
 
 **By curriculum** opens a heatmap of all curriculum domains and their topics.

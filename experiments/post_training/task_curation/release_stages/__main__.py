@@ -74,6 +74,7 @@ from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
 from experiments.post_training.task_curation.release_stages import (
+    cpu_embedding,
     embedding_execution,
     exact_identity,
     guard,
@@ -588,6 +589,116 @@ def mode_identity_exact(args) -> int:
     return _submit_exact_identity(args, inputs, reference)
 
 
+def _prepare_cpu_embedding(args) -> int:
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415 - CLI environment cycle
+        require_clean_landed_checkout,
+    )
+
+    if args.output_ref is None:
+        raise ValueError("CPU preparation requires --output-ref")
+    require_clean_landed_checkout()
+    original = ArtifactRef.model_validate_json(args.inputs.read_text())
+    inputs = embedding_execution.EmbeddingExecutionInputs.model_validate(read_ref(original))
+    if (args.version, args.plan) != (inputs.release_id, inputs.plan.uri):
+        raise ValueError("CPU preparation differs from the frozen cut")
+    result = cpu_embedding.prepare_plan(original, REPO_ROOT)
+    args.output_ref.write_text(result.model_dump_json() + "\n")
+    print("PREPARED_CPU_EMBEDDING " + result.model_dump_json())
+    return 0
+
+
+def _cpu_worker_spec(
+    plan: cpu_embedding.CpuEmbeddingPlan, reference: ArtifactRef, action: str, index: int | None, name: str
+):
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415 - CLI environment cycle
+        WorkerSubmission,
+    )
+
+    original = embedding_execution.EmbeddingExecutionInputs.model_validate(read_ref(plan.inputs))
+    command = (
+        "uv",
+        "run",
+        "--frozen",
+        "--no-sync",
+        "atlas-release",
+        "--version",
+        original.release_id,
+        "--plan",
+        original.plan.uri,
+        "embedding-cpu",
+        "--action",
+        action,
+        "--inputs",
+        "cpu-embedding.ref.json",
+    )
+    if index is not None:
+        command += ("--shard-index", str(index))
+    return WorkerSubmission(
+        name=name,
+        resources=ResourceSpec(
+            cpu=64 if action == "run-shard" else 8, memory="256GiB" if action == "run-shard" else "32GiB", disk="200GiB"
+        ),
+        timeout=Duration.from_hours(6 if action == "run-shard" else 2),
+        command=command,
+        references={"cpu-embedding.ref.json": reference},
+        secrets=(),
+        extras=("cpu",) if action == "run-shard" else (),
+        max_retries_preemption=3 if action == "run-shard" else 0,
+    )
+
+
+def _submit_cpu_embedding(args, plan: cpu_embedding.CpuEmbeddingPlan, reference: ArtifactRef) -> int:
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        require_clean_landed_checkout,
+        submit_workers,
+    )
+
+    if require_clean_landed_checkout() != plan.producer_revision or args.cluster != plan.cluster:
+        raise ValueError("CPU submission differs from its sealed producer or cluster")
+    if args.action == "submit-shards":
+        if not args.job_prefix:
+            raise ValueError("CPU shard submission requires the registered job prefix")
+        indices = range(cpu_embedding.SHARDS) if args.shard_index is None else (args.shard_index,)
+        if any(not 0 <= i < cpu_embedding.SHARDS for i in indices):
+            raise ValueError("CPU shard selection is outside the registered range")
+        specifications = tuple(
+            _cpu_worker_spec(plan, reference, "run-shard", i, f"{args.job_prefix}-s{i:02d}") for i in indices
+        )
+    else:
+        if not args.job_name:
+            raise ValueError("CPU worker submission requires its registered job name")
+        action = "run-prepare" if args.action == "submit-prepare" else "run-complete"
+        specifications = (_cpu_worker_spec(plan, reference, action, None, args.job_name),)
+    print("SUBMITTED_CPU_EMBEDDING " + json.dumps(submit_workers(plan, specifications)))
+    return 0
+
+
+def mode_embedding_cpu(args) -> int:
+    configure_coreweave_s3()
+    if args.inputs is None:
+        raise ValueError("CPU continuation requires --inputs")
+    if args.action == "prepare":
+        return _prepare_cpu_embedding(args)
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    plan = cpu_embedding.CpuEmbeddingPlan.model_validate(read_ref(reference))
+    inputs = embedding_execution.EmbeddingExecutionInputs.model_validate(read_ref(plan.inputs))
+    if (args.version, args.plan) != (inputs.release_id, inputs.plan.uri):
+        raise ValueError("CPU CLI differs from its frozen cut")
+    logging.basicConfig(level=logging.INFO, force=True)
+    if args.action == "run-prepare":
+        result = cpu_embedding.prepare_partitions(reference, repo_root=REPO_ROOT)
+    elif args.action == "run-shard":
+        if args.shard_index is None:
+            raise ValueError("CPU execution requires its registered shard index")
+        result = cpu_embedding.run_shard(reference, args.shard_index, repo_root=REPO_ROOT)
+    elif args.action == "run-complete":
+        result = cpu_embedding.complete(reference, repo_root=REPO_ROOT)
+    else:
+        return _submit_cpu_embedding(args, plan, reference)
+    print("MEASURED_CPU_EMBEDDING " + result.model_dump_json())
+    return 0
+
+
 def _prepare_embedding_execution(args, revision: str) -> int:
     plan = _plan_document(args)
     if args.prior_plan is None or args.output_ref is None or not args.cluster:
@@ -1042,6 +1153,9 @@ def _submit_root(args) -> int:
 
 MODES = (
     "identity-exact",
+
+
+    "embedding-cpu",
     "embedding-execution",
     "identity-overlap-refresh",
     "plan",
@@ -1152,6 +1266,28 @@ def build_parser() -> argparse.ArgumentParser:
     exact_parser.add_argument("--job-name")
     exact_parser.add_argument("--output-ref", type=Path)
 
+
+    cpu_parser = modes.add_parser("embedding-cpu", help="Fill exact CPU caches with registered partition shards")
+    cpu_parser.add_argument(
+        "--action",
+        choices=(
+            "prepare",
+            "submit-prepare",
+            "run-prepare",
+            "submit-shards",
+            "run-shard",
+            "submit-complete",
+            "run-complete",
+        ),
+        default="prepare",
+    )
+    cpu_parser.add_argument("--inputs", type=Path)
+    cpu_parser.add_argument("--output-ref", type=Path)
+    cpu_parser.add_argument("--cluster")
+    cpu_parser.add_argument("--job-name")
+    cpu_parser.add_argument("--job-prefix")
+    cpu_parser.add_argument("--shard-index", type=int)
+
     embedding_parser = modes.add_parser(
         "embedding-execution", help="Inventory exact caches and select verified embedding runtime"
     )
@@ -1226,6 +1362,9 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "embedding-execution": mode_embedding_execution,
         "identity-exact": mode_identity_exact,
+
+
+        "embedding-cpu": mode_embedding_cpu,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,
         "plan": mode_plan,
