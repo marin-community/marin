@@ -8,8 +8,10 @@ also holds the serve dashboard's model-feedback reports from GCP workers
 
 The shared instance uses 4 vCPUs and 16 GiB (`db-custom-4-16384`). Atlas import and
 audit queries share this capacity with the other metadata applications. Changing
-the tier restarts the instance; coordinate the window with active loaders and
-verify application reads after the update.
+the tier restarts the instance. Obtain the Atlas release owner's go before
+resizing. Use a window clear of Postgres-dependent release stages; otherwise
+wait until the current Atlas release has published. Verify application reads
+after the update.
 
 The instance has a public IP with no authorized networks, so nothing dials it directly.
 Consumers connect through the Cloud SQL connector/auth-proxy — Cloud Run mounts the socket
