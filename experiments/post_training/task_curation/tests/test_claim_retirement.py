@@ -12,6 +12,7 @@ non-repair mode, or a malformed row.
 """
 
 import json
+import subprocess
 
 import pytest
 from finestore.rl.status_taxonomy import ExclusionReason
@@ -115,3 +116,19 @@ def test_retire_claim_refuses_a_malformed_row(tmp_path):
         retire_claim(checkout, SOURCE, _policy(), _admission_reference())
     document = json.loads((checkout / CLAIMS_DOCUMENT_RELPATH).read_text())
     assert SOURCE in document["claims"]  # the malformed row is untouched
+
+
+def test_retire_claim_tolerates_a_sealed_tree_without_the_document(tmp_path):
+    """A sealed revision predating the claims document has nothing to retire.
+
+    The landing flow runs current code against the sealed tree: the multiturnchat
+    landing hit a FileNotFoundError on its df26ef1af7 tree, which predates the
+    document entirely.
+    """
+    checkout = tmp_path / "sealed"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    (checkout / "seed.txt").write_text("seed\n")
+    subprocess.run(["git", "add", "seed.txt"], cwd=checkout, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "sealed"], cwd=checkout, check=True)
+    assert retire_claim(checkout, SOURCE, _policy(), _admission_reference()) is None

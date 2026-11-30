@@ -69,6 +69,11 @@ def retire_claim(
     if policy.mode is not IngestMode.REPAIR:
         raise ValueError(f"Claim retirement requires a repair admission, not {policy.mode}")
     document_path = checkout / CLAIMS_DOCUMENT_RELPATH
+    if not document_path.exists():
+        # A sealed revision predating the claims document carries no claims to
+        # retire: the landing flow runs current code against the sealed tree, and
+        # the multiturnchat landing hit exactly this on its df26ef1af7 tree.
+        return None
     document = json.loads(document_path.read_text())
     rows = document["claims"]
     if source_id not in rows:
