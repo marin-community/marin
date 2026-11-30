@@ -34,7 +34,7 @@ from taskcompendium.runtime.resources import resource_bytes
 
 
 @pytest.fixture(scope="session")
-def ifbench_nltk_data(tmp_path_factory):
+def punkt_tab_root(tmp_path_factory):
     with urllib.request.urlopen(PUNKT_TAB_URL, timeout=60) as response:
         archive = response.read()
     assert hashlib.sha256(archive).hexdigest() == PUNKT_TAB_SHA256
@@ -42,9 +42,12 @@ def ifbench_nltk_data(tmp_path_factory):
     tokenizers = root / "tokenizers"
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
         zipped.extractall(tokenizers, [name for name in zipped.namelist() if name.startswith(f"{PUNKT_TAB_ENGLISH}/")])
-    nltk.data.path.insert(0, str(root))
-    yield
-    nltk.data.path.remove(str(root))
+    return root
+
+
+@pytest.fixture
+def ifbench_nltk_data(punkt_tab_root, monkeypatch):
+    monkeypatch.setattr(nltk.data, "path", [str(punkt_tab_root), *nltk.data.path])
 
 
 EUROPEAN_CAPITALS_NORTH_OF_45 = (
