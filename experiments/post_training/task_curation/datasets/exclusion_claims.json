@@ -761,19 +761,6 @@
         "reason": "no-supported-backend"
       }
     ],
-    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": [
-      {
-        "binding": "preserve-measured-population",
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator ruling503 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
-          "sha256": "db3ebf305e37a5c7e03f6592cbfa18fb634c64ead26bc6c26fb36aaf0998008e",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/db40cd6ce749e2f15394c1ef7431282135925f268bc194facb6dc95b971ac2d7.json"
-        },
-        "reason": "execution-requirement-missing"
-      }
-    ],
     "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": [
       {
         "evidence": {
