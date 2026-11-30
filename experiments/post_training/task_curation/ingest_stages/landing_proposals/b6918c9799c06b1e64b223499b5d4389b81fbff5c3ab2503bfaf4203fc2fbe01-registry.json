@@ -1,0 +1,30 @@
+{
+  "expected": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "bae9983bcbc8a058793f3b9567b6587b6c42fea2",
+      "path": "experiments/post_training/task_curation/registry-objects/65fb79be12282acd07934aeaf6163a7c765e5a2c0f40009576c413ebd326304d.json",
+      "sha256": "65fb79be12282acd07934aeaf6163a7c765e5a2c0f40009576c413ebd326304d"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "bae9983bcbc8a058793f3b9567b6587b6c42fea2",
+      "path": "experiments/post_training/task_curation/registry-objects/da5f85ce631e521aec1418251639ad83ec850b59ef480af80b31b7394038ee1d.json",
+      "sha256": "da5f85ce631e521aec1418251639ad83ec850b59ef480af80b31b7394038ee1d"
+    }
+  },
+  "proposed": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "93604896094ebe98c62026a43e4c37aebe3f3803",
+      "path": "experiments/post_training/task_curation/registry-objects/1d979450ef7bc0d6d98dfeb36510a807933e889ebb021bf49c457c5a979a8315.json",
+      "sha256": "1d979450ef7bc0d6d98dfeb36510a807933e889ebb021bf49c457c5a979a8315"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "93604896094ebe98c62026a43e4c37aebe3f3803",
+      "path": "experiments/post_training/task_curation/registry-objects/5d986336acd0ab2cd6ccc5b0a75f530d928b6880340b860a27a0596f0dea1b30.json",
+      "sha256": "5d986336acd0ab2cd6ccc5b0a75f530d928b6880340b860a27a0596f0dea1b30"
+    }
+  }
+}
