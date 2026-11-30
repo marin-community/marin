@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
+from iris.cluster.client.bundle import DEFAULT_EXCLUDE
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
@@ -202,6 +203,11 @@ def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
         repo_root / name
         for name in names
         if name and Path(name).suffix in SOURCE_SUFFIXES and re.search(BUNDLE_EXCLUDE_PATTERN, name) is None
+        # iris's collector base drops these same trees before staging: the
+        # witness must filter identically or the container's verify dies on the
+        # first file only one side carries (the capability_driven_envs tests
+        # package died exactly there).
+        and DEFAULT_EXCLUDE.search(name) is None
     } | required
     files = {}
     for path in sorted(paths):

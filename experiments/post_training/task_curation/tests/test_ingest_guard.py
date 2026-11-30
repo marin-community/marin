@@ -93,6 +93,31 @@ def test_witness_skips_agent_workflow_metadata(checkout):
     assert "lib/fixture/src/tracked.json" in witness.files
 
 
+def test_witness_drops_trees_iris_collector_drops(checkout):
+    """The witness filters identically to iris's bundle collector's base.
+
+    The capability_driven_envs tests package died in-region: the witness
+    attested experiments/post_training/capability_driven_envs/tests/__init__.py
+    while iris's collector base drops every tests/ tree — the container verify
+    required a file the bundle never carried. Both sides now share the same
+    exclusion semantics (iris DEFAULT_EXCLUDE + the shared keep-set).
+    """
+    root, policy = checkout
+    dropped = root / "experiments/post_training/capability_driven_envs/tests/__init__.py"
+    dropped.parent.mkdir(parents=True, exist_ok=True)
+    dropped.write_text("")
+    kept = root / "experiments/post_training/capability_driven_envs/machine.py"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("VALUE = 1\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Worker"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "worker@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Track the sibling package"], cwd=root, check=True)
+    witness = checkout_witness(root, policy)
+    assert "experiments/post_training/capability_driven_envs/tests/__init__.py" not in witness.files
+    assert "experiments/post_training/capability_driven_envs/machine.py" in witness.files
+
+
 @pytest.mark.parametrize("source", ["converter", "helper"])
 def test_copied_bundle_refuses_changed_converter_and_shared_helper(checkout, tmp_path, source):
     root, policy = checkout
