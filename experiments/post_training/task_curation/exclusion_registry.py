@@ -862,19 +862,11 @@ MANUAL_EXCLUSION_CLAIMS: dict[str, tuple[ExclusionClaim, ...]] = {
             ),
         ),
     ),
-    "TaskTrove:laion__exp_rpt_nemotron-junit-v6": (
-        ExclusionClaim(
-            reason=ExclusionReason.NO_SUPPORTED_BACKEND,
-            evidence=_note(
-                "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey "
-                "(4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend "
-                "(daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build "
-                "context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) "
-                "never count for admission, and the declared TaskSpec population (447 tasks) stays intact pending "
-                "a pinned rebuild."
-            ),
-        ),
-    ),
+    # The 2026-11-17 no-supported-backend ruling for the nemotron-junit cohort is
+    # superseded by its landed repair qualification (admission b9c22f8fe234 at the
+    # pinned 2fbbabc0@c2dbc82c conversion): the compose grader-bridge backend
+    # qualified end-to-end — measured chain, SAMPLE panel — so the row
+    # re-qualifies through the strict measurement projection and serves Available.
     "TaskTrove:laion__exp_rpt_stack-php-large-v9": (
         ExclusionClaim(
             reason=ExclusionReason.NO_SUPPORTED_BACKEND,
