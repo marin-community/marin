@@ -83,6 +83,19 @@ for row in METADATA_EXCLUSIONS:
         exclusion_claims=[c.model_dump(mode='json') for c in row.claims],
         upstream_name=row.upstream_dataset, build_path='metadata_exclusions', family=row.origin,
         tags=[], notes=row.notes)
+from experiments.post_training.task_curation.derived_status import ProjectionUnavailableError, apply_derived_status
+from pathlib import Path as _Path
+documents = {}
+for qpath in _Path('experiments/post_training/task_curation/datasets').glob('*/qualification.json'):
+    document = json.loads(qpath.read_text())
+    sid = document.get('source_id')
+    if sid:
+        documents[sid] = document
+# The derived-status rule (demote-only): an Available declaration whose locally checkable
+# registry projection fails guard_available reads Pending with the typed claims. Sources
+# without a local registry document are unverifiable offline and pass through unchanged —
+# their demotion belongs to the DB boundary or the reconciliation, never to a guess.
+starting = apply_derived_status(starting, documents)
 print(json.dumps(dict(catalog=catalog, starting=starting), sort_keys=True))
 """
 
