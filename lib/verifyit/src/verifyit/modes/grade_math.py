@@ -70,7 +70,8 @@ def _timeout() -> int:
 
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
-PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
+CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
+PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L|apples?)")
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
@@ -269,8 +270,6 @@ def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
 
     try:
         return _parse_final_expression(text, strip_units)
-    except InvalidTask:
-        raise
     except (Exception, TimeoutException):
         # A failed candidate parse, including a deadline, scores as an unreadable reply.
         return []
@@ -280,6 +279,8 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
     value = strip_math_delimiters(text)
     if not value or TEXT_ALTERNATIVE.search(value, 1):
         return []
+    if currency := CURRENCY_AMOUNT.fullmatch(value):
+        value = currency[1]
     if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
         value = quantity[1]
     # Preserve whole numeric percentages across the supported ANTLR versions.

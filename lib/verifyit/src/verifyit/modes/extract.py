@@ -21,12 +21,16 @@ _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
-_CLAIM_LABEL = rf"{CLAIM_QUALIFIERS}(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
+_CLAIM_LABEL = rf"(?:{CLAIM_QUALIFIERS}(?:answer|result)(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)|####(?=\s|$))"
+_CLAIM_PREFIX = rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})"
 _FINAL_CLAIM = re.compile(
-    rf"(?:^|(?<=[.?!,])\s+)(?:(?:so|therefore|thus|hence)\b[,\s]+)?" rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})\s*",
+    rf"(?:^|(?<=[.?!,])\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?" rf"{_CLAIM_PREFIX}(?:\s+{_CLAIM_PREFIX})*",
     re.IGNORECASE,
 )
-_CLAIM_EXPLANATION = re.compile(r"\s+(?:because|since)\b|,\s*which\b|\.(?=\s+(?:this|that|it|the|we)\s)", re.IGNORECASE)
+_CLAIM_EXPLANATION = re.compile(
+    r"\s+(?:because|since)\b|,\s*which\b|\.(?=\s+(?:this|that|it|the|i|we)\s)",
+    re.IGNORECASE,
+)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*(?:\s*\.)?")
 
@@ -100,20 +104,25 @@ def _outside_braces(text: str) -> str:
     return "".join(result)
 
 
+def _unwrap_bold_answer(text: str) -> str:
+    value = text.strip()
+    bold = _BOLD_ANSWER.fullmatch(value)
+    return bold[1].strip() if bold else value
+
+
 def final_math_claim(line: str) -> str:
-    """Normalize the explicit claim or, in its absence, the whole final line."""
+    """Normalize the last explicit claim or, in its absence, the whole final line."""
+    line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
-    if claim := _FINAL_CLAIM.search(outside):
+    if claims := list(_FINAL_CLAIM.finditer(outside)):
+        claim = claims[-1]
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
         end = explanation.start() if explanation else len(line)
         line = line[claim.end() : end]
     elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
         line = line[counting.start(1) : counting.end(1)]
 
-    answer = line.strip()
-    if bold := _BOLD_ANSWER.fullmatch(answer):
-        answer = bold[1]
-    return answer.strip().removesuffix(".").rstrip()
+    return _unwrap_bold_answer(line).removesuffix(".").rstrip()
 
 
 def collapse_whitespace(text: str) -> str:

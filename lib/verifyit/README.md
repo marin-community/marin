@@ -65,10 +65,12 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
-Default math grading reads the last nonempty line of an unboxed reply. An explicit claim such as
-`The answer is`, `Final answer:`, or `**Answer:**` supplies the value. Explanations introduced by
-`because` or `, which` end the claim. LaTeX groups keep their contents, including words and punctuation.
-The grader removes enclosing Markdown bold and a trailing period, then parses the whole expression.
+Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
+introduced by a label such as `The answer is`, `Final answer:`, `**Answer:**`, or `####`, supplies
+the value. The claim ends at explanations introduced by `because`, `since`, `, which`, or a sentence
+starting with `I`, `we`, `this`, `that`, `it`, or `the`. LaTeX groups keep their contents, including words
+and punctuation. The grader removes enclosing Markdown bold from the line and the value, strips a
+trailing period, then parses the whole expression.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
