@@ -180,7 +180,9 @@ def resolved_grader(
     return environment_requirements(environment, built), references
 
 
-def converted_outputs(job: StageJob, result: ConversionResult, grader: dict[str, ArtifactRef]) -> ConvertedPopulation:
+def converted_outputs(
+    job: StageJob, result: ConversionResult, grader: dict[str, ArtifactRef], binding: RowConverterBinding
+) -> ConvertedPopulation:
     manifest = StoragePath(result.manifest_path)
     normalized = {
         f"normalized/{path.name}": ArtifactRef(uri=str(path), sha256=file_sha256(path))
@@ -190,8 +192,20 @@ def converted_outputs(job: StageJob, result: ConversionResult, grader: dict[str,
         f"drops/{path.name}": ArtifactRef(uri=str(path), sha256=file_sha256(path))
         for path in sorted(StoragePath(result.within_source_dedup["drop_manifest_uri"]).glob(), key=str)
     }
-    if result.converted_rows == 0 or any(not reason.startswith("source_defect:") for reason in result.rejections):
-        raise ValueError("conversion contains no tasks or unresolved unsupported/converter failures")
+    if result.converted_rows == 0:
+        raise ValueError("conversion contains no tasks")
+    if job.execution.policy.mode is IngestMode.REPAIR and binding.expected_rejections is not None:
+        # A population-deriving repair declares its family's reviewed rejection census;
+        # the conversion must reproduce it exactly — a missing key, a novel key or a
+        # different count means the repair no longer re-derives the measured population.
+        declared = dict(binding.expected_rejections)
+        if result.rejections != declared:
+            raise ValueError(
+                f"repair conversion rejections differ from the declared reviewed census: got {result.rejections}, "
+                f"declared {declared}"
+            )
+    elif any(not reason.startswith("source_defect:") for reason in result.rejections):
+        raise ValueError("conversion contains unresolved unsupported/converter failures")
     return ConvertedPopulation(
         input_sha256=job.inputs.digest(),
         manifest=ArtifactRef(uri=str(manifest), sha256=file_sha256(manifest)),
@@ -400,7 +414,7 @@ def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
                 )
         if not isinstance(result, ConversionResult):
             raise ValueError("QUICK did not return completed conversion evidence")
-        converted = converted_outputs(job, result, references)
+        converted = converted_outputs(job, result, references, binding)
     reference = seal_manifest(converted.model_dump(mode="json"), output)
     outputs = {"converted": reference, **converted.artifacts()}
     outputs.update(judge_substitution_marker(job))

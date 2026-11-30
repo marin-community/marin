@@ -4,7 +4,7 @@
 """The reviewed converter module supplies format and grader-environment policy."""
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Protocol, cast
@@ -38,6 +38,17 @@ class RowConverterBinding:
     Recipe sources select rows (a NuminaMath row must be a human-written statement and
     proof); the flow runs the same filter the recipe's select would, so unselected rows
     never enter the conversion census.
+    """
+    expected_rejections: Mapping[str, int] | None = None
+    """The population-deriving repair's reviewed rejection census, or None.
+
+    A repair that re-derives its population through a family converter inherits the
+    family's own reviewed rejection set (rows the family rules out at conversion, the
+    same checks admission runs). The declared census names each expected
+    ``{kind}:{reason}`` key with its exact count; the repair conversion must reproduce
+    it exactly — a missing key, a novel key or a different count refuses the stage.
+    Fresh ingests and canonical-row repairs (no family rejection surface) leave this
+    None, keeping the unresolved-failure gate fully closed.
     """
 
 

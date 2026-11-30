@@ -58,4 +58,5 @@ INGEST_CONVERTER = RowConverterBinding(
     task_format=TaskFormat.TASKSPEC,
     grader=GRADER_PACKAGES,
     controls=MATH_CONTROLS,
+    expected_rejections={"unsupported:unparsable_reference": 125},
 )
