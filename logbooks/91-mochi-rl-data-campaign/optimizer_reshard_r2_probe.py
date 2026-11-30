@@ -111,7 +111,7 @@ args = [
 if a.stage == "roundtrip":
     args += ["--conversion-receipt", BASE + "/convert-r2/receipt.json"]
     if a.phase == "submit":
-        conversion = json.loads((StoragePath(BASE) / "convert/receipt.json").read_text())
+        conversion = json.loads((StoragePath(BASE) / "convert-r2/receipt.json").read_text())
         assert conversion["passed"] and conversion["converted_checkpoint"] == CONVERTED
 command = [
     "bash",
