@@ -8,6 +8,7 @@ from the projection fixtures' shapes; the write path (Zephyr execution) is exerc
 by the M3 preflight on real inputs, not by these tests.
 """
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -808,3 +809,80 @@ def test_embed_slice_alerts_carry_the_slice_source(monkeypatch, tmp_path):
     with pytest.raises(FileNotFoundError):
         embed_stage.run_embed(inputs, dry_run=True)
     assert captured and captured[0]["only"] == "AI-MO:numina_math"
+
+
+def _completed_embedding(tmp_path):
+    inputs = _embed_inputs(tmp_path, _corpus_document())
+    proof = embed_stage.run_embed(inputs, dry_run=True, feeds=())
+    spec = embed_stage.harrier_embedding_spec().model_dump(mode="json")
+    execution = {
+        "corpus": inputs.corpus.model_dump(mode="json"),
+        "spec": spec,
+        "cache_root": inputs.cache_root,
+        "cache_read_roots": [],
+        "gpu_runtime": None,
+        "parity_receipt": None,
+        "selection": {"uri": "exact-vectors", "sha256": "a" * 64},
+        "cpu_completion": {"uri": "completed", "sha256": "b" * 64},
+    }
+    old_execution = _seal_json(tmp_path, "old-execution.json", execution)
+    new_execution = _seal_json(tmp_path, "continued-execution.json", execution)
+    release = _seal_json(
+        tmp_path,
+        "completed-release.json",
+        {
+            "release_id": "alignment",
+            "curriculum_key": "curriculum",
+            "task_count": 2,
+            "inventory": [{"id": "Marin:retained"}],
+            "embedding_spec": spec,
+        },
+    )
+    coverage = _seal_json(
+        tmp_path,
+        "completed-coverage.json",
+        {
+            "coverage_id": "coverage",
+            "alignment_release_id": "alignment",
+            "curriculum_key": "curriculum",
+            "task_count": 2,
+        },
+    )
+    receipt = embed_stage.seal(
+        str(Path(inputs.artifact_root) / "embed-receipt.json"),
+        {
+            **proof,
+            "dry_run": False,
+            "execution": old_execution.model_dump(mode="json"),
+            "release_receipt": release.model_dump(mode="json"),
+            "coverage_receipt": coverage.model_dump(mode="json"),
+            "release_id": "alignment",
+            "coverage_id": "coverage",
+            "parity_receipt": None,
+        },
+    )
+    return dataclasses.replace(inputs, execution=new_execution), receipt
+
+
+def test_continuation_adopts_completed_embedding_without_execution_or_receipt_rewrite(monkeypatch, tmp_path):
+    inputs, receipt = _completed_embedding(tmp_path)
+    before = Path(receipt.uri).read_bytes()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Completed exact-input embedding must not execute again")
+
+    monkeypatch.setattr(embed_stage, "run_stage", forbidden)
+    proof = embed_stage.run_embed(inputs, dry_run=False, feeds=())
+    assert proof["receipt"] == receipt.model_dump(mode="json")
+    assert proof["reuse_execution"] == inputs.execution.model_dump(mode="json")
+    assert Path(receipt.uri).read_bytes() == before
+    assert proof["release_id"] == "alignment" and proof["coverage_id"] == "coverage"
+
+
+def test_embedding_reuse_refuses_different_completed_vector_selection(tmp_path):
+    inputs, _ = _completed_embedding(tmp_path)
+    execution = embed_stage.read_ref(inputs.execution)
+    execution["selection"]["sha256"] = "c" * 64
+    changed = _seal_json(tmp_path, "foreign-selection.json", execution)
+    with pytest.raises(ValueError, match="exact model, selection"):
+        embed_stage.run_embed(dataclasses.replace(inputs, execution=changed), dry_run=False, feeds=())

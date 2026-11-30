@@ -132,6 +132,57 @@ def _resources(total_tasks: int) -> StageResources:
     return embedding_sizing(total_tasks)
 
 
+def cached_embed(inputs: EmbedInputs, expected: dict, execution: dict | None) -> dict | None:
+    """Adopt completed exact-input outputs without rewriting their original receipt."""
+    path = StoragePath(inputs.artifact_root) / "embed-receipt.json"
+    if not path.exists():
+        return None
+    raw = path.read_bytes()
+    reference = ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    cached = read_ref(reference)
+    fields = (
+        "kind",
+        "source_revision",
+        "corpus",
+        "device",
+        "gpu_runtime",
+        "coverage_version",
+        "tasks",
+        "sources",
+        "cache_root",
+        "cache_read_roots",
+        "sql_writes",
+    )
+    if cached.get("dry_run") is not False or any(cached.get(key) != expected[key] for key in fields):
+        raise ValueError("Cached embedding receipt differs from the exact corpus, runtime or counts")
+    if inputs.execution is None or execution is None or cached.get("execution") is None:
+        raise ValueError("Cached embedding reuse requires a sealed execution specification")
+    if cached.get("parity_receipt") != (
+        inputs.parity_receipt.model_dump(mode="json") if inputs.parity_receipt else None
+    ):
+        raise ValueError("Cached embedding parity differs from its exact runtime")
+    if read_ref(ArtifactRef.model_validate(cached["execution"])) != execution:
+        raise ValueError("Cached embedding execution differs from the exact model, selection or vector completion")
+    release = read_ref(ArtifactRef.model_validate(cached["release_receipt"]))
+    coverage = read_ref(ArtifactRef.model_validate(cached["coverage_receipt"]))
+    if (
+        release["release_id"] != cached["release_id"]
+        or coverage["coverage_id"] != cached["coverage_id"]
+        or coverage["alignment_release_id"] != release["release_id"]
+        or coverage["curriculum_key"] != release["curriculum_key"]
+        or release["task_count"] != inputs.expected_task_count
+        or coverage["task_count"] != inputs.expected_task_count
+        or len(release["inventory"]) != inputs.expected_source_count
+        or release["embedding_spec"] != execution["spec"]
+    ):
+        raise ValueError("Cached curriculum outputs differ from their sealed embedding execution")
+    return {
+        **cached,
+        "receipt": reference.model_dump(mode="json"),
+        "reuse_execution": inputs.execution.model_dump(mode="json"),
+    }
+
+
 def run_embed(
     inputs: EmbedInputs,
     *,
@@ -149,6 +200,7 @@ def run_embed(
     )
     try:
         inputs.validate()
+        execution = None
         if inputs.execution is not None:
             execution = read_ref(inputs.execution)
             if (
@@ -184,6 +236,13 @@ def run_embed(
             "execution": inputs.execution.model_dump(mode="json") if inputs.execution else None,
             "sql_writes": 0,
         }
+        cached = cached_embed(inputs, proof, execution)
+        if cached is not None:
+            result = {**cached, "dry_run": dry_run}
+            alerts.stage_finished(
+                inputs.release_id, "embed", {"mode": mode, "reused": True, **cached["receipt"]}, alert_feeds
+            )
+            return result
         if dry_run:
             alerts.stage_finished(
                 inputs.release_id,
