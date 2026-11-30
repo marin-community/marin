@@ -31,7 +31,7 @@ from taskforge.harness.tools.adversary import AdversaryClaim
 from taskforge.lowering import (
     GRADING_MACHINE,
     LoweringSettings,
-    lower_with_settings,
+    lower,
     requirements,
     rollout_engine,
     shellsim_factory,
@@ -119,7 +119,7 @@ def _event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandida
         timeout=grader_timeout,
     )
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
-    spec = lower_with_settings(
+    spec = lower(
         task, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()), {"shellsim": shellsim_factory()}
     )
     return GradeCandidate(spec.model_copy(update={"trace": TraceMode.MESSAGES}), Candidate("12"))

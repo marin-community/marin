@@ -40,7 +40,7 @@ from taskforge.lowering import (
     InvalidTaskSpec,
     LoweringSettings,
     host_requirements,
-    lower_with_settings,
+    lower,
     lowering_settings,
     machine_backend,
     machine_runtime,
@@ -79,7 +79,7 @@ def install(ctx: Context, resources: Resources) -> None:
         grading = replace(
             grading,
             engine=JudgeEngine(grading.engine, ctx, judge),
-            fresh_engine=JudgeEngine(grading.fresh_engine, ctx, judge) if grading.fresh_engine else None,
+            fresh_engine=JudgeEngine(grading.fresh_engine, ctx, judge) if grading.fresh_engine is not None else None,
         )
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
@@ -168,7 +168,7 @@ def submit_gate(
     if not submission.controls:
         return ("Supply at least one control candidate",)
     try:
-        lower_with_settings(submission.task, settings, factories)
+        lower(submission.task, settings, factories)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:
