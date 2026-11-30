@@ -1382,5 +1382,3 @@ def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
     assert service.engine.router is not None
     assert service.iris.serving_geometry is None
     assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
-
-
