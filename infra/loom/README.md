@@ -79,6 +79,9 @@ limit still applies. Containers created before the rollout keep their original
 cgroup until recreated. Containers launched directly through the Docker socket
 use Docker's parent unless the caller supplies its own.
 
+When overriding `buildContext`, use a Loom checkout that supports
+`LOOM_SESSION_CGROUP_PARENT`.
+
 After rollout, check a newly launched session on the VM with
 `docker inspect --format '{{.HostConfig.CgroupParent}}' <session-container>` and
 confirm the applied limits under `/sys/fs/cgroup/loom.slice/loom-sessions.slice/`
