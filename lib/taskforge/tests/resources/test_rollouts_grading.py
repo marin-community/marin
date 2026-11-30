@@ -53,6 +53,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Event, Retrying
 from taskforge.effects.issues import OutputBudgetExhausted, Restart, Transient
 from taskforge.harness.protocol import ToolResult as ToolReply
+from taskforge.harness.role import install_env
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import (
     GRADING_MACHINE,
@@ -66,7 +67,6 @@ from taskforge.models import Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, ScriptedModel, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
-from taskforge.stages.author import install_env
 from taskforge.test_support import FakeEngine, LocalIrisFactory, fixed_model
 
 
@@ -189,7 +189,7 @@ async def test_grade_tool_stages_candidate_file_at_workspace_path(path: str) -> 
     )
     resource = GradingResource(rollout_engine({"shellsim": shellsim_factory()}, command_timeout=None), "test")
     ctx = Context(cache=MemoryCache())
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.notify).create(
+    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5).create(
         requirements(image=None)
     )
     try:

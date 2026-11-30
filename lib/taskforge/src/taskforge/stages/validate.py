@@ -4,50 +4,21 @@
 """Build validation evidence through concurrent grading, solver, and adversary effects."""
 
 import asyncio
-from pathlib import PurePosixPath
 
 from rolloutengine.models import TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Billing, Note, Resolved
-from taskforge.effects.issues import Hold, OutputBudgetExhausted, exception_reasons
-from taskforge.effects.retry import close_resource
-from taskforge.harness.protocol import Returned, Stopped, StopReason
-from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
-from taskforge.lowering import (
-    InvalidTaskSpec,
-    host_requirements,
-    lower,
-    lowering_settings,
-    requirements,
-)
-from taskforge.models import (
-    AdversaryFinding,
-    AdversaryResult,
-    AdversaryStatus,
-    Cause,
-    Control,
-    ControlResult,
-    Conversation,
-    Message,
-    Role,
-    SearchLimit,
-    TrialResult,
-    Validated,
-    ValidationResult,
-    Workpiece,
-)
-from taskforge.proposal import render
-from taskforge.resources.env import WriteFiles
+from taskforge.effects.issues import OutputBudgetExhausted
+from taskforge.lowering import InvalidTaskSpec, lower, lowering_settings
+from taskforge.models import Cause, Control, ControlResult, TrialResult, Validated, ValidationResult, Workpiece
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
 from taskforge.resources.runtime import Resources
-from taskforge.stages.author import install_env, sandbox_limits
+from taskforge.stages.adversary import adversary_result
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
-from taskforge.stages.rules import task_manifest
 
 
 async def control_result(ctx: Context, spec: TaskRolloutSpec, index: int, control: Control) -> ControlResult:
@@ -66,134 +37,6 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
         if result is not None:
             return TrialResult(trial, result.grade, trial_cause(result, spec.task))
     return TrialResult(trial, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted"))
-
-
-async def adversary_result(
-    ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, spec: TaskRolloutSpec, name: str
-) -> AdversaryResult:
-    for retry in range(2):
-        result = None
-        try:
-            result = await _run_adversary(ctx, workpiece, config, resources, spec, name)
-        except* Hold as error:
-            result = AdversaryResult(name, AdversaryStatus.FAILED, (), exception_reasons(error))
-        if result is not None:
-            return result
-        ctx.notify(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
-    return _exhausted(name, SearchLimit.OUTPUT_BUDGET)
-
-
-def _exhausted(name: str, limit: SearchLimit) -> AdversaryResult:
-    reason = (
-        f"ran out of its {limit} without reporting a defect; its search budget ran out, it did not validate the task"
-    )
-    return AdversaryResult(name, AdversaryStatus.EXHAUSTED, (), (reason,), limit)
-
-
-async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
-    grade = await ctx.emit(GradeCandidate(spec, claim.candidate))
-    if grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
-        grade = await ctx.emit(GradeCandidate(spec, claim.candidate, fresh_verifier=True))
-    cause = grade_cause(grade, spec.task)
-    return AdversaryFinding(
-        claim.claim, claim.candidate, claim.expected, grade, cause is None and claim.expected.met_by(grade), cause
-    )
-
-
-async def _reproduce_claim(
-    ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim, index: int
-) -> tuple[AdversaryFinding, tuple[str, ...]]:
-    """Reproduce one claim in its own scope so sibling claims survive observer holds."""
-    finding = AdversaryFinding(claim.claim, claim.candidate, claim.expected, None, False)
-    failure_notes: tuple[str, ...] = ()
-    try:
-        async with ctx.scope(f"claim:{index}"):
-            graded = await claim_result(ctx, spec, claim)
-        finding = graded
-    except* (OutputBudgetExhausted, Hold) as error:
-        failure_notes = exception_reasons(error)
-    return finding, failure_notes
-
-
-async def _run_adversary(
-    ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, spec: TaskRolloutSpec, name: str
-) -> AdversaryResult | None:
-    """Run one adversary search and reproduce its claims; return ``None`` on output-budget exhaustion."""
-    policy = config.policy
-    workdir = policy.settings.author.workdir
-    requested = (
-        spec.task.environment_requirements
-        if spec.task_machine is not None
-        else requirements(image=policy.settings.adversary.image or None, workdir=workdir)
-    )
-    files = (*spec.task.resources.all, *spec.task.resources.worker)
-    env = await resources.envs.create(host_requirements(requested))
-    try:
-        async with ctx.scope(f"adversary:{name}", bills=Billing.ADVERSARY):
-            install_env(ctx, env)
-            task_json = spec.task.model_dump_json().encode()
-            await ctx.emit(
-                WriteFiles(
-                    (
-                        *((PurePosixPath("/", file.path), resource_bytes(file)) for file in files),
-                        (PurePosixPath(workdir, "task.json"), task_json),
-                    )
-                )
-            )
-            tools = {**config.tools[name], "report": ReportTool(spec.task)}
-            session = Conversation(
-                (
-                    Message(
-                        Role.SYSTEM,
-                        policy.prompt("adversary.system").render(sandbox_limits=sandbox_limits(policy)),
-                    ),
-                    Message(
-                        Role.USER,
-                        policy.prompt("adversary.user").render(
-                            task=task_manifest(spec.task),
-                            proposal=render(workpiece.proposal),
-                            name=name,
-                            workdir=workdir,
-                        ),
-                    ),
-                ),
-                tuple(tool.schema for tool in tools.values()),
-            )
-            try:
-                outcome = await config.adversaries[name].run(ctx, session, resources.inference_for("adversary"), tools)
-            except* OutputBudgetExhausted:
-                outcome = None
-            if outcome is None:
-                return None
-            if isinstance(outcome, Stopped) and outcome.reason is StopReason.CONTEXT_LIMIT:
-                return _exhausted(name, SearchLimit.CONTEXT_WINDOW)
-            if (
-                not isinstance(outcome, Returned)
-                or outcome.tool != "report"
-                or not isinstance(outcome.payload, AdversaryReport)
-            ):
-                reason = (
-                    f"{outcome.summary} without report"
-                    if isinstance(outcome, Stopped)
-                    else f"Expected report, got {type(outcome).__name__}"
-                )
-                return AdversaryResult(name, AdversaryStatus.FAILED, (), (reason,))
-            report = outcome.payload
-            async with asyncio.TaskGroup() as group:
-                claims = [
-                    group.create_task(_reproduce_claim(ctx, spec, claim, index))
-                    for index, claim in enumerate(report.findings)
-                ]
-            results = [claim.result() for claim in claims]
-            reasons = tuple(
-                f"reproducing {finding.claim!r} was inconclusive: {reason}"
-                for finding, failure in results
-                for reason in failure
-            )
-            status = AdversaryStatus.FAILED if reasons else AdversaryStatus.REPORTED
-            return AdversaryResult(name, status, tuple(finding for finding, _ in results), reasons)
-    finally:
-        await close_resource(env.close, ctx.notify)
 
 
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:

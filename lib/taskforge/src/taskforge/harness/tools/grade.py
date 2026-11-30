@@ -3,12 +3,13 @@
 
 """Candidate grading tool for author and adversary sessions."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import override
 
 from shellbox.machine import MachineFactory
+from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
@@ -55,6 +56,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
     factories: Mapping[str, MachineFactory]
     settings: LoweringSettings
+    on_graded: Callable[[Candidate, GradeResult, TaskSpec], None] | None = None
     name = "grade"
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
@@ -77,6 +79,8 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             result = await ctx.emit(GradeCandidate(spec, candidate))
         except OutputBudgetExhausted as error:
             return ToolResult(f"Grading this candidate failed and produced no grade: {error} on the grading machine")
+        if self.on_graded is not None:
+            self.on_graded(candidate, result, task)
         try:
             checks = grader_checks(result)
         except ValueError as error:

@@ -15,7 +15,8 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.models import (
     Accept,
-    AdversaryStatus,
+    AdversaryFinding,
+    AdversaryOutcome,
     BandOutcome,
     BandRules,
     Budget,
@@ -81,12 +82,17 @@ def passed(grade: GradeResult) -> bool:
     return reward >= score_max or math.isclose(reward, score_max, rel_tol=1e-9, abs_tol=1e-9)
 
 
+def actionable(finding: AdversaryFinding) -> bool:
+    """Return whether review acts on ``finding``: its defect reproduced or replay hit a grader fault."""
+    return finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
+
+
 def _exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
-    """Audit notes explaining why acceptance proceeded without an adversary report."""
+    """Audit notes explaining why acceptance proceeded with an exhausted adversary."""
     return tuple(
         f"{trial.name}: {reason}"
         for trial in result.adversary
-        if trial.status is AdversaryStatus.EXHAUSTED
+        if trial.outcome in (AdversaryOutcome.EXHAUSTED_OUTPUT, AdversaryOutcome.EXHAUSTED_CONTEXT)
         for reason in trial.reasons
     )
 
@@ -147,7 +153,7 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     unavailable += tuple(
         f"{trial.name}: {reason}"
         for trial in result.adversary
-        if trial.status is AdversaryStatus.FAILED
+        if trial.outcome is AdversaryOutcome.FAILED
         for reason in trial.reasons or ("Adversary search is incomplete (reason unavailable)",)
     )
     if unavailable:
@@ -166,10 +172,10 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if CAUSE_DECISIONS.get(trial.cause) is Modify and trial.grade is not None
     )
     findings += tuple(
-        f"{trial.name}: {finding.claim}"
+        f"{trial.name}: {finding.claim if finding.met else f'its replay showed {finding.cause}, not the claimed defect'}"
         for trial in result.adversary
         for finding in trial.findings
-        if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
+        if actionable(finding)
     )
     if findings:
         return Modify(findings)

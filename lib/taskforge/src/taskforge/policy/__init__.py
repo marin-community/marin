@@ -89,7 +89,7 @@ class SolverSettings(_Section):
 
 
 class AdversarySettings(_Section):
-    roster: tuple[str, ...] = ()
+    roster: tuple[str, ...] = ("false_accept", "false_reject")
     model: str = "glm-5.3"
     context_tokens: StrictInt = Field(default=262_144, gt=0)
     image: str = GRADER_BASE_IMAGE

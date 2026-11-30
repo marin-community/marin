@@ -45,14 +45,11 @@ def standard_tools(
     return {tool.schema.name: tool for tool in tools}
 
 
-def adversary_tools(
-    *, task_path: str, policy: Policy, factories: Mapping[str, MachineFactory], settings: LoweringSettings
-) -> Mapping[str, Tool[object]]:
+def adversary_tools(*, policy: Policy) -> Mapping[str, Tool[object]]:
     solver = policy.settings.solver
     tools: tuple[Tool[object], ...] = (
         ShellTool(solver.command_timeout, solver.tool_timeout),
         ReadFileTool(),
-        GradeTool(task_path, factories, settings),
         FinishTool(),
     )
     return {tool.schema.name: tool for tool in tools}

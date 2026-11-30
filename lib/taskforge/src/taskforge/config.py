@@ -9,7 +9,7 @@ from typing import Protocol, cast
 
 from taskcompendium.models import TaskResource
 
-from taskforge.harness.protocol import Harness, Tool
+from taskforge.harness.role import Role
 from taskforge.harness.tools.submit import Gate
 from taskforge.models import BandRules, Budget, Decision, Exit, Stage, Workpiece
 from taskforge.policy import Policy
@@ -53,9 +53,8 @@ class TaskforgeConfig:
     """Executable adapters and policy settings driving a workpiece run."""
 
     policy: Policy
-    author: Harness
-    adversaries: Mapping[str, Harness]
-    tools: Mapping[str, Mapping[str, Tool[object]]]
+    author: Role
+    adversary: Role
     submit_gate: Gate
     review: ReviewRules
     band: BandRules

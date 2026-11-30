@@ -36,11 +36,11 @@ from taskforge.lowering import (
     rollout_engine,
     shellsim_factory,
 )
-from taskforge.models import Candidate, RewardBand
+from taskforge.models import Candidate, Defect, DefectClaim, Observation, ObservedStatus
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
 from taskforge.resources.verifier import RoundVerifier
-from taskforge.stages.validate import claim_result
+from taskforge.stages.adversary import claim_result
 from taskforge.test_support import FakeEngine, fixed_model
 
 SCRIPT = b"""
@@ -176,7 +176,11 @@ async def test_fresh_confirmation_overrides_shared_and_replays() -> None:
     pool, resource = _setup(factory)
     cache = MemoryCache()
     candidate = _event()
-    claim = AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
+    claim = AdversaryClaim(
+        "passes",
+        candidate.candidate,
+        DefectClaim(Defect.FALSE_ACCEPT, Observation(ObservedStatus.GRADED, 1.0), 0.0),
+    )
     try:
         ctx = Context(cache=cache)
         ctx.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=ctx.notify), resource)

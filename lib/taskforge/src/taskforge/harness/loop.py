@@ -49,7 +49,13 @@ class AgenticHarness(Harness):
 
     @override
     async def run(
-        self, ctx: Context, session: Conversation, client: InferenceClient, tools: Mapping[str, Tool[object]]
+        self,
+        ctx: Context,
+        session: Conversation,
+        client: InferenceClient,
+        tools: Mapping[str, Tool[object]],
+        *,
+        spill: bool = True,
     ) -> Exit:
         prompt_tokens = 0
         empty_completions = 0
@@ -112,16 +118,7 @@ class AgenticHarness(Harness):
                         return Returned(outcome.tool, outcome.payload, session)
                     if isinstance(outcome, FinishRequest):
                         return Stopped(StopReason.FINISHED, session, outcome.reason, turns)
-                    content = outcome.content
-                    if len(content) > self.output_chars:
-                        path = PurePosixPath(".tool-output") / f"{digest((call.id, content))}.txt"
-                        data = content.encode()
-                        await ctx.emit(WriteFile(path, data))
-                        marker = (
-                            f"\n[Full output saved to {path}: {len(content)} characters, {len(data)} bytes. "
-                            "Use read_file with byte offset and limit to read slices.]"
-                        )
-                        content = content[: self.output_chars] + marker
+                    content = await self._format_output(ctx, call.id, outcome.content, spill=spill)
                     prompt_tokens += (len(content) + 3) // 4
                     ctx.notify(ToolReturned(call.id, call.name, content))
                     session = replace(
@@ -130,3 +127,18 @@ class AgenticHarness(Harness):
                 if not result.tool_calls and result.finish_reason == FinishReason.STOP:
                     prompt_tokens += (len(self.nudge) + 3) // 4
                     session = replace(session, messages=(*session.messages, Message(Role.USER, self.nudge)))
+
+    async def _format_output(self, ctx: Context, call_id: str, content: str, *, spill: bool) -> str:
+        if len(content) <= self.output_chars:
+            return content
+        if not spill:
+            cut = f"\n[reply cut at {self.output_chars} characters: this session has no machine to hold the rest]"
+            return content[: max(self.output_chars - len(cut), 0)] + cut[: self.output_chars]
+        path = PurePosixPath(".tool-output") / f"{digest((call_id, content))}.txt"
+        data = content.encode()
+        await ctx.emit(WriteFile(path, data))
+        marker = (
+            f"\n[Full output saved to {path}: {len(content)} characters, {len(data)} bytes. "
+            "Use read_file with byte offset and limit to read slices.]"
+        )
+        return content[: self.output_chars] + marker

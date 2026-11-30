@@ -49,7 +49,7 @@
     "heartbeat_interval": 300.0
   },
   "adversary": {
-    "roster": [],
+    "roster": ["false_accept", "false_reject"],
     "model": "glm-5.3",
     "context_tokens": 262144,
     "image": "${GRADER_BASE_IMAGE}",

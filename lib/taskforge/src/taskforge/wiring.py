@@ -28,7 +28,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
-from taskforge.harness.protocol import Tool
+from taskforge.harness.role import Role
 from taskforge.harness.tools import adversary_tools, standard_tools
 from taskforge.llm.client import GenerationTimedOut, ModelClient, ModelContextExceeded
 from taskforge.llm.glm_provider import GlmProvider
@@ -109,7 +109,7 @@ class Environments(EnvFactory):
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
-        return await ShellboxEnvFactory(factory, runtime_spec, cleanup, logger.info).create(requirements)
+        return await ShellboxEnvFactory(factory, runtime_spec, cleanup).create(requirements)
 
 
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
@@ -179,39 +179,43 @@ def submit_gate(
 def build_config(policy: Policy, factories: Mapping[str, MachineFactory]) -> TaskforgeConfig:
     """Assemble ``TaskforgeConfig`` for the single-arm workflow."""
     cfg = policy.settings
+    if unbriefed := [name for name in cfg.adversary.roster if f"adversary.brief.{name}" not in policy.prompts]:
+        raise ValueError(f"adversary.roster names {', '.join(unbriefed)} without a prompt adversary.brief.<name>")
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, factories=factories)
     output_chars = cfg.tools.output_chars
-    author = AgenticHarness(cfg.author.context_tokens, sampling, policy.prompt("author.nudge").template, output_chars)
-    adversaries = {
-        name: AgenticHarness(
-            cfg.adversary.context_tokens, sampling, policy.prompt("adversary.nudge").template, output_chars
-        )
-        for name in cfg.adversary.roster
-    }
     root = PurePosixPath(cfg.author.workdir)
     task_path = str(root / TASK_FILENAME)
     controls_path = str(root / CONTROLS_FILENAME)
-    tools: dict[str, Mapping[str, Tool[object]]] = {
-        "author": standard_tools(
+    author = Role(
+        "author",
+        AgenticHarness(cfg.author.context_tokens, sampling, policy.prompt("author.nudge").template, output_chars),
+        standard_tools(
             task_path=task_path,
             controls_path=controls_path,
             policy=policy,
             factories=factories,
             settings=settings,
             gate=gate,
-        )
-    }
-    for name in adversaries:
-        tools[name] = adversary_tools(task_path=task_path, policy=policy, factories=factories, settings=settings)
+        ),
+    )
+    adversary = Role(
+        "adversary",
+        AgenticHarness(
+            cfg.adversary.context_tokens,
+            sampling,
+            policy.prompt("adversary.nudge").template,
+            output_chars,
+        ),
+        adversary_tools(policy=policy),
+    )
     budget = cfg.budget.to_budget()
     band = cfg.band.to_rules()
     return TaskforgeConfig(
         policy,
         author,
-        adversaries,
-        tools,
+        adversary,
         gate,
         default_review,
         band,

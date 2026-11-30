@@ -24,6 +24,7 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import ContextExceeded, Hold, OutputBudgetExhausted, Restart
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
+from taskforge.harness.role import Role as HarnessRole
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
 from taskforge.lowering import machine_backend, requirements
 from taskforge.models import (
@@ -32,8 +33,8 @@ from taskforge.models import (
     WORKPIECE,
     Accept,
     AdversaryFinding,
+    AdversaryOutcome,
     AdversaryResult,
-    AdversaryStatus,
     BandOutcome,
     BandRules,
     Budget,
@@ -42,13 +43,15 @@ from taskforge.models import (
     ControlResult,
     Conversation,
     Decided,
+    Defect,
+    DefectClaim,
     Incomplete,
     Message,
     Modify,
+    Observation,
+    ObservedStatus,
     Retry,
-    RewardBand,
     Role,
-    SearchLimit,
     Terminal,
     TrialResult,
     ValidationResult,
@@ -58,10 +61,11 @@ from taskforge.policy import DEFAULT_POLICY, GRADER_BASE_IMAGE, sampling
 from taskforge.proposal import REQUIRED_HEADINGS, ResearchNeed, TaskProposal, render
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.adversary import adversary_result, claim_result
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.rules import default_review, review
-from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
+from taskforge.stages.validate import control_result, solver_result, validate
 from taskforge.test_support import (
     FakeEngine,
     FakeEnvFactory,
@@ -85,9 +89,13 @@ def workpiece(proposal: TaskProposal) -> Workpiece:
 
 
 def _config(harness: RecordingHarness | None = None) -> TaskforgeConfig:
+    setup = build_config(DEFAULT_POLICY.overlaid({"adversary.roster": []}), {})
     return replace(
-        build_config(DEFAULT_POLICY, {}),
-        author=harness or RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ()))),
+        setup,
+        author=replace(
+            setup.author,
+            harness=harness or RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ()))),
+        ),
     )
 
 
@@ -95,10 +103,12 @@ def _adversary_config(harness: RecordingHarness) -> TaskforgeConfig:
     setup = _config(harness)
     return replace(
         setup,
-        policy=setup.policy.overlaid({"adversary.roster": ["finder"]}),
-        adversaries={"finder": harness},
-        tools={"finder": {}},
+        policy=setup.policy.overlaid({"adversary.roster": ["false_accept"], "adversary.max_revisions": 0}),
+        adversary=HarnessRole("adversary", harness, {}),
     )
+
+
+_FALSE_ACCEPT = DefectClaim(Defect.FALSE_ACCEPT, Observation(ObservedStatus.GRADED, 1.0), 0.0)
 
 
 def _evidence(solved: int = 1, *, controls_met: bool = True) -> ValidationResult:
@@ -207,7 +217,7 @@ async def test_validate_restart_joins_adversary_and_author_cleanup_warns(
 async def test_validate_adversary_reports_are_graded_and_closed(
     workpiece: Workpiece, reply: str, confirmed: bool
 ) -> None:
-    claim = AdversaryClaim("wrong answer accepted", Candidate(reply), RewardBand(Outcome.GRADED, 1))
+    claim = AdversaryClaim("wrong answer accepted", Candidate(reply), _FALSE_ACCEPT)
     harness = RecordingHarness(Returned("report", AdversaryReport((claim,)), Conversation((), ())))
     setup = _adversary_config(harness)
     ctx = Context(cache=MemoryCache())
@@ -216,7 +226,7 @@ async def test_validate_adversary_reports_are_graded_and_closed(
     evidence = (await validate(ctx, workpiece, setup, bundle)).result
     await ctx.drain()
     finding = evidence.adversary[0].findings[0]
-    assert evidence.adversary[0].status is AdversaryStatus.REPORTED and finding.met is confirmed
+    assert evidence.adversary[0].outcome is AdversaryOutcome.REPORTED and finding.met is confirmed
     assert harness.client is adversary_client
     assert isinstance(
         default_review(replace(workpiece, evidence=(evidence,)), setup.band, setup.budget),
@@ -230,7 +240,7 @@ async def test_validate_adversary_reports_are_graded_and_closed(
 async def test_inconclusive_claim_reproduction_keeps_sibling_and_cannot_accept(
     workpiece: Workpiece, failure_mode: str
 ) -> None:
-    claims = tuple(AdversaryClaim(f"{r} earns credit", Candidate(r), RewardBand(Outcome.GRADED, 1)) for r in ("13", "9"))
+    claims = tuple(AdversaryClaim(f"{r} earns credit", Candidate(r), _FALSE_ACCEPT) for r in ("13", "9"))
     setup = _adversary_config(RecordingHarness(Returned("report", AdversaryReport(claims), Conversation((), ()))))
     ctx = Context(cache=MemoryCache())
     bundle = fake_resources(ctx)
@@ -246,7 +256,7 @@ async def test_inconclusive_claim_reproduction_keeps_sibling_and_cannot_accept(
     evidence = (await validate(ctx, workpiece, setup, bundle)).result
     await ctx.drain()
     (adv,) = evidence.adversary
-    assert adv.status is AdversaryStatus.FAILED and adv.findings[0].grade is None and adv.findings[1].grade is not None
+    assert adv.outcome is AdversaryOutcome.FAILED and adv.findings[0].grade is None and adv.findings[1].grade is not None
     restored = WORKPIECE.validate_json(WORKPIECE.dump_json(replace(workpiece, evidence=(evidence,))))
     assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
 
@@ -292,7 +302,7 @@ async def test_validate_returns_lowering_failure_and_manifest_prompt(workpiece: 
             _adversary_config(harness),
             bundle,
             rollout_spec(big),
-            "finder",
+            "false_accept",
         )
         assert harness.session is not None and len(harness.session.messages[-1].content) < 10000
     await ctx.drain()
@@ -345,8 +355,8 @@ async def test_output_budget_retry(workpiece: Workpiece, solver: bool, failures:
     bundle = fake_resources(ctx)
     success = await FakeEngine().run_task(rollout_spec(arithmetic_task()), fixed_model)
     outcome = success if solver else Returned("report", AdversaryReport(()), Conversation((), ()))
-    run = AsyncMock(side_effect=[*[OutputBudgetExhausted("output budget exhausted")] * failures, outcome])
     if solver:
+        run = AsyncMock(side_effect=[*[OutputBudgetExhausted("output budget exhausted")] * failures, outcome])
         ctx.handle(SolverRollout, run)
         trial = await solver_result(ctx, rollout_spec(arithmetic_task()), 0, 0)
         assert trial.cause is None
@@ -355,14 +365,13 @@ async def test_output_budget_retry(workpiece: Workpiece, solver: bool, failures:
         )
     else:
         assert isinstance(outcome, Returned)
+        exhausted = OutputBudgetExhausted("output budget exhausted")
+        run = AsyncMock(side_effect=[*[exhausted] * failures, outcome])
         harness = RecordingHarness(outcome)
         harness.run = run
-        setup = replace(_config(), adversaries={"finder": harness}, tools={"finder": {}})
-        result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "finder")
-        expected = (
-            (AdversaryStatus.EXHAUSTED, SearchLimit.OUTPUT_BUDGET) if failures == 2 else (AdversaryStatus.REPORTED, None)
-        )
-        assert (result.status, result.limit) == expected
+        setup = _adversary_config(harness)
+        result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "false_accept")
+        assert result.outcome is (AdversaryOutcome.EXHAUSTED_OUTPUT if failures == 2 else AdversaryOutcome.REPORTED)
         assert isinstance(bundle.envs, FakeEnvFactory) and len(bundle.envs.created) == 2
     await ctx.drain()
     assert run.await_count == 2
@@ -417,10 +426,8 @@ def test_review_budget_generation_limit_and_grader_failure_classification(workpi
         resolved = Resolved(GradeCandidate(rollout_spec(arithmetic_task()), Candidate("12")), (), grade_res, False)
         assert replayable_grade(resolved) is (cause is not Cause.GRADER_INFRA)
         if cause is not Cause.GRADER_INFRA:
-            finding = AdversaryFinding(
-                "Huge int", Candidate("999"), RewardBand(Outcome.GRADED, 0, 0), grade_res, False, cause
-            )
-            ev = replace(_evidence(), adversary=(AdversaryResult("adv", AdversaryStatus.REPORTED, (finding,)),))
+            finding = AdversaryFinding("Huge int", Candidate("999"), _FALSE_ACCEPT, grade_res, False, cause)
+            ev = replace(_evidence(), adversary=(AdversaryResult("adv", AdversaryOutcome.REPORTED, (finding,)),))
             revised = _decide(replace(workpiece, evidence=(ev,)))
             assert (
                 revised.round == 1
@@ -443,20 +450,22 @@ async def test_adversary_interruptions_window_exhaustion_and_preemption(
         assert caught.value.subgroup(Restart) is not None
     else:
         result = (await validate(ctx, workpiece, setup, bundle)).result
-        assert result.adversary == (AdversaryResult("finder", AdversaryStatus.FAILED, (), ("Hold: unavailable",)),)
+        assert result.adversary == (
+            AdversaryResult("false_accept", AdversaryOutcome.FAILED, (), ("Hold: unavailable",)),
+        )
         assert isinstance(default_review(replace(workpiece, evidence=(result,)), setup.band, setup.budget), Incomplete)
     await ctx.drain()
     assert isinstance(bundle.envs, FakeEnvFactory) and bundle.envs.created[0].closed
 
     ctx2 = Context(cache=MemoryCache())
     exhaust = AgenticHarness(32, sampling(DEFAULT_POLICY), "report", 20000)
-    setup2 = replace(_config(), adversaries={"finder": exhaust}, tools={"finder": {}})
+    setup2 = replace(_config(), adversary=HarnessRole("adversary", exhaust, {}))
     bundle2 = replace(fake_resources(ctx2), role_inference={"adversary": FakeInference((ContextExceeded("window"),))})
-    adv = await adversary_result(ctx2, workpiece, setup2, bundle2, rollout_spec(arithmetic_task()), "finder")
-    assert (adv.status, adv.limit) == (AdversaryStatus.EXHAUSTED, SearchLimit.CONTEXT_WINDOW)
+    adv = await adversary_result(ctx2, workpiece, setup2, bundle2, rollout_spec(arithmetic_task()), "false_accept")
+    assert adv.outcome is AdversaryOutcome.EXHAUSTED_CONTEXT
     current = replace(_evidence(), task_digest=workpiece.submission.digest, adversary=(adv,))
     decision = (await review(ctx2, replace(workpiece, evidence=(current,)), setup2, bundle2)).decision
-    assert isinstance(decision, Accept) and any("finder:" in r for r in decision.reasons)
+    assert isinstance(decision, Accept) and any("false_accept:" in r for r in decision.reasons)
 
     async def preempted(_event: GradeCandidate) -> GradeResult:
         raise Restart("verifier preempted")
@@ -467,5 +476,5 @@ async def test_adversary_interruptions_window_exhaustion_and_preemption(
     with pytest.raises(Restart, match="verifier preempted"):
         await control_result(ctx2, spec, 0, control)
     with pytest.raises(Restart, match="verifier preempted"):
-        await claim_result(ctx2, spec, AdversaryClaim("wrong", control.candidate, control.expected))
+        await claim_result(ctx2, spec, AdversaryClaim("wrong", control.candidate, _FALSE_ACCEPT))
     await ctx2.drain()
