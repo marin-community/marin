@@ -1134,3 +1134,25 @@ Coordinator ACK `31023b8f07078413814bcab7bea4772c` registers the native45 A/A ro
 The registered A/A probe was accepted **05:26:49.920630 EST** on source `a73434a70cd94a8ee26a198e457af9fc90d335b9`, after operator/ACK publication at33079aa5ac and a fresh passing plan. Initial05:27 state:16 tasks building,0 failures; no replay/import success is claimed. Regional submission receipt: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/lr-step-results/20261130-reshard-72645/native45-repeat-submission.json`. The old round-trip root's attempt is spent and will not be reused. .734 remains held.
 
 Live05:25 update: .735 full99(last05:20:06.975), latest90–99 train0.5988738908527318, mismatchKL0.0024334368, length-stop0.025390625; best75 unchanged, val100 not yet recorded. Host current584.799/peak716.328GiB, dying0. .737 last full event49 at05:06:44.890, latest40–49 train0.5019799626181403, mismatchKL0.0005559457, length-stop0; host456.289/485.274GiB, dying0. Its final validation is advancing (131/194 at05:24:47) and checkpoint write planning is active; no stall is inferred from the unchanged full-step event. Normal export/Micro210 are pending. No live arm meets the early-termination criterion.
+
+### Low-edge matched50 drift measurement
+
+Verified the drift lane's [#12438 comment7275987367](https://github.com/marin-community/marin/issues/12438#issuecomment-7275987367) against its regional `summary-20261130T103500.json`, pair `lr-3e-6r-0to50`, tool/registry commit `509fbd21c1`. The table uses `as-stored` group relative endpoint norms; per-update is that norm divided by50.
+
+| Sampled group | Stage relative drift | Stage /50 |
+|---|---:|---:|
+| norm_scales | 3.622406766601392e-06 | 7.244813533202784e-08 |
+| router | 3.298147963997599e-05 | 6.596295927995199e-07 |
+| attention | 9.387383255697279e-05 | 1.877476651139456e-06 |
+| shared_dense_mlp | 9.245841992310082e-05 | 1.849168398462016e-06 |
+| attention_conv_gate | 9.735794042668086e-06 | 1.947158808533617e-07 |
+| embed_output | 5.354201940775537e-06 | 1.070840388155107e-07 |
+| expert_banks | 8.165470742032516e-05 | 1.633094148406503e-06 |
+
+Coverage: layers every 8th + last [0, 8, 16, 24, 32, 40, 47]; experts 0..5 (contiguous group); expert area slab dim2 0..383 x dim3 0..767 (1/64 of each 3072x3072 expert matrix, imposed by the exp3 checkpoint chunk shape); expert layer groups 0-5, 24-29, 42-47; attention rows/cols 0..47; embedding row bands 0-767, 64000-64767, 127488-128255; router layers [0, 1, 16, 17, 32, 33, 46, 47]; norm vectors read in full.
+
+The posted matched-window ratios are0.30–0.31× the1e-5 control across these groups; the ratio-preserving3e-5 ordinary-Adam groups were2.98–3.01×, while trunk-only3e-5 kept those groups near1×. The low-edge Micro210 is still pending: its training child remains active in final validation, with no export/eval child as of05:43 EST.
+
+Source: `s3://marin-us-east-08a/marin/users/benfeuer/mochi-update-magnitude/results/summary-20261130T103500.json` ([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-08a%2Fmarin%2Fusers%2Fbenfeuer%2Fmochi-update-magnitude%2Fresults%2Fsummary-20261130T103500.json)); SHA256 `a2c1fc9ed2e479da43017f4655e13e449e5ddacd4f531c61a1f78eeb18bd4d74`.
+
+At05:44 the native45 A/A progress receipt is at `original_loaded` with64 ranks; its first PPO replay is pending. No success/failure receipt exists, and .734 remains held.
