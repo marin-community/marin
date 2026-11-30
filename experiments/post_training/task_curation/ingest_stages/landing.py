@@ -258,6 +258,11 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
     subprocess.run(["git", "worktree", "add", "--detach", str(bundle), sealed_head], cwd=checkout, check=True)
     try:
         prepare_landing_environment(bundle)
+        # The resurvey job bundles the worktree with include patterns that sweep
+        # Python files; the worktree's own synced .venv would blow the worker
+        # bundle limit (the symlink this replaces was never dereferenced by the
+        # bundler). Exclude it from the bundle — the worker builds its own env.
+        (bundle / ".gitignore").write_text(".venv/\n")
         bundle_request = bundle / resurvey.REQUEST_FILENAME
         bundle_request.write_text(request.model_dump_json(indent=2) + "\n")
         run_resurvey(execution, bundle_request, bundle, report_ref)
