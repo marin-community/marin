@@ -60,8 +60,17 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         subprocess.run(
             ["git", "worktree", "add", "-b", branch, str(target), execution.source_revision], cwd=checkout, check=True
         )
-        prepare_landing_environment(target)
-        revision = commit_qualification(execution, report, target, landing_log)
+        try:
+            prepare_landing_environment(target)
+            revision = commit_qualification(execution, report, target, landing_log)
+        except BaseException:
+            # A failed or raced attempt is deterministic from the sealed report — the next
+            # retry rebuilds it — so a discarded attempt must not leave the worktree and
+            # branch behind tripping the manual-inspection guard (ruling 2026-11-29). A
+            # hard-killed driver still leaves them for inspection by design.
+            subprocess.run(["git", "worktree", "remove", "--force", str(target)], cwd=checkout, check=False)
+            subprocess.run(["git", "branch", "-D", branch], cwd=checkout, check=False)
+            raise
         subprocess.run(["git", "worktree", "remove", str(target)], cwd=checkout, check=True)
     seal_manifest({"revision": revision, "report": report.model_dump(mode="json")}, str(path))
     return revision
