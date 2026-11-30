@@ -7,8 +7,8 @@ import pytest
 
 from rolloutengine.repetition import (
     detect_tail_loop,
-    find_periodic_run,
     final_trainable_tail,
+    find_periodic_run,
     has_periodic_cycle,
     near_duplicate_chain,
     ngram_degeneration_ratio,
@@ -51,8 +51,9 @@ class TestNearDuplicateChain:
 
     def test_window_limits_the_scan(self):
         similar = ["cat /app/config.yaml", "cat /app/config.yaml ", "cat  /app/config.yaml"]
-        assert near_duplicate_chain(similar + ["install packages", "restart services"], window=8, chain=3, threshold=0.8)
-        older = similar + [
+        assert near_duplicate_chain([*similar, "install packages", "restart services"], window=8, chain=3, threshold=0.8)
+        older = [
+            *similar,
             "install packages",
             "restart services",
             "fetch remote logs",
