@@ -687,7 +687,13 @@ Use the maintained `atlas-ingest` command for one unknown source, with a reviewe
 config naming its exact HF pin, intended use, converter and regional cluster.
 It refuses sources already present in the catalog or maintained pending intake.
 Use `atlas-repair` for one existing pinned Excluded source with Reasons; it refuses
-all other starting states. Both expose `preflight`, `dry-run` and `run` modes and
+all other starting states. Use `atlas-improve` for one existing pinned Available
+(Admitted) source with a typed improvement block: a closed allowlist of change classes
+(`environment-rebuild`, `grader-repair`, `row-content-repair`, `ruled-row-exclusion`,
+`binding-reconciliation`) whose measured steps preserve Available status — the served
+release keeps serving until the improved evidence passes every required check and lands
+atomically; a change outside the allowlist defaults to exclusion plus repair.
+All three expose `preflight`, `dry-run` and `run` modes and
 share the sealed stages. See the [command README](https://github.com/marin-community/marin/blob/atlas-env-audit/experiments/post_training/task_curation/ingest_stages/README.md)
 for configs, credentials, exact commands, resume behavior and evidence scope.
 

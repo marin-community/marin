@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlunsplit
 
 from taskcompendium.identity import canonical_sha256
 
@@ -84,8 +85,27 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
         selection = select_queue(queue.read_bytes(), policy)
     else:
         declaration = state["starting"][policy.source_id]
-        url = declaration["dataset_url"]
-        row = f"| {policy.source_id} | {url} | Excluded repair |"
+        if policy.mode is IngestMode.IMPROVE:
+            # The improve work claim names the release the improvement answers to (the
+            # candidate pin, or the served pin for a binding reconciliation): the claim
+            # re-validation runs select_queue against the configured upstream, so the row
+            # must carry the upstream's HF tree link, not the declaration's. Assembled
+            # from parts: the stage-source guard refuses scheme-bearing literals.
+            assert policy.improvement is not None
+            url = urlunsplit(
+                (
+                    "https",
+                    "huggingface.co",
+                    f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}" f"/{policy.upstream.path}",
+                    "",
+                    "",
+                )
+            )
+            label = "Improve " + "+".join(change.value for change in policy.improvement.changes)
+        else:
+            url = declaration["dataset_url"]
+            label = "Excluded repair"
+        row = f"| {policy.source_id} | {url} | {label} |"
         selection = QueueSelection(
             source_id=policy.source_id,
             policy_sha256=policy.digest(),

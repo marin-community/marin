@@ -9,7 +9,12 @@ from finestore.rl.status_taxonomy import ExclusionClaim, SourceStatus
 from pydantic import BaseModel, ConfigDict, Field
 from taskcompendium.identity import canonical_sha256
 
-from experiments.post_training.task_curation.ingest_stages.ingest_config import GIT_REVISION, IngestConfig, IngestMode
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    GIT_REVISION,
+    ImprovementChange,
+    IngestConfig,
+    IngestMode,
+)
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
 
@@ -52,8 +57,75 @@ def eligible_source(policy: IngestConfig, declarations: Mapping[str, dict]) -> E
     return starting
 
 
-def require_starting_state(policy: IngestConfig, declarations: Mapping[str, dict]) -> ExcludedSource | None:
-    """Ingest accepts unknown and pending-intake sources; repair accepts only pinned exclusions.
+class ImprovedSource(BaseModel):
+    """Authoritative starting declaration for an improvement of an admitted pin."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    dataset_id: str
+    dataset_revision: str = Field(pattern=GIT_REVISION)
+    status: str
+    changes: tuple[ImprovementChange, ...]
+    evidence: str
+    build_context_root: str | None
+    declaration_sha256: str
+
+
+def eligible_improve(policy: IngestConfig, declarations: Mapping[str, dict]) -> ImprovedSource:
+    """Reject unknown, unpinned, non-Available or evidence-less improve inputs.
+
+    An improvement modifies an admitted (Available) source without violating its
+    Available status: the declaration must exist, its status must be Available (Pending
+    intake belongs to atlas-ingest; an Excluded source belongs to atlas-repair), and the
+    config must carry the typed improvement block whose evidence names the config's
+    upstream release — the candidate pin whose landing the improvement unlocks, or the
+    served pin itself for a binding reconciliation. The declaration's served pin stays
+    untouched; it moves only when the improved evidence lands. The config cannot create a
+    declaration or supply its own status.
+    """
+    if policy.improvement is None:
+        raise ValueError("atlas-improve requires a typed improvement block")
+    improvement = policy.improvement
+    if (ImprovementChange.ENVIRONMENT_REBUILD in improvement.changes) != (improvement.build_context_root is not None):
+        raise ValueError(
+            "the improve workflow requires a build-context root exactly when the changes include environment-rebuild"
+        )
+    source_id = canonical_source_id(policy.source_id)
+    declaration = canonical_source_map(declarations).get(source_id)
+    if declaration is None:
+        raise ValueError("atlas-improve requires a source already declared in Atlas")
+    if canonical_source_id(declaration["id"]) != source_id:
+        raise ValueError("Atlas declaration identity differs from its source key")
+    status = declaration["status"]
+    if status != SourceStatus.AVAILABLE:
+        raise ValueError(
+            "atlas-improve requires an admitted (Available) Atlas source and never violates its status; "
+            "a Pending source belongs to atlas-ingest and an Excluded source to atlas-repair"
+        )
+    evidence = improvement.evidence
+    if policy.upstream.repository not in evidence or policy.upstream.revision not in evidence:
+        raise ValueError(
+            "the improvement's evidence pin does not name the config's upstream release "
+            f"({policy.upstream.repository}@{policy.upstream.revision})"
+        )
+    return ImprovedSource(
+        source_id=source_id,
+        dataset_id=declaration["dataset_id"],
+        dataset_revision=declaration["dataset_revision"],
+        status=status,
+        changes=improvement.changes,
+        evidence=evidence,
+        build_context_root=improvement.build_context_root,
+        declaration_sha256=canonical_sha256(declaration),
+    )
+
+
+def require_starting_state(
+    policy: IngestConfig, declarations: Mapping[str, dict]
+) -> ExcludedSource | ImprovedSource | None:
+    """Ingest accepts unknown and pending-intake sources; repair accepts only pinned exclusions;
+    improve accepts only pinned Available sources with a typed improvement.
 
     A pending-intake source is declared Pending in the starting map — the Atlas measures it
     through the claimed candidates row before admission — so only a known non-Pending
@@ -61,6 +133,8 @@ def require_starting_state(policy: IngestConfig, declarations: Mapping[str, dict
     """
     if policy.mode is IngestMode.REPAIR:
         return eligible_source(policy, declarations)
+    if policy.mode is IngestMode.IMPROVE:
+        return eligible_improve(policy, declarations)
     entry = canonical_source_map(declarations).get(canonical_source_id(policy.source_id))
     if entry is not None and entry.get("status") != "Pending":
         raise ValueError("atlas-ingest requires an unknown or pending source; use atlas-repair for an Excluded source")

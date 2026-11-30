@@ -7,7 +7,7 @@ import re
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.models import IntendedUse
 
@@ -19,6 +19,53 @@ GIT_REVISION = r"^[0-9a-f]{40}$"
 class IngestMode(StrEnum):
     INGEST = "ingest"
     REPAIR = "repair"
+    IMPROVE = "improve"
+
+
+class ImprovementChange(StrEnum):
+    """The closed allowlist of improve change classes (DESIGN.md section 2).
+
+    Each class names its exact step list, allowed changed fields and fail-closed checks;
+    anything outside this enum is refused and defaults to exclude plus repair.
+    """
+
+    ENVIRONMENT_REBUILD = "environment-rebuild"
+    GRADER_REPAIR = "grader-repair"
+    ROW_CONTENT_REPAIR = "row-content-repair"
+    RULED_ROW_EXCLUSION = "ruled-row-exclusion"
+    BINDING_RECONCILIATION = "binding-reconciliation"
+
+
+class Improvement(BaseModel):
+    """The typed improvement: allowlisted change classes and the pinned evidence.
+
+    The evidence names the ruling, defect or gap record the improvement answers to; the
+    config's upstream pin is the release that record answers to (the candidate release,
+    or the served pin itself for ``binding-reconciliation``). Rows and counts are measured
+    later and never declared here.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    changes: tuple[ImprovementChange, ...] = Field(min_length=1)
+    evidence: str = Field(min_length=1)
+    """The pinned reference to the ruling, defect or gap record (an exact document URI)."""
+
+    build_context_root: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The pinned object-storage root holding the change's digest-keyed build-context archives."""
+
+    @model_validator(mode="after")
+    def disjoint_changes(self) -> "Improvement":
+        """Changes are unique; reconciliation runs alone; contexts pair with rebuilds."""
+        if len(set(self.changes)) != len(self.changes):
+            raise ValueError("improvement.changes must not repeat a change class")
+        if ImprovementChange.BINDING_RECONCILIATION in self.changes and len(self.changes) > 1:
+            raise ValueError("binding-reconciliation runs alone; it never combines with a version-creating class")
+        if (ImprovementChange.ENVIRONMENT_REBUILD in self.changes) != (self.build_context_root is not None):
+            raise ValueError(
+                "improvement.build_context_root is required exactly when the changes include environment-rebuild"
+            )
+        return self
 
 
 class UpstreamPin(BaseModel):
@@ -50,6 +97,10 @@ class IngestConfig(BaseModel):
     converter_module: str
     cluster: str = Field(min_length=1)
     mode: IngestMode
+    # Excluded when absent: an optional policy block that is not part of a config's
+    # content must not drift its digest, or executions sealed before the field existed
+    # resume at roots that no longer compute (the multiturnchat run #9 resume).
+    improvement: Improvement | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("converter_module")
     @classmethod
@@ -57,6 +108,15 @@ class IngestConfig(BaseModel):
         if re.fullmatch(r"(?:experiments|taskcompendium)(?:\.[A-Za-z_][A-Za-z0-9_]*)+", value) is None:
             raise ValueError("converter_module must name a maintained repository module")
         return value
+
+    @model_validator(mode="after")
+    def improvement_mode_binding(self) -> "IngestConfig":
+        """The improve workflow requires a typed improvement; every other mode refuses one."""
+        if self.mode is IngestMode.IMPROVE and self.improvement is None:
+            raise ValueError("the improve workflow requires a typed improvement block")
+        if self.mode is not IngestMode.IMPROVE and self.improvement is not None:
+            raise ValueError("only the improve workflow carries an improvement block")
+        return self
 
     def digest(self) -> str:
         return canonical_sha256(self.model_dump(mode="json"))

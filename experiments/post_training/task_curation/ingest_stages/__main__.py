@@ -267,5 +267,9 @@ def repair_main() -> int:
     return main([IngestMode.REPAIR.value, *sys.argv[1:]])
 
 
+def improve_main() -> int:
+    return main([IngestMode.IMPROVE.value, *sys.argv[1:]])
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

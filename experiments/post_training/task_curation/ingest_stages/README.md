@@ -1,4 +1,4 @@
-# atlas-ingest and atlas-repair
+# atlas-ingest, atlas-repair and atlas-improve
 
 These commands qualify one source through the same sealed artifact graph. Each
 has its own eligibility gate, checked before a queue claim, issue comment or
@@ -8,6 +8,14 @@ payload transfer:
   its maintained pending intake and metadata exclusions.
 - `atlas-repair` accepts an existing, immutable pinned Excluded source with typed
   Reasons. Its configured dataset and revision must match the declaration.
+- `atlas-improve` accepts an existing, immutable pinned Admitted (Available) source
+  whose config carries a typed improvement: a closed allowlist of change classes
+  (`environment-rebuild`, `grader-repair`, `row-content-repair`, `ruled-row-exclusion`,
+  `binding-reconciliation`), an evidence pin naming the release the improvement answers
+  to, and — for environment rebuilds — the digest-keyed build-context root. Available
+  status is never violated: the served release keeps serving until the improved evidence
+  passes every required check and lands atomically. Any other starting state is refused,
+  and a change outside the allowlist defaults to exclude + repair.
 
 An Available, Pending, Deprecated, unpinned or reasonless source cannot enter
 repair. A known source cannot enter ingest. These commands do not change the
