@@ -117,6 +117,10 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     journey.page.keyboard.press("Escape")
     row.press("Enter")
     expect(dialog).to_be_visible()
+    journey.page.keyboard.press("Escape")
+    expect(row).to_be_focused()
+    row.press("Enter")
+    expect(dialog).to_be_visible()
     picker = journey.page.get_by_role("combobox", name="Attempt for Learning fixture")
     dismissed_hash = journey.page.evaluate(
         """() => {

@@ -131,8 +131,10 @@ function showDetails(run) {
   const evidence = element('ul', null, { class: 'evidence' });
   for (const text of run.evidence ?? []) evidence.append(element('li', text));
   body.append(evidence);
-  if (!$('run-detail').open) $('run-detail').showModal();
-  $('run-detail').querySelector('.dialog-scroll').scrollTop = 0;
+  const dialog = $('run-detail');
+  dialog.dataset.runId = run.run_id;
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('.dialog-scroll').scrollTop = 0;
 }
 function followHash() {
   const run = selectedFromHash();
@@ -168,7 +170,7 @@ function render() {
   empty.textContent = `No completed controls with measurements for ${branch.value} on this preset.`;
   $('count').textContent = `${selected.length} runs · ${matching.length} recorded attempts`;
   $('attempts').replaceChildren(...[...selected].sort((a, b) => attemptTime(b) - attemptTime(a)).map((run) => {
-    const tr = element('tr', null, { tabindex: '0' });
+    const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
     const open = () => { location.hash = route(run); };
     tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
     tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
@@ -230,7 +232,9 @@ $('control-branch').onchange = render;
 $('show-branches').onchange = render;
 function closeDetails() {
   if (location.hash.startsWith('#run=')) history.replaceState(null, '', location.pathname + location.search);
-  $('run-detail').close();
+  const dialog = $('run-detail');
+  dialog.close();
+  $('attempts').querySelector(`tr[data-run-id="${CSS.escape(dialog.dataset.runId)}"]`)?.focus();
 }
 $('close-detail').onclick = closeDetails;
 $('run-detail').addEventListener('cancel', (event) => { event.preventDefault(); closeDetails(); });
