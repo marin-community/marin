@@ -176,7 +176,7 @@ def _select_required_gpu(model: ModelConfig, policy: HardwarePolicy) -> Accelera
 
 
 def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice) -> ServingGeometry | None:
-    """Validate per-task GPU ranks while preserving worker-resolved single-node TP."""
+    """Validate GPU placement and return vLLM rank geometry when TP is explicit."""
     if serve.pipeline_parallel_size > 1 and choice.platform is not Platform.GPU:
         raise ValueError("pipeline parallelism requires a GPU accelerator")
     if choice.platform is not Platform.GPU:
