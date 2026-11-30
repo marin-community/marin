@@ -544,6 +544,7 @@ config:
     - name: pr-holistic-review
       repository_id: *marinRepositoryId
       target: {federation: pr-holistic-review}
+      include_drafts: true
       events:
         - actions: &reviewActions [opened, ready_for_review, reopened]
         - actions: [synchronize]
@@ -561,6 +562,7 @@ config:
     - name: agentic-lint
       repository_id: *marinRepositoryId
       target: {federation: agentic-lint}
+      include_drafts: true
       events:
         - actions: *reviewActions
         - actions: [unlabeled]

@@ -296,10 +296,10 @@ declares which GitHub pull request events start Loom runs. A rollout reconciles
 these rules with the launch profiles and federations. Each rule lists its
 repository ID, actions, optional label filters, bot allowlist, and launch
 templates. A new rule can target a Loom profile directly. Loom checks that
-the current PR is open, ready for review, and from the same repository.
-Human authors need write access. The two review rules reuse the identities
-of the retired workflows so earlier runs and the holistic review conversation
-remain addressable.
+the current PR is open and from the same repository. Both review rules set
+`include_drafts: true` so they can review draft PRs. Human authors need write
+access. The two review rules reuse the identities of the retired workflows so
+earlier runs and the holistic review conversation remain addressable.
 
 The GitHub App must subscribe to **Pull request** events. After a
 [rollout](#deploy), check the App's recent deliveries for an eligible event
