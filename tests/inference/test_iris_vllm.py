@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import logging
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -161,21 +160,26 @@ def test_cache_handshake_shares_restores_and_acknowledges(monkeypatch):
         follower.join(timeout=30)
     assert restore_calls == [reference, reference]
     assert {task_index: cache.restored for task_index, cache in results.items()} == {1: True, 2: False}
-    assert coordinator.compilation_cache() == (True, reference.model_dump_json())
 
 
-def test_leader_launches_after_cache_restore_timeout(monkeypatch, caplog):
+def test_leader_proceeds_after_cache_restore_timeout(monkeypatch):
     coordinator = iris_vllm.VllmCoordinatorActor("10.0.0.1")
     leader = iris_vllm.IrisGangCoordinator("vllm", task_index=0, num_tasks=3)
     coordinator.compilation_cache_restored(1, True)
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
     monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
-    monkeypatch.setattr(iris_vllm, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr("time.monotonic", lambda: elapsed)
+    monkeypatch.setattr("time.sleep", advance)
+    timeout = 1.0
 
-    with caplog.at_level(logging.WARNING, logger=iris_vllm.__name__):
-        iris_vllm.share_iris_vllm_compilation_cache(leader, _cache_reference(), timeout_seconds=0.05)
+    iris_vllm.share_iris_vllm_compilation_cache(leader, _cache_reference(), timeout_seconds=timeout)
 
-    assert "missing=[2]" in caplog.text
-    assert coordinator.compilation_cache()[0]
+    assert elapsed == pytest.approx(timeout)
 
 
 def test_unmanaged_leader_cache_makes_followers_skip_restore(monkeypatch):

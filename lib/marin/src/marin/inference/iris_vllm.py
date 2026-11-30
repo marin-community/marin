@@ -372,7 +372,7 @@ def restore_iris_vllm_compilation_cache(
     *,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
 ) -> VllmCompilationCache | None:
-    """Restore the leader's managed cache on this follower host before vLLM launches.
+    """Restore the leader's managed cache on this follower host.
 
     Wait until the leader shares its cache or requests shutdown, restore it, and
     acknowledge. The caller closes the returned restore-only cache after vLLM stops.
