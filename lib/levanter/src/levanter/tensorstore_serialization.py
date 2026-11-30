@@ -388,14 +388,6 @@ def _locks_may_be_removed(directory: str) -> bool:
     return not (os.path.exists(path) and _writer_lease_is_live(path))
 
 
-def has_live_writer_lease(checkpoint_dir: str) -> bool:
-    """Whether ``checkpoint_dir`` is a local/NFS directory with an active checkpoint writer lease."""
-    directory = _checkpoint_directory(checkpoint_dir)
-    if directory is None:
-        return False
-    return not _locks_may_be_removed(directory)
-
-
 class _WriterLease:
     """Names the save that currently owns a checkpoint directory."""
 

@@ -173,6 +173,16 @@ def _save_halves(checkpoint_path: str, split: NamedSharding, values: np.ndarray)
     tree_serialize_leaves_tensorstore(checkpoint_path, source)
 
 
+def _restore_halves(checkpoint_path: str, split: NamedSharding, values: np.ndarray) -> np.ndarray:
+    restored = tree_deserialize_leaves_tensorstore(
+        checkpoint_path,
+        {name: jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split) for name in _SHARED_ARRAY_NAMES},
+    )
+    return np.stack(
+        [np.asarray(multihost_utils.process_allgather(restored[name], tiled=True)) for name in _SHARED_ARRAY_NAMES]
+    )
+
+
 def _resave_after_interrupted_save(process_id: int, coordinator: str, checkpoint_path: str) -> np.ndarray:
     with _distributed_process(process_id, coordinator):
         mesh = Mesh(np.array(jax.devices()), ("replica",))
@@ -186,19 +196,7 @@ def _resave_after_interrupted_save(process_id: int, coordinator: str, checkpoint
                 pathlib.Path(checkpoint_path, _MANIFEST_LOCK).touch()
             barrier_sync()
             _save_halves(checkpoint_path, split, values)
-            restored = tree_deserialize_leaves_tensorstore(
-                checkpoint_path,
-                {
-                    name: jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split)
-                    for name in _SHARED_ARRAY_NAMES
-                },
-            )
-            return np.stack(
-                [
-                    np.asarray(multihost_utils.process_allgather(restored[name], tiled=True))
-                    for name in _SHARED_ARRAY_NAMES
-                ]
-            )
+            return _restore_halves(checkpoint_path, split, values)
 
 
 def resave_after_interrupted_save_across_processes() -> list[np.ndarray]:
@@ -214,25 +212,16 @@ def _fitting_multi_process_save(process_id: int, coordinator: str, checkpoint_pa
         values = np.arange(DISTRIBUTED_ARRAY_SIZE, dtype=np.float32)
         with jax.set_mesh(mesh):
             _save_halves(checkpoint_path, split, values)
-            restored = tree_deserialize_leaves_tensorstore(
-                checkpoint_path,
-                {
-                    name: jax.ShapeDtypeStruct(values.shape, values.dtype, sharding=split)
-                    for name in _SHARED_ARRAY_NAMES
-                },
-            )
-            return np.stack(
-                [
-                    np.asarray(multihost_utils.process_allgather(restored[name], tiled=True))
-                    for name in _SHARED_ARRAY_NAMES
-                ]
-            )
+            return _restore_halves(checkpoint_path, split, values)
 
 
-def fitting_multi_process_save_manifest_versions() -> tuple[int, list[np.ndarray]]:
-    """Save three arrays fitting the staging budget across two processes and return OCDBT generation count."""
+def fitting_multi_process_save_generation() -> tuple[int, list[np.ndarray]]:
+    """Save three arrays fitting the staging budget across two processes.
+
+    Returns the latest OCDBT manifest generation number and the arrays each process restored.
+    """
     with TemporaryDirectory() as tmpdir:
-        checkpoint_path = f"{tmpdir}/step-10"
+        checkpoint_path = f"{tmpdir}/checkpoint"
         restored = _run_on_distributed_processes(_fitting_multi_process_save, checkpoint_path)
         base = ts.KvStore.open({"driver": "file", "path": checkpoint_path}).result()
         manifest = ts.ocdbt.dump(base).result()

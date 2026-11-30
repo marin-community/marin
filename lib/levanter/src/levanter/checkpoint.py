@@ -44,7 +44,6 @@ from levanter._debug_logging import flush_debug_output
 from levanter.tensorstore_serialization import (
     TensorStoreReadConfig,
     TensorStoreWriteConfig,
-    has_live_writer_lease,
     tree_deserialize_leaves_tensorstore,
     tree_serialize_leaves_tensorstore,
 )
@@ -55,6 +54,7 @@ logger = logging.getLogger(__name__)
 CHECKPOINT_METADATA_FILENAME = "metadata.json"
 _OBJECT_STORE_SCHEMES = frozenset({"s3", "s3a", "gs", "gcs"})
 _STEP_DIR_RE = re.compile(r"step-\d+")
+_INCOMPLETE_CHECKPOINT_IDLE = timedelta(minutes=10)
 
 _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_SNAPSHOT)
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
@@ -484,8 +484,9 @@ class Checkpointer:
             dt_now_injection: a function that returns the current time. useful for testing
             delete_old_temp_checkpoints: if True, carry forward temporary checkpoints discovered at startup so the
                 next successful save can prune them according to keep_last_temporary_checkpoints, and asynchronously
-                remove abandoned incomplete ``step-*`` directories (missing ``metadata.json`` and any live writer lease)
-                under ``base_path`` and ``temporary_base_path``.
+                remove abandoned incomplete ``step-<N>`` directories (no ``metadata.json`` and idle for ten
+                minutes) under local ``base_path`` and ``temporary_base_path``. Saves wait
+                until those removals finish.
             keep_last_temporary_checkpoints: number of complete temporary checkpoints to retain after a temporary
                 checkpoint commits successfully. Set to 0 to delete temporary checkpoints after they commit. Permanent
                 checkpoints still clean up temporary checkpoints because they supersede them for recovery.
@@ -512,6 +513,7 @@ class Checkpointer:
         self._temporary_checkpoints = []
         self._checkpoint_request_lock = threading.Lock()
         self._requested_retention: CheckpointRetention | None = None
+        self._startup_removals: set[str] = set()
 
         # ensure that the step_policies are sorted. We could sort, but instead we'll just insist that they are sorted
         # since it's probably a typo if they aren't
@@ -553,6 +555,7 @@ class Checkpointer:
                 "Found abandoned incomplete checkpoints %s; queueing for removal.",
                 incomplete_checkpoints,
             )
+            self._startup_removals.update(incomplete_checkpoints)
             for path in incomplete_checkpoints:
                 self._rm_checkpoint(path)
 
@@ -631,6 +634,10 @@ class Checkpointer:
                 my_should_save = True
                 my_save_permanent_ckpt = False
 
+        # A save may reuse an abandoned step directory, so process 0 finishes removing those before the
+        # broadcast below lets any process start writing.
+        while self._startup_removals:
+            time.sleep(0.2)
         should_save, save_permanent_ckpt = broadcast_one_to_all(
             jnp.array([my_should_save, my_save_permanent_ckpt], dtype=jnp.bool_)
         )
@@ -842,6 +849,7 @@ class Checkpointer:
             checkpoint = self._async_checkpoint_remover_queue.get(block=True)
             self._checkpoint_being_removed = checkpoint
             self._do_rm_checkpoint(checkpoint)
+            self._startup_removals.discard(checkpoint)
             self._checkpoint_being_removed = None
 
 
@@ -1266,13 +1274,20 @@ def _discover_checkpoint_candidates_single(
     return sorted(candidates, key=_checkpoint_candidate_sort_key)
 
 
-def _list_child_directories(
-    checkpoint_path: str, fs: AbstractFileSystem | None = None
-) -> tuple[AbstractFileSystem, list[str]]:
+def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSystem | None = None) -> list[str]:
+    """Discover valid checkpoint directories in a single root path.
+
+    Uses a single delimited listing of the root. Globbing ``<root>/*`` instead would make object
+    stores enumerate every object below the root -- every tensorstore chunk of every saved step --
+    only to discard all but the first level.
+    """
     fs, _ = _get_fs_and_plain_path(checkpoint_path, fs=fs)
     base_path_protocol = urllib.parse.urlparse(str(checkpoint_path)).scheme
 
-    def maybe_unstrip_protocol(path: str) -> str:
+    def is_checkpoint_dir(path: str):
+        return fs.exists(os.path.join(path, CHECKPOINT_METADATA_FILENAME))
+
+    def maybe_unstrip_protocol(path: str):
         if base_path_protocol != "" and urllib.parse.urlparse(path).scheme == "":
             return f"{base_path_protocol}://{path}"
         return path
@@ -1282,34 +1297,33 @@ def _list_child_directories(
     except FileNotFoundError:
         entries = []
 
-    return fs, [maybe_unstrip_protocol(e["name"]) for e in entries if e["type"] == "directory"]
-
-
-def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSystem | None = None) -> list[str]:
-    """Discover valid checkpoint directories in a single root path.
-
-    Uses a single delimited listing of the root. Globbing ``<root>/*`` instead would make object
-    stores enumerate every object below the root -- every tensorstore chunk of every saved step --
-    only to discard all but the first level.
-    """
-    fs, ckpt_dirs = _list_child_directories(checkpoint_path, fs=fs)
+    ckpt_dirs = [maybe_unstrip_protocol(e["name"]) for e in entries if e["type"] == "directory"]
     ckpt_dirs.append(checkpoint_path)
-    return sorted(d for d in ckpt_dirs if fs.exists(prefix_join(d, CHECKPOINT_METADATA_FILENAME)))
+    return sorted(d for d in ckpt_dirs if is_checkpoint_dir(d))
 
 
 def _discover_incomplete_checkpoint_paths_single(checkpoint_path: str) -> list[str]:
-    """Discover abandoned ``step-*`` directories lacking ``metadata.json`` and an active writer lease."""
-    fs, child_dirs = _list_child_directories(checkpoint_path)
+    """Discover abandoned ``step-<N>`` directories under a local root.
+
+    A directory is abandoned when it lacks ``metadata.json`` and neither it nor any immediate child
+    (the OCDBT manifest, data directory, or writer lease) changed within
+    ``_INCOMPLETE_CHECKPOINT_IDLE``. A live save rewrites one of them with every manifest commit and
+    writer-lease refresh, and writes ``metadata.json`` shortly after its last commit. Object stores
+    have no such signal, so their roots are skipped.
+    """
+    root = StoragePath(checkpoint_path)
+    if not root.is_local or not root.isdir():
+        return []
+    idle_since = datetime.datetime.now(datetime.timezone.utc) - _INCOMPLETE_CHECKPOINT_IDLE
     incomplete: list[str] = []
-    for candidate in child_dirs:
-        name = os.path.basename(candidate.rstrip("/"))
-        if not _STEP_DIR_RE.fullmatch(name):
+    for candidate in root.ls():
+        if not _STEP_DIR_RE.fullmatch(candidate.name) or not candidate.isdir():
             continue
-        if fs.exists(prefix_join(candidate, CHECKPOINT_METADATA_FILENAME)):
+        if (candidate / CHECKPOINT_METADATA_FILENAME).exists():
             continue
-        if has_live_writer_lease(candidate):
+        if any(path.mtime() > idle_since for path in [candidate, *candidate.ls()]):
             continue
-        incomplete.append(candidate)
+        incomplete.append(str(candidate))
     return sorted(incomplete)
 
 

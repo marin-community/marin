@@ -1515,11 +1515,16 @@ def test_prune_skips_delete_prefix_when_object_store_metadata_delete_fails(tmp_p
     assert not delete_prefix_called
 
 
+def _make_idle(*paths: pathlib.Path) -> None:
+    idle = time.time() - checkpoint_module._INCOMPLETE_CHECKPOINT_IDLE.total_seconds() - 5
+    for path in paths:
+        os.utime(path, (idle, idle))
+
+
 def test_checkpointer_startup_cleans_abandoned_incomplete_checkpoints(tmp_path):
     base_path = tmp_path / "checkpoints"
     temp_path = tmp_path / "temporary"
 
-    # Seed one complete checkpoint, two abandoned incomplete step dirs, and one unrelated dir.
     complete_dir = base_path / "step-100"
     complete_dir.mkdir(parents=True)
     (complete_dir / checkpoint_module.CHECKPOINT_METADATA_FILENAME).write_text(
@@ -1527,23 +1532,17 @@ def test_checkpointer_startup_cleans_abandoned_incomplete_checkpoints(tmp_path):
     )
     abandoned_base = base_path / "step-150"
     abandoned_base.mkdir(parents=True)
-    (abandoned_base / "manifest.ocdbt").write_text("partial")
-
     abandoned_temp = temp_path / "step-200"
     abandoned_temp.mkdir(parents=True)
-    (abandoned_temp / "manifest.ocdbt").write_text("partial")
-
     unrelated_dir = base_path / "metrics"
     unrelated_dir.mkdir(parents=True)
-    (unrelated_dir / "keep.txt").write_text("ok")
+    _make_idle(complete_dir, abandoned_base, abandoned_temp, unrelated_dir)
 
-    # Respect delete_old_temp_checkpoints=False.
     disabled = Checkpointer(base_path, None, [], temporary_base_path=temp_path, delete_old_temp_checkpoints=False)
     disabled.wait_until_finished()
     assert abandoned_base.exists()
     assert abandoned_temp.exists()
 
-    # Enabled startup cleans abandoned step-* directories without touching complete or unrelated dirs.
     checkpointer = Checkpointer(base_path, None, [], temporary_base_path=temp_path, delete_old_temp_checkpoints=True)
     checkpointer.wait_until_finished()
     assert complete_dir.exists()
@@ -1552,20 +1551,19 @@ def test_checkpointer_startup_cleans_abandoned_incomplete_checkpoints(tmp_path):
     assert not abandoned_temp.exists()
 
 
-def test_checkpointer_startup_keeps_incomplete_checkpoint_with_live_writer_lease(tmp_path):
+def test_checkpointer_startup_keeps_recently_written_incomplete_checkpoint(tmp_path):
     base_path = tmp_path / "checkpoints"
     live_dir = base_path / "step-300"
     live_dir.mkdir(parents=True)
     lease_path = live_dir / tensorstore_serialization._WRITER_LEASE_NAME
     lease_path.write_text("other-host 1\n")
+    _make_idle(live_dir)
 
     checkpointer = Checkpointer(base_path, None, [], delete_old_temp_checkpoints=True)
     checkpointer.wait_until_finished()
     assert live_dir.exists()
 
-    # Once the remote lease goes stale, a subsequent startup removes the abandoned directory.
-    stale = time.time() - (tensorstore_serialization._WRITER_LEASE_STALE_S + 5)
-    os.utime(lease_path, (stale, stale))
+    _make_idle(lease_path)
     checkpointer_after = Checkpointer(base_path, None, [], delete_old_temp_checkpoints=True)
     checkpointer_after.wait_until_finished()
     assert not live_dir.exists()
