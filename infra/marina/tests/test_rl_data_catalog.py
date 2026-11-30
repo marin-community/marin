@@ -377,7 +377,9 @@ def test_loader_refuses_an_incomplete_lifecycle_inventory_before_selecting_the_l
     publish_sample(root, "snapshot")
     catalog = CurationCatalog(root)
     before = catalog_query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
-    with pytest.raises(ValueError, match="Complete lifecycle inventory omits catalog sources"):
+    # The frozen-lifecycle guard runs before staging, so an empty inventory is
+    # refused there first: every source is absent from the frozen lifecycle.
+    with pytest.raises(ValueError, match="Frozen payload/lifecycle mismatch"):
         load_surveyed_catalog(
             catalog, catalog_query, catalog_backend_map(catalog), catalog_identity_map(catalog), lifecycle=()
         )
@@ -1773,7 +1775,7 @@ def test_release_load_keeps_unpopulated_excluded_inventory_without_fingerprint(
         expected_browse_source_count=0,
         measured_module=__file__,
         measured_revision="test",
-        measured_sha256="a" * 64,
+        measured_sha256=hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest(),
         measured_schema_sha256=backend.schema_sha256,
     )
     result = run_catalog_load(
