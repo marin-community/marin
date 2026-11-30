@@ -69,7 +69,7 @@ JOB_TIMEOUT = 259200
 # and its weight grew with every lane's landing until it crossed iris's 25MB
 # bundle cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
 BUNDLE_SOURCE_ROOTS = (
-    "experiments/post_training/task_curation/",
+    "experiments/",
     "lib/",
     "infra/",
     "config/",
