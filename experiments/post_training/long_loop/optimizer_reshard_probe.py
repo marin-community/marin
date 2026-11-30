@@ -109,6 +109,8 @@ def driver(args, worker_type):
         identities = ray.get(
             actors.async_init_model(cfg.trainer.policy.model.path, num_training_steps=cfg.trainer.max_steps)
         )
+        if len({row["gpu_uuid"] for row in identities}) != len(identities):
+            raise ValueError("Reshard actors share a physical GPU")
 
         def call(method, *values, **kwargs):
             return ray.get(actors.async_run_ray_method("pass_through", method, *values, **kwargs))
@@ -123,6 +125,7 @@ def driver(args, worker_type):
             "source": os.environ["GIT_COMMIT"],
             "step": args.step,
             "policy_ranks": len(identities),
+            "identities": identities,
         }
         if args.phase == "convert":
             if io.exists(prefix_join(args.converted_checkpoint, "policy")):
