@@ -59,6 +59,7 @@ from taskcompendium.backend_requirements import (
 )
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.tests.admission_fixtures import (
     load_fixture_catalog as load_surveyed_catalog,
 )
@@ -77,14 +78,13 @@ from infra.marina.apps.rl_data_catalog.server.catalog_text import (
     encode_catalog_value,
 )
 from infra.marina.apps.rl_data_catalog.server.evidence_content import pack_content
+from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle
+from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
 from infra.marina.apps.rl_data_catalog.server.restrictions import (
     declaration_restriction,
     require_public_data,
     restriction_overrides,
 )
-from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle
-from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
-from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from infra.marina.apps.rl_data_catalog.tests.private_tier_fixtures import (
     FIXTURE_DATASET,
     FIXTURE_REVISION,
@@ -832,6 +832,11 @@ def test_license_ban_redacts_existing_content_and_invalidates_inventory_cache(
                 source.id: license_lifecycle(source.declaration.model_dump(mode="json"))
                 for source in catalog.sources(catalog.current().snapshot_id)
             }
+            assert all(declaration["status"] == "Excluded" for declaration in declarations.values())
+            assert all(
+                any(claim["reason"] == "license-ban" for claim in declaration["exclusion_claims"])
+                for declaration in declarations.values()
+            )
             load_surveyed_catalog(
                 catalog,
                 catalog_query,
