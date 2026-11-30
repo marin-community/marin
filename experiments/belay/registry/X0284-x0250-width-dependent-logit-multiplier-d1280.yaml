@@ -36,3 +36,10 @@ trials:
   steps: 20023
   baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
   step_time_change: +4%
+potential:
+  score: 6
+  rationale: −0.0096 at equal steps on competitive-d1280 (one rung, +4% s/step); equal time, other rungs and hero-mfu not
+    run → 6
+  model: claude-opus-5-5
+  date: '2026-11-30'
+  inputs_digest: 38008f8683a0
