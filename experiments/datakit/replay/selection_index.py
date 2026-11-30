@@ -562,10 +562,20 @@ def validate_positions(
     positions: dict[str, np.ndarray],
     store_indexes: dict[str, StoreIndex],
     sft_plans: list[SourcePlan],
+    *,
+    check_total: bool = True,
 ) -> dict[str, int]:
-    """Validate the replay: every row used exactly once, every pack drawn once.
+    """Validate the replay: every row consumed, every pack drawn exactly once.
 
-    Returns per-source token totals consumed by the run.
+    A position maps to one packed sequence, which covers many rows, so the
+    per-source invariants are: every row has a position, and the number of
+    distinct positions equals the pack count (distinct positions = distinct
+    packs drawn; the sampler draws ``packed_sequences`` packs in total, so
+    equality means each was drawn exactly once).
+
+    Returns per-source token totals consumed by the run (actual document
+    tokens; positions are ``allocations_tokens = packs x context`` and are
+    checked separately in :func:`build_component_plan`).
     """
     total_packed = 0
     tokens_consumed: dict[str, int] = {}
@@ -574,19 +584,15 @@ def validate_positions(
         store_index = store_indexes[plan.name]
         if arr.min() < 0:
             raise ValueError(f"{plan.name}: {int((arr < 0).sum())} rows never consumed")
-        used_positions, counts = np.unique(arr, return_counts=True)
-        if not np.all(counts == 1):
-            raise ValueError(
-                f"{plan.name}: {int((counts != 1).sum())} read positions used more than once "
-                "by this source (a position must map to exactly one packed sequence)"
-            )
+        used_positions = np.unique(arr)
         if len(used_positions) != plan.packed_sequences:
             raise ValueError(
-                f"{plan.name}: {len(used_positions)} distinct positions for " f"{plan.packed_sequences} packed sequences"
+                f"{plan.name}: {len(used_positions)} distinct read positions for "
+                f"{plan.packed_sequences} packed sequences"
             )
         total_packed += len(used_positions)
         tokens_consumed[plan.name] = int(store_index.doc_tokens.sum())
-    if total_packed != EXPECTED_TOTAL_PACKED:
+    if check_total and total_packed != EXPECTED_TOTAL_PACKED:
         raise ValueError(f"Total packed sequences {total_packed} != {EXPECTED_TOTAL_PACKED}")
     return tokens_consumed
 
@@ -658,8 +664,8 @@ def build_selection_index(
         logger.info("loaded %s: %d rows", splan.name, store_indexes[splan.name].total_rows)
 
     positions = replay_sampler(sft_plans, component_order, block_counts, store_indexes=store_indexes)
-    if validate and not limit_sources:
-        validate_positions(positions, store_indexes, sft_plans)
+    if validate:
+        validate_positions(positions, store_indexes, sft_plans, check_total=not limit_sources)
     return positions, store_indexes
 
 
@@ -722,8 +728,8 @@ def main() -> None:
         "--replay-json", default=REPLAY_JSON_PATH, help="Path to replay_skew8.json at the launcher commit"
     )
     parser.add_argument("--output", default="selection_index.parquet", help="Output parquet path (local or gs://)")
-    parser.add_argument("--limit-sources", type=int, default=None, help="Only replay N smallest sources (smoke test)")
-    parser.add_argument("--no-validate", action="store_true", help="Skip the full-run validation gate")
+    parser.add_argument("--limit-sources", type=int, default=None, help="Only replay N smallest sources (tiny fixture)")
+    parser.add_argument("--no-validate", action="store_true", help="Skip the validation gate")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
