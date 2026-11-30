@@ -6,6 +6,11 @@ declares `marin-eval-metadata`, a GCS bucket for eval run records. Its `model-fe
 also holds the serve dashboard's model-feedback reports from GCP workers
 (`lib/marin/src/marin/inference/model_feedback.py`).
 
+The shared instance uses 4 vCPUs and 16 GiB (`db-custom-4-16384`). Atlas import and
+audit queries share this capacity with the other metadata applications. Changing
+the tier restarts the instance; coordinate the window with active loaders and
+verify application reads after the update.
+
 The instance has a public IP with no authorized networks, so nothing dials it directly.
 Consumers connect through the Cloud SQL connector/auth-proxy — Cloud Run mounts the socket
 under `/cloudsql` (see `iac.gcp.cloud_run.CloudRunService.cloudsql_instances`).

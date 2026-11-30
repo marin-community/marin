@@ -32,6 +32,7 @@ def main() -> None:
             project=PROJECT,
             region=REGION,
             instance_name=INSTANCE,
+            tier="db-custom-4-16384",
             databases=("grafana", "evals"),
             password_secrets=("cloudsql-grafana-password", "cloudsql-evals-password"),
         ),
