@@ -1,9 +1,12 @@
-import { GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS, signals } from './contracts.js';
+import { GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, ROLLOUT_CARD, rolloutSignals,
+  SAMPLE_SLICE_MS, signals } from './contracts.js';
 import { startupPhases } from './phases.js';
 
 export const BUCKET_MS = 10_000;
 export const MAX_COUNTER_GAP_MS = 15_000;
 export const MIN_SUMMARY_BUCKET_MS = 2 * MAX_COUNTER_GAP_MS;
+// Finelog timestamps the two records separately. vLLM scrapes are seconds apart.
+export const MAX_SCRAPE_SKEW_MS = 50;
 const MAX_ENGINES = 64;
 
 function parseObject(value) {
@@ -55,7 +58,7 @@ function counterIntervals(rows) {
   for (let i = 1; i < snapshots.length; i++) {
     const [start, before] = snapshots[i - 1];
     const [end, after] = snapshots[i];
-    if (after >= before && end - start <= MAX_COUNTER_GAP_MS) {
+    if (Number.isFinite(before) && Number.isFinite(after) && after >= before && end - start <= MAX_COUNTER_GAP_MS) {
       intervals.push({ start, end, rate: (after - before) * 1000 / (end - start) });
     }
   }
@@ -77,6 +80,10 @@ function overlap(a, b) {
 
 export function cumulativeRate(rows, window) {
   const groups = bySeries(rows.filter((row) => Number.isFinite(row.value)), counterKey);
+  return ratesBySeries(groups, window);
+}
+
+function ratesBySeries(groups, window) {
   const target = bins(window);
   if (!groups.size) return target;
   const totals = target.map(() => ({ integral: 0, coverage: 0, first: Infinity, last: -Infinity }));
@@ -109,8 +116,28 @@ function cumulativeMean(rows, window, countName) {
   if (!totalSeries.size || totalSeries.size !== countSeries.size ||
       [...totalSeries].some((key) => !countSeries.has(key))) return [];
 
-  const requestRates = cumulativeRate(counts, window);
-  return cumulativeRate(totals, window).map((bin, index) => {
+  const sumSamples = new Map();
+  const countSamples = new Map();
+  for (const [key, series] of bySeries([...totals, ...counts], counterKey)) {
+    const scrapes = [];
+    for (const row of series.sort(byTime)) {
+      if (!scrapes.length || row.timestamp_ms - scrapes.at(-1).at(-1).timestamp_ms > MAX_SCRAPE_SKEW_MS) {
+        scrapes.push([]);
+      }
+      scrapes.at(-1).push(row);
+    }
+    const makeSamples = (isCount) => scrapes.map((scrape) => {
+      const [first, second] = scrape;
+      const matched = scrape.length === 2 && first.name !== second.name;
+      const sample = (first.name === countName) === isCount ? first : second;
+      return { timestamp_ms: first.timestamp_ms, value: matched ? sample.value : null };
+    });
+    sumSamples.set(key, makeSamples(false));
+    countSamples.set(key, makeSamples(true));
+  }
+
+  const requestRates = ratesBySeries(countSamples, window);
+  return ratesBySeries(sumSamples, window).map((bin, index) => {
     const rate = requestRates[index].value;
     return { ...bin, value: rate > 0 && bin.value !== null ? bin.value / rate : null };
   });
@@ -304,12 +331,12 @@ function entriesForSignal(id, s, rows, window, phases) {
     : (samples) => points(samples, s, window);
   if (s.transform === 'waitTime') {
     add(waitTime(phases.filter((phase) => phase.kind === 'rollout_wait'), phases, window));
+  } else if (!matching.length) {
+    add([]);
   } else if (s.transform === 'concurrency') {
     add(concurrency(matching, window));
   } else if (s.transform === 'batchTotal') {
     add(batchTotals(matching, rows, window));
-  } else if (s.transform === 'unavailable') {
-    add([]);
   } else if (s.dimension || s.metricPattern) {
     const named = bySeries(matching, (row) => splitName(row, s));
     if (s.facet === 'eval_suite') named.delete('all');
@@ -409,12 +436,53 @@ function addPerGpuRates(series, inferenceGpus) {
   }
 }
 
-export function createDetailSeries(rawRows, window, card, inferenceGpus) {
+export function createDetailSeries(rawRows, window, card, run) {
   const rows = rawRows.map(decode).sort(byTime);
   const series = Object.fromEntries(metricSignals(card)
     .map(([id, signal]) => [id, entriesForSignal(id, signal, rows, window, [])]));
-  addPerGpuRates(series, inferenceGpus);
+  if (card === ROLLOUT_CARD) {
+    attachPromptOccupancy(rows, series.promptWait[0].data, window, {
+      startMs: run.start_ms, endMs: run.end_ms, trainingRows: run.trainingRows,
+    });
+    return { ...series, ...dispatchWaitTimes(rows, window) };
+  }
+  addPerGpuRates(series, run.inferenceGpus);
   return series;
+}
+
+function createRolloutSummarySeries(rows, window, bucketMs) {
+  const buckets = bins(window, bucketMs);
+  const byName = bySeries(rows, (row) => row.name);
+  return Object.fromEntries(rolloutSignals.map(([id, signal]) => {
+    const samples = byName.get(id) ?? [];
+    if (signal.transform === 'batchTotal') {
+      const totals = new Map();
+      for (const row of samples) {
+        const t = row.bucket_start;
+        if (t < window.from || t >= window.to) continue;
+        const key = stableJson([t, row.reason]);
+        const point = totals.get(key) ?? { t, recorded: t, step: row.reason, value: 0 };
+        point.value += row.value;
+        totals.set(key, point);
+      }
+      return [id, [plotSeries(id, signal, [...totals.values()].sort((a, b) => a.t - b.t))]];
+    }
+
+    const rate = ['eventRate', 'deltaRate'].includes(signal.transform);
+    const mean = ['spanDuration', 'points'].includes(signal.transform) && id !== 'queue';
+    const label = mean ? 'Mean ' + signal.label[0].toLowerCase() + signal.label.slice(1) : signal.label;
+    const summary = { ...signal, distribution: false, label };
+    const groups = samples.length ? bySeries(samples, (row) => row.reason) : new Map([[null, []]]);
+    return [id, [...groups].map(([reason, values]) => {
+      const byStart = new Map(values.map((row) => [row.bucket_start, row.value]));
+      const data = buckets.map((bin) => {
+        const value = byStart.get(bin.start);
+        if (value == null) return bin;
+        return rate ? { ...bin, count: value, value: value * 1000 / (bin.end - bin.start) } : { ...bin, value };
+      });
+      return plotSeries(id, summary, data, reason, reason);
+    })];
+  }));
 }
 
 function createBucketSeries(rows, buckets, card, inferenceGpus, kind) {
@@ -438,6 +506,7 @@ function createBucketSeries(rows, buckets, card, inferenceGpus, kind) {
 }
 
 export function createSummarySeries(rows, window, bucketMs, card, inferenceGpus) {
+  if (card === ROLLOUT_CARD) return createRolloutSummarySeries(rows, window, bucketMs);
   return createBucketSeries(rows, bins(window, bucketMs), card, inferenceGpus);
 }
 

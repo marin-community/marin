@@ -41,6 +41,7 @@ from .query_contract import (
     MIN_SUMMARY_BUCKET_MS,
     MIN_WINDOW_MS,
     RAW_METRIC_WINDOW_MS,
+    ROLLOUT_CARD,
     SAMPLE_BATCH_SIZE,
     SAMPLE_SLICE_MS,
     SPAN_LOOKAHEAD_MS,
@@ -175,6 +176,15 @@ def _search_window(date_hint: str | None) -> Window:
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
     limit = queries.CHOICE_LIMIT + 1
+    if date_hint and search.end - search.start > DAY_MS:
+        # A run that ended on its start date needs only one day of records.
+        day = Window(search.start, search.start + DAY_MS)
+        rows = read(queries.lifecycle_sql(run, day), limit)
+        if len(rows) == 1:
+            match = RunMatch(**rows[0])
+            if match.start_ms is not None and match.end_ms is not None:
+                return match
+
     matches: list[RunMatch] = []
     if queries.is_execution_id(run):
         matches = [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), limit)]
@@ -308,8 +318,12 @@ def _read_metrics(
     duration = visible.end - visible.start
     summary_only = card == FLEET_CARD or card in INFERENCE_TAB_GROUPS
     if not summary_only and duration <= RAW_METRIC_WINDOW_MS and after is None:
-        rows = _read_telemetry(read, execution, visible, card)
-        return _window_response({"rows": telemetry_rows(rows)})
+        try:
+            rows = _read_telemetry(read, execution, visible, card)
+            return _window_response({"rows": telemetry_rows(rows)})
+        except RunError as error:
+            if card != ROLLOUT_CARD or error.status != 422:
+                raise
 
     bucket_ms = max(MIN_SUMMARY_BUCKET_MS, math.ceil(duration / (METRIC_POINTS * BUCKET_MS)) * BUCKET_MS)
     start = visible.start if after is None else after
@@ -317,17 +331,21 @@ def _read_metrics(
         raise RunError(400, "Use Hublot's next time range to continue loading metrics.")
     # Finish on a bucket boundary so adjacent requests can share counter samples.
     scan_limit = BACKGROUND_SUMMARY_SCAN_MS if background else SUMMARY_SCAN_MS
-    if card in INFERENCE_TAB_GROUPS:
+    if card == ROLLOUT_CARD:
+        scan_limit = BACKGROUND_SUMMARY_SCAN_MS
+    elif card in INFERENCE_TAB_GROUPS:
         # A short first page lets charts draw while the remaining pages load.
         first_long_page = after is None and duration > INFERENCE_TAB_SCAN_MS
         scan_limit = INFERENCE_TAB_FIRST_PAGE_MS if first_long_page else INFERENCE_TAB_SCAN_MS
     scan_ms = max(1, scan_limit // bucket_ms) * bucket_ms
     end = min(start + scan_ms, visible.end)
-    rows = _summary_rows(
-        read,
-        queries.detail_summary_sql(execution, Window(start, end), card, bucket_ms),
-        METRIC_POINTS * DETAIL_SERIES_COUNTS[card],
-    )
+    page = Window(start, end)
+    if card == ROLLOUT_CARD:
+        sql = queries.rollout_summary_sql(execution, page, visible, bucket_ms)
+        rows = _summary_rows(read, sql, MAX_WINDOW_ROWS)
+    else:
+        sql = queries.detail_summary_sql(execution, page, card, bucket_ms)
+        rows = _summary_rows(read, sql, METRIC_POINTS * DETAIL_SERIES_COUNTS[card])
     return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
 
 
@@ -418,6 +436,8 @@ def create_api(_services: Services) -> FastAPI:
         until: str = "",
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card)
+        if card == ROLLOUT_CARD:
+            raise RunError(400, "Load rollout metrics through the window endpoint.")
         times = until.split(",")
         if len(times) > SAMPLE_BATCH_SIZE or any(re.fullmatch(r"[0-9]{13}", time) is None for time in times):
             raise RunError(400, "Choose sample times within the selected range.")

@@ -328,15 +328,22 @@ export const deferredCards = new Set(Object.values(inferenceSignals)
   .map((signal) => signal.subject));
 
 export const FLEET_CARD = 'fleet';
+export const ROLLOUT_CARD = 'rolloutMetrics';
+export const rolloutSignals = Object.entries(signals).filter(([, signal]) =>
+  signal.name?.startsWith('rollout_') || signal === signals.rolloutsPerGroup);
+const rolloutSignalIds = new Set(rolloutSignals.map(([id]) => id));
+export const rolloutCards = new Set(Object.entries(cards).filter(([, card]) =>
+  [...card.series, ...(card.context ?? [])].some((id) => rolloutSignalIds.has(id))).map(([id]) => id));
 const fleetSignals = new Set(['promptTokens', 'generation', 'running', 'waiting']);
 export const inferenceMetricCards = { requests: 'inference', s: 'inferenceTiming', '%': 'inferenceCache' };
-export const metricCards = new Set([...deferredCards, ...Object.values(inferenceMetricCards)]);
+export const metricCards = new Set([...deferredCards, ...Object.values(inferenceMetricCards), ROLLOUT_CARD]);
 export const inferenceTabGroups = {
   inferenceDefaults: [...deferredCards],
-  inferenceOtherTabs: [...metricCards].filter((id) => !deferredCards.has(id)),
+  inferenceOtherTabs: [inferenceMetricCards.s, inferenceMetricCards['%']],
 };
 
 export function metricSignals(card) {
+  if (card === ROLLOUT_CARD) return rolloutSignals;
   const entries = Object.entries(inferenceSignals);
   if (card === FLEET_CARD) return entries.filter(([id]) => fleetSignals.has(id));
   if (inferenceTabGroups[card]) return inferenceTabGroups[card].flatMap(metricSignals);

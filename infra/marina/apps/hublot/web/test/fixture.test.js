@@ -83,23 +83,23 @@ test('overview samples fill gaps across a long run after the first graph reads',
   }
 });
 
-test('inference timing weights engines by completed requests and leaves gaps on resets', () => {
+test('inference timing pairs skewed scrapes and leaves gaps on missing counts and resets', () => {
   const rows = (phase, engine, samples) => samples.flatMap(([timestamp, seconds, requests]) =>
-    [['sum', seconds], ['count', requests]].map(([suffix, value]) => ({
-      ...counter(engine, timestamp, value),
+    [['sum', seconds], ['count', requests]].filter(([, value]) => value !== null).map(([suffix, value]) => ({
+      ...counter(engine, timestamp + (suffix === 'count' ? 1 : 0), value),
       name: 'request_' + phase + '_time_seconds_' + suffix,
       attributes_json: { engine, metric_source: 'vllm', source_kind: 'histogram', source_temporality: 'cumulative_snapshot' },
     })));
   const samples = [
     ...rows('prefill', 'a', [[0, 0, 0], [10_000, 3, 2], [20_000, 3, 2], [30_000, 4, 1], [40_000, 6, 3]]),
     ...rows('prefill', 'b', [[0, 0, 0], [10_000, 15, 6], [20_000, 15, 6], [30_000, 25, 10], [40_000, 29, 12]]),
-    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2]]),
+    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2], [15_000, 19, null], [20_000, 24, 4], [30_000, 30, 6]]),
   ];
   const { series } = createMeasurements(samples, window);
   const round = ({ value }) => value === null ? null : Number(value.toFixed(6));
   assert.deepEqual(series.prefillTime[0].data.map(round), [2.25, null, null, 1.5, null]);
   assert.equal(round(series.prefillTime[1].data[0]), 1.5);
-  assert.equal(round(series.decodeTime[0].data[0]), 7);
+  assert.deepEqual(series.decodeTime[0].data.map(round), [7, null, 3, null, null]);
 
   const incomplete = samples.filter((row) => row.attributes_json.engine !== 'b' || !row.name.endsWith('_sum'));
   const { series: partial } = createMeasurements(incomplete, window);

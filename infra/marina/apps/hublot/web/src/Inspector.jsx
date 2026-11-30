@@ -430,7 +430,7 @@ export function InspectorCard({
   const distributions = series.filter((signal) => signal.distribution);
   const distribution = distributionOpen ?
     distributions.find((signal) => signal.id === distributionChoice) ?? distributions[0] : null;
-  const grouped = series.find((s) => definition.summaries?.[s.id]);
+  const grouped = series.find((s) => definition.summaries?.[s.id] && !(detail?.rollout && detail.bucketMs));
   const summaryCount = grouped?.data.filter((p) => inRange(p, range)).length;
   let caption = '';
   if (perGpu) caption = model.run.inferenceGpus + ' configured inference GPUs';
@@ -460,7 +460,7 @@ export function InspectorCard({
       {!detail.detailError && <button type="button" className="related-card" onClick={onRetryMetrics}>Retry overview</button>}
     </div>}
     {detail && <div className="metric-resolution">
-      {detail.fine && <span>Detail · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
+      {detail.fine && <span>{detail.rollout && detail.bucketMs ? 'Rollout buckets' : 'Detail'} · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
       {detail.partial && <span>Detail loading · {detail.bucketMs / 1000} s per point</span>}
       {detail.sampled && <span>Sampled overview · up to {SAMPLE_SLICE_MS / 1000} s per slice</span>}
       {!detail.fine && <button type="button" className="related-card" onClick={onLoadDetail}
@@ -539,7 +539,9 @@ export function InspectorCard({
             <div className="help-popover">
               <p>{definition.helpByUnit?.[unit] ?? definition.help}</p>
               {perGpu && <p>Per GPU divides the fleet rate by the configured inference GPU count.</p>}
-              {detail && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
+              {detail?.rollout && <p>Wide ranges show rollout counts and durations in time buckets.
+                Select ten minutes or less to see individual attempts and wait distributions.</p>}
+              {detail && !detail.rollout && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
                 Load detail moves this chart to the front. Select ten minutes or less for 10-second points and per-engine charts.</p>}
             </div>
           </details>

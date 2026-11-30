@@ -7,7 +7,7 @@ import { ChartLegend, FlowLegend, TimeLegend } from './Legends.jsx';
 import {
   BACKGROUND_READ_PAUSE_MS, cards, deferredCards, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
   flowGraph, GRAPH_SAMPLE_LIMIT, inferenceMetricCards, inferenceTabGroups, metricCards, MIN_WINDOW_MS,
-  RAW_METRIC_WINDOW_MS, SAMPLE_BATCH_SIZE,
+  RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutCards, SAMPLE_BATCH_SIZE,
 } from './contracts.js';
 import { cardsWithSamples, elapsed, hasValues, shortName, utc } from './display.js';
 import {
@@ -24,7 +24,7 @@ const metricCacheSize = 3;
 const sampledPrefix = 'sampled:';
 const runReadSteps = 2;
 const dashboardReadSteps = runReadSteps + metricCards.size;
-const metricOrder = Object.values(inferenceTabGroups).flat();
+const metricOrder = [...Object.values(inferenceTabGroups).flat(), ROLLOUT_CARD];
 const metricGroupByCard = Object.fromEntries(Object.entries(inferenceTabGroups)
   .flatMap(([group, ids]) => ids.map((id) => [id, group])));
 const metricNames = {
@@ -32,6 +32,7 @@ const metricNames = {
   [inferenceMetricCards['%']]: 'KV cache',
   inferenceDefaults: 'Requests and token rates',
   inferenceOtherTabs: 'Timing and KV cache',
+  [ROLLOUT_CARD]: 'Rollout activity',
 };
 
 function runParams(run, window) {
@@ -40,6 +41,12 @@ function runParams(run, window) {
     params.set('from', window.from);
     params.set('to', window.to);
   }
+  return params;
+}
+
+function lookupParams(run, date) {
+  const params = runParams(run);
+  if (date) params.set('date', date);
   return params;
 }
 
@@ -98,8 +105,8 @@ function covers(view, range) {
 }
 
 function coversDetail(view, range) {
-  return covers(view, range) && (view.bucketMs == null || sameRange(view.window, range) ||
-    (view.bucketMs === MIN_SUMMARY_BUCKET_MS && range.to - range.from > RAW_METRIC_WINDOW_MS));
+  return covers(view, range) && (sameRange(view.window, range) || (!view.rangeSpecific &&
+    (view.bucketMs == null || (view.bucketMs === MIN_SUMMARY_BUCKET_MS && range.to - range.from > RAW_METRIC_WINDOW_MS))));
 }
 
 function appendSamplePage(page, previous, window, card, gpus) {
@@ -109,18 +116,22 @@ function appendSamplePage(page, previous, window, card, gpus) {
   return { window, sampled: true, samples, buckets, series };
 }
 
-function appendDetailPage(page, previous, window, card, gpus) {
+function appendDetailPage(page, previous, window, card, run) {
   const { bucketMs, next } = page;
-  if (page.rows) return { window, bucketMs, series: createDetailSeries(page.rows, window, card, gpus) };
+  if (page.rows) {
+    return { window, bucketMs, rangeSpecific: card === ROLLOUT_CARD,
+      series: createDetailSeries(page.rows, window, card, run) };
+  }
   const buckets = previous ? [...previous.buckets, ...page.buckets] : page.buckets;
   if (next != null) return { window, bucketMs, next, buckets };
   const group = inferenceTabGroups[card];
   if (group) {
     const seriesByCard = Object.fromEntries(group.map((id) =>
-      [id, createSummarySeries(buckets, window, bucketMs, id, gpus)]));
+      [id, createSummarySeries(buckets, window, bucketMs, id, run.inferenceGpus)]));
     return { window, bucketMs, seriesByCard };
   }
-  return { window, bucketMs, series: createSummarySeries(buckets, window, bucketMs, card, gpus) };
+  return { window, bucketMs, rangeSpecific: card === ROLLOUT_CARD,
+    series: createSummarySeries(buckets, window, bucketMs, card, run.inferenceGpus) };
 }
 
 function deferBackgroundRetry(error, pace, key, range) {
@@ -140,6 +151,7 @@ function sampledKey(card) {
 }
 
 function sampledGroup(card) {
+  if (card === ROLLOUT_CARD) return null;
   return deferredCards.has(card) ? FLEET_CARD : card;
 }
 
@@ -158,7 +170,8 @@ function metricError(errors, key, range) {
 }
 
 function metricCard(id, inferenceUnit) {
-  return id === 'inference' ? inferenceMetricCards[inferenceUnit] : id;
+  if (id === 'inference') return inferenceMetricCards[inferenceUnit];
+  return rolloutCards.has(id) ? ROLLOUT_CARD : id;
 }
 
 function OpeningRun() {
@@ -170,9 +183,10 @@ function OpeningRun() {
 }
 
 function runLocation() {
+  const params = new URLSearchParams(window.location.search);
   return {
-    id: new URLSearchParams(window.location.search).get('run') ?? '',
-    date: history.state?.hublotDate ?? '',
+    id: params.get('run') ?? '',
+    date: params.get('date') ?? '',
   };
 }
 
@@ -372,16 +386,19 @@ function App() {
     !fineViews[card] && sameRange(window, range) &&
     !metricError(metricErrors, card, range))?.card;
   const nextSample = readTogether ? undefined : openMetrics.filter((id) => !fineViews[id] && !partialViews[id])
-    .map(sampledGroup).find((id) => id !== FLEET_CARD && samplesRead(sampledViews[id], range) < samplePlan.length &&
+    .map(sampledGroup).find((id) => id && id !== FLEET_CARD && samplesRead(sampledViews[id], range) < samplePlan.length &&
       !metricError(metricErrors, sampledKey(id), range));
   const nextRead = nextDetail ?? (loadingFleet && fleetSamplesRead === 0 ? fleetKey : null)
     ?? (nextSample && sampledKey(nextSample)) ?? (loadingFleet ? fleetKey : null) ?? nextAutomaticDetail;
-  const loadingCards = loadingFleet && fleetSamplesRead < graphSampleLimit ? deferredCards
-    : new Set(detailLoad ? [detailLoad.card] : []);
+  const loadingCards = new Set(loadingFleet && fleetSamplesRead < graphSampleLimit ? deferredCards : []);
+  if (!fineViews[ROLLOUT_CARD] && !metricError(metricErrors, ROLLOUT_CARD, range)) {
+    for (const id of rolloutCards) loadingCards.add(id);
+  }
+  if (detailLoad) loadingCards.add(detailLoad.card);
   const availableCards = useMemo(() => {
     if (!model) return new Set();
-    return new Set([...cardsWithSamples(model), ...deferredCards]);
-  }, [model]);
+    return new Set([...cardsWithSamples(model), ...deferredCards, ...(fineViews[ROLLOUT_CARD] ? [] : rolloutCards)]);
+  }, [fineViews, model]);
   const edgeMap = useMemo(() => model
     ? new Map(flowGraph(expanded, model.run.separateGrading).edges.map((edge) => [edge.id, edge]))
     : new Map(), [expanded, model]);
@@ -415,10 +432,9 @@ function App() {
       setLoad({ state: 'idle' });
       return;
     }
-    const params = runParams(id);
+    const params = lookupParams(id, date);
     const link = '?' + params;
-    if (window.location.search !== link) history.replaceState({ hublotDate: date }, '', link);
-    if (date) params.set('date', date);
+    if (window.location.search !== link) history.replaceState(null, '', link);
     setLoad({ state: 'finding' });
     const pending = new AbortController();
     (async () => {
@@ -430,8 +446,8 @@ function App() {
         if (pending.signal.aborted) return;
         locating = false;
         const execution = result.run;
-        const linkId = id === execution.execution_uid ? id : execution.id;
-        history.replaceState({ hublotDate: date }, '', '?' + runParams(linkId));
+        const linkId = !date && id === execution.execution_uid ? id : execution.id;
+        history.replaceState(null, '', '?' + lookupParams(linkId, date));
         setLoad({ state: 'overview' });
         const windowQuery = runParams(execution.id, result.window);
         if (execution.start_ms != null) windowQuery.set('run_start', execution.start_ms);
@@ -509,7 +525,7 @@ function App() {
             : await readForeground('window', windowQuery, { active });
           if (background) backgroundPace.current.retry = null;
           if (request.cancelled || !page) return;
-          const entry = appendDetailPage(page, partial, range, card, inferenceGpus);
+          const entry = appendDetailPage(page, partial, range, card, overview.run);
           if (entry.series && active()) {
             setPoint((current) => metricCard(current?.id, inferenceUnit) === card ? null : current);
           }
@@ -546,10 +562,8 @@ function App() {
       setInputError('Enter a run ID.');
       return;
     }
-    const link = '?' + runParams(id);
-    const state = { hublotDate: date };
-    if (window.location.search === link) history.replaceState(state, '', link);
-    else history.pushState(state, '', link);
+    const link = '?' + lookupParams(id, date);
+    if (window.location.search !== link) history.pushState(null, '', link);
     setNavigation({ id, date });
   }
 
@@ -600,18 +614,19 @@ function App() {
     kind === 'rollout_wait' && start < model.window.to && end >= model.window.from) ?? [];
   const origin = model?.run.start_ms ?? model?.window.from;
   function detailForCard(id) {
-    if (!deferredCards.has(id)) return null;
+    const rollout = rolloutCards.has(id);
+    if (!rollout && !deferredCards.has(id)) return null;
     const card = metricCard(id, inferenceUnit);
     const view = partialViews[card] ?? metricViews[card];
     const fine = !!fineViews[card];
     const sampleCount = samplesRead(sampledViews[sampledGroup(card)], range);
-    const covered = fine || sampleCount >= samplePlan.length;
+    const covered = fine || (!rollout && sampleCount >= samplePlan.length);
     const wantsDetail = !fine && detailRequests.some((request) => request.card === card && sameRange(request.window, range));
-    const key = sampledKey(sampledGroup(card));
+    const key = rollout ? card : sampledKey(sampledGroup(card));
     const detailError = fine ? null : metricError(metricErrors, card, range);
     const error = detailError ?? (fine || wantsDetail ? null : metricError(metricErrors, key, range));
     return {
-      card, key, fine, covered, wantsDetail, error, detailError,
+      card, key, fine, covered, wantsDetail, error, detailError, rollout,
       unit: id === 'inference' ? inferenceUnit : null,
       window: view?.window,
       bucketMs: view?.bucketMs,
