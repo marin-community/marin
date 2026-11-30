@@ -62,6 +62,10 @@ DAYTONA_RL_API_KEY_ENV = "DAYTONA_RL_API_KEY"
 REQUEST_WINDOW_TOKENS = 131072
 MAX_NEW_TOKENS_PER_TURN = 24576
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
+# Session timeouts shared by the task session, harbor trial, and Pi agent:
+# one turn's budget, and the extra allowance a stalled attempt may use.
+TURN_TIMEOUT_SECONDS = 1800
+ATTEMPT_TIMEOUT_SECONDS = 2280
 
 
 def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
@@ -101,9 +105,9 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                     "session": {
                         "repeat_stall_batches": 3,
                         "max_turns": 128,
-                        "attempt_timeout": 2280,
-                        "total_turn_timeout": 1800,
-                        "model_turn_timeout": 1800,
+                        "attempt_timeout": ATTEMPT_TIMEOUT_SECONDS,
+                        "total_turn_timeout": TURN_TIMEOUT_SECONDS,
+                        "model_turn_timeout": TURN_TIMEOUT_SECONDS,
                         "cleanup_timeout": 120,
                     },
                 },
@@ -219,12 +223,12 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                 "eval_daytona_image_build": "declarative",
                 "daytona_api_key_env": DAYTONA_RL_API_KEY_ENV,
                 "eval_daytona_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-                "override_timeout_sec": 1800,
-                "trial_attempt_timeout_sec": 2280,
+                "override_timeout_sec": TURN_TIMEOUT_SECONDS,
+                "trial_attempt_timeout_sec": ATTEMPT_TIMEOUT_SECONDS,
                 "n_concurrent_trials": 384,
                 "max_retries": 1,
                 "enable_reward_shaping": False,
-                "eval_timeout_override_sec": 1800,
+                "eval_timeout_override_sec": TURN_TIMEOUT_SECONDS,
                 "verifier_override_timeout_sec": 900,
                 "override_memory_mb": 4096,
             },
@@ -237,7 +241,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                         "mcp_adapter_version": "7.0.0",
                         "thinking": "high",
                         "thinking_format": "chat-template",
-                        "http_idle_timeout": 1800,
+                        "http_idle_timeout": TURN_TIMEOUT_SECONDS,
                         "model_info": {
                             "max_input_tokens": REQUEST_WINDOW_TOKENS,
                             "max_output_tokens": MAX_NEW_TOKENS_PER_TURN,
@@ -246,7 +250,7 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
                     },
                 },
                 "setup_timeout": 360,
-                "run_timeout": 1800,
+                "run_timeout": TURN_TIMEOUT_SECONDS,
                 "cleanup_timeout": 120,
                 "service_startup_timeout": 60,
                 "service_shutdown_timeout": 60,

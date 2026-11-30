@@ -191,7 +191,7 @@ def test_head_precision_summary_uses_fresh_scores_and_rejects_route_changes(tmp_
             "optimizer_steps_per_update": 0,
             "config_json": json.dumps(
                 {
-                    "generator": {"engine_init_kwargs": {"hf_overrides": {"head_dtype": "bfloat16"}}},
+                    "generator": {"engine_init_kwargs": {}},
                     "trainer": {"policy": {"megatron_config": {"fp32_lm_head": False}}},
                 }
             ),
@@ -224,6 +224,37 @@ def test_head_precision_summary_uses_fresh_scores_and_rejects_route_changes(tmp_
     assert summary["paired_mean_gap_reduction"]["bf16-repeat"]["nats"] == pytest.approx(
         summary["arms"]["bf16"]["abs_mean"] - summary["arms"]["bf16-repeat"]["abs_mean"]
     )
+
+    # FP32-serving arms record the dtype override the serving patch writes.
+    fp32_manifest = manifest.model_copy(
+        update={
+            "source_probe_archive": manifest.archive,
+            "config_json": json.dumps(
+                {
+                    "generator": {"engine_init_kwargs": {"hf_overrides": {"head_dtype": "float32"}}},
+                    "trainer": {"policy": {"megatron_config": {"fp32_lm_head": False}}},
+                }
+            ),
+        }
+    )
+    vllm_fp32 = replace(baseline, manifest=fp32_manifest)
+    fp32_summary = summarize({"bf16": baseline, "bf16-repeat": repeat, "vllm-fp32": vllm_fp32})
+    assert "vllm-fp32" in fp32_summary["arms"]
+
+    # A BF16-serving arm carrying a stray dtype override is rejected.
+    stray = manifest.model_copy(
+        update={
+            "source_probe_archive": manifest.archive,
+            "config_json": json.dumps(
+                {
+                    "generator": {"engine_init_kwargs": {"hf_overrides": {"head_dtype": "float32"}}},
+                    "trainer": {"policy": {"megatron_config": {"fp32_lm_head": False}}},
+                }
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="does not use"):
+        summarize({"bf16": baseline, "bf16-repeat": replace(repeat, manifest=stray)})
 
     sample_id = baseline.probes[0].sample_id
     singular = reread[sample_id].model_copy(update={"logprobs": [0.0, reread[sample_id].logprobs[1]]})

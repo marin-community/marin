@@ -20,7 +20,6 @@ import numpy as np
 
 from experiments.post_training.mismatch_probe.launch import (
     BF16_BASELINE_ARM,
-    BF16_HEAD_DTYPE,
     BF16_REPEAT_ARM,
     BOTH_FP32_ARM,
     FP32_HEAD_DTYPE,
@@ -161,20 +160,23 @@ def _check_token_ids(archive: ArchiveData, arm: str) -> None:
 
 def _check_head_flags(archive: ArchiveData, arm: str) -> None:
     config = json.loads(archive.manifest.config_json)
-    overrides = config["generator"]["engine_init_kwargs"].get(HF_OVERRIDES_KEY, {})
-    # A missing override must fail loudly, not default to BF16: the arm
-    # name claims a head precision the launch config did not record.
-    if HEAD_DTYPE_KEY not in overrides:
-        raise ValueError(f"{arm} recorded no serving head dtype")
-    serving_head = overrides[HEAD_DTYPE_KEY]
+    engine_kwargs = config["generator"]["engine_init_kwargs"]
+    precision = HEAD_PRECISION[arm]
+    if precision.serving_fp32:
+        # Only FP32-serving arms carry the dtype override; a missing or
+        # renamed key must fail loudly, not default to BF16.
+        overrides = engine_kwargs.get(HF_OVERRIDES_KEY, {})
+        if HEAD_DTYPE_KEY not in overrides:
+            raise ValueError(f"{arm} recorded no serving head dtype")
+        if overrides[HEAD_DTYPE_KEY] != FP32_HEAD_DTYPE:
+            raise ValueError(f"{arm} recorded the wrong head precision flags")
+    elif HF_OVERRIDES_KEY in engine_kwargs and HEAD_DTYPE_KEY in engine_kwargs[HF_OVERRIDES_KEY]:
+        # BF16-serving arms must not carry a stray dtype override.
+        raise ValueError(f"{arm} recorded a serving head dtype the arm does not use")
     megatron_config = config["trainer"]["policy"]["megatron_config"]
     if "fp32_lm_head" not in megatron_config:
         raise ValueError(f"{arm} recorded no learner head flag")
-    learner_head = megatron_config["fp32_lm_head"]
-    precision = HEAD_PRECISION[arm]
-    if serving_head != (FP32_HEAD_DTYPE if precision.serving_fp32 else BF16_HEAD_DTYPE) or (
-        learner_head != precision.learner_fp32
-    ):
+    if megatron_config["fp32_lm_head"] != precision.learner_fp32:
         raise ValueError(f"{arm} recorded the wrong head precision flags")
 
 
