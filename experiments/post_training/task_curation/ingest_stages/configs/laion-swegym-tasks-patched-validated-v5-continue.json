@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__swegym-tasks-patched-validated-v5",
+  "upstream": {
+    "repository": "open-athena/laion__swegym-tasks-patched-validated-v5-82c022d4-taskspec-20261126a",
+    "revision": "e6d7df04fa930942e302ec78968334bfcdbf6d76",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "continue"
+}
