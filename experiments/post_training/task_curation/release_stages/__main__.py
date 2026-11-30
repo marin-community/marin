@@ -66,13 +66,16 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.step_status import read_step_status
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
+from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.atlas_deployment import ATLAS_SERVICE
+from experiments.post_training.task_curation.registry import read_registry_document
 from experiments.post_training.task_curation.release_stages import (
     alerts as alerts_module,
 )
 from experiments.post_training.task_curation.release_stages import (
     embedding_execution,
+    exact_identity,
     guard,
     identity_backend_compose,
     identity_overlap_refresh,
@@ -489,6 +492,85 @@ def mode_identity_overlap_refresh(args) -> int:
         ),
     )
     print("SUBMITTED_IDENTITY_PAIRS " + job)
+    return 0
+
+
+def mode_identity_exact(args) -> int:
+    """Prepare or run a registered full-population MCQA identity census."""
+    from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
+        WorkerSubmission,
+        require_clean_landed_checkout,
+        submit_worker,
+    )
+
+    configure_coreweave_s3()
+    if args.action == "prepare":
+        if not args.output_ref or not args.cluster or len(set(args.source)) != 2:
+            raise ValueError("Exact identity preparation requires two sources, cluster and output reference")
+        plan = _plan_document(args)
+        index = identity_backend_compose.read_bundled_registry_index(
+            plan.pins.registry_index, source_revision=plan.source_revision
+        )
+        records = identity_backend_compose.read_target_records(index, tuple(args.source), read_registry_document)
+        inputs = exact_identity.ExactIdentityInputs(
+            plan=ArtifactRef(uri=args.plan, sha256=hashlib.sha256(StoragePath(args.plan).read_bytes()).hexdigest()),
+            release_id=plan.release_id,
+            source_revision=plan.source_revision,
+            fingerprints=records.fingerprints,
+            producer_revision=require_clean_landed_checkout(),
+            cluster=args.cluster,
+            artifact_root=str(StoragePath(plan.release_root) / "exact-identity"),
+        )
+        document = inputs.model_dump(mode="json")
+        reference = seal_json(
+            str(StoragePath(inputs.artifact_root) / "inputs" / f"{canonical_sha256(document)}.json"), document
+        )
+        args.output_ref.write_text(reference.model_dump_json() + "\n")
+        print("PREPARED_EXACT_IDENTITY " + reference.model_dump_json())
+        return 0
+    if args.inputs is None:
+        raise ValueError("Exact identity requires its input reference")
+    reference = ArtifactRef.model_validate_json(args.inputs.read_text())
+    inputs = exact_identity.ExactIdentityInputs.model_validate(read_ref(reference))
+    if (args.version, args.plan) != (inputs.release_id, inputs.plan.uri):
+        raise ValueError("Exact identity CLI differs from its frozen cut")
+    if args.action == "run":
+        logging.basicConfig(level=logging.INFO, force=True)
+        print("MEASURED_EXACT_IDENTITY " + exact_identity.run_exact(reference, repo_root=REPO_ROOT).model_dump_json())
+        return 0
+    if (
+        not args.job_name
+        or args.cluster != inputs.cluster
+        or require_clean_landed_checkout() != inputs.producer_revision
+    ):
+        raise ValueError("Exact identity submission requires its registered name, cluster and producer")
+    job = submit_worker(
+        inputs,
+        WorkerSubmission(
+            name=args.job_name,
+            resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
+            timeout=Duration.from_hours(2),
+            secrets=(),
+            references={"exact-identity-inputs.ref.json": reference},
+            command=(
+                "uv",
+                "run",
+                "--frozen",
+                "--no-sync",
+                "atlas-release",
+                "--version",
+                inputs.release_id,
+                "--plan",
+                inputs.plan.uri,
+                "identity-exact",
+                "--action",
+                "run",
+                "--inputs",
+                "exact-identity-inputs.ref.json",
+            ),
+        ),
+    )
+    print("SUBMITTED_EXACT_IDENTITY " + job)
     return 0
 
 
@@ -1047,6 +1129,14 @@ def build_parser() -> argparse.ArgumentParser:
     overlap_parser.add_argument("--pair-count", type=int)
     overlap_parser.add_argument("--output-ref", type=Path)
 
+    exact_parser = modes.add_parser("identity-exact", help="Census normalized MCQA question and answer identity")
+    exact_parser.add_argument("--action", choices=("prepare", "submit", "run"), default="prepare")
+    exact_parser.add_argument("--source", action="append", default=[])
+    exact_parser.add_argument("--inputs", type=Path)
+    exact_parser.add_argument("--cluster")
+    exact_parser.add_argument("--job-name")
+    exact_parser.add_argument("--output-ref", type=Path)
+
     embedding_parser = modes.add_parser(
         "embedding-execution", help="Inventory exact caches and select verified embedding runtime"
     )
@@ -1120,6 +1210,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ[guard.ATLAS_PUSH_LOG_ENV] = args.landing_log
     handlers = {
         "embedding-execution": mode_embedding_execution,
+        "identity-exact": mode_identity_exact,
         "run": mode_run,
         "identity-overlap-refresh": mode_identity_overlap_refresh,
         "plan": mode_plan,

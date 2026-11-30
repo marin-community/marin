@@ -1,0 +1,178 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Census exact question and answer identity across two sealed MCQA populations."""
+
+import hashlib
+import json
+import logging
+import re
+import tempfile
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+import pyarrow.parquet as pq
+from pydantic import BaseModel, ConfigDict, Field
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import ScriptGrader, TaskSpec, TextMessage, VerifyitGrader
+from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.source_fingerprints import SourceFingerprint
+
+from experiments.post_training.task_curation.datasets.tasktrove.qa import (
+    MCQA_FORMAT_PREFIX,
+    MCQA_SEPARATOR,
+    mcqa_question,
+)
+from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
+from experiments.post_training.task_curation.release_stages import guard
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref, seal_json
+
+logger = logging.getLogger(__name__)
+DELIVERY_SUFFIX = re.compile(r"\n\nReturn one option letter from (?:A through [A-Z]|[A-Z](?:, [A-Z])+)\.\Z")
+
+
+class ExactIdentityInputs(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["atlas-exact-mcqa-identity-inputs-v1"] = "atlas-exact-mcqa-identity-inputs-v1"
+    plan: ArtifactRef
+    release_id: str
+    source_revision: str
+    fingerprints: dict[str, SourceFingerprint] = Field(min_length=2, max_length=2)
+    producer_revision: str
+    cluster: str
+    artifact_root: str
+
+
+@dataclass(frozen=True)
+class ChoiceIdentity:
+    question: str
+    answer: str
+
+
+def choice_identity(task: TaskSpec) -> ChoiceIdentity:
+    """Strip declared delivery wrappers, preserving question, options and answer letter."""
+    if len(task.context.events) != 1:
+        raise ValueError("Exact MCQA identity requires one public message")
+    message = task.context.events[0]
+    if not isinstance(message, TextMessage) or message.role != "user":
+        raise ValueError("Exact MCQA identity requires a user text question")
+    prompt = message.content
+    if isinstance(task.grader, VerifyitGrader) and task.grader.mode == "mcq":
+        answer = task.grader.parameters["expected"]
+        if not DELIVERY_SUFFIX.search(prompt):
+            raise ValueError("Unrecognized converted MCQA delivery suffix")
+    elif isinstance(task.grader, ScriptGrader):
+        contracts = [r for r in task.resources.verifier if r.path == "contract.json"]
+        if len(contracts) != 1:
+            raise ValueError("Native MCQA identity requires one sealed contract")
+        native = json.loads(resource_bytes(contracts[0]))["native_row"]
+        if native["responses_create_params"]["input"] != [{"role": "user", "content": prompt}]:
+            raise ValueError("Native question differs from its grader contract")
+        answer = native["expected_answer"]
+        if not prompt.startswith(MCQA_FORMAT_PREFIX):
+            raise ValueError("Unrecognized native MCQA delivery prefix")
+        prompt, _ = mcqa_question(MCQA_SEPARATOR + prompt)
+    else:
+        raise ValueError("Unsupported MCQA grader contract")
+    question = DELIVERY_SUFFIX.sub("", prompt)
+    if not isinstance(answer, str) or not re.fullmatch(r"[A-Z]", answer.strip().upper()):
+        raise ValueError("MCQA identity requires an explicit option letter")
+    return ChoiceIdentity(" ".join(unicodedata.normalize("NFKC", question).split()), answer.strip().upper())
+
+
+@dataclass(frozen=True)
+class IdentityCensus:
+    rows: int
+    keys: Counter[str]
+    questions: Counter[str]
+    key_sha256: str
+
+
+def census(fingerprint: SourceFingerprint, bucket: str) -> IdentityCensus:
+    """Hash-verify every sealed Parquet file before scanning every task's identity."""
+    keys: Counter[str] = Counter()
+    questions: Counter[str] = Counter()
+    rows = 0
+    for uri, digest in sorted(fingerprint.inputs.items()):
+        if not uri.startswith(f"s3://{bucket}/"):
+            raise ValueError("Exact identity population is outside the worker region")
+        with tempfile.TemporaryFile() as local:
+            sha = hashlib.sha256()
+            with StoragePath(uri).open("rb") as remote:
+                while chunk := remote.read(8 * 1024 * 1024):
+                    sha.update(chunk)
+                    local.write(chunk)
+            if sha.hexdigest() != digest:
+                raise ValueError(f"Exact identity population digest differs: {uri}")
+            local.seek(0)
+            parquet = pq.ParquetFile(local)
+            column = "lowered_task_spec" if "lowered_task_spec" in parquet.schema_arrow.names else "task_spec"
+            for batch in parquet.iter_batches(batch_size=128, columns=[column]):
+                for encoded in batch.column(column).to_pylist():
+                    document = json.loads(encoded)
+                    identity = choice_identity(TaskSpec.model_validate(document.get("task", document)))
+                    keys[canonical_sha256((identity.question, identity.answer))] += 1
+                    questions[canonical_sha256(identity.question)] += 1
+                    rows += 1
+                if rows % 8192 == 0:
+                    logger.info("EXACT_IDENTITY_PROGRESS rows=%d expected=%d", rows, fingerprint.task_count)
+    if rows != fingerprint.task_count:
+        raise ValueError(f"Exact identity count differs: {rows} != {fingerprint.task_count}")
+    return IdentityCensus(rows, keys, questions, canonical_sha256(sorted(keys.items())))
+
+
+def compare(left: IdentityCensus, right: IdentityCensus) -> dict:
+    """Report unique identities and occurrence counts so within-source repeats stay visible."""
+    shared = left.keys.keys() & right.keys.keys()
+    return {
+        "left_rows": left.rows,
+        "right_rows": right.rows,
+        "left_unique": len(left.keys),
+        "right_unique": len(right.keys),
+        "exact_shared_unique": len(shared),
+        "exact_shared_occurrences": sum(min(left.keys[k], right.keys[k]) for k in shared),
+        "left_rows_matching_right": sum(left.keys[k] for k in shared),
+        "right_rows_matching_left": sum(right.keys[k] for k in shared),
+        "shared_questions_unique": len(left.questions.keys() & right.questions.keys()),
+        "left_identity_sha256": left.key_sha256,
+        "right_identity_sha256": right.key_sha256,
+    }
+
+
+def run_exact(reference: ArtifactRef, *, repo_root: Path) -> ArtifactRef:
+    """Measure a registered regional identity census without changing either population."""
+    inputs = ExactIdentityInputs.model_validate(read_ref(reference))
+    if guard.attested_revision() != inputs.producer_revision:
+        raise ValueError("Exact identity worker differs from its sealed producer")
+    guard.assert_submission_allowed(repo_root)
+    regional_worker(inputs.cluster, inputs.artifact_root, inputs.artifact_root)
+    plan = read_ref(inputs.plan)
+    if (plan["release_id"], plan["source_revision"]) != (inputs.release_id, inputs.source_revision):
+        raise ValueError("Exact identity inputs belong to another frozen cut")
+    if inputs.artifact_root != str(StoragePath(plan["release_root"]) / "exact-identity"):
+        raise ValueError("Exact identity output is outside its frozen release")
+    sources = sorted(inputs.fingerprints)
+    measured = [census(inputs.fingerprints[source], StoragePath(inputs.artifact_root).bucket) for source in sources]
+    document = {
+        "kind": "atlas-exact-mcqa-identity-receipt-v1",
+        "inputs": reference.model_dump(mode="json"),
+        "sources": sources,
+        "normalization": {
+            "unicode": "NFKC",
+            "whitespace": "collapse",
+            "case": "preserve",
+            "delivery": "remove declared wrappers only",
+            "identity": ["question including options", "uppercase answer letter"],
+        },
+        "measurement": compare(*measured),
+        "completed_at": datetime.now(UTC).isoformat(),
+    }
+    result = seal_json(str(StoragePath(inputs.artifact_root) / "attempts" / uuid4().hex / "receipt.json"), document)
+    print("EXACT_IDENTITY_COMPLETE " + json.dumps(document["measurement"]), flush=True)
+    return result

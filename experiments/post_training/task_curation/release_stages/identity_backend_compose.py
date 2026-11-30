@@ -292,7 +292,7 @@ def _select_pair_reviews(
     return PairReviewSelection(tuple(selected.values()), tuple(archived), tuple(sorted(stale_pairs - selected.keys())))
 
 
-def _read_target_records(
+def read_target_records(
     index: dict[str, Any], targets: tuple[str, ...], reader: RegistryReader
 ) -> TargetPopulationEvidence:
     """Read exact target fingerprints and all candidate review provenance."""
@@ -332,7 +332,7 @@ def fetch_target_identities(
     additional_reviews: tuple[PairReviewCandidate, ...] = (),
 ) -> TargetIdentities:
     """Select only reviews applicable to the complete, explicitly selected population map."""
-    records = _read_target_records(index, targets, reader)
+    records = read_target_records(index, targets, reader)
     selection = _select_pair_reviews(
         [*records.candidates, *additional_reviews], {**retained_fingerprints, **records.fingerprints}
     )
@@ -351,7 +351,7 @@ def required_overlap_scope(
     retained = {
         key: fp for key, fp in prior.fingerprints.items() if key not in set(inputs.targets) | set(inputs.removed_sources)
     }
-    records = _read_target_records(
+    records = read_target_records(
         read_bundled_registry_index(inputs.registry_index, source_revision=inputs.source_revision),
         inputs.targets,
         reader,
