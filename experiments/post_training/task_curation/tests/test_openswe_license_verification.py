@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from experiments.post_training.task_curation.datasets.openswe import grader_repair
 from experiments.post_training.task_curation.datasets.openswe.license_verification import (
     BYTE_IDENTICAL,
     COVERED,
@@ -269,3 +270,28 @@ def test_keep_release_rows_loads_the_sibling_release_from_a_local_checkout(tmp_p
     # the pinned-population check fails closed against the manifest's own claim
     with pytest.raises(ValueError, match="pinned population is"):
         keep_release_rows(str(tmp_path))
+
+
+def test_keep_release_rows_loads_the_sibling_rows_without_patches(tmp_path):
+    """The sibling source file's rows carry no gold or test patch: the load keeps
+    them empty (the grader classification treats an empty patch as no golden
+    apply) instead of crashing on the release's own schema."""
+
+    record = {
+        "instance_id": "01-ai__YiDong-26",
+        "repo": "01-ai/YiDong",
+        "base_commit": "a" * 40,
+        "problem_statement": "s",
+        "eval_script": "e",
+        "Dockerfile": "FROM openswe-python-3.12",
+        "image_name": "openswe--01-ai__YiDong-26",
+        "license_partition": {"repo_license_ids": ["MIT"], "repo_rule": "P1", "repo_verdict": "PASS"},
+        "FAIL_TO_PASS": [],
+        "PASS_TO_PASS": [],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps({"rows": 1, "source_file": "openswe_other.jsonl"}))
+    (tmp_path / "openswe_other-keep-only.jsonl").write_text(json.dumps(record) + "\n")
+    rows = keep_release_rows(str(tmp_path), pinned_population=1)
+    assert rows[0].patch == "" and rows[0].test_patch == ""
+    classification = grader_repair.classify_grader(rows[0])
+    assert classification.golden_digest is None  # no golden patch to excise

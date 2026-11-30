@@ -101,8 +101,10 @@ def keep_release_rows(
                     repo=payload["repo"],
                     base_commit=payload["base_commit"],
                     problem_statement=payload["problem_statement"],
-                    patch=payload["patch"],
-                    test_patch=payload["test_patch"],
+                    # The sibling source file's rows carry no gold or test patch: the
+                    # grader classification treats an empty patch as no golden apply.
+                    patch=payload.get("patch", ""),
+                    test_patch=payload.get("test_patch", ""),
                     eval_script=payload["eval_script"],
                     dockerfile=payload["Dockerfile"],
                     image_name=payload["image_name"],
