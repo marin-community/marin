@@ -4,7 +4,7 @@ name: X0250 + width-dependent logit multiplier d1280
 category: Output head and loss
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: competitive-d1280
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7252927332
@@ -29,3 +29,10 @@ trials:
   commit: 7de5432b8f
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.261
+  delta:
+  - -0.0096
+  steps: 20023
+  baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
+  step_time_change: +4%
