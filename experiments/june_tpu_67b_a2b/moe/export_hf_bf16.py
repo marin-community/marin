@@ -173,12 +173,12 @@ def decode_vendored_config(executor_info: dict[str, Any]) -> VendoredGrugModelCo
     return draccus.decode(VendoredGrugModelConfig, executor_info["config"]["model"])
 
 
-def resolve_config_and_tokenizer(args: argparse.Namespace) -> tuple[VendoredGrugModelConfig, str]:
-    """Resolve ``VendoredGrugModelConfig`` and tokenizer name from CLI flags."""
+def resolve_config_and_tokenizer(args: argparse.Namespace) -> tuple[VendoredGrugModelConfig, str | None]:
+    """Resolve ``VendoredGrugModelConfig`` and tokenizer name (None with ``--skip-tokenizer``) from CLI flags."""
     if args.executor_info is not None:
         info = json.loads(StoragePath(args.executor_info).read_text())
         cfg = decode_vendored_config(info)
-        tokenizer_name = args.tokenizer or info["config"]["data"]["tokenizer"]
+        tokenizer_name = None if args.skip_tokenizer else args.tokenizer or info["config"]["data"]["tokenizer"]
         return cfg, tokenizer_name
     if args.model_config_json is not None:
         # Defaults for fields such as qk_mult or rope.theta reach config.json without changing parameter shapes,
@@ -187,9 +187,9 @@ def resolve_config_and_tokenizer(args: argparse.Namespace) -> tuple[VendoredGrug
         missing = sorted({field.name for field in dataclasses.fields(VendoredGrugModelConfig)} - raw.keys())
         if missing:
             raise ValueError(f"--model-config-json is missing GrugModelConfig fields: {missing}")
-        if args.tokenizer is None:
-            raise ValueError("--model-config-json requires --tokenizer")
-        return draccus.decode(VendoredGrugModelConfig, raw), args.tokenizer
+        if args.tokenizer is None and not args.skip_tokenizer:
+            raise ValueError("--model-config-json requires --tokenizer or --skip-tokenizer")
+        return draccus.decode(VendoredGrugModelConfig, raw), None if args.skip_tokenizer else args.tokenizer
     raise ValueError("Specify one of --executor-info or --model-config-json")
 
 
@@ -209,7 +209,7 @@ def main() -> None:
     configure_logging(logging.INFO)
     args = build_parser().parse_args()
     vendored_config, tokenizer_name = resolve_config_and_tokenizer(args)
-    tokenizer = None if args.skip_tokenizer else load_tokenizer(tokenizer_name)
+    tokenizer = None if tokenizer_name is None else load_tokenizer(tokenizer_name)
     export_checkpoint_to_hf_bf16(
         checkpoint_path=args.checkpoint_path,
         output_dir=args.output_dir,
