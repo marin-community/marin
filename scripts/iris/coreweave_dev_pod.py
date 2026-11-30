@@ -52,7 +52,6 @@ class Priority(StrEnum):
     PRODUCTION = "production"
     INTERACTIVE = "interactive"
     BATCH = "batch"
-    SCAVENGER = "scavenger"
 
 
 PRIORITY_BANDS = MappingProxyType(
@@ -61,7 +60,6 @@ PRIORITY_BANDS = MappingProxyType(
         Priority.PRODUCTION: job_pb2.PRIORITY_BAND_PRODUCTION,
         Priority.INTERACTIVE: job_pb2.PRIORITY_BAND_INTERACTIVE,
         Priority.BATCH: job_pb2.PRIORITY_BAND_BATCH,
-        Priority.SCAVENGER: job_pb2.PRIORITY_BAND_SCAVENGER,
     }
 )
 

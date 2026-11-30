@@ -647,11 +647,12 @@ enum ExistingJobPolicy {
 }
 
 // A client that does not care about the band leaves it INHERIT. LaunchJob resolves
-// INHERIT to the parent's band, or INTERACTIVE for a root, and stores the result;
+// INHERIT to the parent's band, or for a root to INTERACTIVE or the owner's lower
+// max_band, and stores the result;
 // nothing behind that entry point sees INHERIT, so the scheduler, budget, and
 // dispatch paths only ever compare real bands.
 enum PriorityBand {
-  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE
+  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE or a lower max_band
   PRIORITY_BAND_PRODUCTION = 1;   // admin-only critical work; below SYSTEM
   // Appended at value 4 to preserve the published PRODUCTION/INTERACTIVE/BATCH wire values.
   PRIORITY_BAND_SYSTEM = 4;       // admin-only Iris, Finelog, and hero work

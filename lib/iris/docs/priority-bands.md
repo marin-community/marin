@@ -36,8 +36,8 @@ debugging, single-shot experiments. Most jobs belong here.
 
 ### BATCH
 
-Use for work you are happy to have preempted by anyone else. Equivalent to
-`sc-loprio` on the NLP cluster. Good candidates:
+Use for work you are happy to have preempted by every band above it. Equivalent
+to `sc-loprio` on the NLP cluster. Good candidates:
 
 - Hyperparameter sweeps
 - Batch inference / offline evaluation
