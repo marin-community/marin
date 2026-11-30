@@ -4,6 +4,7 @@
 """Landed-source attestation covers worker code and rejects literal source state."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,6 +23,10 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
 from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
+from experiments.post_training.task_curation.ingest_stages.submission import (
+    BUNDLE_EXCLUDE_PATTERN,
+    BUNDLE_SOURCE_ROOTS,
+)
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages/configs"
 
@@ -194,3 +199,19 @@ def test_resume_cannot_create_a_missing_execution_or_accept_another_worker(check
     path.write_text(incompatible.model_dump_json(), auto_mkdir=True)
     with pytest.raises(ValueError, match="differs from the reviewed policy"):
         frozen_execution(original, original.source_revision, root)
+
+
+def test_the_worker_bundle_keeps_the_root_config_dir(checkout):
+    """The slim worker bundle's include pattern keeps the root config/ directory.
+
+    lib/rigging's pyproject force-includes ``../../config`` as ``rigging/clusters``
+    (the installed-package cluster-config probe); a bundle without it fails the
+    worker's ``uv sync`` at hatchling's forced-include step (the openreasoning
+    prepare died in-region after the LICENSE fix landed).
+    """
+    repo_root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+    assert (repo_root / "config").is_dir()
+    assert "config/" in BUNDLE_SOURCE_ROOTS
+    for path in ("config/marin.yaml", "config/other-cluster.yaml"):
+        assert re.search(BUNDLE_EXCLUDE_PATTERN, path) is None, f"the bundle excludes {path}"
+    assert re.search(BUNDLE_EXCLUDE_PATTERN, "README.md") is not None
