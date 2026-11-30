@@ -102,13 +102,14 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
     recipe = preparation_recipe(series)
     key = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
     root = cache_root or marin_temp_bucket(WORKLOAD_TTL_DAYS, "agentx-workload")
-    pointer = prefix_join(root, key, MANIFEST_DIRECTORY)
+    recipe_prefix = prefix_join(root, key)
+    pointer = prefix_join(recipe_prefix, MANIFEST_DIRECTORY)
     bundle = work / "bundle"
     try:
         try:
             receipt = read_record(pointer)
         except FileNotFoundError:
-            receipt = read_record(prefix_join(root, key, WORKLOAD_RECEIPT))
+            receipt = read_record(prefix_join(recipe_prefix, WORKLOAD_RECEIPT))
         if receipt["recipe"] != recipe:
             raise ValueError("Prepared workload pointer differs from its recipe")
         logger.info("AgentX workload cache HIT: %s", pointer)
@@ -143,7 +144,7 @@ def prepare_workload(work: Path, *, series_path: Path, cache_root: str | None = 
     )
     check_native_cache(bundle, series_path, work / "native-cache-check.log")
     archive = work / "workload.tar.zst"
-    uri, digest = retain_artifacts(bundle, archive, prefix_join(root, key), name="workload")
+    uri, digest = retain_artifacts(bundle, archive, recipe_prefix, name="workload")
     receipt = {
         "key": key,
         "recipe": recipe,
