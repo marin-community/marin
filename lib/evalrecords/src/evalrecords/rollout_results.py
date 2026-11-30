@@ -407,7 +407,7 @@ class ScoreComparison:
 
 
 def compare_scores(before: ReadView, after: ReadView) -> dict[str, ScoreComparison]:
-    """Compare two archives' scores and count trials, paired by source row and trial, whose metric values changed."""
+    """Compare two archives' scores and count trials, paired by source dataset, row and trial, whose values changed."""
     before_scores, after_scores = benchmark_scores(before), benchmark_scores(after)
     before_trials, after_trials = _trial_values(before, before_scores), _trial_values(after, after_scores)
     comparisons = {}
@@ -431,16 +431,24 @@ def compare_scores(before: ReadView, after: ReadView) -> dict[str, ScoreComparis
 
 def _trial_values(
     reader: ReadView, scores: dict[str, BenchmarkScores]
-) -> dict[str, dict[tuple[str, int], dict[str, float]]]:
-    """Each benchmark's metric values by source row and trial, from the scored terminal attempt of each trial."""
+) -> dict[str, dict[tuple[str, str, int], dict[str, float]]]:
+    """Each benchmark's metric values by source dataset, row and trial, from the scored terminal attempt of each trial.
+
+    The source dataset keeps apart corpora of one benchmark whose source rows share a locator; a corpus republished
+    under a new snapshot keeps its source dataset.
+    """
+    payload = reader.read_blob(RUN_OBJECT)
+    assert payload is not None
+    sources = {entry["dataset"]: entry["manifest"]["source_dataset"] for entry in json.loads(payload)["datasets"]}
     attempts, samples = _trial_rows(reader)
     values = {}
     for name, score in scores.items():
-        trials: dict[tuple[str, int], dict[str, float]] = {}
+        trials: dict[tuple[str, str, int], dict[str, float]] = {}
         for trial in _scored_trials(score.protocol, list(score.datasets), attempts, samples):
-            key = (trial.attempt["source_row"], trial.attempt["trial"])
+            source, row = sources[trial.attempt["dataset"]], trial.attempt["source_row"]
+            key = (source, row, trial.attempt["trial"])
             if key in trials:
-                raise ValueError(f"Two corpora of {name} in {reader.root} share source row {key[0]}, trial {key[1]}")
+                raise ValueError(f"Two corpora of {name} in {reader.root} share row {row} of {source}, trial {key[2]}")
             trials[key] = trial.values
         values[name] = trials
     return values

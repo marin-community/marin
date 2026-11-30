@@ -40,11 +40,15 @@ GSM8K = EvaluationProtocol(
     summary="mean",
     expected_population=4,
 )
+PLATINUM = "madrylab/gsm8k-platinum"
 
 
-def write_archive(root, corpus, observations):
-    """Store a GSM8K run of ``(row, retry, phase, outcome, metrics)``; each corpus has its own snapshot and task ids."""
-    manifest = {"rows": 4, "source_dataset": "openai/gsm8k", "source_revision": "pin", "conversion": corpus}
+def write_archive(root, corpus, observations, source_dataset="openai/gsm8k"):
+    """Add a GSM8K corpus of ``(row, retry, phase, outcome, metrics)`` to the run in ``root``.
+
+    Each corpus has its own snapshot and task ids. Every source dataset has the same source-row locators.
+    """
+    manifest = {"rows": 4, "source_dataset": source_dataset, "source_revision": "pin", "conversion": corpus}
     dataset = canonical_sha256(manifest)
     with DataStore.open(root) as store:
         EvaluationStore(store)
@@ -57,8 +61,10 @@ def write_archive(root, corpus, observations):
         store.table(
             SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
         )
+        previous = store.read_view().read_blob(RUN_OBJECT)
         with store.transaction() as transaction:
-            run = {"datasets": [{"dataset": dataset, "protocol": GSM8K.model_dump(mode="json"), "manifest": manifest}]}
+            run = {"datasets": json.loads(previous)["datasets"] if previous is not None else []}
+            run["datasets"].append({"dataset": dataset, "protocol": GSM8K.model_dump(mode="json"), "manifest": manifest})
             transaction.write_object(RUN_OBJECT, json.dumps(run).encode())
             source_rows = {row: f"main/test-00000-of-00001.parquet:{row}" for row, *_ in observations}
             for row, source_row in sorted(source_rows.items()):
@@ -136,6 +142,24 @@ def test_compare_scores_reports_a_strict_match_change_under_an_unchanged_primary
     assert gsm8k.changes[FLEXIBLE] == TrialChanges(paired=4, increased=0, decreased=0, before_only=0, after_only=0)
     assert gsm8k.changes[STRICT] == TrialChanges(paired=4, increased=1, decreased=0, before_only=0, after_only=0)
     assert (gsm8k.before.metrics[STRICT], gsm8k.after.metrics[STRICT]) == (0.5, 0.75)
+
+
+def test_compare_scores_keeps_apart_corpora_whose_source_rows_share_locators(tmp_path):
+    # Two corpora of different source datasets, both with rows main/test-00000-of-00001.parquet:0 and :1,
+    # each republished between the archives with a new snapshot.
+    write_archive(str(tmp_path / "before"), "v1", graded({0: (1, 1), 1: (1, 1)}))
+    before = write_archive(str(tmp_path / "before"), "v1p", graded({0: (0, 0), 1: (0, 0)}), source_dataset=PLATINUM)
+    write_archive(str(tmp_path / "after"), "v2", graded({0: (1, 1), 1: (1, 1)}))
+    after = write_archive(str(tmp_path / "after"), "v2p", graded({0: (0, 0), 1: (1, 1)}), source_dataset=PLATINUM)
+
+    gsm8k = compare_scores(before, after)["gsm8k"]
+
+    assert gsm8k.before is not None and gsm8k.after is not None
+    assert (gsm8k.before.metrics[FLEXIBLE], gsm8k.after.metrics[FLEXIBLE]) == (0.5, 0.75)
+    assert gsm8k.changes[FLEXIBLE] == TrialChanges(paired=4, increased=1, decreased=0, before_only=0, after_only=0)
+    assert compare_scores(before, before)["gsm8k"].changes[FLEXIBLE] == TrialChanges(
+        paired=4, increased=0, decreased=0, before_only=0, after_only=0
+    )
 
 
 def test_compare_scores_leaves_rows_present_on_one_side_unpaired(tmp_path):
