@@ -339,6 +339,16 @@
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
         },
         "reason": "execution-requirement-missing"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "check-output",
+          "message": "Coordinator ruling: 2026-11-30 (coordinator confirmation, rhizome message 01cc708d70d1c27d518e29b1fddfd230): close Excluded as duplicate-of-source against the canonical TaskTrove:tasktrove-nl2bash-rebuilt-v1, using the archived overlap receipt. The maintained content-nn-v4 survey in the failed atlas-repair run measured 1422/1422 exact task matches left-to-right (0.9972) and 1422/1422 (1.0) right-to-left, far above the 0.98 duplicate threshold: the rebuilt canonical is the keeper and this population does not ship twice. The source's own execution-requirement-missing claim stays superseded by the closure binding. The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-nl2bash-rebuilt-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2 with the pairs acknowledged or retires TaskTrove:tasktrove-nl2bash-rebuilt-v1 in favor of TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/571c31541ef522da07418fc74a9408b4dfbbbf8ea4354348a4fdd2fdfcaafd76/2b61c6f017987201f79ae41bea74852db9c9ff89/atlas-ingest/6677cfa78c16132e7718d8e55ed7fefa0756695b465544832e0e87f69c4c4c8d/fingerprint-overlap/2026.11.30.1642/attempts/b589ebc1777f4ca291bd5131b8bf5849/unresolved.json",
+          "sha256": "600e54e73ca307c9ec60813e510fbd7a2c8b6aa5348722693369b8d216941828",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": [

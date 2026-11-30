@@ -62,28 +62,6 @@
       },
       "consumer_decision": null
     },
-    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": {
-      "consumer_requirements": [
-        "execution"
-      ],
-      "consumer_receipt": {
-        "source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2",
-        "dataset_id": "open-athena/unitsyn-large-bc301818-oracle-filter-20261114-v1",
-        "dataset_revision": "2e229e8c80f561969c1cab87e4ccbc7fb049ce87",
-        "task_specs_sha256": "c2e2c2083b68736d682f2603985520a087e3ed9d253f5651a281e5f62a1f6815",
-        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
-        "checked_tasks": 4949,
-        "failed_tasks": 4949,
-        "failures": {
-          "CONSUMER_EXECUTION_UNSUPPORTED": 4949
-        },
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
-        "requirements": {
-          "execution": 4949
-        }
-      },
-      "consumer_decision": null
-    },
     "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": {
       "consumer_requirements": [
         "execution"
@@ -162,28 +140,6 @@
         "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
         "requirements": {
           "custom_judge": 150644
-        }
-      },
-      "consumer_decision": null
-    },
-    "TaskTrove:laion__nemotron-gym-agent-calendar-v2": {
-      "consumer_requirements": [
-        "execution"
-      ],
-      "consumer_receipt": {
-        "source_id": "TaskTrove:laion__nemotron-gym-agent-calendar-v2",
-        "dataset_id": "open-athena/calendar-71f57c8d-oracle-filter-20261114-v1",
-        "dataset_revision": "d885672abbb489b64ee04e2cb1ac60c0901b56f1",
-        "task_specs_sha256": "023b38fde2ca1f4169e1842abdfdc14ea19c07ac1aa783f3bf05302eb27104d4",
-        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
-        "checked_tasks": 2699,
-        "failed_tasks": 58,
-        "failures": {
-          "CONSUMER_EXECUTION_UNSUPPORTED": 58
-        },
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
-        "requirements": {
-          "execution": 58
         }
       },
       "consumer_decision": null
