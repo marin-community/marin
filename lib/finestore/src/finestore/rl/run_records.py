@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -231,7 +231,6 @@ class EvaluationTraceRow(BaseModel):
     task_id: str | None
     data_source: str | None
     is_last_step: bool
-    identity_disposition: str
     prompt_token_ids: list[int] | None
     response_token_ids: list[int] | None
     input_prompt: str | None
@@ -378,16 +377,17 @@ def read_attempt_metrics(export_root: str, attempt_id: str) -> dict[int, dict[st
 
 
 def write_evaluations(
-    export_root: str, rows: Sequence[EvaluationTaskRow], *, traces: Sequence[EvaluationTraceRow] = ()
+    export_root: str, rows: Sequence[EvaluationTaskRow], *, traces: Iterable[EvaluationTraceRow] | None = None
 ) -> None:
     """Commit one evaluation's scores and optional full traces together."""
-    if not rows and not traces:
+    if not rows and traces is None:
         return
     with DataStore.open(run_records_root(export_root)) as store:
         register_run_tables(store)
         with store.unbounded_transaction() as transaction:
             transaction.table(EVALUATIONS_TABLE).extend(row.model_dump() for row in rows)
-            transaction.table(EVALUATION_TRACES_TABLE).extend(row.model_dump() for row in traces)
+            if traces is not None:
+                transaction.table(EVALUATION_TRACES_TABLE).extend(row.model_dump() for row in traces)
 
 
 def _evaluation_filters(attempt_id: str, evaluation: str | None, step: int | None) -> list[tuple[str, str, object]]:
@@ -408,13 +408,14 @@ def read_evaluations(
     return [EvaluationTaskRow.model_validate(row) for row in view.iter_rows(EVALUATIONS_TABLE, where=where)]
 
 
-def read_evaluation_traces(
+def iter_evaluation_traces(
     export_root: str, *, attempt_id: str, evaluation: str | None = None, step: int | None = None
-) -> list[EvaluationTraceRow]:
-    """Read full evaluation rows, ordered by step, profile and trace index."""
+) -> Iterator[EvaluationTraceRow]:
+    """Yield evaluation traces ordered by step, profile and trace index."""
     view = ReadView(run_records_root(export_root))
     where = _evaluation_filters(attempt_id, evaluation, step)
-    return [EvaluationTraceRow.model_validate(row) for row in view.iter_rows(EVALUATION_TRACES_TABLE, where=where)]
+    for row in view.iter_rows(EVALUATION_TRACES_TABLE, where=where):
+        yield EvaluationTraceRow.model_validate(row)
 
 
 def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:

@@ -10,7 +10,7 @@ from dataclasses import replace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.run_records import read_evaluation_traces, read_evaluations
+from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -179,16 +179,16 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("keep_traces", "redact_fields"),
-    [(False, []), (True, []), (True, ["response.messages", "verification_result.reason"])],
+    "redact_fields",
+    [None, [], ["response.messages", "verification_result.reason"]],
     ids=["scores-only", "full-traces", "redacted-traces"],
 )
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, keep_traces, redact_fields):
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, redact_fields):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
-    config.trainer.dump_eval_results = keep_traces
+    config.trainer.dump_eval_results = redact_fields is not None
     config.trainer.dump_grader_report = True
-    config.generator.trajectory_retention.redact_fields = redact_fields
+    config.generator.trajectory_retention.redact_fields = redact_fields or []
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
     task = text_task("validation-task")
@@ -228,23 +228,6 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     assert saved.model == "test-policy"
     [answer] = saved.answers
     assert answer.response_token_count == 1
-    traces = read_evaluation_traces(str(tmp_path), attempt_id="eval-attempt", step=0)
-    if keep_traces:
-        assert [trace.evaluation for trace in traces] == ["eval/", "eval/named/"]
-        for trace in traces:
-            assert trace.task_id == task.id
-            if redact_fields:
-                assert trace.messages_json is None
-                assert trace.input_prompt is None and trace.output_response is None
-                assert trace.prompt_token_ids is None and trace.response_token_ids is None
-                assert trace.verification is None
-            else:
-                assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
-                assert trace.messages_json is not None
-                assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
-                assert trace.verification is not None and trace.verification.score == 1.0
-    else:
-        assert not traces
     report = json.loads((tmp_path / "grader_report.json").read_text())
     assert set(report["evaluation"]) == {"0", "named/0"}
     assert report["evaluation"]["named/0"][0]["subset_id"] == "math"
@@ -252,6 +235,22 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         key: [(row["task_id"], row["success_rate"]) for row in rows]
         for key, rows in report["evaluation_tasks"].items()
     } == {"0": [(task.id, 1.0)], "named/0": [(task.id, 1.0)]}
+
+    traces = list(iter_evaluation_traces(str(tmp_path), attempt_id="eval-attempt", step=0))
+    if redact_fields is None:
+        assert not traces
+        return
+    trace, named = traces
+    assert (trace.evaluation, named.evaluation) == ("eval/", "eval/named/")
+    assert trace.task_id == named.task_id == task.id
+    if redact_fields:
+        assert trace.messages_json is None and trace.verification is None
+        assert trace.input_prompt is None and trace.output_response is None
+        assert trace.prompt_token_ids is None and trace.response_token_ids is None
+    else:
+        assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
+        assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
+        assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():

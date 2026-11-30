@@ -6,7 +6,7 @@ from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from math import fsum
 import numpy as np
@@ -334,7 +334,7 @@ def _has_redaction(redact_fields: Sequence[str], paths: tuple[str, ...]) -> bool
     )
 
 
-def _evaluation_trace_rows(
+def _iter_evaluation_traces(
     rollouts: _EvaluationRollouts,
     tokenizer: AutoTokenizer,
     *,
@@ -342,13 +342,11 @@ def _evaluation_trace_rows(
     step: int,
     evaluation: str,
     redact_fields: Sequence[str],
-) -> list[EvaluationTraceRow]:
+) -> Iterator[EvaluationTraceRow]:
     batch = rollouts.batch
-    count = len(rollouts.uids)
-    missing = (None,) * count
-    task_ids = batch.get("task_ids")
-    identity_disposition = "task_spec" if task_ids else "preference_input"
-    last_steps = batch.get("is_last_step") or (True,) * count
+    missing = (None,) * len(rollouts.uids)
+    task_ids = batch.get("task_ids") or missing
+    last_steps = batch.get("is_last_step")
     # A turn's prompt and messages can repeat content from earlier turns.
     keep_transcript = not _has_redaction(redact_fields, TRANSCRIPT_FIELDS)
     messages = (batch.get("evidence_messages") or missing) if keep_transcript else missing
@@ -357,7 +355,6 @@ def _evaluation_trace_rows(
     stop_reasons = batch.get("stop_reasons") or missing
     exceptions = batch.get("exception_types") or missing
     treatments = batch.get("error_treatments") or missing
-    rows = []
     for index, (metadata, uid, ordinal) in enumerate(
         zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
     ):
@@ -365,44 +362,32 @@ def _evaluation_trace_rows(
         response_ids = batch["response_ids"][index] if keep_transcript else None
         reward = batch["rewards"][index]
         verification = verifications[index]
-        verification_details = None
-        if verification is not None:
-            verification_details = EvaluationTraceVerification(
-                status=verification.status.value,
-                reason=verification.reason,
-                score=verification.score,
-                passed=verification.passed,
-                score_min=verification.score_min,
-                score_max=verification.score_max,
-            )
-        rows.append(
-            EvaluationTraceRow(
-                attempt_id=attempt_id,
-                step=step,
-                evaluation=evaluation,
-                trace_index=index,
-                ordinal=ordinal,
-                native_uid=uid,
-                task_id=task_ids[index] if task_ids is not None else None,
-                data_source=metadata.data_source,
-                is_last_step=last_steps[index],
-                identity_disposition=identity_disposition,
-                prompt_token_ids=prompt_ids,
-                response_token_ids=response_ids,
-                input_prompt=tokenizer.decode(prompt_ids) if prompt_ids is not None else None,
-                output_response=tokenizer.decode(response_ids) if response_ids is not None else None,
-                score=fsum(reward) if isinstance(reward, list) else reward,
-                token_rewards=reward if isinstance(reward, list) else None,
-                stop_reason=stop_reasons[index],
-                exception_type=exceptions[index],
-                error_treatment=treatments[index],
-                env_class=metadata.metric_class,
-                subset_id=metadata.subset_id,
-                verification=verification_details,
-                messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
-            )
+        yield EvaluationTraceRow(
+            attempt_id=attempt_id,
+            step=step,
+            evaluation=evaluation,
+            trace_index=index,
+            ordinal=ordinal,
+            native_uid=uid,
+            task_id=task_ids[index],
+            data_source=metadata.data_source,
+            is_last_step=True if last_steps is None else last_steps[index],
+            prompt_token_ids=prompt_ids,
+            response_token_ids=response_ids,
+            input_prompt=tokenizer.decode(prompt_ids) if prompt_ids is not None else None,
+            output_response=tokenizer.decode(response_ids) if response_ids is not None else None,
+            score=fsum(reward) if isinstance(reward, list) else reward,
+            token_rewards=reward if isinstance(reward, list) else None,
+            stop_reason=stop_reasons[index],
+            exception_type=exceptions[index],
+            error_treatment=treatments[index],
+            env_class=metadata.metric_class,
+            subset_id=metadata.subset_id,
+            verification=EvaluationTraceVerification.model_validate(verification, from_attributes=True)
+            if verification is not None
+            else None,
+            messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
         )
-    return rows
 
 
 def _persist_evaluation(
@@ -427,10 +412,10 @@ def _persist_evaluation(
         model_source_identity=cfg.runtime.get("model_source_identity"),
         starting_checkpoint_identity=cfg.runtime.get("starting_checkpoint_identity"),
     )
-    traces = []
+    traces = None
     if cfg.trainer.dump_eval_results:
         retention = cfg.generator.get("trajectory_retention") or {}
-        traces = _evaluation_trace_rows(
+        traces = _iter_evaluation_traces(
             rollouts,
             tokenizer,
             attempt_id=attempt_id,

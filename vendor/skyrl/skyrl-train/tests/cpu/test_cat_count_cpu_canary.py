@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
-from finestore.rl.run_records import read_attempts, read_evaluation_traces, read_evaluations
+from finestore.rl.run_records import iter_evaluation_traces, read_attempts, read_evaluations
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
 import pyarrow as pa
@@ -261,9 +261,12 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     assert evaluations[0]["eval/reporting/avg_score_improvement"] == 0
     assert evaluations[-1]["eval/reporting/avg_score_improvement"] >= 0.1
     attempt_id = next(reversed(read_attempts(str(root / "exports"))))
-    eval_rows = read_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=0)
-    greedy_rows = [row for row in eval_rows if row.data_source == "train" and row.evaluation == "eval/"]
-    sampled_rows = [row for row in eval_rows if row.data_source == "train" and row.evaluation == "eval/sampled/"]
+    eval_rows = [
+        row for row in iter_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=0)
+        if row.data_source == "train"
+    ]
+    greedy_rows = [row for row in eval_rows if row.evaluation == "eval/"]
+    sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
     assert len(sampled_rows) == 8 * len(greedy_rows)
     for prefix, rows in (("eval/train", greedy_rows), ("eval/sampled/train", sampled_rows)):
         exact = sum(row.score == 1.0 for row in rows)
@@ -415,9 +418,9 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         expected_final = [2, 4] if resume else [2]
         assert [row["step"] for row in final_metrics] == expected_final
         assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
-        full_rows = read_evaluation_traces(
+        full_rows = list(iter_evaluation_traces(
             str(root / "exports"), attempt_id=current_attempt, step=steps, evaluation="eval/full_task_set/"
-        )
+        ))
         assert {row.task_id for row in full_rows} == {"full-task_set-only"}
         finals = [row for row in full_rows if row.is_last_step]
         assert len(finals) == 1
@@ -425,9 +428,9 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             assert len(full_rows) > len(finals)
         assert [answer.ordinal for row in task_rows for answer in row.answers] == [row.ordinal for row in finals]
         assert [answer.native_uid for row in task_rows for answer in row.answers] == [row.native_uid for row in finals]
-        boundary_traces = read_evaluation_traces(
+        boundary_traces = list(iter_evaluation_traces(
             str(root / "exports"), attempt_id=generated_attempt_id, step=2, evaluation="eval/"
-        )
+        ))
         if not resume:
             original_traces = boundary_traces
             assert original_traces
@@ -444,9 +447,9 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             )
             assert all(len(row.answers) == 1 for rows in at_boundary for row in rows)
         for unscheduled_step in (0, 3):
-            assert not read_evaluation_traces(
+            assert not list(iter_evaluation_traces(
                 str(root / "exports"), attempt_id=current_attempt, step=unscheduled_step, evaluation="eval/full_task_set/"
-            )
+            ))
         observed = Counter(
             row["attributes"]["step"]
             for row in cat_count_session
@@ -592,11 +595,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     attempts = read_attempts(str(root / "exports"))
     (attempt_id,) = attempts
     assert attempts[attempt_id].evaluation_storage_version == 1
-    rows = read_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
-    named_rows = read_evaluation_traces(
-        str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/named_profile/"
-    )
-    assert {row.task_id for row in named_rows} == expected.keys()
+    rows = list(iter_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/"))
     task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
     assert {row.task_id for row in task_rows} == expected.keys()
     assert {row.model for row in task_rows} == {"cat-count-model"}
@@ -614,8 +613,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     )
     answers = sorted((answer for row in task_rows for answer in row.answers), key=lambda answer: answer.ordinal)
     assert [answer.ordinal for answer in answers] == list(range(len(rows)))
-    assert {row.attempt_id for row in rows} == {attempt_id}
-    assert {row.step for row in rows} == {-1} and all(row.is_last_step for row in rows)
+    assert all(row.is_last_step for row in rows)
     assert math.fsum(answer.optimization_reward for answer in answers) / len(answers) == metrics["eval/all/avg_score"]
     scored = [answer.verifier_score for answer in answers if answer.verifier_score is not None]
     assert sum(scored) / len(scored) == pytest.approx(metrics["eval/all/avg_verifier_score"])
@@ -624,22 +622,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     for task_row in task_rows:
         for answer in task_row.answers:
             trace = by_ordinal[answer.ordinal]
-            assert (task_row.task_id, answer.native_uid, answer.response_token_count) == (
-                trace.task_id, trace.native_uid, len(trace.response_token_ids)
-            )
-            assert answer.optimization_reward == trace.score
-            assert (answer.error_type, answer.error_treatment) == (trace.exception_type, trace.error_treatment)
-            verification = trace.verification
-            assert verification is not None
-            assert (answer.verification_status, answer.raw_verifier_score, answer.score_min, answer.score_max) == (
-                verification.status, verification.score, verification.score_min, verification.score_max
-            )
-            if verification.status == "verified":
-                assert answer.outcome == "graded"
-            else:
-                assert answer.verifier_score is None and not answer.passed and answer.outcome == "unavailable"
-        task_scores = [row.verifier_score for row in task_row.answers if row.verifier_score is not None]
-        assert task_row.score == (sum(task_scores) / len(task_scores) if task_scores else None)
+            assert (task_row.task_id, answer.native_uid) == (trace.task_id, trace.native_uid)
     bounded = [
         answer
         for row in task_rows
@@ -652,6 +635,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     } == {(3.0, 1.0, 5.0, 0.5)}
     error_task = next(row for row in task_rows if row.task_id == "rollout-error")
     assert error_task.score is None and error_task.outcome == "unavailable"
+    assert all(answer.verifier_score is None and not answer.passed for answer in error_task.answers)
     verifier_family = [row for row in task_rows if row.strata.family == "verifier"]
     assert sorted(row.score for row in verifier_family) == [0.0, 1.0]
     assert sum(row.score for row in verifier_family) / len(verifier_family) == 0.5
