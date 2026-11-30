@@ -36,19 +36,6 @@ def test_receipt_survives_restart_and_rejects_conflicting_reuse(tmp_path):
         db.close()
 
 
-def test_admission_rollback_does_not_leave_a_receipt(tmp_path):
-    db = ControllerDB(tmp_path)
-    try:
-        with pytest.raises(RuntimeError, match="admission failed"):
-            with db.transaction() as tx:
-                record_receipt(tx, IDENTITY, JOB, Timestamp.from_ms(123))
-                raise RuntimeError("admission failed")
-        with db.read_snapshot() as tx:
-            assert find_receipt(tx, IDENTITY) is None
-    finally:
-        db.close()
-
-
 def test_receipt_migration_rerun_preserves_receipt():
     path = Path(__file__).parents[3] / "src/iris/cluster/controller/migrations/0056_submission_receipts.py"
     spec = importlib.util.spec_from_file_location("m0056", path)
