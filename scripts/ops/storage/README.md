@@ -86,7 +86,8 @@ shard's ID covers its files' keys, sizes, and source ETags, so a changed source
 file is copied again. Destination files outside the source are left untouched
 and unchecked. `--max-workers` (default 50, at 2 CPUs and 8 GB each) bounds the
 Zephyr pool so the copy fits in the CPU node pool. `--priority batch` runs the
-job and its workers in the preemptible batch band; the default is interactive.
+job and its workers in the preemptible batch band; the default leaves the band
+to Iris, which runs a job submitted from a machine as interactive.
 
 CoreWeave rejects `CopyObject` between buckets in different regions
 (`InvalidRegion`), so every byte passes through a worker. The source must be
@@ -114,8 +115,10 @@ A bucket file has no ETag, so the checks differ from a CoreWeave destination:
   The dry run prints the largest file and that disk size.
 - The worker computes each file's Xet hash from the bytes on its disk, uploads
   the files, and requires the bucket to list each one with that size and hash.
-  A file that already has them is not uploaded again. An uploaded file that
-  differs is deleted and the shard fails.
+  A file that already has them is not uploaded again. A bucket file with other
+  content is never replaced: the shard fails until someone removes the file,
+  and the dry run counts the files already at the paths to copy. A file this
+  run uploaded that then differs is deleted and the shard fails.
 - Shard records store each file's Xet hash and the SHA-256 of the bytes read
   from CoreWeave. Resume and the final pass compare the listed size and Xet
   hash with the records.

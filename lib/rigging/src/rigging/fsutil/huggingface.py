@@ -103,32 +103,35 @@ def upload_verified_bucket_files(url: str, files: Mapping[str, Path]) -> dict[st
     """Upload local files below the bucket prefix *url* and return each one's Xet hash.
 
     Each file's Xet hash is computed from the local bytes. A bucket file that already has that
-    size and hash is left alone. After the upload, every file's listed size and hash must match
-    the local ones; an uploaded file that does not is deleted.
+    size and hash is left alone, and one with other content is never replaced: nothing is
+    uploaded and the call fails. After the upload, every file's listed size and hash must match
+    the local ones; a file this call uploaded that does not is deleted.
 
     Args:
         files: Local file for each path relative to *url*.
 
     Raises:
-        TransferError: If a file is missing from the bucket or differs after the upload.
+        TransferError: If the bucket holds other content at one of the paths, or a file is
+            missing or differs after the upload.
     """
     uri = parse_bucket_url(url)
-    api = HfApi()
     local = dict(zip(files, hf_xet.hash_files([str(path) for path in files.values()]), strict=True))
 
-    def differing() -> list[str]:
-        listed = bucket_file_info(url, files)
-        return [
-            path
-            for path, expected in local.items()
-            if (file := listed.get(path)) is None or file.size != expected.file_size or file.xet_hash != expected.hash
-        ]
+    def matches(file: BucketFile, path: str) -> bool:
+        return file.size == local[path].file_size and file.xet_hash == local[path].hash
 
-    pending = differing()
-    if pending:
-        api.batch_bucket_files(uri.id, add=[(files[path], _bucket_key(uri, path)) for path in pending])
-        failed = differing()
+    existing = bucket_file_info(url, files)
+    conflicts = [path for path, file in existing.items() if not matches(file, path)]
+    if conflicts:
+        raise TransferError(
+            f"{len(conflicts)} file(s) at {url} hold other content and are not replaced: {', '.join(conflicts[:3])}"
+        )
+    missing = [path for path in files if path not in existing]
+    if missing:
+        HfApi().batch_bucket_files(uri.id, add=[(files[path], _bucket_key(uri, path)) for path in missing])
+        uploaded = bucket_file_info(url, missing)
+        failed = [path for path in missing if (file := uploaded.get(path)) is None or not matches(file, path)]
         if failed:
-            delete_bucket_files(url, failed)
+            delete_bucket_files(url, [path for path in failed if path in uploaded])
             raise TransferError(f"{len(failed)} uploaded file(s) differ at {url}: {', '.join(failed[:3])}")
     return {path: expected.hash for path, expected in local.items()}

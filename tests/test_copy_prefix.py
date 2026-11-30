@@ -4,15 +4,19 @@
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
 import hf_xet
 import pytest
 import rigging.fsutil.huggingface as huggingface_module
+from click.testing import CliRunner
 from huggingface_hub import BucketFile
+from iris.rpc import job_pb2
 from rigging.filesystem.transfer import TransferError
 
+from scripts.ops.storage import copy_prefix
 from scripts.ops.storage.copy_prefix import (
     CopiedObject,
     CopyShard,
@@ -191,8 +195,12 @@ def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_
     _copy_shard(shard)
     assert len([path for path in bucket.uploads if ".copy-status" not in path]) == data_uploads
 
-    bucket.files["run/step-1/nested/b.bin"] = b"overwritten"
+    bucket.files["run/step-1/nested/b.bin"] = b"written by someone else"
     assert _pending_shards([shard], shard.destination_url) == [shard]
+    with pytest.raises(TransferError, match=r"not replaced: nested/b\.bin"):
+        _copy_shard(shard)
+    assert bucket.files["run/step-1/nested/b.bin"] == b"written by someone else"
+    assert len([path for path in bucket.uploads if ".copy-status" not in path]) == data_uploads
 
 
 def test_a_bucket_file_that_differs_after_upload_fails_the_shard_and_is_removed(tmp_path, monkeypatch) -> None:
@@ -218,3 +226,69 @@ def test_destinations_accept_coreweave_and_bucket_prefixes_and_sources_stay_core
             destination_prefix(refused)
     with pytest.raises(click.BadParameter, match="only s3:// CoreWeave URLs"):
         storage_prefix("hf://buckets/owner/archive/run/step-1")
+
+
+def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as_copied(tmp_path, monkeypatch) -> None:
+    def list_with_etags(url: str) -> dict[str, dict]:
+        # A local directory stands in for a bucket; object stores also list an ETag for each object.
+        root = Path(url)
+        return {
+            str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    monkeypatch.setattr(copy_prefix, "list_objects", list_with_etags)
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    (destination / "a").write_bytes(b"made-up a")
+    (destination / "b").write_bytes(b"made-up b")
+    etags = {path: entry["ETag"].strip('"') for path, entry in list_with_etags(str(destination)).items()}
+    files = (SourceFile("a", 9, "ETag=src-a"), SourceFile("b", 9, "ETag=src-b"))
+    shard = CopyShard(shard_id(files), "s3://src/p", str(destination), files)
+    records = tmp_path / "destination.copy-status" / "shards"
+    records.mkdir(parents=True)
+    old_record = [
+        {"path": f.path, "size": f.size, "source_identity": f.identity, "destination_identity": f"etag={etags[f.path]}"}
+        for f in files
+    ]
+    (records / f"{shard.shard_id}.json").write_text(json.dumps(old_record))
+
+    assert _pending_shards([shard], str(destination)) == []
+
+    (destination / "b").write_bytes(b"rewritten")
+    assert _pending_shards([shard], str(destination)) == [shard]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "band"),
+    [([], job_pb2.PRIORITY_BAND_INHERIT), (["--priority", "batch"], job_pb2.PRIORITY_BAND_BATCH)],
+)
+def test_the_job_is_submitted_in_the_inherited_band_unless_batch_is_requested(monkeypatch, arguments, band) -> None:
+    submitted = {}
+
+    class FakeJob:
+        job_id = "/made-up/copy-prefix"
+
+        def wait(self, **_: object) -> None:
+            pass
+
+    class FakeClient:
+        def submit(self, **kwargs: object) -> FakeJob:
+            submitted.update(kwargs)
+            return FakeJob()
+
+    @contextmanager
+    def fake_iris_client(**_: object) -> Iterator[FakeClient]:
+        yield FakeClient()
+
+    monkeypatch.setattr(copy_prefix, "open_iris_client", fake_iris_client)
+
+    result = CliRunner().invoke(
+        copy_prefix.main,
+        ["--from", "s3://marin-us-east-02a/made-up/a", "--to", "s3://marin-us-east-08a/made-up/a", *arguments],
+    )
+
+    assert result.exit_code == 0, result.output
+    # Before the option existed the script passed no band, which the client sends as INHERIT.
+    assert submitted.get("priority_band", job_pb2.PRIORITY_BAND_INHERIT) == band

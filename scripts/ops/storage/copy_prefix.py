@@ -33,10 +33,10 @@ prefix.
 
 A Hugging Face destination has no ETag, so its files are checked by size and Xet hash. A
 worker first copies a shard's files to its own disk with the checks above, computes each
-file's Xet hash from those bytes, uploads the files the bucket does not already hold with
-that size and hash, and then requires the bucket to list every file with that size and
-hash. The job always runs near the source, the bucket must already exist, and the
-submitter's ``HF_TOKEN`` must be able to write to it.
+file's Xet hash from those bytes, uploads the files the bucket lacks, and then requires the
+bucket to list every file with that size and hash. A bucket file with other content is never
+replaced: its shard fails. The job always runs near the source, the bucket must already
+exist, and the submitter's ``HF_TOKEN`` must be able to write to it.
 
 Usage:
     ./scripts/ops/storage/copy_prefix.py \\
@@ -127,14 +127,14 @@ COMPLETION_RECORD = "complete.json"
 
 
 class Priority(StrEnum):
-    """The Iris priority band of the copy job and its workers."""
+    """The Iris priority band requested for the copy job; its workers inherit the job's band."""
 
-    INTERACTIVE = "interactive"
+    INHERIT = "inherit"
     BATCH = "batch"
 
 
 PRIORITY_BANDS = {
-    Priority.INTERACTIVE: job_pb2.PRIORITY_BAND_INTERACTIVE,
+    Priority.INHERIT: job_pb2.PRIORITY_BAND_INHERIT,
     Priority.BATCH: job_pb2.PRIORITY_BAND_BATCH,
 }
 
@@ -493,9 +493,22 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     _report(f"source: {len(files)} files, {format_size(_shard_bytes(shards))} in {len(shards)} shards")
     _report(f"already copied and matching: {len(shards) - len(pending)} shards")
     _report(f"to copy: {len(pending)} shards, {format_size(_shard_bytes(pending))}")
+    if is_hugging_face_url(destination_url):
+        _report(existing_files_line(pending, destination_url))
     worker_disk = worker_resources(destination_url, pending).disk
     _report(f"largest file: {format_size(largest.size)}; each worker gets {worker_disk} disk")
     return shards, pending
+
+
+def existing_files_line(pending: Sequence[CopyShard], destination_url: str) -> str:
+    """Report the bucket files already at the paths the pending shards would write."""
+    sizes = {file.path: file.size for shard in pending for file in shard.files}
+    existing = listed_objects(destination_url, sizes)
+    resized = sum(int(entry["size"]) != sizes[path] for path, entry in existing.items())
+    return (
+        f"already in the bucket at paths to copy: {len(existing)} files, {resized} with a different size. "
+        "A file with other content is never replaced; its shard fails until the file is removed"
+    )
 
 
 def worker_resources(destination_url: str, pending: Sequence[CopyShard]) -> ResourceConfig:
@@ -645,9 +658,10 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
 @click.option(
     "--priority",
     type=click.Choice(list(Priority), case_sensitive=False),
-    default=Priority.INTERACTIVE,
+    default=Priority.INHERIT,
     show_default=True,
-    help="Iris priority band; batch work is preemptible, and a preempted shard is copied again.",
+    help="Iris priority band. inherit leaves the choice to Iris, which runs a job submitted from "
+    "a machine as interactive; batch work is preemptible, and a preempted shard is copied again.",
 )
 @click.option("--dry-run", is_flag=True, help="List the source and shard records from this machine and report.")
 def main(source_url: str, destination_url: str, run_near: str, max_workers: int, priority: str, dry_run: bool) -> None:
