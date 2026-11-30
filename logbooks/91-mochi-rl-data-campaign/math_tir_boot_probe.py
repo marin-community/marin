@@ -38,7 +38,6 @@ from shellbox.backends.local.cgroup import LOCAL_CGROUP_POOL_SIZE
 from shellbox.backends.local.disk import LocalDiskPool
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import Backend, Command
-from taskcompendium.identity import canonical_sha256
 
 POOL = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/mochi-lr-steps/validation-pool/2026.11.28.731/validation.parquet"
 POOL_SHA256 = "cc5645c399e950a73688303899ff5c6cf10b01b8dec271c514b1d80427ade043"
@@ -177,7 +176,9 @@ async def main_async() -> dict:
         report["error"] = f"Expected exactly 9 dead math_tir rows in the pinned pool, found {len(rows)}"
         return report
     for row in rows:
-        expected = canonical_sha256(json.loads(row["task_spec"]))
+        # Match the pool's own admission check (campaign_data.retained_task):
+        # sha256 over the literal retained task_spec bytes, not a re-serialization.
+        expected = hashlib.sha256(row["task_spec"].encode()).hexdigest()
         if expected != row["task_sha256"]:
             raise RuntimeError(f"Pool row {row['id']} task_spec hash mismatch: {expected} != {row['task_sha256']}")
     factories = {Backend.LOCAL: campaign_local_factory()}
