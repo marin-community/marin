@@ -147,11 +147,12 @@ trials:
   baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
   step_time_change: 0%
 potential:
-  score: 7
-  rationale: −0.0222 at equal time (step time within 1%); ladder and MFU not run → 7
+  score: 8
+  rationale: −0.0222 at equal time; ladder wins all 4 rungs (−0.0131..−0.0096), projected −0.0055 at hero; hero-mfu not run
+    → 8
   model: claude-opus-5-5
-  date: '2026-11-28'
-  inputs_digest: a536851a6c14
+  date: '2026-11-30'
+  inputs_digest: 0245a1c89b2b
 projection:
   delta: -0.0055
   multiplier: 1.13
