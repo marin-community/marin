@@ -8,7 +8,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from finestore.rl.lifecycle import LifecycleInventory
+from finestore.rl.lifecycle import LifecycleInventory, LifecycleRow
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -20,7 +20,7 @@ from experiments.post_training.task_curation.catalog_identity import (
     identity_survey_payload,
     verify_population_coverage,
 )
-from experiments.post_training.task_curation.release_stages.exposure_probe import seal, seal_bytes
+from experiments.post_training.task_curation.release_stages.exposure_probe import exposure_lists, seal, seal_bytes
 from experiments.post_training.task_curation.release_stages.history_staging import Query
 from experiments.post_training.task_curation.release_stages.live_applet import live_applet
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
@@ -180,6 +180,32 @@ def selected_loads(checker: dict) -> SelectedLoads:
     return SelectedLoads(catalog["load_id"], curriculum[0]["load_id"], catalog["snapshot_id"])
 
 
+def verify_attribution_checks(
+    exposure: dict, declarations: dict[str, dict], lifecycle: tuple[LifecycleRow, ...] | None
+) -> None:
+    """Require conclusive checks for every applicable or historical display decision."""
+    approvals = exposure.get("public_display_approvals")
+    if not isinstance(approvals, list) or any(row.get("status") != "verified" for row in approvals):
+        raise ValueError("Published release requires every attribution browser check to be verified")
+    if lifecycle is None:
+        if not approvals:
+            raise ValueError("Published release requires every attribution browser check to be verified")
+        return
+    expected = exposure_lists(declarations, lifecycle=lifecycle)
+    if (
+        exposure.get("publication_decision_ids") != list(expected.publication_decision_ids)
+        or exposure.get("non_payload_sources") != list(expected.non_payload_sources)
+        or {row["source_id"] for row in approvals} != {row["source_id"] for row in expected.publication_grants}
+        or len(approvals) != len(expected.publication_grants)
+        or exposure.get("inapplicable_publication_grants")
+        != [{**row, "status": "verified-not-applicable"} for row in expected.inapplicable_publication_grants]
+    ):
+        raise ValueError("Published release attribution checks do not account for every frozen display decision")
+    checked = {row["source_id"] for row in exposure.get("content_route_checks", [])}
+    if checked != set(expected.withheld_sources) or exposure.get("withheld_sources") != len(expected.withheld_sources):
+        raise ValueError("Published release exposure checks do not cover every frozen withheld source")
+
+
 def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
     """Derive actual load IDs from passed readbacks, never proposed plan targets."""
     canonical = {
@@ -242,9 +268,8 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
         or exposure.get("root") != inputs.public.root
     ):
         raise ValueError("Published release requires the matching anonymous exposure receipt")
-    approvals = exposure.get("public_display_approvals")
-    if not approvals or any(row.get("status") != "verified" for row in approvals):
-        raise ValueError("Published release requires every attribution browser check to be verified")
+    lifecycle = LifecycleInventory.model_validate(canonical["lifecycle"]).sources if "lifecycle" in canonical else None
+    verify_attribution_checks(exposure, declarations, lifecycle)
     # Hosted/postpublish verify this package against the preflight baseline;
     # their own package field is null because they do not rebuild the app.
     provenance = preflight["package"]

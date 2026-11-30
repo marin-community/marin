@@ -20,7 +20,14 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
-from finestore.rl.status_taxonomy import PendingStage
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+    PendingStage,
+)
 from taskcompendium.backend_requirements import backend_schema_sha256
 
 from experiments.post_training.task_curation.release_stages import (
@@ -28,10 +35,12 @@ from experiments.post_training.task_curation.release_stages import (
     hosted_check,
     live_applet,
     marina_release,
+    published_release,
     strict_audit,
 )
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.tests import release_audit_fixtures as audit_fixtures
+from infra.marina.apps.rl_data_catalog.server import publication_scope
 from infra.marina.apps.rl_data_catalog.server.content_access import LICENSE_CONTENT_MARKER, backend_metadata
 
 RELEASE_ID = "testrelease"
@@ -845,3 +854,132 @@ def test_exposure_probe_refuses_empty_typed_lists(tmp_path):
         exposure_probe.run_exposure_probe(
             _exposure_inputs(tmp_path, publication_grants=()), dry_run=True, feeds=_feeds(tmp_path)
         )
+
+
+def test_exposure_lists_bind_payload_and_full_lifecycle(monkeypatch):
+    first, second = (
+        exposure_probe.PUBLICATION_DECISIONS[0].model_copy(update={"source_id": sid}) for sid in (SOURCE_A, SOURCE_B)
+    )
+    monkeypatch.setattr(exposure_probe, "PUBLICATION_DECISIONS", (first, second))
+    monkeypatch.setattr(publication_scope, "PUBLICATION_DECISIONS", (first, second))
+    declarations = {
+        SOURCE_A: {"id": SOURCE_A, "dataset_id": first.dataset_id, "dataset_revision": first.dataset_revision}
+    }
+    claim = ExclusionClaim(
+        reason=ExclusionReason.LICENSE_BAN,
+        evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="Canonical license denied"),
+    )
+    lifecycle = (
+        LifecycleRow(id=SOURCE_A, display_name="Admitted", status="Available"),
+        LifecycleRow(
+            id=SOURCE_B, display_name="Excluded", status="Excluded", exclusion_claims=(claim,), content_withheld=True
+        ),
+        LifecycleRow(
+            id="Marin:intake",
+            display_name="Intake",
+            status="Pending",
+            stage=PendingStage.INTAKE_QUEUED,
+            owner="pending-sweep",
+            content_withheld=True,
+        ),
+    )
+    lists = exposure_probe.exposure_lists(declarations, lifecycle=lifecycle)
+    assert set(lists.withheld_sources) == {SOURCE_B, "Marin:intake"}
+    assert {row["source_id"] for row in lists.publication_grants} == {SOURCE_A}
+    assert (
+        lists.inapplicable_publication_grants[0]["reason"]
+        == exposure_probe.InapplicableGrantReason.OUTSIDE_RELEASE_PAYLOAD
+    )
+    assert lists.publication_decision_ids == (SOURCE_A, SOURCE_B)
+    assert set(lists.non_payload_sources) == {SOURCE_B, "Marin:intake"}
+    with pytest.raises(ValueError, match="outside the declaration cut"):
+        exposure_probe.exposure_lists(declarations, lifecycle=(lifecycle[0], lifecycle[2]))
+    with pytest.raises(ValueError, match="names a withheld source"):
+        exposure_probe.exposure_lists(
+            {SOURCE_A: {**declarations[SOURCE_A], "exclusion_claims": [claim.model_dump(mode="json")]}},
+            lifecycle=lifecycle,
+        )
+
+
+@pytest.mark.parametrize("leak", [None, "content", "lifecycle", "unaccounted-decision"])
+def test_exposure_accounts_for_withheld_metadata_outside_payload(tmp_path, monkeypatch, leak):
+    decision = exposure_probe.PUBLICATION_DECISIONS[0].model_copy(update={"source_id": SOURCE_A})
+    monkeypatch.setattr(exposure_probe, "PUBLICATION_DECISIONS", (decision,))
+    historical = {
+        "reason": exposure_probe.InapplicableGrantReason.OUTSIDE_RELEASE_PAYLOAD,
+        "historical_decision": decision.model_dump(mode="json"),
+        "declaration": {"id": SOURCE_A},
+        "status": "Excluded",
+    }
+    inputs = _exposure_inputs(
+        tmp_path,
+        withheld_sources=(SOURCE_A,),
+        publication_grants=(),
+        inapplicable_publication_grants=() if leak == "unaccounted-decision" else (historical,),
+        non_payload_sources=(SOURCE_A,),
+        publication_decision_ids=(SOURCE_A,),
+    )
+    routes = {
+        f"/v/{NEW_VERSION}/api/{route}": (404, {})
+        for route in ("source", "difficulty-attempts", "difficulty-rollout", "assessment")
+    }
+    routes[f"/v/{NEW_VERSION}/api/curriculum/tasks"] = (200, {"tasks": []})
+    routes[f"/v/{NEW_VERSION}/api/source-statuses"] = (
+        200,
+        {"sources": [{"id": SOURCE_A, "status": "Excluded", "content_withheld": leak != "lifecycle"}]},
+    )
+    if leak == "content":
+        routes[f"/v/{NEW_VERSION}/api/source"] = (200, {"declaration": {"publication_scope": GRANT}})
+    http = _FakeHttp(routes)
+    if leak:
+        with pytest.raises(ValueError):
+            exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+        assert not (tmp_path / "release/exposure/exposure-probe.json").exists()
+    else:
+        proof = exposure_probe.run_exposure_probe(inputs, dry_run=False, http=http, feeds=_feeds(tmp_path))
+        assert proof["withheld_sources"] == 1
+        assert proof["content_route_checks"] == 5
+        assert proof["public_display_approvals"] == 0
+        assert proof["inapplicable_publication_grants"] == 1
+        assert all(headers == {} for _url, headers in http.calls)
+
+
+@pytest.mark.parametrize(
+    "corruption", [None, "missing-decision", "skipped-decision", "missing-source", "invented-approval"]
+)
+def test_final_publication_requires_complete_conclusive_exposure(monkeypatch, corruption):
+    decision = exposure_probe.PUBLICATION_DECISIONS[0].model_copy(update={"source_id": SOURCE_A})
+    monkeypatch.setattr(exposure_probe, "PUBLICATION_DECISIONS", (decision,))
+    claim = ExclusionClaim(
+        reason=ExclusionReason.LICENSE_BAN,
+        evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="Canonical license denied"),
+    )
+    lifecycle = (
+        LifecycleRow(
+            id=SOURCE_A, display_name="Excluded", status="Excluded", exclusion_claims=(claim,), content_withheld=True
+        ),
+    )
+    lists = exposure_probe.exposure_lists({}, lifecycle=lifecycle)
+    receipt = {
+        "publication_decision_ids": list(lists.publication_decision_ids),
+        "non_payload_sources": list(lists.non_payload_sources),
+        "public_display_approvals": [],
+        "inapplicable_publication_grants": [
+            {**row, "status": "verified-not-applicable"} for row in lists.inapplicable_publication_grants
+        ],
+        "withheld_sources": 1,
+        "content_route_checks": [{"source_id": SOURCE_A, "status": "absent-from-payload"}],
+    }
+    if corruption == "missing-decision":
+        receipt["inapplicable_publication_grants"] = []
+    elif corruption == "skipped-decision":
+        receipt["inapplicable_publication_grants"][0]["status"] = "skipped"
+    elif corruption == "missing-source":
+        receipt["content_route_checks"] = []
+    elif corruption == "invented-approval":
+        receipt["public_display_approvals"] = [{"source_id": SOURCE_A, "status": "verified"}]
+    if corruption:
+        with pytest.raises(ValueError):
+            published_release.verify_attribution_checks(receipt, {}, lifecycle)
+    else:
+        published_release.verify_attribution_checks(receipt, {}, lifecycle)
