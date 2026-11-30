@@ -40,6 +40,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.components 
     PLACEHOLDER_INPUTS,
     SKYWORK,
     SWE_GYM,
+    SweSplit,
     pipeline_name,
     prepare_blend,
 )
@@ -50,6 +51,12 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     RDKIT_CONTROLS,
     REASONING_GYM_CONTROLS,
 )
+from experiments.post_training.task_curation.datasets.nemotron_ultra.repairs.binding import (
+    ComponentSelect,
+    SweSplitSelect,
+    swe_gym_instance_ids,
+)
+from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.pipeline import source_files
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -564,3 +571,87 @@ def test_tool_action_control_retries_a_truncated_judgment_without_accepting_its_
     )
     assert [check.status for check in report.checks] == [CheckStatus.PASS]
     assert [request["max_completion_tokens"] for request in review_server.requests] == [8192, 16384]
+
+
+PREFERENCE_MOPD_PATHS = ("hs3_en", "hs3_multi", "hs3_multiturn", "safety_en")
+SWE_MOPD_PATHS = (
+    "swe_pivot_len40k/SWE-Gym/SWE-Gym",
+    "swe_pivot_len40k/nebius/SWE-rebench-V2",
+    "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
+    "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
+)
+
+
+@pytest.mark.parametrize("path", PREFERENCE_MOPD_PATHS)
+def test_mopd_preference_components_convert_through_the_genrm_judge(staged, path):
+    """The 2026-11-30 repair rewires the four preference components onto convert_genrm."""
+    task = converted_task(RECIPES[pipeline_name("mopd", path)], COMPONENT_ROWS[path], inputs=staged)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert task.tags == ("judge", "preference", "genrm-absolute")
+    recipe = RECIPES[pipeline_name("mopd", path)]
+    assert recipe.version == "10"
+    assert recipe.rubric is not None
+    assert recipe.controls is not None
+
+
+@pytest.mark.parametrize("path", SWE_MOPD_PATHS)
+def test_mopd_swe_components_convert_through_the_tool_action_judge(staged, path):
+    """The 2026-11-30 repair rewires the four SWE components onto convert_tool_action."""
+    task = converted_task(RECIPES[pipeline_name("mopd", path)], COMPONENT_ROWS[path], inputs=staged)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert task.answer_type == AnswerType.NATIVE_ACTION
+    assert task.tags == ("judge", "tool-use")
+    recipe = RECIPES[pipeline_name("mopd", path)]
+    assert recipe.version == "10"
+    assert recipe.controls is not None
+
+
+def test_mopd_preference_repair_selects_only_its_component_rows(staged):
+    select = ComponentSelect("hs3_en")
+    assert select(COMPONENT_ROWS["hs3_en"], None) is True
+    assert select(COMPONENT_ROWS["hs3_multi"], None) is False
+
+
+def test_mopd_swe_repair_selects_its_split_from_the_vendored_membership_list():
+    members = swe_gym_instance_ids()
+    assert "getmoto__moto-7365" in members
+    assert "gym-1" not in members
+    gym = SweSplitSelect("swe_pivot_len40k", SweSplit.SWE_GYM)
+    rebench = SweSplitSelect("swe_pivot_len40k", SweSplit.SWE_REBENCH)
+    gym_fixture = COMPONENT_ROWS["swe_pivot_len40k/SWE-Gym/SWE-Gym"]
+    rebench_fixture = COMPONENT_ROWS["swe_pivot_len40k/nebius/SWE-rebench-V2"]
+
+    def row_for(instance: str) -> dict:
+        return {**gym_fixture, "metadata": {"instance_id": instance}}
+
+    # The vendored list holds the real pinned membership: a member row splits to SWE-Gym,
+    # a non-member row to SWE-rebench, and the synthetic fixtures (outside the pinned
+    # list) both fall to the rebench side exactly as staged non-member rows do.
+    assert gym(row_for("getmoto__moto-7365"), None) is True
+    assert rebench(row_for("getmoto__moto-7365"), None) is False
+    assert gym(rebench_fixture, None) is False
+    assert rebench(rebench_fixture, None) is True
+    assert gym(gym_fixture, None) is False
+    assert gym(row_for("definitely-not-an-instance"), None) is False
+
+
+def test_mopd_repair_bindings_match_the_declared_recipe_converters():
+    for module_name, path in [
+        ("hs3_en", "hs3_en"),
+        ("hs3_multi", "hs3_multi"),
+        ("hs3_multiturn", "hs3_multiturn"),
+        ("safety_en", "safety_en"),
+        ("swe_pivot_len40k_swe_gym", "swe_pivot_len40k/SWE-Gym/SWE-Gym"),
+        ("swe_pivot_len40k_swe_rebench", "swe_pivot_len40k/nebius/SWE-rebench-V2"),
+        ("ultra_v3_swe_pivot_swe_gym", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym"),
+        ("ultra_v3_swe_pivot_swe_rebench", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2"),
+    ]:
+        binding = load_converter(
+            f"experiments.post_training.task_curation.datasets.nemotron_ultra.repairs.{module_name}"
+        )
+        recipe = RECIPES[pipeline_name("mopd", path)]
+        assert binding.convert is recipe.convert, module_name
+        assert binding.controls is recipe.controls, module_name
+        assert binding.grader is recipe.grader, module_name

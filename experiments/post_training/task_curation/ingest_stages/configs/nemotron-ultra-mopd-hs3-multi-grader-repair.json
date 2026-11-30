@@ -1,0 +1,14 @@
+{
+  "source_id": "Nemotron:nemotron_ultra_mopd/hs3_multi",
+  "upstream": {
+    "repository": "nvidia/Nemotron-RL-Ultra-Training-Blends",
+    "revision": "482392c14c6418e26804ea2e5d10359df9877df4",
+    "path": "mopd.jsonl"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.nemotron_ultra.repairs.hs3_multi",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
