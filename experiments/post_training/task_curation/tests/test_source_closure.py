@@ -119,7 +119,7 @@ def test_license_ban_claim_shape(tmp_path):
     assert claim.binding is ExclusionBinding.PRESERVE_MEASURED_POPULATION
     assert claim.evidence.kind.value == "receipt"
     assert claim.evidence.uri == str(assessment)
-    assert "12467" in claim.evidence.message
+    assert "shared policy ruling" in claim.evidence.message
 
 
 def test_delivery_contract_missing_claim_shape(tmp_path):

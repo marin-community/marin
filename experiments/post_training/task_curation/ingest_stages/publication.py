@@ -132,7 +132,8 @@ def declaration_notes(
     notes = shared_source_gap_note("" if starting_notes is None else starting_notes, group_ids)
     if substitution is None:
         return notes
-    declared = ", ".join(str(name) for name in substitution.get("declared_env_vars") or ())
+    declared_vars = substitution.get("declared_env_vars")
+    declared = ", ".join(str(name) for name in (declared_vars if isinstance(declared_vars, list) else ()))
     return (
         f"{notes} Protocol difference (the source-judge-substitution ruling 2026-11-23): the staged tasks "
         f"declare the OpenAI-compatible judge environment variables ({declared}); the grading environment "

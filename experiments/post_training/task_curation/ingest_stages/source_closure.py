@@ -200,8 +200,8 @@ def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusio
         )
     message = (
         f"Coordinator ruling: {config.ruling} The sealed license assessment is the closure's evidence; the "
-        "sealed population remains lineage and re-admission requires a shared policy ruling "
-        "(https://github.com/marin-community/marin/issues/12467)."
+        "sealed population remains lineage and re-admission requires a shared policy ruling (the license "
+        "issue the exclusion registry's messages cite)."
     )
     return ExclusionClaim(
         reason=ExclusionReason.LICENSE_BAN,
