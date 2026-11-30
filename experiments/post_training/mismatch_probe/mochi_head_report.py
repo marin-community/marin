@@ -10,6 +10,7 @@ import click
 import numpy as np
 
 from experiments.post_training.mismatch_probe.metrics import comparison_metrics, prompt_cluster_bootstrap
+from experiments.post_training.mismatch_probe.mochi_head import HEAD_PRECISION
 from experiments.post_training.mismatch_probe.report import (
     ArchiveData,
     _comparison_rows,
@@ -17,7 +18,6 @@ from experiments.post_training.mismatch_probe.report import (
     _route_counts,
     load_archive,
 )
-from experiments.post_training.mismatch_probe.mochi_head import HEAD_PRECISION
 
 REPLAY = "trainer@0:router_replay"
 SERVING = "vllm.rescore@0"

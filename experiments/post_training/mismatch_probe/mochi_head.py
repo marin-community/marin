@@ -85,7 +85,8 @@ def mochi_recipe(arm: str, reuse_probe: str | None) -> SkyRLRecipe:
         extra_trainer_modes=("router_replay",),
     )
     recipe = SkyRLRecipe(
-        entrypoint=RLEntrypoint.TASKCOMPENDIUM,        context_budget=ContextBudget(
+        entrypoint=RLEntrypoint.TASKCOMPENDIUM,
+        context_budget=ContextBudget(
             request_window_tokens=131072,
             max_new_tokens_per_turn=24576,
             max_turns=128,
