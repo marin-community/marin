@@ -33,6 +33,7 @@ from experiments.post_training.task_curation.catalog_identity import canonical_s
 from experiments.post_training.task_curation.consumer_scope import CONSUMER_RUNTIME_COMMIT
 from experiments.post_training.task_curation.datasets.workplace import CONSUMER_RUNTIME
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.source import (
     RlDataSource,
     SourceInfo,
@@ -43,6 +44,7 @@ from experiments.post_training.task_curation.tests.license_fixtures import fixtu
 from infra.marina.apps.rl_data_catalog.load import load_catalog as load_measured_catalog
 from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
+from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
 from infra.marina.apps.rl_data_catalog.server.source_counts import (
     NO_ORACLE_POLICY_SHA256,
     SourceCountEvidence,
@@ -287,16 +289,12 @@ def load_fixture_catalog(catalog: CurationCatalog, query, backend_map, identitie
         )
     )
     counts = kwargs.pop("source_counts", counts)
+    declarations = [source.declaration.model_dump(mode="json") for source in sources]
     lifecycle = tuple(
-        LifecycleRow(
-            id=source.id,
-            display_name=source.declaration.display_name,
-            status=source.declaration.status,
-            stage=source.declaration.stage,
-            owner="fixture-pending-owner",
-            exclusion_claims=tuple(source.declaration.exclusion_claims),
+        lifecycle_row({**declaration, **variant_projection(declaration, None)}).model_copy(
+            update={"display_name": declaration["display_name"], "owner": "fixture-pending-owner"}
         )
-        for source in sources
+        for declaration in declarations
     )
     lifecycle = kwargs.pop("lifecycle", lifecycle)
     return load_measured_catalog(
