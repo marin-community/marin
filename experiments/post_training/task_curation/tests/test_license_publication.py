@@ -360,6 +360,119 @@ def test_package_grant_publication_fails_when_the_checked_metadata_changed(tmp_p
         license_publication.prepare_license_publication(receipt, tmp_path / "published", use="train")
 
 
+def non_huggingface_receipt(
+    document: bytes, *, resolved_url: str = "https://archive.org/details/stackexchange"
+) -> LicenseReceipt:
+    """The ruled non-HF upstream shape: a wrapper pin whose resolved source is archive.org."""
+    evidence = license_evidence(resolved_url, document, "license_file")
+    return LicenseReceipt(
+        source_id="TaskTrove:fixture__stackexchange-tezos-sandboxes-verified-v2",
+        dataset_id="open-thoughts/TaskTrove",
+        revision="0" * 40,
+        resolved_at="2026-11-30T00:00:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[evidence],
+        bundled_third_party=True,
+        model_generated_outputs=False,
+        resolved_source=LicenseSourcePin(
+            dataset_id="stackexchange.com/tezos",
+            revision="f" * 64,
+            url=resolved_url,
+            declaration=license_evidence(resolved_url, document, "wrapper_source"),
+        ),
+    )
+
+
+def test_non_huggingface_resolved_publication_declares_the_pinned_document_grant(tmp_path):
+    document = (
+        b"All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed, "
+        b"intended to be shared and remixed.\nLicense: https://creativecommons.org/licenses/by-sa/4.0/\n"
+    )
+    receipt = non_huggingface_receipt(document)
+    publication = license_publication.prepare_license_publication(receipt, tmp_path / "published", use="train")
+    assert publication.metadata["license"] == "cc-by-sa-4.0"
+    assert publication.metadata["license_source"] == {
+        "dataset_id": "stackexchange.com/tezos",
+        "revision": "f" * 64,
+        "url": "https://archive.org/details/stackexchange",
+    }
+    assert publication.metadata["license_evidence_urls"] == ["https://archive.org/details/stackexchange"]
+    assert publication.metadata["license_input"] == {"dataset_id": "open-thoughts/TaskTrove", "revision": "0" * 40}
+    provenance = json.loads((tmp_path / "published/publication-provenance.json").read_bytes())
+    assert provenance["receipt"] == receipt.model_dump(mode="json")
+    assert provenance["documents"][0]["url"] == "https://archive.org/details/stackexchange"
+    assert provenance["documents"][0]["sha256"] == hashlib.sha256(document).hexdigest()
+    assert not (tmp_path / "published/README.md").exists()
+
+
+def test_non_huggingface_resolved_publication_refuses_zero_or_several_matching_items(tmp_path):
+    document = b"All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed.\n"
+    receipt = non_huggingface_receipt(document)
+    # Zero matches: the declaration names a document no checked item carries.
+    moved = receipt.model_copy(
+        update={
+            "resolved_source": receipt.resolved_source.model_copy(
+                update={"declaration": license_evidence("https://archive.org/details/moved", document, "wrapper_source")}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="exactly one checked evidence document"):
+        license_publication.prepare_license_publication(moved, tmp_path / "published", use="train")
+    # Several matches: two checked items name the declaration's document.
+    duplicated = receipt.model_copy(
+        update={
+            "evidence": [
+                *receipt.evidence,
+                license_evidence("https://archive.org/details/stackexchange", document, "dataset_card"),
+            ]
+        }
+    )
+    with pytest.raises(ValueError, match="exactly one checked evidence document"):
+        license_publication.prepare_license_publication(duplicated, tmp_path / "published", use="train")
+    assert not (tmp_path / "published/publication-provenance.json").exists()
+
+
+def test_non_huggingface_resolved_publication_refuses_a_revised_declaration_document(tmp_path):
+    document = b"All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed.\n"
+    receipt = non_huggingface_receipt(document)
+    revised = receipt.model_copy(
+        update={
+            "resolved_source": receipt.resolved_source.model_copy(
+                update={
+                    "declaration": license_evidence(
+                        "https://archive.org/details/stackexchange", document + b"changed", "wrapper_source"
+                    )
+                }
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="differs from its checked evidence"):
+        license_publication.prepare_license_publication(revised, tmp_path / "published", use="train")
+
+
+def test_non_huggingface_resolved_publication_refuses_a_non_publishable_grant(tmp_path):
+    document = b"All user content is licensed cc-by-nc-4.0, noncommercial use only.\n"
+    receipt = non_huggingface_receipt(document)
+    # The shared ingest-time gate refuses the restricted grant before the branch
+    # runs; the branch-level refusal covers ids the shared verdict allows but the
+    # checked document's own set does not make publishable.
+    with pytest.raises(ValueError, match="License restricted blocks ingest and admission"):
+        license_publication.prepare_license_publication(receipt, tmp_path / "published", use="train")
+
+
+def test_non_huggingface_resolved_publication_never_refetches_the_live_document(tmp_path, monkeypatch):
+    document = b"All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed.\n"
+    receipt = non_huggingface_receipt(document)
+
+    def refused(url, **kwargs):
+        raise AssertionError(f"non-HF publication must not re-fetch: {url}")
+
+    monkeypatch.setattr(license_publication, "_fetch", refused)
+    monkeypatch.setattr(license_publication, "HfApi", lambda: pytest.fail("non-HF publication must not list the Hub"))
+    publication = license_publication.prepare_license_publication(receipt, tmp_path / "published", use="train")
+    assert publication.metadata["license"] == "cc-by-sa-4.0"
+
+
 @pytest.mark.parametrize("use", ["train", "eval"])
 def test_publication_preflight_honors_the_requested_use(tmp_path, monkeypatch, use):
     card = b"---\nlicense: apache-2.0\n---\n"

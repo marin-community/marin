@@ -15,6 +15,7 @@ import yaml
 from finestore.rl.licenses import (
     LicenseEvidence,
     LicenseReceipt,
+    LicenseSourcePin,
     LicenseVerdict,
     check_license,
     license_verdict,
@@ -390,6 +391,67 @@ def _prepare_package_publication(receipt: LicenseReceipt, evidence: LicenseEvide
     return LicensePublication(metadata, (destination, record), attribution)
 
 
+def _prepare_non_huggingface_publication(
+    receipt: LicenseReceipt, source: LicenseSourcePin, output: Path
+) -> LicensePublication:
+    """Carry a checked non-Hugging Face upstream grant into the release card.
+
+    A ruled non-HF upstream (for example the Stack Exchange Creative Commons Data
+    Dump statement at archive.org) pins its grant with the declaration's checked
+    evidence document — the receipt item whose url and sha256 the declaration
+    names. The declaration's bytes are the at-check-time pin; the live page can
+    drift, so publication never re-fetches it. Exactly one checked item must name
+    that document, its grant must be publishable, and the provenance records the
+    receipt verbatim beside the card.
+    """
+    pinned = [item for item in receipt.evidence if item.url == source.declaration.url]
+    if len(pinned) != 1:
+        raise ValueError(
+            "Non-Hugging Face resolved source must name exactly one checked evidence document: "
+            f"{source.declaration.url}"
+        )
+    if pinned[0].sha256 != source.declaration.sha256:
+        raise ValueError("Non-Hugging Face resolved source declaration differs from its checked evidence")
+    identifiers = sorted(set(pinned[0].license_ids) - {"missing"})
+    if license_verdict(tuple(identifiers)) is not LicenseVerdict.ALLOWED:
+        raise ValueError("Checked non-Hugging Face upstream grant supplies no publishable permissive license identifier")
+    # HF's card schema accepts its own lowercase identifier spellings.
+    identifiers = [identifier.lower() for identifier in identifiers]
+    metadata = {
+        "license": hub_license_card_value(identifiers),
+        "license_source": {
+            "dataset_id": source.dataset_id,
+            "revision": source.revision,
+            "url": source.url,
+        },
+        "license_evidence_urls": [pinned[0].url],
+        "license_input": {"dataset_id": receipt.dataset_id, "revision": receipt.revision},
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    record = output / "publication-provenance.json"
+    record.write_text(
+        json.dumps(
+            {
+                "metadata": metadata,
+                "documents": [pinned[0].model_dump(mode="json")],
+                "receipt": receipt.model_dump(mode="json"),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return LicensePublication(metadata, (record,), _non_huggingface_attribution(source, pinned[0], receipt))
+
+
+def _non_huggingface_attribution(source: LicenseSourcePin, evidence: LicenseEvidence, receipt: LicenseReceipt) -> str:
+    """The card's attribution line for a ruled non-HF upstream pin."""
+    return (
+        f"License source: [{source.dataset_id}@{source.revision}]({source.url}). "
+        f"The checked grant is pinned by evidence {evidence.sha256} "
+        f"({evidence.url}); the full license receipt is preserved in publication-provenance.json.\n"
+    )
+
+
 def require_publication_license(
     receipt: LicenseReceipt | None, source_id: str, dataset_id: str | None, use: str
 ) -> None:
@@ -455,7 +517,14 @@ def folder_license_attribution(lineage: dict, folders: list[str] | None, *, use:
 def prepare_license_publication(
     receipt: LicenseReceipt, output: Path, *, use: str, lineage: dict | None = None, folders: list[str] | None = None
 ) -> LicensePublication:
-    """Archive the pinned grant and notices after validating the exact input receipt."""
+    """Archive the pinned grant and notices after validating the exact input receipt.
+
+    Upstreams resolve three ways: a Hugging Face dataset (the receipt's checked
+    evidence under its ``resolve/{revision}/`` prefix), a PyPI package (a pinned
+    metadata document), or a ruled non-Hugging Face source (the declaration's
+    single checked evidence document, never re-fetched). Folder lineage is
+    publication provenance, never a grant.
+    """
     require_publication_license(receipt, receipt.source_id, receipt.dataset_id, use)
     package_evidence = [
         item
@@ -466,6 +535,8 @@ def prepare_license_publication(
         if len(package_evidence) != 1:
             raise ValueError("Package grants require exactly one checked package metadata document")
         return _prepare_package_publication(receipt, package_evidence[0], output)
+    if receipt.resolved_source is not None and urlsplit(receipt.resolved_source.url).hostname != "huggingface.co":
+        return _prepare_non_huggingface_publication(receipt, receipt.resolved_source, output)
     source = receipt.resolved_source
     dataset_id = source.dataset_id if source is not None else receipt.dataset_id
     revision = source.revision if source is not None else receipt.revision

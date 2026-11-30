@@ -5293,7 +5293,11 @@ including versioned subdirectories; historical root shards remain untouched. The
 `license_publication` helper preserves the checked upstream license fields,
 original card and notices, and pinned evidence URLs. `license_source` identifies
 the checked dataset grant; `license_input` separately records the physical input
-pin. Every new private pin must pass its own license check before its publication
+pin. A ruled non-Hugging Face resolved source (for example the Stack Exchange
+CC Data Dump statement at archive.org) publishes through its declaration's
+single checked evidence document — matched by url and sha256, never re-fetched,
+since the live page can drift — with the same card fields and a verbatim receipt
+in `publication-provenance.json`. Every new private pin must pass its own license check before its publication
 receipt is returned. Fresh per-source private repositories may be written
 independently. Shared registry appends take
 `~/.local/share/atlas-push/registry.lock` only for fresh refs → upload → readback;
