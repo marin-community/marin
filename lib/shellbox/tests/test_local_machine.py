@@ -1733,9 +1733,9 @@ def test_concurrent_local_image_guests_share_disk_without_sharing_writes(executa
             lowers = list((cache / "local-lowers").glob("*/bundle/rootfs"))
             assert len(lowers) == 1
             assert not (lowers[0] / "app/private").exists()
-            lower_bytes = sum(path.stat().st_blocks * 512 for path in lowers[0].rglob("*") if path.is_file())
+            lower_bytes = sum(path.lstat().st_blocks * 512 for path in lowers[0].rglob("*") if path.is_file())
             private_bytes = sum(
-                path.stat().st_blocks * 512 for bundle in bundles for path in bundle.rglob("*") if path.is_file()
+                path.lstat().st_blocks * 512 for bundle in bundles for path in bundle.rglob("*") if path.is_file()
             )
             # Eight guests must not unpack eight copies of the executable image.
             assert private_bytes < 2 * lower_bytes
