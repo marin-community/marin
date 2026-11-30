@@ -27,6 +27,7 @@ from iris.cluster.runtime.env import with_slice_topology_env
 from iris.cluster.stats.tables import TASK_STATUS_NAMESPACE, TASK_STATUS_STORAGE_POLICY, TaskStatusRow
 from iris.cluster.submission import validate_receipt
 from iris.cluster.types import (
+    DEFAULT_PREEMPTION_RETRIES,
     EndpointAccess,
     Entrypoint,
     EnvironmentSpec,
@@ -174,58 +175,6 @@ class RemoteClusterClient:
         validate_receipt(frozen, receipt)
         return receipt
 
-    def submit_job(
-        self,
-        job_id: JobName,
-        entrypoint: Entrypoint,
-        resources: job_pb2.ResourceSpecProto,
-        environment: job_pb2.EnvironmentConfig | None = None,
-        ports: list[str] | None = None,
-        scheduling_timeout: Duration | None = None,
-        constraints: list[job_pb2.Constraint] | None = None,
-        coscheduling: job_pb2.CoschedulingConfig | None = None,
-        replicas: int = 1,
-        max_retries_failure: int = 0,
-        max_retries_preemption: int = 1000,
-        max_task_failures: int = 0,
-        timeout: Duration | None = None,
-        termination_grace: Duration | None = None,
-        preemption_policy: job_pb2.JobPreemptionPolicy = job_pb2.JOB_PREEMPTION_POLICY_UNSPECIFIED,
-        existing_job_policy: job_pb2.ExistingJobPolicy = job_pb2.EXISTING_JOB_POLICY_UNSPECIFIED,
-        task_image: str | None = None,
-        priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
-        container_profile: job_pb2.ContainerProfile = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
-        egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
-        egress_allow: Sequence[job_pb2.EgressRule] = (),
-        submit_argv: list[str] | None = None,
-    ) -> JobName:
-        return self.launch_prepared(
-            self.prepare_job(
-                job_id=job_id,
-                entrypoint=entrypoint,
-                resources=resources,
-                environment=environment,
-                ports=ports,
-                scheduling_timeout=scheduling_timeout,
-                constraints=constraints,
-                coscheduling=coscheduling,
-                replicas=replicas,
-                max_retries_failure=max_retries_failure,
-                max_retries_preemption=max_retries_preemption,
-                max_task_failures=max_task_failures,
-                timeout=timeout,
-                termination_grace=termination_grace,
-                preemption_policy=preemption_policy,
-                existing_job_policy=existing_job_policy,
-                task_image=task_image,
-                priority_band=priority_band,
-                container_profile=container_profile,
-                egress_policy=egress_policy,
-                egress_allow=egress_allow,
-                submit_argv=submit_argv,
-            )
-        )
-
     def prepare_job(
         self,
         job_id: JobName,
@@ -238,7 +187,7 @@ class RemoteClusterClient:
         coscheduling: job_pb2.CoschedulingConfig | None = None,
         replicas: int = 1,
         max_retries_failure: int = 0,
-        max_retries_preemption: int = 1000,
+        max_retries_preemption: int = DEFAULT_PREEMPTION_RETRIES,
         max_task_failures: int = 0,
         timeout: Duration | None = None,
         termination_grace: Duration | None = None,

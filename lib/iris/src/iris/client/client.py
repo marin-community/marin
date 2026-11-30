@@ -30,11 +30,11 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.rpc import logging_pb2
 from rigging.credentials import ClientCredentials
-from rigging.secrets import SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration, ExponentialBackoff, Timestamp
 
 from iris.actor.resolver import ResolvedEndpoint, Resolver, ResolveResult
 from iris.client.context_state import current_context, reset_context, set_context
+from iris.client.preparation import prepared_constraints, prepared_environment
 from iris.client.workload import AttemptStatus, JobStatus, TaskActionResult, TaskDescription, TaskStatus
 from iris.client.workload_codec import (
     job_state_from_proto,
@@ -52,14 +52,11 @@ from iris.cluster.client import (
 )
 from iris.cluster.constraints import (
     Constraint,
-    WellKnownAttribute,
-    is_any_region_marker,
-    merge_constraints,
-    region_constraint,
 )
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.types import (
+    DEFAULT_PREEMPTION_RETRIES,
     CoschedulingConfig,
     EndpointAccess,
     Entrypoint,
@@ -940,7 +937,7 @@ class IrisClient:
         coscheduling: CoschedulingConfig | None = None,
         replicas: int = 1,
         max_retries_failure: int = 0,
-        max_retries_preemption: int = 1000,
+        max_retries_preemption: int = DEFAULT_PREEMPTION_RETRIES,
         max_task_failures: int = 0,
         timeout: Duration | None = None,
         termination_grace: Duration | None = None,
@@ -1000,7 +997,7 @@ class IrisClient:
         coscheduling: CoschedulingConfig | None = None,
         replicas: int = 1,
         max_retries_failure: int = 0,
-        max_retries_preemption: int = 1000,
+        max_retries_preemption: int = DEFAULT_PREEMPTION_RETRIES,
         max_task_failures: int = 0,
         timeout: Duration | None = None,
         termination_grace: Duration | None = None,
@@ -1014,7 +1011,7 @@ class IrisClient:
         egress_allow: Sequence[str] = (),
         submit_argv: list[str] | None = None,
     ) -> controller_pb2.Controller.LaunchJobRequest:
-        """Freeze a job request with resolved hierarchy, environment and workspace.
+        """Build a job request with resolved hierarchy, environment and workspace.
 
         Args:
             entrypoint: Job entrypoint (callable + args/kwargs)
@@ -1090,72 +1087,10 @@ class IrisClient:
         else:
             job_id = JobName.root(resolve_job_user(user), name)
 
-        # If running inside a job, inherit env vars and the parent's resolved setup
-        # from the parent. A child that specifies its own setup (explicit
-        # setup_scripts, or builder inputs to rebuild the default) takes control of
-        # its environment; one that specifies only env vars (or nothing) reuses the
-        # parent's setup so it lands in the same environment. A sandbox child
-        # inherits neither; placement constraints still apply.
-        sandboxed = container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
-        if parent_job_id:
-            job_info = get_job_info()
-            inherited = dict(job_info.env) if job_info and not sandboxed else {}
-            child_env = {**inherited, **(environment.env_vars or {})} if environment else inherited
-
-            parent_setup_scripts = job_info.setup_scripts if job_info and not sandboxed else None
-
-            if environment:
-                child_owns_setup = (
-                    environment.setup_scripts is not None
-                    or environment.extras
-                    or environment.pip_packages
-                    or environment.sync_packages
-                )
-                environment = EnvironmentSpec(
-                    pip_packages=environment.pip_packages,
-                    env_vars=child_env,
-                    extras=environment.extras,
-                    setup_scripts=environment.setup_scripts if child_owns_setup else parent_setup_scripts,
-                    sync_packages=environment.sync_packages,
-                    secrets=environment.secrets,
-                    secret_behavior=environment.secret_behavior,
-                )
-            else:
-                environment = EnvironmentSpec(env_vars=child_env, setup_scripts=parent_setup_scripts)
-
-            parent_constraints = list(job_info.constraints) if job_info else []
-            if constraints is None:
-                constraints = parent_constraints
-            elif len(constraints) == 0:
-                constraints = []
-            else:
-                constraints = merge_constraints(parent_constraints, constraints)
-
-            # Default children to the parent's resolved location. An explicit region,
-            # including the ANY marker, owns placement instead.
-            if (
-                job_info
-                and job_info.worker_region
-                and not any(constraint.key == WellKnownAttribute.REGION for constraint in constraints)
-            ):
-                constraints = [*constraints, region_constraint([job_info.worker_region])]
-
-        # The ANY-region marker clears inherited region constraints during merging.
-        # Drop it before the wire so it does not exclude workers without region metadata.
-        if constraints:
-            constraints = [c for c in constraints if not is_any_region_marker(c)]
-
-        # Convert to wire format
+        parent = get_job_info() if parent_job_id is not None else None
         resources_proto = resources.to_proto()
-        if sandboxed:
-            environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
-        else:
-            environment = environment or EnvironmentSpec()
-            environment_proto = environment.to_proto()
-            if environment.secret_behavior == SecretBehavior.INHERIT:
-                supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
-                environment_proto.secrets.update(forwarded_secrets(exclude=supplied))
-        constraints_proto = [c.to_proto() for c in constraints or []]
+        environment_proto = prepared_environment(environment, parent, container_profile)
+        constraints_proto = prepared_constraints(constraints, parent)
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 
         return self._cluster_client.prepare_job(

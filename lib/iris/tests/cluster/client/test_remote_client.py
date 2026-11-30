@@ -61,11 +61,13 @@ def test_sandbox_submission_carries_no_bundle_or_submitter_env(tmp_path, monkeyp
     client = RemoteClusterClient("http://controller.example:8080/", bundle_id="parent-bundle", workspace=tmp_path)
     client._client = stub
     try:
-        client.submit_job(
-            job_id=JobName.root("alice", "sandbox"),
-            entrypoint=Entrypoint.from_command("sleep", "infinity"),
-            resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
-            container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+        client.launch_prepared(
+            client.prepare_job(
+                job_id=JobName.root("alice", "sandbox"),
+                entrypoint=Entrypoint.from_command("sleep", "infinity"),
+                resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
+                container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+            )
         )
     finally:
         client.shutdown()
@@ -92,11 +94,13 @@ def test_submission_serializes_termination_grace_as_duration():
     client = RemoteClusterClient("http://controller.example:8080/", bundle_id="test-bundle")
     client._client = stub
     try:
-        client.submit_job(
-            job_id=JobName.root("alice", "training"),
-            entrypoint=Entrypoint.from_command("python", "train.py"),
-            resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
-            termination_grace=Duration.from_seconds(60),
+        client.launch_prepared(
+            client.prepare_job(
+                job_id=JobName.root("alice", "training"),
+                entrypoint=Entrypoint.from_command("python", "train.py"),
+                resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
+                termination_grace=Duration.from_seconds(60),
+            )
         )
     finally:
         client.shutdown()
@@ -149,10 +153,12 @@ def test_submission_failure_keeps_rpc_details_and_prints_code_and_reason():
     client._client = ControllerStub()
     try:
         with pytest.raises(ConnectError) as raised:
-            client.submit_job(
-                job_id=JobName.from_wire("/alice/train/eval"),
-                entrypoint=Entrypoint.from_command("true"),
-                resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
+            client.launch_prepared(
+                client.prepare_job(
+                    job_id=JobName.from_wire("/alice/train/eval"),
+                    entrypoint=Entrypoint.from_command("true"),
+                    resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
+                )
             )
         assert raised.value is error
         rendered = "".join(traceback.format_exception(raised.value))

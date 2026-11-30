@@ -8,6 +8,7 @@ from wsgiref.simple_server import make_server
 import pytest
 from iris.client import IrisClient
 from iris.cluster.client.remote_client import RemoteClusterClient
+from iris.cluster.runtime.env import IRIS_SLICE_COUNT, IRIS_TASKS_PER_SLICE
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from rigging.secrets import SecretBehavior
@@ -53,8 +54,8 @@ def test_prepared_request_matches_legacy_wire_and_accepts_server_digest(tmp_path
         assert prepared.existing_job_policy == job_pb2.EXISTING_JOB_POLICY_ERROR
         assert prepared.replicas == expected_replicas
         if replicas == 16:
-            assert prepared.environment.env_vars["IRIS_TASKS_PER_SLICE"] == "8"
-            assert prepared.environment.env_vars["IRIS_SLICE_COUNT"] == "2"
+            assert prepared.environment.env_vars[IRIS_TASKS_PER_SLICE] == "8"
+            assert prepared.environment.env_vars[IRIS_SLICE_COUNT] == "2"
         client.submit(
             entrypoint,
             "prepared",

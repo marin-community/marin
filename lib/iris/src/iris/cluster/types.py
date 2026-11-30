@@ -43,6 +43,8 @@ from iris.resources.state import (
 )
 from iris.rpc import controller_pb2, job_pb2
 
+DEFAULT_PREEMPTION_RETRIES = 1000
+
 
 class AcceleratorType(StrEnum):
     """Device/accelerator type for scale groups."""
