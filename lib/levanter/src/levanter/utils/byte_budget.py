@@ -26,11 +26,7 @@ class HostByteBudget:
 
     @property
     def has_waiters(self) -> bool:
-        """Whether an acquirer is blocked on the budget.
-
-        A release wakes every waiter at once, and each one only recounts itself as blocked once
-        it runs and still does not fit. Until the first one does, the waiters are runnable.
-        """
+        """Whether an acquirer is blocked on the budget. Waiters a release has woken do not count."""
         return self._blocked > 0 and not self._released.is_set()
 
     async def acquire(self, num_bytes: int) -> None:
