@@ -722,10 +722,8 @@ class SnowballMoEMLP(eqx.Module):
             router_input = router_input.astype(jnp.float32)
             router_weight = router_weight.astype(jnp.float32)
         router_logits = jnp.einsum("td,de->te", router_input, router_weight).astype(jnp.float32)
-        # router_bias is [E]; replicate it (like the norm weights) so the add keeps the expert axis
-        # unsharded. A safetensors load auto-shards [E] over `data` when E % data == 0, which would
-        # otherwise make router_logits + router_bias illegally sharded on multi-device meshes.
         if replay_experts is None:
+            # Safetensors loading can shard the bias over data. Replicate it to keep the expert axis unsharded.
             biased_logits = router_logits + unshard(self.router_bias)
             _, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
             selected_experts = selected_experts[:, :-1]
@@ -1098,7 +1096,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean token mask")
         active = np.broadcast_to(np.asarray(token_valid.array), ids.shape[:-1])
         validate_captured_experts(ids[active], self.config.num_experts)
-        # Padding is excluded from dispatch, but gather still needs valid IDs.
+        # The router-logit gather needs in-range IDs even for padding.
         ids = np.where(active[..., None], ids, np.arange(expected[-1], dtype=np.int32))
         return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), token_valid)
 
@@ -1144,7 +1142,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def next_token_loss_and_metrics(
         self, example: LmExample, *, key=None, route_replay: SnowballRouteReplay | None = None, **kwargs
     ):
-        """Return loss and the fraction of routed assignments dropped. Replay counts valid positions."""
+        """Return loss and the dropped-assignment fraction.
+
+        The drop fraction excludes padding during route replay.
+        """
         activations, _, counts = self._activations(
             example.tokens, False, example.attn_mask, collect_counts=True, route_replay=route_replay
         )
