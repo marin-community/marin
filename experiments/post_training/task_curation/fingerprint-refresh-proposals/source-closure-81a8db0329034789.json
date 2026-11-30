@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
+      "previous_input_sha256": "2a8af010da571e2ab569a143e11961c3784885efdcc1fb7dab27993a7410f3ab",
+      "refreshed_input_sha256": "88eeb2996a3be8d5d94090a401cf82c3fd2078bb57dbefc30971ce2e7e920d56",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/taskspec-repin-20261126/source-identities-a076735b7baf39a8.json",
+      "survey_sha256": "a076735b7baf39a8eadd140a85ade3ab198d7567b725a639a1953cbd020e070c"
+    }
+  ]
+}
