@@ -26,12 +26,21 @@ RELATION_FOLLOWERS = frozenset(
     "where join using on group order limit offset union intersect except inner left right full cross "
     "natural fetch for set values with select from into returning and or not exists".split()
 )
-CURRENT_REFERENCE = re.compile(
-    rf"\b{CURRENT_RELATION}\b(?:\s+(?:AS\s+)?(?!{'|'.join(sorted(RELATION_FOLLOWERS))}\b)"
-    rf"([A-Za-z_][A-Za-z0-9_]*))?",
-    re.IGNORECASE,
-)
+# A schema qualifier before the relation: pinning would have to guess what it names.
+QUALIFIED_RELATION = re.compile(rf"\b\w+\.{CURRENT_RELATION}\b", re.IGNORECASE)
+# Single-quoted strings (with '' escapes) and dollar-quoted bodies, scanned left to right.
+SQL_LITERAL = re.compile(r"'(?:[^']|'')*'|\$(?P<tag>[A-Za-z_]*)\$.*?\$(?P=tag)\$", re.DOTALL)
 WRITE_COMMANDS = re.compile(r"\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|DROP|ALTER|GRANT|REVOKE|COPY)\b")
+
+
+# One scanner over the statement: a string literal (passed through untouched) or a
+# relation reference (rewritten). Scanning both in one pass keeps every match's
+# position, so literals are never rewritten and never hide a reference.
+LITERAL_OR_REFERENCE = re.compile(
+    rf"{SQL_LITERAL.pattern}|(?<![\w.]){CURRENT_RELATION}\b"
+    rf"(?:\s+(?:AS\s+)?(?!{'|'.join(sorted(RELATION_FOLLOWERS))}\b)(?P<alias>[A-Za-z_][A-Za-z0-9_]*))?",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def pin_target_load(sql: str) -> str:
@@ -42,13 +51,22 @@ def pin_target_load(sql: str) -> str:
     bare, aliased, or ``AS``-aliased — becomes a single-row subquery carrying the
     pinned target load ID as a bound parameter. A trailing alias stays bound to
     the subquery; SQL keywords after the relation are never mistaken for one.
+    References inside string literals are never rewritten (they are values, not
+    relations), and a schema-qualified reference is refused rather than
+    mis-pinned: the probe reads the applet's own schema, so a qualifier can only
+    name a different catalog than the one being staged.
     """
+    if QUALIFIED_RELATION.search(sql):
+        raise ValueError("candidate projection qualifies atlas_current with a schema; pinning cannot follow it")
 
-    def pinned(match: re.Match) -> str:
-        alias = match.group(1)
+    def rewrite(match: re.Match) -> str:
+        alias = match.group("alias")
         return f"{PINNED_CURRENT_SUBQUERY} {alias}" if alias is not None else PINNED_CURRENT_SUBQUERY
 
-    return CURRENT_REFERENCE.sub(pinned, sql)
+    return LITERAL_OR_REFERENCE.sub(
+        lambda match: match.group(0) if match.group(0).startswith(("'", "$")) else rewrite(match),
+        sql,
+    )
 
 
 def require_read_only(sql: str) -> str:

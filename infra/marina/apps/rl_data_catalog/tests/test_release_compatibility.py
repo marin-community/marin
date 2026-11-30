@@ -376,6 +376,24 @@ def test_pinning_never_touches_similar_relations():
     assert pin_target_load("SELECT * FROM atlas_current_notes") == "SELECT * FROM atlas_current_notes"
 
 
+def test_pinning_never_rewrites_references_inside_string_literals():
+    """Literals are values: a pinned rewrite there would silently change served data."""
+    literal = "SELECT note FROM rules WHERE note = 'join atlas_current now'"
+    assert pin_target_load(literal) == literal
+    escaped = "SELECT note FROM rules WHERE note = 'it''s atlas_current'"
+    assert pin_target_load(escaped) == escaped
+    dollar = "SELECT $$ atlas_current $$ AS body FROM rules WHERE atlas_current.name = 'latest'"
+    assert pin_target_load(dollar) == (
+        "SELECT $$ atlas_current $$ AS body FROM rules WHERE " + pin_target_load("atlas_current.name = 'latest'")
+    )
+
+
+def test_pinning_refuses_schema_qualified_current_references():
+    """A qualifier names a different catalog than the one being staged; refuse it."""
+    with pytest.raises(ValueError, match="qualifies atlas_current"):
+        pin_target_load("SELECT * FROM public.atlas_current")
+
+
 def _released_app_dir(tmp_path, frozen: bool) -> Path:
     """Build one minimal released app directory, frozen to v45's receipt model or current.
 
