@@ -12,13 +12,29 @@ from unittest.mock import AsyncMock
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 from lib.taskforge.tests.fake_resources import resources
-from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
+from lib.taskforge.tests.stage_fakes import (
+    OTHER_IMAGE,
+    SWE_IMAGE,
+    AvailableFactory,
+    CandidateEngine,
+    Environments,
+    RecordingHarness,
+    SolverEngine,
+    solver_model,
+)
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
-from shellbox.machine import ExitReason, Result
+from shellbox.machine import Backend, ExitReason, Result
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.models import (
+    EnvironmentRequirements,
+    GraderMachine,
+    ScriptGrader,
+    StdoutReward,
+    TaskResource,
+    TaskSpec,
+)
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -31,7 +47,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
-from taskforge.lowering import lowering_settings, machine_backend, requirements
+from taskforge.lowering import machine_backend, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
 from taskforge.model.proposal import (
@@ -59,7 +75,7 @@ from taskforge.model.review import (
     ValidationResult,
 )
 from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
-from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy, load_policy, sampling
+from taskforge.policy import GRADER_BASE_IMAGE, Policy, load_policy, sampling
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
@@ -75,7 +91,7 @@ from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
-from taskforge.wiring import build_config, install, submit_gate
+from taskforge.wiring import build_config, install
 
 
 @pytest.fixture
@@ -179,33 +195,32 @@ async def test_author_new_session_and_failed_harness_close_environment(workpiece
     assert bundle.envs.created[0].closed
 
 
-SWE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
-
-
 @pytest.mark.parametrize(
-    "image,admitted,own",
-    [(SWE_IMAGE, [SWE_IMAGE], True), (SWE_IMAGE, [], False), (GRADER_BASE_IMAGE, [GRADER_BASE_IMAGE], True)],
+    "source_image,submission_image,own",
+    [(SWE_IMAGE, SWE_IMAGE, True), (None, SWE_IMAGE, False), (GRADER_BASE_IMAGE, GRADER_BASE_IMAGE, True)],
     ids=["source-image", "unadmitted-image", "pinned-image"],
 )
 async def test_source_task_author_works_in_the_tasks_own_environment_when_admitted(
-    workpiece: Workpiece, image: str, admitted: list[str], own: bool
+    workpiece: Workpiece, source_image: str | None, submission_image: str, own: bool
 ) -> None:
     assert workpiece.submission is not None
-    environment = requirements(image=image, workdir="/testbed", setup=("sh setup.sh",))
+    origin_environment = requirements(image=source_image, workdir="/testbed", setup=("sh setup.sh",))
+    submission_environment = requirements(image=submission_image, workdir="/testbed", setup=("sh setup.sh",))
     notes = inline_resource("workspace/setup.sh", b"true\n")
-    task = workpiece.submission.task.model_copy(
+    origin_task = workpiece.submission.task.model_copy(
         update={
-            "environment_requirements": environment,
+            "environment_requirements": origin_environment,
             "resources": workpiece.submission.task.resources.model_copy(update={"worker": (notes,)}),
         }
     )
-    submission = Submission(task, (), "source task")
+    submission_task = origin_task.model_copy(update={"environment_requirements": submission_environment})
+    origin_submission = Submission(origin_task, (), "source task")
+    submission = Submission(submission_task, (), "source task")
     source = Workpiece(
-        "source", Repaired(submission), submission=submission, decisions=(Modify(("The task has no controls",)),)
+        "source", Repaired(origin_submission), submission=submission, decisions=(Modify(("The task has no controls",)),)
     )
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
-    setup = replace(setup, policy=setup.policy.overlaid({"sandbox.source_images": admitted}))
     ctx = Context(log=EventLog())
     bundle = resources(ctx)
     await author(ctx, source, setup, bundle)
@@ -215,7 +230,7 @@ async def test_source_task_author_works_in_the_tasks_own_environment_when_admitt
     (installed,) = bundle.envs.installed
     (env,) = bundle.envs.created
     if own:
-        assert requested == environment
+        assert requested == submission_environment
         # The task's own setup may read its files, so they are installed before it runs, as for the solver,
         # and not written again over whatever setup made of them.
         assert notes in installed
@@ -226,25 +241,108 @@ async def test_source_task_author_works_in_the_tasks_own_environment_when_admitt
         assert env.files[PurePosixPath("/workspace/setup.sh")] == b"true\n"
     assert harness.session is not None
     system = harness.session.messages[0].content
-    # The prompt describes the machine the author got: its image and the directory its shell starts in.
+    # The prompt describes the machine the author got: its image and the directory its shell starts in,
+    # and derives the source image rule from workpiece.origin.
     assert (f"`{requested.docker_image}`" in system, "`/testbed`" in system) == (True, own)
+    expected_rule = (
+        setup.policy.prompt("author.source_image_rule").render(images=f"`{source_image}`")
+        if source_image is not None
+        else setup.policy.prompt("author.image_rule").template
+    )
+    assert expected_rule in system
 
 
-def source_identity_config(task: TaskSpec) -> TaskforgeConfig:
-    setup = config()
-    identity = {SOURCE_TASK_ID: task.id, SOURCE_TASK_SOURCE: task.source.model_dump_json()}
-    return replace(setup, policy=setup.policy.overlaid(identity))
+@pytest.mark.parametrize(
+    "defect,expected_feedback",
+    [
+        ("id", "keeps its id"),
+        ("source", "keeps its id"),
+        ("image", "task image must be"),
+    ],
+)
+async def test_repaired_author_session_tools_reject_identity_and_image_changes(
+    workpiece: Workpiece, defect: str, expected_feedback: str
+) -> None:
+    assert workpiece.submission is not None
+    source_env = requirements(image=SWE_IMAGE, workdir="/testbed")
+    source_grader = ScriptGrader(
+        argv=("sh", "-c", "echo 1"),
+        reward=StdoutReward(),
+        placement=GraderMachine(environment=source_env),
+        answer_path=None,
+        timeout=1,
+    )
+    source_task = workpiece.submission.task.model_copy(
+        update={"id": "swe-1", "environment_requirements": source_env, "grader": source_grader}
+    )
+    if defect == "id":
+        bad_task = source_task.model_copy(update={"id": "renamed"})
+    elif defect == "source":
+        bad_task = source_task.model_copy(update={"source": source_task.source.model_copy(update={"dataset": "other"})})
+    else:
+        bad_task = source_task.model_copy(
+            update={"environment_requirements": requirements(image=OTHER_IMAGE, workdir="/testbed")}
+        )
+    controls_json = CONTROLS.dump_json(workpiece.submission.controls).decode()
+    origin_submission = Submission(source_task, (), "source task")
+    repaired = Workpiece(
+        "swe-1",
+        Repaired(origin_submission),
+        submission=origin_submission,
+        decisions=(Modify(("The task has no controls",)),),
+    )
+    client = FakeInference(
+        (
+            Completion(
+                "",
+                (
+                    ToolCall(
+                        "w1",
+                        "write_file",
+                        json.dumps({"path": "/workspace/task.json", "content": bad_task.model_dump_json()}),
+                    ),
+                    ToolCall(
+                        "w2", "write_file", json.dumps({"path": "/workspace/controls.json", "content": controls_json})
+                    ),
+                ),
+            ),
+            Completion("", (ToolCall("g1", "grade", json.dumps({"reply": "12"})),)),
+            Completion("", (ToolCall("v1", "validate", "{}"),)),
+            Completion("", (ToolCall("s1", "submit", json.dumps({"notes": "bad"})),)),
+            Completion(
+                "",
+                (
+                    ToolCall(
+                        "w3",
+                        "write_file",
+                        json.dumps({"path": "/workspace/task.json", "content": source_task.model_dump_json()}),
+                    ),
+                ),
+            ),
+            Completion("", (ToolCall("s2", "submit", json.dumps({"notes": "fixed"})),)),
+        )
+    )
+    factories = {backend.value: AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM)}
+    setup = build_config(load_policy(DEFAULTS_DIR), "T", factories)
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), factories=factories, role_inference={"author": client})
+    result = await author(ctx, repaired, setup, bundle)
+    await ctx.drain()
+    assert isinstance(result, Submitted) and result.submission.task == source_task
+    replies = {message.tool_call_id: message.content for message in result.session.messages if message.role == Role.TOOL}
+    for call_id in ("g1", "v1", "s1"):
+        assert expected_feedback in replies[call_id]
 
 
 def test_submit_gate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:
     assert workpiece.submission is not None
     original = workpiece.submission
     renamed = replace(original, task=original.task.model_copy(update={"id": "renamed"}))
-    settings = lowering_settings(source_identity_config(original.task).policy)
+    setup = config()
     # The author hears of the rule as submit-tool feedback in the same session, before any modify round.
-    (finding,) = submit_gate(renamed, settings=settings, factories={})
+    (finding,) = setup.submit_gate(renamed, Repaired(original))
     assert "'renamed'" in finding and repr(original.task.id) in finding
-    assert submit_gate(original, settings=settings, factories={}) == ()
+    assert setup.submit_gate(original, Repaired(original)) == ()
 
 
 async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:
@@ -252,7 +350,7 @@ async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(wor
     original = workpiece.submission
     renamed = replace(original, task=original.task.model_copy(update={"id": "renamed"}))
     source = Workpiece("source", Repaired(original), submission=renamed)
-    setup = source_identity_config(original.task)
+    setup = config()
     ctx = Context(log=EventLog())
     result = (await validate(ctx, source, setup, resources(ctx))).result
     await ctx.drain()
@@ -339,7 +437,6 @@ async def test_source_author_works_in_author_image_when_the_task_environment_wil
 
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
-    setup = replace(setup, policy=setup.policy.overlaid({"sandbox.source_images": [image]}))
     ctx = Context(log=EventLog())
     bundle = replace(resources(ctx), envs=SourceSetupFails())
     await author(ctx, source, setup, bundle)
@@ -488,12 +585,7 @@ async def test_grading_machine_exhaustion_in_the_adversary_grade_tool_cannot_acc
     )
     ctx = Context(log=EventLog())
     bundle = replace(resources(ctx), role_inference={"adversary": client})
-    tools = adversary_tools(
-        task_path="/workspace/task.json",
-        policy=setup.policy,
-        factories=bundle.factories,
-        settings=lowering_settings(setup.policy),
-    )
+    tools = adversary_tools(setup.policy)
     harness = AgenticHarness(262144, sampling(setup.policy), "report findings", 20000)
     setup = replace(
         setup,
@@ -575,11 +667,11 @@ async def test_validate_returns_lowering_failure_without_starting_trials(workpie
     setup = config(harness)
     if authored:
         assert result.lowering_cause is Cause.INVALID_TASK
-        assert setup.submit_gate(workpiece.submission) == ("Task resources require a task machine",)
+        assert setup.submit_gate(workpiece.submission, workpiece.origin) == ("Task resources require a task machine",)
     else:
         assert result.lowering_cause is Cause.GRADER_INFRA
         with pytest.raises(Hold, match="Lowering failed"):
-            setup.submit_gate(workpiece.submission)
+            setup.submit_gate(workpiece.submission, workpiece.origin)
     assert isinstance(
         default_review(workpiece.with_(evidence=(result,)), config(harness).band, config(harness).budget),
         Modify if authored else Incomplete,

@@ -4,9 +4,11 @@
 """Hydrate a fresh environment and continue the author's saved conversation."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import PurePosixPath
+from types import MappingProxyType
 
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
@@ -15,14 +17,18 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note
 from taskforge.effects.issues import EnvironmentSetupFailed
-from taskforge.lowering import host_requirements, lowering_settings, requirements
+from taskforge.harness.protocol import Returned, Tool
+from taskforge.harness.tools.grade import GradeTool
+from taskforge.harness.tools.submit import SubmitTool
+from taskforge.harness.tools.validate import ValidateTool
+from taskforge.lowering import host_requirements, lowering_settings, requirements, source_images
 from taskforge.model.controls import CONTROL, CONTROLS
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
 from taskforge.model.review import VALIDATION_RESULT, Modify
-from taskforge.model.stage import Exit
-from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
-from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, Policy
+from taskforge.model.stage import Exit, Stage
+from taskforge.model.workpiece import Conversation, Generated, Origin, Repaired, Submission, Workpiece
+from taskforge.policy import GRADER_BASE_IMAGE, Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import (
     Env,
@@ -38,8 +44,11 @@ from taskforge.resources.env import (
 from taskforge.resources.execution import close_resource
 from taskforge.stages.summary import validation_path
 
+TASK_FILE = "task.json"
+CONTROLS_FILE = "controls.json"
 
-def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
+
+def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Origin) -> str:
     """Render the author reference from the current task and control schemas, for the author's ``machine``."""
     reference = json.dumps(
         {"TaskSpec": TaskSpec.model_json_schema(), "Control": CONTROL.json_schema()},
@@ -55,8 +64,8 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
     )
     image = machine.docker_image
     workdir = policy.setting("author.workdir", str)
-    sources = policy.setting(SOURCE_IMAGES, tuple)
-    # Only a source task's run has source images; its author keeps them even on the author.image fallback.
+    sources = source_images(origin)
+    # Only a source task with container images has source images; its author keeps them even on fallback.
     rule = (
         policy.prompt("author.source_image_rule").render(images=", ".join(f"`{source}`" for source in sources))
         if sources
@@ -119,12 +128,12 @@ def opening_prompt(workpiece: Workpiece, policy: Policy) -> str:
             return policy.prompt("author.repair").render(kind="review", detail="\n".join(decision.findings))
 
 
-def source_environment(workpiece: Workpiece, policy: Policy) -> EnvironmentRequirements | None:
+def source_environment(workpiece: Workpiece) -> EnvironmentRequirements | None:
     """The source task's own container environment for its author, or ``None`` for ``author.image``.
 
     A task from another source names the image its repository and tests live in, so the author works in
     the same environment, setup included, that the solver and grader get, when that image is one of the
-    source's own, ``sandbox.source_images``. A generated task's author always gets ``author.image``.
+    source's own. A generated task's author always gets ``author.image``.
     """
     match workpiece.origin:
         case Generated():
@@ -133,7 +142,7 @@ def source_environment(workpiece: Workpiece, policy: Policy) -> EnvironmentRequi
             submission = workpiece.submission
             assert submission is not None, "a Repaired workpiece always holds a submission"
             environment = submission.task.environment_requirements
-            admitted = policy.setting(SOURCE_IMAGES, tuple)
+            admitted = source_images(workpiece.origin)
             return host_requirements(environment) if environment.docker_image in admitted else None
 
 
@@ -165,7 +174,7 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
     are installed before its setup commands run, as RolloutEngine installs them for the solver.
     """
     fallback = host_requirements(author_image_requirements(policy))
-    own = source_environment(workpiece, policy)
+    own = source_environment(workpiece)
     if own is None:
         return AuthorMachine(await resources.envs.create(fallback), fallback, None)
     assert workpiece.submission is not None
@@ -174,6 +183,24 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
         return AuthorMachine(await resources.envs.create(own, files), own, None, hydrated=True)
     except EnvironmentSetupFailed as error:
         return AuthorMachine(await resources.envs.create(fallback), fallback, str(error))
+
+
+def author_tools(
+    workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, workdir: PurePosixPath
+) -> Mapping[str, Tool[object]]:
+    """Bind the origin-dependent author tools onto the run-level author tool set."""
+    task_path, controls_path = str(workdir / TASK_FILE), str(workdir / CONTROLS_FILE)
+    settings = lowering_settings(config.policy, workpiece.origin)
+
+    def gate(submission: Submission) -> tuple[str, ...]:
+        return config.submit_gate(submission, workpiece.origin)
+
+    bound: tuple[Tool[object], ...] = (
+        GradeTool(task_path, resources.factories, settings),
+        SubmitTool(gate, task_path, controls_path),
+        *((ValidateTool(gate, task_path, controls_path),) if (Stage.AUTHOR, Returned) in config.transitions else ()),
+    )
+    return MappingProxyType({**config.tools["author"], **{tool.schema.name: tool for tool in bound}})
 
 
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
@@ -199,8 +226,8 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 )
                 writes.extend(
                     (
-                        (workdir / "task.json", submission.task.model_dump_json().encode()),
-                        (workdir / "controls.json", CONTROLS.dump_json(submission.controls)),
+                        (workdir / TASK_FILE, submission.task.model_dump_json().encode()),
+                        (workdir / CONTROLS_FILE, CONTROLS.dump_json(submission.controls)),
                     )
                 )
             writes.extend(
@@ -214,10 +241,10 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                     origin_files = ()
             writes.extend(origin_files)
             await ctx.emit(WriteFiles(tuple(writes)))
-            tools = config.tools["author"]
+            tools = author_tools(workpiece, config, resources, workdir)
             session = workpiece.session or Conversation(
                 (
-                    Message(Role.SYSTEM, system_prompt(policy, machine)),
+                    Message(Role.SYSTEM, system_prompt(policy, machine, workpiece.origin)),
                     Message(Role.USER, opening_prompt(workpiece, policy)),
                 ),
                 tuple(tool.schema for tool in tools.values()),

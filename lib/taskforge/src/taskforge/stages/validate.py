@@ -15,8 +15,9 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetExhausted, describe_exception
-from taskforge.harness.protocol import Returned, Stopped, StopReason
+from taskforge.harness.protocol import Returned, Stopped, StopReason, Tool
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
+from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import (
     InvalidTaskSpec,
     host_requirements,
@@ -43,7 +44,7 @@ from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
-from taskforge.stages.author import install_env, sandbox_limits
+from taskforge.stages.author import TASK_FILE, install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
 from taskforge.stages.summary import task_manifest
@@ -173,15 +174,21 @@ async def run_adversary(
         async with ctx.scope(f"adversary:{name}"):
             install_env(ctx, env)
             task_json = spec.task.model_dump_json().encode()
+            task_path = PurePosixPath(config.policy.setting("author.workdir", str), TASK_FILE)
             await ctx.emit(
                 WriteFiles(
                     (
                         *((PurePosixPath("/", file.path), resource_bytes(file)) for file in files),
-                        (PurePosixPath(config.policy.setting("author.workdir", str), "task.json"), task_json),
+                        (task_path, task_json),
                     )
                 )
             )
-            tools = {**config.tools[name], "report": ReportTool(spec.task)}
+            settings = lowering_settings(config.policy, workpiece.origin)
+            bound: tuple[Tool[object], ...] = (
+                GradeTool(str(task_path), resources.factories, settings),
+                ReportTool(spec.task),
+            )
+            tools = {**config.tools[name], **{tool.schema.name: tool for tool in bound}}
             session = Conversation(
                 (
                     Message(
@@ -242,7 +249,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
-    settings = lowering_settings(config.policy)
+    settings = lowering_settings(config.policy, workpiece.origin)
     task = submission.task
     try:
         spec = lower_with_settings(task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})

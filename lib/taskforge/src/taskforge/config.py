@@ -11,11 +11,12 @@ from typing import Protocol, cast
 from taskcompendium.models import TaskResource
 
 from taskforge.harness.protocol import Harness, Tool
-from taskforge.harness.tools.submit import Gate
 from taskforge.model.review import BandRules, Budget, Decision
 from taskforge.model.stage import Exit, Stage
-from taskforge.model.workpiece import Workpiece
+from taskforge.model.workpiece import Origin, Submission, Workpiece
 from taskforge.policy import Policy
+
+type SubmitGate = Callable[[Submission, Origin], tuple[str, ...]]
 
 
 class ReviewRules(Protocol):
@@ -57,7 +58,7 @@ class TaskforgeConfig:
     author: Harness
     adversaries: Mapping[str, Harness]
     tools: Mapping[str, Mapping[str, Tool[object]]]
-    submit_gate: Gate
+    submit_gate: SubmitGate
     review: ReviewRules
     band: BandRules
     budget: Budget

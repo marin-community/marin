@@ -1,16 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import override
 
 import pytest
+from lib.taskforge.tests.stage_fakes import OTHER_IMAGE, SWE_IMAGE, AvailableFactory
 from rolloutengine.machines import _machine_spec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     CommandSemantics,
@@ -23,6 +22,7 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    TaskSpec,
 )
 from verifyit.spec import JudgeSpec
 
@@ -40,23 +40,11 @@ from taskforge.lowering import (
     requirements,
 )
 from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
+from taskforge.model.workpiece import Repaired, Submission
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy, resolution_lines
 from taskforge.resources.env import ReadFile
 from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT, shellsim_factory
 from taskforge.wiring import submit_gate
-
-
-@dataclass(frozen=True, slots=True)
-class AvailableFactory(MachineFactory):
-    backend: Backend
-
-    @override
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        """The Iris container backend supports this fixture; lowering starts no machine."""
-
-    @override
-    async def create(self, spec: MachineSpec) -> Machine:
-        raise AssertionError("Lowering must not create a machine")
 
 
 @pytest.mark.parametrize(
@@ -89,42 +77,48 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
         assert lowered.verifier_machine.backend == (Backend.SHELLSIM if image is None else Backend.GVISOR)
 
 
-SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
-
-
 SOURCE_GRADER_IMAGE = "ghcr.io/marin-community/source-grader@sha256:" + "d" * 64
-OTHER_IMAGE = "registry.example.com/other@sha256:" + "c" * 64
 
 
 @pytest.mark.parametrize(
-    "source_images,task_image,grader_image,refused",
+    "source_task_image,source_grader_image,task_image,grader_image,refused",
     [
-        ((), SOURCE_IMAGE, SOURCE_IMAGE, "grader image"),
-        ((SOURCE_IMAGE,), SOURCE_IMAGE, SOURCE_IMAGE, None),
-        ((SOURCE_IMAGE, SOURCE_GRADER_IMAGE), SOURCE_IMAGE, SOURCE_GRADER_IMAGE, None),
-        ((SOURCE_IMAGE, SOURCE_GRADER_IMAGE), SOURCE_IMAGE, OTHER_IMAGE, "grader image"),
-        ((SOURCE_IMAGE, SOURCE_GRADER_IMAGE), OTHER_IMAGE, SOURCE_GRADER_IMAGE, "task image"),
+        (None, None, SWE_IMAGE, SWE_IMAGE, "grader image"),
+        (SWE_IMAGE, SWE_IMAGE, SWE_IMAGE, SWE_IMAGE, None),
+        (SWE_IMAGE, SOURCE_GRADER_IMAGE, SWE_IMAGE, SOURCE_GRADER_IMAGE, None),
+        (SWE_IMAGE, SOURCE_GRADER_IMAGE, SWE_IMAGE, OTHER_IMAGE, "grader image"),
+        (SWE_IMAGE, SOURCE_GRADER_IMAGE, OTHER_IMAGE, SOURCE_GRADER_IMAGE, "task image"),
         # The pinned image is admitted for a source task only when its source used it.
-        ((SOURCE_IMAGE,), SOURCE_IMAGE, GRADER_BASE_IMAGE, "grader image"),
-        ((SOURCE_IMAGE, GRADER_BASE_IMAGE), SOURCE_IMAGE, GRADER_BASE_IMAGE, None),
+        (SWE_IMAGE, SWE_IMAGE, SWE_IMAGE, GRADER_BASE_IMAGE, "grader image"),
+        (SWE_IMAGE, GRADER_BASE_IMAGE, SWE_IMAGE, GRADER_BASE_IMAGE, None),
     ],
 )
 def test_source_images_admit_only_the_source_tasks_own_images(
-    source_images: tuple[str, ...], task_image: str, grader_image: str, refused: str | None
+    source_task_image: str | None,
+    source_grader_image: str | None,
+    task_image: str,
+    grader_image: str,
+    refused: str | None,
 ) -> None:
-    task = arithmetic_task(
-        environment_requirements=requirements(image=task_image, workdir="/testbed"),
-        grader=ScriptGrader(
-            argv=("sh", "-c", "echo 1"),
-            reward=StdoutReward(),
-            placement=GraderMachine(environment=requirements(image=grader_image, workdir="/testbed")),
-            answer_path=None,
-            timeout=1,
-        ),
+    def container_task(env_image: str, verifier_image: str) -> TaskSpec:
+        return arithmetic_task(
+            environment_requirements=requirements(image=env_image, workdir="/testbed"),
+            grader=ScriptGrader(
+                argv=("sh", "-c", "echo 1"),
+                reward=StdoutReward(),
+                placement=GraderMachine(environment=requirements(image=verifier_image, workdir="/testbed")),
+                answer_path=None,
+                timeout=1,
+            ),
+        )
+
+    origin = (
+        Repaired(Submission(container_task(source_task_image, source_grader_image), (), "source task"))
+        if source_task_image is not None and source_grader_image is not None
+        else None
     )
-    settings = LoweringSettings(
-        GRADING_MACHINE, GRADING_MACHINE, rollout_limits(), source_images=frozenset(source_images)
-    )
+    task = container_task(task_image, grader_image)
+    settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits(), origin=origin)
     factories = {backend.value: AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM)}
     if refused is not None:
         with pytest.raises(InvalidTaskSpec, match=f"{refused} must be"):

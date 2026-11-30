@@ -18,8 +18,8 @@ from shellbox.backends.iris.machine import IrisMachineFactory
 from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward
 
 from taskforge import wiring
-from taskforge.driver import eligible, input_bucket, input_key, inputs, run_policy, seed, source_images
-from taskforge.lowering import requirements
+from taskforge.driver import eligible, input_bucket, input_key, inputs, run_policy, seed
+from taskforge.lowering import requirements, source_images
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
@@ -209,11 +209,19 @@ def test_source_images_are_the_source_tasks_own_task_and_grader_images(tmp_path:
         )
         path.write_text(task.model_dump_json())
         workpiece = seed(str(path), policy)
-        assert workpiece is not None and source_images(workpiece) == tuple(sorted(expected))
+        assert workpiece is not None and source_images(workpiece.origin) == tuple(sorted(expected))
 
 
-def test_policy_overlay_may_not_set_the_driver_owned_source_images(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("sandbox.source_images", ["registry.example/any@sha256:" + "e" * 64]),
+        ("source.task_id", "task-1"),
+        ("source.task_source", "{}"),
+    ],
+)
+def test_policy_has_no_per_workpiece_source_entries(tmp_path: Path, key: str, value: object) -> None:
     overlay = tmp_path / "policy.json"
-    overlay.write_text(json.dumps({"sandbox.source_images": ["registry.example/any@sha256:" + "e" * 64]}))
-    with pytest.raises(ValueError, match=r"sets sandbox\.source_images"):
+    overlay.write_text(json.dumps({key: value}))
+    with pytest.raises(ValueError, match=rf"no entry {key.replace('.', r'\.')}"):
         run_policy(str(overlay))
