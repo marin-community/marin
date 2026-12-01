@@ -3,6 +3,7 @@
 
 import dataclasses
 import functools
+import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
@@ -10,8 +11,10 @@ from typing import Any, Optional
 
 import equinox as eqx
 import haliax as hax
+import jax
 import jax.numpy as jnp
 import jax.random as jrandom
+import optax
 from haliax import Axis
 from haliax.partitioning import named_jit, round_axis_for_partitioning
 
@@ -31,18 +34,37 @@ from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_config
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
+from levanter.eval import TaggedEvaluator, eval_model, lm_eval_loss
+from levanter.eval_audit import (
+    EVAL_LOSS_METRIC,
+    InitialEvalMatchConfig,
+    evaluation_input_audit,
+    initial_eval_match,
+    write_evaluation_result,
+)
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
-from levanter.models.snowball import SnowballConfig
+from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
+from levanter.models.snowball_sft import (
+    SnowballSftConfig,
+    reseed_snowball_head,
+    snowball_batch_metrics,
+    snowball_loss_with_dispatch_drops,
+    snowball_update_transform,
+)
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
+from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
+
+INITIAL_EVAL_RAW_STAGE = "initial-eval-raw"
+"""The pre-reseed gate's stage name; its match receipt is read back on the post-reseed stage."""
 
 
 @dataclass
@@ -66,6 +88,8 @@ class TrainLmConfig:
     # TODO: atm you have to at least specify a levanter model config with the same type as the hf checkpoint
 
     z_loss_weight: float = 0.0
+    snowball_sft: SnowballSftConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    initial_eval_match: InitialEvalMatchConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     hf_save_path: Optional[str] = None
     hf_upload: Optional[str] = None
@@ -136,6 +160,61 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
     )
 
 
+def check_initial_evaluation(
+    model: LmHeadModel,
+    gate: InitialEvalMatchConfig,
+    trainer: Trainer,
+    reference_path: str | None,
+    output_root: StoragePath | None,
+    stage: str,
+) -> dict:
+    """Compare audited initial loss, writing evidence when an output root is supplied.
+
+    A ``None`` reference records the audited loss without gating on one. The post-reseed stage
+    pairs its loss with the raw gate's receipt: it always records the intentional reseed shift,
+    and the reference shift only when it gated on its own reference.
+    """
+    batch = trainer.config.EvalBatch
+    evaluator = TaggedEvaluator(
+        EvalBatch=batch,
+        tagged_eval_sets=gate.data.tagged_eval_sets(model.Pos.resize(gate.sequence_length)),
+        loss_fn=functools.partial(lm_eval_loss, EvalBatch=batch, mp=trainer.mp),
+        tokenizer=gate.data.the_tokenizer,
+        device_mesh=trainer.device_mesh,
+        axis_mapping=trainer.compute_axis_mapping,
+        max_examples_per_dataset=gate.max_examples_per_dataset,
+    )
+    metrics = eval_model(evaluator, model, prefix="eval")
+    audit = evaluation_input_audit(evaluator, gate.special_token_ids)
+    if output_root is not None:
+        write_evaluation_result(str(output_root / f"{stage}-result.json"), metrics, audit)
+    match: dict = {"initial_loss": metrics[EVAL_LOSS_METRIC], "audit": audit}
+    if reference_path is not None:
+        reference = json.loads(StoragePath(reference_path).read_text())
+        match = initial_eval_match(reference, metrics, audit, gate.absolute_tolerance)
+        match["reference_path"] = reference_path
+    prefix = stage.replace("-", "_")
+    logged = {f"{prefix}/loss": match["initial_loss"]}
+    if "delta" in match:
+        logged[f"{prefix}/delta"] = match["delta"]
+    levanter.tracker.log(logged, step=0)
+    if gate.pre_reseed_reference_path is not None and stage == "initial-eval" and output_root is not None:
+        raw_match = json.loads((output_root / f"{INITIAL_EVAL_RAW_STAGE}-match.json").read_text())
+        match["raw_match"] = raw_match
+        match["raw_loss"] = raw_match["initial_loss"]
+        match["post_reseed_loss"] = match["initial_loss"]
+        match["intentional_reseed_delta"] = match["initial_loss"] - raw_match["initial_loss"]
+        logged_deltas = {"initial_eval/intentional_reseed_delta": match["intentional_reseed_delta"]}
+        if "reference_loss" in match:
+            # Only a post-reseed stage that gated on its own reference can compare references.
+            match["reference_reseed_delta"] = match["reference_loss"] - raw_match["reference_loss"]
+            logged_deltas["initial_eval/reference_reseed_delta"] = match["reference_reseed_delta"]
+        levanter.tracker.log(logged_deltas, step=0)
+    if output_root is not None and jax.process_index() == 0:
+        (output_root / f"{stage}-match.json").write_text(json.dumps(match, indent=2))
+    return match
+
+
 def _load_lm_model_from_configured_source(
     *,
     config: TrainLmConfig,
@@ -170,6 +249,19 @@ def _load_lm_model_from_configured_source(
         model = named_jit(trainer.mp.cast_to_param, parameter_axis_mapping)(model)
     else:
         model = config.model.build(Vocab, key=model_key)
+
+    gate = config.initial_eval_match
+    if gate is not None and gate.pre_reseed_reference_path is not None:
+        check_initial_evaluation(
+            model,
+            gate,
+            trainer,
+            gate.pre_reseed_reference_path,
+            StoragePath(config.hf_save_path).parent if config.hf_save_path is not None else None,
+            INITIAL_EVAL_RAW_STAGE,
+        )
+    if config.snowball_sft is not None:
+        model = reseed_snowball_head(model, config.snowball_sft)
 
     if not isinstance(config.adapter, NoAdaptorConfig):
         model = config.adapter.apply(model, key=adapter_key, axis_mapping=parameter_axis_mapping)
@@ -236,9 +328,23 @@ def main(config: TrainLmConfig):
 
     levanter.trainer.initialize(config)
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
+    if config.snowball_sft is not None:
+        if not isinstance(config.model, SnowballConfig):
+            raise ValueError("Snowball SFT controls require a Snowball model")
+        optimizer = optax.chain(optimizer, snowball_update_transform(config.snowball_sft))
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        if config.snowball_sft is not None and config.snowball_sft.record_dispatch_counts:
+            if not isinstance(model, SnowballLMHeadModel):
+                raise ValueError("Dispatch counts require a Snowball model")
+            loss, metrics = snowball_loss_with_dispatch_drops(
+                model, example, z_loss_weight=config.z_loss_weight, reduction=hax.mean
+            )
+        else:
+            loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        if config.snowball_sft is not None:
+            metrics.update(snowball_batch_metrics(example))
+        return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh
@@ -356,6 +462,16 @@ def main(config: TrainLmConfig):
             )
 
         levanter.tracker.log_summary({"parameter_count": parameter_count(state.model)})
+        if config.initial_eval_match is not None and not resuming:
+            gate = config.initial_eval_match
+            check_initial_evaluation(
+                state.eval_model,
+                gate,
+                trainer,
+                gate.reference_path,
+                StoragePath(config.hf_save_path).parent if config.hf_save_path is not None else None,
+                "initial-eval",
+            )
 
         max_eval_examples_per_ds = config.trainer.max_eval_batches
         if max_eval_examples_per_ds is not None:
