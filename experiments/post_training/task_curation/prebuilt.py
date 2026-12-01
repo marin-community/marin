@@ -57,6 +57,7 @@ class PrebuiltCohort:
     revision: str
     expected_rows: int
     intended_use: IntendedUse = IntendedUse.TRAIN
+    repo_type: str = "dataset"
 
     @property
     def dataset(self) -> SourceReference:
@@ -75,7 +76,9 @@ def import_cohort(config: PrebuiltCohort) -> str:
     published cohort never qualified.
     """
     local = Path(
-        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+        hf_hub_download(
+            repo_id=config.repo, repo_type=config.repo_type, filename=TASKS_FILENAME, revision=config.revision
+        )
     )
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
@@ -101,7 +104,9 @@ def import_taskcompendium_cohort(config: PrebuiltCohort) -> str:
     task, or a cohort whose size differs from the recorded count fails here.
     """
     local = Path(
-        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+        hf_hub_download(
+            repo_id=config.repo, repo_type=config.repo_type, filename=TASKS_FILENAME, revision=config.revision
+        )
     )
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
