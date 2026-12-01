@@ -141,7 +141,7 @@ iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpo
 ```
 
 Tag each root job you submit with what it is for: `--tracking-category <kind>`,
-`--description "<what it does>"` and, when the job is for a GitHub issue,
+`--tracking-description "<what it does>"` and, when the job is for a GitHub issue,
 `--tracking-gh-issue <issue URL or owner/repo#n>` (SDK:
 `IrisClient.submit(tags=job_pb2.JobTags(...))`). The categories, a fixed list,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
@@ -253,7 +253,9 @@ complete, sealed result even though its parent lacks a canonical record. See
 for the archive checks. The Iris verdict alone does not establish whether the
 application result is complete.
 
-Default timeout is 60s. Use `--timeout 300` for slow commands, `--timeout -1` for no timeout (last resort).
+The default command timeout is 60 seconds. Use `--timeout 300` for slow commands.
+Use `--timeout -1` to rely on backend limits. The CLI adds time for controller
+and federation hops when setting the RPC deadline.
 
 The exec session is non-interactive and buffers output. To run a command that survives disconnect, wrap with `nohup` + `&`:
 
