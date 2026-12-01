@@ -1044,8 +1044,6 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     @property
     def inference_cache_axis_resources(self) -> ResourceMapping:
-        if self._kv_axis == "model":
-            return {}
         return {_KV_HEAD_AXIS: self._kv_axis}
 
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":

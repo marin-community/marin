@@ -496,12 +496,52 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.multidevice
-def test_snowball_engine_preserves_expert_kv_sharding():
+@pytest.mark.timeout(120)
+def test_snowball_padded_expert_kv_matches_replicated_heads():
+    cfg = _tiny_config(num_layers=2, num_heads=6, num_kv_heads=3)
+    serving = InferenceEngineConfig(
+        max_seq_len=16,
+        max_pages=16,
+        max_seqs=4,
+        page_size=2,
+        max_rounds=2,
+        max_queued_tokens=8,
+        max_seqs_in_prefill=4,
+        max_prefill_size=12,
+        compute_dtype=jnp.float32,
+    )
+    with use_cpu_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=4)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)).with_paged_attention(
+            "reference"
+        )
+        requests = [
+            Request(
+                prompt,
+                request_id=i,
+                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
+                n_generations=1,
+            )
+            for i, prompt in enumerate([[2, 7, 4, 9, 6], [18, 7, 3]])
+        ]
+        replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
+        sharded = InferenceEngine.from_model_with_config(
+            model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
+        )
+        for pages in jax.tree.leaves(sharded.gen_state.cache):
+            assert isinstance(pages.sharding, NamedSharding)
+            assert pages.sharding.spec[2] == "expert"
+            assert pages.shape[2] == 8  # Four padded heads, each containing K and V.
+        expected = replicated.generate(requests)
+        actual = sharded.generate(requests)
+        assert actual.tokens == expected.tokens
+        np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=1e-6, rtol=0)
+
+
+@pytest.mark.multidevice
+def test_snowball_default_kv_heads_follow_model_axis():
     cfg = _tiny_config(num_layers=2)
-    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
-        model = SnowballLMHeadModel.init(
-            Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)
-        ).with_expert_sharded_kv()
+    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(model_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
         engine = InferenceEngine.from_model_with_config(
             model,
             tokenizer=None,
@@ -510,7 +550,7 @@ def test_snowball_engine_preserves_expert_kv_sharding():
         )
         for pages in jax.tree.leaves(engine.gen_state.cache):
             assert isinstance(pages.sharding, NamedSharding)
-            assert pages.sharding.spec[2] == "expert"
+            assert pages.sharding.spec[2] == "model"
 
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
