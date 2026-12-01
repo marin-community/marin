@@ -71,6 +71,8 @@ def check_lease(connection: Connection, lease: Lease, actor: str) -> Head:
         {"work": str(lease.work_item_id)},
     ).scalar_one_or_none()
     if dispatch is not None:
+        # The dispatch fence is the current execution authority: it validates the
+        # live claim and the unified head token, superseding the original lease.
         connection.execute(
             text(
                 "SELECT atlas_ledger.require_dispatch_fence(:dispatch,"
@@ -79,12 +81,15 @@ def check_lease(connection: Connection, lease: Lease, actor: str) -> Head:
             ),
             {"dispatch": str(dispatch), "actor": actor},
         )
+        if held.owner != actor:
+            raise ExecutionConflict("work lease is stale, expired or belongs to another caller")
+        return held
     now = connection.exec_driver_sql("SELECT clock_timestamp()").scalar_one()
     if (
         (held.revision, held.fencing_token, held.owner, held.lease_expires_at)
         != (lease.revision, lease.fencing_token, actor, lease.expires_at)
         or lease.owner != actor
-        or (dispatch is None and lease.expires_at <= now)
+        or lease.expires_at <= now
     ):
         raise ExecutionConflict("work lease is stale, expired or belongs to another caller")
     return held

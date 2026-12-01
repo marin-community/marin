@@ -44,6 +44,9 @@ def test_claimed_commands_commit_and_replay_after_dispatch_success(atlas_engine,
         submitted.request_id,
         generation=submitted.generation,
         job_name=submitted.job_name,
+        native_replica=0,
+        native_attempt=0,
+        native_attempt_uid="000000000000000a",
         incarnation_id=uuid4(),
         actor=ACTOR,
     )
@@ -85,7 +88,15 @@ def test_committed_completion_recovers_without_job_exit_or_provider_read(atlas_e
     with atlas_engine.begin() as connection:
         submitted = request_dispatch(connection, start.dispatch.intent_id, actor=ACTOR)
     control = PostgresClaimControl(atlas_engine, ACTOR)
-    held = control.claim(submitted.request_id, submitted.generation, submitted.job_name, uuid4())
+    held = control.claim(
+        submitted.request_id,
+        submitted.generation,
+        submitted.job_name,
+        0,
+        0,
+        "000000000000000a",
+        uuid4(),
+    )
     assert held is not None and held.lease_expires_at is not None
     command = output_request(start, started.lease, tmp_path)
     command = command.model_copy(update={"context": command.context.model_copy(update={"dispatch_fence": held.fence()})})

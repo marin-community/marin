@@ -17,12 +17,25 @@ class PostgresClaimControl:
     engine: Engine
     authenticated_actor: str
 
-    def claim(self, request_id: UUID, generation: int, job_name: str, incarnation_id: UUID) -> DispatchClaim | None:
+    def claim(
+        self,
+        request_id: UUID,
+        generation: int,
+        job_name: str,
+        native_replica: int,
+        native_attempt: int,
+        native_attempt_uid: str,
+        incarnation_id: UUID,
+    ) -> DispatchClaim | None:
+        """Authenticate the expected job and atomically grant one process claim."""
         return claim_dispatch(
             self.engine,
             request_id,
             generation=generation,
             job_name=job_name,
+            native_replica=native_replica,
+            native_attempt=native_attempt,
+            native_attempt_uid=native_attempt_uid,
             incarnation_id=incarnation_id,
             actor=self.authenticated_actor,
         )

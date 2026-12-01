@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Connection, text
 
 from finestore.atlas.commands import OutputRegistered, RegisterOutput
+from finestore.atlas.dispatch_fencing import command_fencing_token
 from finestore.atlas.execution_store import (
     ExecutionConflict,
     check_lease,
@@ -75,7 +76,7 @@ def register_output(transaction: CommandTransaction, command: RegisterOutput) ->
                 "role": command.role,
                 "verification_event_id": verification,
                 "work_item_id": command.lease.work_item_id,
-                "fencing_token": command.lease.fencing_token,
+                "fencing_token": command_fencing_token(command),
                 "owner": command.lease.owner,
             },
         )

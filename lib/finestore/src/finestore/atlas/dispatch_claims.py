@@ -34,6 +34,9 @@ class DispatchClaim(Record):
     generation: int
     state: DispatchState
     claim_epoch: int
+    native_replica: int | None
+    native_attempt: int | None
+    native_attempt_uid: str | None
     incarnation_id: UUID | None
     lease_expires_at: AwareDatetime | None
     start_deadline_at: AwareDatetime
@@ -81,20 +84,38 @@ def request_dispatch(connection: Connection, request_id: UUID, *, actor: str) ->
 
 
 def claim_dispatch(
-    engine: Engine, request_id: UUID, *, generation: int, job_name: str, incarnation_id: UUID, actor: str
+    engine: Engine,
+    request_id: UUID,
+    *,
+    generation: int,
+    job_name: str,
+    native_replica: int,
+    native_attempt: int,
+    native_attempt_uid: str,
+    incarnation_id: UUID,
+    actor: str,
 ) -> DispatchClaim | None:
-    """Win the conditional database UPDATE or return without task authority."""
+    """Win the conditional database UPDATE or return without task authority.
+
+    The native attempt identity is the simulated provider binding until the
+    authority transport verifies it. A strictly higher attempt of the same task
+    supersedes a live lease; a same-attempt duplicate loses.
+    """
     with engine.begin() as connection:
         row = (
             connection.execute(
                 text(
                     "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds "
-                    "FROM atlas_ledger.claim_dispatch(:request,:generation,:job,:incarnation,:actor) c"
+                    "FROM atlas_ledger.claim_dispatch(:request,:generation,:job,:replica,:attempt,:uid,"
+                    ":incarnation,:actor) c"
                 ),
                 {
                     "request": str(request_id),
                     "generation": generation,
                     "job": job_name,
+                    "replica": native_replica,
+                    "attempt": native_attempt,
+                    "uid": native_attempt_uid,
                     "incarnation": str(incarnation_id),
                     "actor": actor,
                 },

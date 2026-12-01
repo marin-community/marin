@@ -58,12 +58,28 @@ def test_ambiguous_launch_retry_retains_allocations_and_one_claim(atlas_engine, 
     assert len(provider.launches) == 2
     assert provider.launches[0] == provider.launches[1]
     held = claim_dispatch(
-        atlas_engine, request, generation=1, job_name=values["scheduler_job"], incarnation_id=uuid4(), actor=ACTOR
+        atlas_engine,
+        request,
+        generation=1,
+        job_name=values["scheduler_job"],
+        native_replica=0,
+        native_attempt=0,
+        native_attempt_uid="000000000000000a",
+        incarnation_id=uuid4(),
+        actor=ACTOR,
     )
     assert held is not None
     assert (
         claim_dispatch(
-            atlas_engine, request, generation=1, job_name=values["scheduler_job"], incarnation_id=uuid4(), actor=ACTOR
+            atlas_engine,
+            request,
+            generation=1,
+            job_name=values["scheduler_job"],
+            native_replica=0,
+            native_attempt=0,
+            native_attempt_uid="000000000000000a",
+            incarnation_id=uuid4(),
+            actor=ACTOR,
         )
         is None
     )
@@ -159,13 +175,29 @@ def test_marker_before_rpc_death_expires_and_new_generation_can_launch(atlas_eng
     assert provider.launches[0].job_name == next_generation.job_name != submitted.job_name
     assert (
         claim_dispatch(
-            atlas_engine, request, generation=1, job_name=submitted.job_name, incarnation_id=uuid4(), actor=ACTOR
+            atlas_engine,
+            request,
+            generation=1,
+            job_name=submitted.job_name,
+            native_replica=0,
+            native_attempt=0,
+            native_attempt_uid="000000000000000a",
+            incarnation_id=uuid4(),
+            actor=ACTOR,
         )
         is None
     )
     assert (
         claim_dispatch(
-            atlas_engine, request, generation=2, job_name=next_generation.job_name, incarnation_id=uuid4(), actor=ACTOR
+            atlas_engine,
+            request,
+            generation=2,
+            job_name=next_generation.job_name,
+            native_replica=0,
+            native_attempt=0,
+            native_attempt_uid="000000000000000a",
+            incarnation_id=uuid4(),
+            actor=ACTOR,
         )
         is not None
     )

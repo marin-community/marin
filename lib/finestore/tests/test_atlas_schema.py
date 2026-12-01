@@ -6,7 +6,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from finestore.atlas.schema import install_schema
+from finestore.atlas.schema import apply_migrations
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.docker
 def source_head(engine: Engine) -> str:
     source_id = str(uuid4())
     with engine.begin() as connection:
-        install_schema(connection)
+        apply_migrations(connection)
         connection.execute(
             text(
                 "INSERT INTO atlas_ledger.source (id,canonical_id,display_name,upstream_url) "
@@ -52,11 +52,11 @@ def test_foundation_install_preserves_serving_authority_and_existing_facts(atlas
     with atlas_engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE public.atlas_current (name TEXT PRIMARY KEY, load_id TEXT)")
         connection.exec_driver_sql("INSERT INTO public.atlas_current VALUES ('latest','legacy-load')")
-        install_schema(connection)
+        apply_migrations(connection)
     source_id = source_head(atlas_engine)
     append_registration(atlas_engine, source_id)
     with atlas_engine.begin() as connection:
-        install_schema(connection)
+        apply_migrations(connection)
         assert connection.exec_driver_sql("SELECT load_id FROM public.atlas_current").scalar_one() == "legacy-load"
         assert (
             connection.execute(
@@ -115,7 +115,7 @@ def test_rolled_back_event_does_not_advance_derived_head(atlas_engine: Engine):
 
 def test_untyped_definition_cannot_commit_or_leave_an_orphan(atlas_engine: Engine):
     with atlas_engine.begin() as connection:
-        install_schema(connection)
+        apply_migrations(connection)
     with pytest.raises(DBAPIError, match="missing typed child"):
         with atlas_engine.begin() as connection:
             connection.execute(

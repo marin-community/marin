@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, text
 
+from finestore.atlas.commands import Command
 from finestore.atlas.types import DispatchFence
 
 
@@ -26,6 +27,13 @@ def enter_dispatch_write(
             "command": str(command_request_id) if command_request_id else None,
         },
     )
+
+
+def command_fencing_token(command: Command) -> int:
+    """The unified head token a command's rows carry: the dispatch epoch when fenced."""
+    if command.context.dispatch_fence is not None:
+        return command.context.dispatch_fence.claim_epoch
+    return command.lease.fencing_token
 
 
 @contextmanager

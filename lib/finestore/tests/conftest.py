@@ -4,7 +4,7 @@
 from collections.abc import Iterator
 
 import pytest
-from finestore.atlas.schema import install_schema
+from finestore.atlas.schema import apply_migrations
 from finestore.testing.atlas import seed_atlas
 from finestore.testing.simulated_s3 import simulated_s3
 from marina.testing import isolated_database
@@ -48,7 +48,7 @@ def atlas_engine(postgres_url: str) -> Iterator[Engine]:
 @pytest.fixture
 def atlas_case(atlas_engine: Engine):
     with atlas_engine.begin() as connection:
-        install_schema(connection)
+        apply_migrations(connection)
         case = seed_atlas(connection)
         connection.execute(
             text(

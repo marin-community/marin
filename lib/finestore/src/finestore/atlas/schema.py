@@ -1,64 +1,67 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Install the reviewable Atlas foundation without selecting a serving authority."""
+"""Install the reviewable Atlas foundation without selecting a serving authority.
+
+Migrations follow the Atlas numbered convention: one ``m####_*.py`` module per
+upgrade exposing ``upgrade(connection)``, applied once each and recorded in
+``atlas_ledger.schema_migrations``. ``m0001`` is a frozen snapshot of the
+pre-authority schema; later changes are new modules, never edits.
+"""
 
 from hashlib import sha256
-from importlib.resources import files
+from importlib import import_module
+from pathlib import Path
 
 from sqlalchemy import Connection, text
 
-MIGRATION_NAME = "0001_atlas_foundation"
 MIGRATION_LOCK = 761220143
-MIGRATIONS = (
-    (MIGRATION_NAME, "sql"),
-    ("0002_execution_contracts", "migrations/0002"),
-    ("0003_dispatch_attempt", "migrations/0003"),
-    ("0004_dispatch_claims", "migrations/0004"),
-)
+MIGRATIONS = Path(__file__).with_name("migrations")
 
 
-def foundation_sql() -> tuple[str, ...]:
-    return _sql_files("sql")
+def migration_names() -> tuple[str, ...]:
+    return tuple(sorted(path.stem for path in MIGRATIONS.glob("m[0-9][0-9][0-9][0-9]_*.py")))
 
 
-def _sql_files(directory: str) -> tuple[str, ...]:
-    root = files("finestore.atlas").joinpath(directory)
-    return tuple(path.read_text(encoding="utf-8") for path in sorted(root.iterdir(), key=lambda item: item.name))
+def migration_sql(name: str) -> tuple[str, ...]:
+    """The ordered SQL statements a frozen migration applies."""
+    module = import_module(f"{__package__}.migrations.{name}")
+    return tuple(module.STATEMENTS)
 
 
-def install_schema(connection: Connection) -> None:
-    """Install within the caller's PostgreSQL transaction; repeat calls verify its digest.
+def apply_migrations(connection: Connection) -> None:
+    """Apply each numbered upgrade once within the caller's PostgreSQL transaction.
 
-    This creates the isolated atlas_ledger namespace. It does not read or change
-    public.atlas_source_lifecycle, atlas_current, serving views, roles or credentials.
+    Unknown or digest-divergent installed migrations fail the install; repeat
+    calls verify the recorded digests without reapplying.
     """
     if connection.dialect.name != "postgresql":
         raise ValueError("Atlas foundation requires PostgreSQL")
     if not connection.in_transaction():
-        raise ValueError("install_schema requires an explicit transaction")
+        raise ValueError("apply_migrations requires an explicit transaction")
     connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
     connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS atlas_ledger")
     connection.exec_driver_sql(
-        "CREATE TABLE IF NOT EXISTS atlas_ledger.migration "
-        "(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, installed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        "CREATE TABLE IF NOT EXISTS atlas_ledger.schema_migrations "
+        "(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
     )
     installed = {
-        row.name: row.sha256 for row in connection.execute(text("SELECT name,sha256 FROM atlas_ledger.migration"))
+        row.name: row.sha256
+        for row in connection.execute(text("SELECT name,sha256 FROM atlas_ledger.schema_migrations"))
     }
-    if installed.keys() - {name for name, _ in MIGRATIONS}:
+    names = migration_names()
+    if installed.keys() - set(names):
         raise ValueError("database has an unknown Atlas migration; use its matching code revision")
-    for name, directory in MIGRATIONS:
-        statements = _sql_files(directory)
+    for name in names:
+        statements = migration_sql(name)
         digest = sha256("\n".join(statements).encode()).hexdigest()
         if name in installed:
             if installed[name] != digest:
                 raise ValueError(f"installed Atlas migration {name} digest differs; add a new migration")
             continue
-        for statement in statements:
-            connection.exec_driver_sql(statement)
+        import_module(f"{__package__}.migrations.{name}").upgrade(connection)
         connection.execute(
-            text("INSERT INTO atlas_ledger.migration (name,sha256) VALUES (:name,:digest)"),
+            text("INSERT INTO atlas_ledger.schema_migrations (name,sha256) VALUES (:name,:digest)"),
             {"name": name, "digest": digest},
         )
     connection.exec_driver_sql("SELECT atlas_ledger.install_dispatch_write_guards()")
