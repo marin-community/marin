@@ -778,8 +778,8 @@ async def _startup_check(sandbox: AsyncSandbox, script: str, cwd: str | None = C
     )
 
 
-async def _effective_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
-    """Check that a started sandbox can run machine commands and return ``spec`` with its resolved workdir."""
+async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
+    """Check that a started sandbox can run commands, create its workdir, and return ``spec`` with it resolved."""
     prepared = await _startup_check(sandbox, "command -v setsid")
     if prepared.exit_code:
         raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
@@ -910,7 +910,7 @@ class DaytonaMachineFactory:
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
             try:
                 async with asyncio.timeout_at(startup.when()):
-                    effective_spec = await _effective_spec(sandbox, spec)
+                    effective_spec = await _prepared_spec(sandbox, spec)
             except TimeoutError as error:
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
