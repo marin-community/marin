@@ -4,14 +4,19 @@
 """The codenet case-generation engine: shape-preserving mutations through the oracle."""
 
 import base64
+import hashlib
 import json
 import random
+
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from experiments.post_training.task_curation.codenet_case_generation import (
     generate_row,
     mutate,
     oracle_program,
     read_release_rows,
+    release_row_count,
     run_oracle,
     shard_paths,
     structural_check,
@@ -85,6 +90,76 @@ def test_generate_row_records_a_shortfall_for_an_ungeneratable_task():
 def test_shard_paths_partition_without_overlap():
     all_indices = [index for shard in range(4) for index in shard_paths(10, shard, 4)]
     assert sorted(all_indices) == list(range(10))
+
+
+def test_release_row_count_reads_metadata(tmp_path):
+    path = tmp_path / "tasks.parquet"
+    pq.write_table(pa.table({"id": [f"row-{index}" for index in range(7)]}), path)
+    assert release_row_count(str(path)) == 7
+
+
+def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
+    """The CLI path itself: main() writes the chunked JSONL manifest and the header."""
+    import json as json_module
+
+    from rigging.filesystem.storage_path import StoragePath
+
+    import experiments.post_training.task_curation.codenet_case_generation as generation
+
+    program = "print(sum(map(int, input().split(' '))))\n"
+    oracle_line = f"printf '%s' '{base64.b64encode(program.encode()).decode()}' | base64 -d > solution.py"
+    spec_resources = {
+        "resources": {
+            "oracle": [
+                {"path": "solution/solve.sh", "source": {"content_base64": base64.b64encode(oracle_line.encode()).decode()}}
+            ],
+            "verifier": [
+                {"path": "tests/inputs/input_0.txt", "source": {"content_base64": base64.b64encode(b"2 3\n").decode()}},
+                {"path": "tests/outputs/output_0.txt", "source": {"content_base64": base64.b64encode(b"5\n").decode()}},
+            ],
+        }
+    }
+    task_spec = json_module.dumps({"id": "row-0", **spec_resources})
+    path = tmp_path / "tasks.parquet"
+    pq.write_table(pa.table({"path": ["row-0"], "task_spec": [task_spec], "task_sha256": ["0" * 64]}), path)
+
+    outputs = tmp_path / "out"
+    monkeypatch.setattr(generation, "release_row_count", lambda _path: 1)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda *_args, **_kwargs: str(path))
+    monkeypatch.setattr(
+        generation,
+        "read_release_rows",
+        lambda _repo, _rev, indices: pq.read_table(path).take(indices).to_pylist(),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "codenet_case_generation",
+            "--source-id",
+            "fixture",
+            "--release-repo",
+            "fixture/repo",
+            "--revision",
+            "0" * 40,
+            "--shard-index",
+            "0",
+            "--shard-count",
+            "1",
+            "--output",
+            str(outputs / "shard-0.json"),
+        ],
+    )
+    generation.main()
+    chunk = StoragePath(str(outputs / "shard-0.json.chunk-0000.jsonl")).read_bytes().decode().splitlines()
+    record = json_module.loads(chunk[0])
+    assert record["path"] == "row-0" and len(record["cases"]) >= 1
+    assert record["cases"][0]["input_sha256"] == hashlib.sha256(record["inputs"][0].encode()).hexdigest()
+    assert record["cases"][0]["output_sha256"] == hashlib.sha256(record["outputs"][0].encode()).hexdigest()
+    # The generated case is the oracle's own arithmetic on the mutated input.
+    stdin = record["inputs"][0]
+    assert record["outputs"][0] == f"{sum(int(part) for part in stdin.split())}\n"
+    header = json_module.loads(StoragePath(str(outputs / "shard-0.json.header.json")).read_bytes())
+    assert header["generated_rows"] == 1 and header["ungeneratable_rows"] == 0 and header["chunks"] == 1
 
 
 def test_a_real_pinned_row_generates_through_its_own_oracle():

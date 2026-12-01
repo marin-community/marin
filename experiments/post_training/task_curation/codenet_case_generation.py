@@ -23,6 +23,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -255,6 +256,11 @@ def shard_paths(total: int, shard_index: int, shard_count: int) -> list[int]:
     return [index for index in range(total) if index % shard_count == shard_index]
 
 
+def release_row_count(parquet_path: str) -> int:
+    """The release parquet's row count, read from metadata alone."""
+    return pq.read_metadata(parquet_path).num_rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--source-id", required=True)
@@ -269,15 +275,24 @@ def main() -> None:
     configure_coreweave_s3()
     from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
-    total = len(
-        pq.read_metadata(
-            hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.revision)
-        )
+    if "://" not in args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    total = release_row_count(
+        hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.revision)
     )
     rows = read_release_rows(args.release_repo, args.revision, shard_paths(total, args.shard_index, args.shard_count))
-    stream = StoragePath(args.output).open("wb")
-    summary = {"generated_rows": 0, "shortfall_rows": 0, "ungeneratable_rows": 0, "rows": len(rows)}
+    chunk: list[str] = []
+    summary = {"generated_rows": 0, "shortfall_rows": 0, "ungeneratable_rows": 0, "rows": len(rows), "chunks": 0}
     ungeneratable: dict[str, str] = {}
+
+    def flush_chunk() -> None:
+        if not chunk:
+            return
+        body = "\n".join(chunk) + "\n"
+        StoragePath(f"{args.output}.chunk-{summary['chunks']:04d}.jsonl").write_bytes(body.encode())
+        summary["chunks"] += 1
+        chunk.clear()
+
     try:
         for row in rows:
             path = row["path"]
@@ -331,9 +346,11 @@ def main() -> None:
             summary["generated_rows"] += 1
             if result.shortfall:
                 summary["shortfall_rows"] += 1
-            stream.write((json.dumps(record) + "\n").encode())
+            chunk.append(json.dumps(record))
+            if len(chunk) >= 25:
+                flush_chunk()
     finally:
-        stream.close()
+        flush_chunk()
     header = {
         "source_id": args.source_id,
         "release_repo": args.release_repo,
