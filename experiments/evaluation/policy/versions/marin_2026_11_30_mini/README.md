@@ -2,8 +2,9 @@
 
 A directional subset of [`marin-2026-11-30`](../marin_2026_11_30/README.md) for checking a new checkpoint, meant to
 finish in under three hours. It runs 23 of the full policy's evaluations with the same baselines, serving window, protocols, judges
-and harnesses, each on a fixed set of items listed in [`items.yaml`](items.yaml). Evaluations whose replies run to the
-window get a 65,536-token reply cap, and GPQA Diamond, PDBThink and both IMO evaluations run one trial per item. Its scores rank models
+and harnesses, each on a fixed set of items listed in [`items.yaml`](items.yaml). ARC-AGI-2 and the IMO and FrontierScience
+evaluations, whose replies run to the window in the full policy, get a 65,536-token reply cap, so the mini does not show
+gains from reasoning past it, and GPQA Diamond, PDBThink and both IMO evaluations run one trial per item. Its scores rank models
 as the full policy does on most evaluations but are not on the full policy's scale: items that every model or no
 model solved are left out. Report mini scores as mini scores, never beside full-policy scores as if comparable.
 [`policy.py`](policy.py) builds it from the full policy; print it with

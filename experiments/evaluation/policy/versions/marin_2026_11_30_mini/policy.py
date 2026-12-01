@@ -21,7 +21,8 @@ ITEMS: dict[str, list[str]] = yaml.safe_load(Path(__file__).with_name("items.yam
 if unknown := set(ITEMS) - {evaluation.name for evaluation in FULL.evaluations}:
     raise ValueError(f"items.yaml names evaluations {sorted(unknown)} that {FULL.version} does not declare")
 
-# Replies that run to the window take hours; the items keep their full-policy ranking under this cap.
+# The full policy lets these replies run to the window, which takes hours. The cap bounds the mini's time, at the cost
+# of gains a checkpoint makes by reasoning past it.
 REPLY_CAP = 65536
 CAPPED = frozenset(
     {"arc-agi-2", "imo-answerbench", "imo-proofbench", "frontierscience-olympiad", "frontierscience-research"}
