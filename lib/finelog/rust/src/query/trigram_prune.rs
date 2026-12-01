@@ -33,7 +33,7 @@ use parquet::arrow::arrow_reader::{RowSelection, RowSelector};
 use regex_syntax::hir::{Hir, HirKind};
 use regex_syntax::Parser;
 
-use crate::indices::trigram::{needle_trigrams, MIN_TRIGRAM_LEN};
+use crate::indices::trigram::needle_trigrams;
 use crate::indices::{IndexRegistry, SegmentArtifacts};
 
 /// An inclusive key range constraining a single column, distilled from a query's
@@ -194,10 +194,32 @@ pub(crate) fn ordered_trigram_needles<'a>(
     columns
 }
 
+/// A literal a column must contain, with its distinct trigrams. The query
+/// decomposes it once, and each segment only checks the trigrams against its
+/// blooms.
+#[derive(Debug, Clone)]
+pub struct Needle {
+    text: String,
+    trigrams: Vec<[u8; 3]>,
+}
+
+impl Needle {
+    /// `None` for a literal shorter than
+    /// [`MIN_TRIGRAM_LEN`](crate::indices::trigram::MIN_TRIGRAM_LEN), which cannot prune.
+    pub fn new(text: String) -> Option<Self> {
+        let trigrams = needle_trigrams(&text)?;
+        Some(Self { text, trigrams })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 /// Required substrings, preserving conjunction and disjunction on one column.
 #[derive(Debug, Clone)]
 pub enum SubstringPredicate {
-    Contains(Vec<String>),
+    Contains(Vec<Needle>),
     And(Vec<Self>),
     Or(Vec<Self>),
 }
@@ -212,10 +234,10 @@ impl SubstringPredicate {
             Self::Contains(needles) => {
                 let mut keep = vec![true; spans];
                 for needle in needles {
-                    if let Some(trigrams) = needle_trigrams(needle) {
-                        for (keep, matches) in keep.iter_mut().zip(index.keep_mask_for(&trigrams)) {
-                            *keep &= matches;
-                        }
+                    for (keep, matches) in
+                        keep.iter_mut().zip(index.keep_mask_for(&needle.trigrams))
+                    {
+                        *keep &= matches;
                     }
                 }
                 keep
@@ -331,7 +353,10 @@ fn apply_bound(range: &mut StringRange, op: Operator, value: Vec<u8>) {
 #[cfg(test)]
 fn substring_needles(filters: &[Expr], column: &str) -> Vec<String> {
     match substring_needles_by_column(filters).remove(column) {
-        Some(SubstringPredicate::Contains(needles)) => needles,
+        Some(SubstringPredicate::Contains(needles)) => needles
+            .iter()
+            .map(|needle| needle.text().to_string())
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -377,11 +402,8 @@ fn substring_predicate(expr: &Expr) -> Option<(String, SubstringPredicate)> {
     if let Expr::BinaryExpr(binary) = expr {
         if binary.op == Operator::Eq {
             let (column, _, value) = col_literal_comparison(binary)?;
-            let value = String::from_utf8(value).ok()?;
-            if value.len() < MIN_TRIGRAM_LEN {
-                return None;
-            }
-            return Some((column, SubstringPredicate::Contains(vec![value])));
+            let needle = Needle::new(String::from_utf8(value).ok()?)?;
+            return Some((column, SubstringPredicate::Contains(vec![needle])));
         }
         if matches!(binary.op, Operator::And | Operator::Or) {
             let (left_column, left) = substring_predicate(&binary.left)?;
@@ -401,10 +423,7 @@ fn substring_predicate(expr: &Expr) -> Option<(String, SubstringPredicate)> {
         }
     }
     let (column, needles) = substring_column_needles(expr)?;
-    let needles: Vec<_> = needles
-        .into_iter()
-        .filter(|needle| needle.len() >= MIN_TRIGRAM_LEN)
-        .collect();
+    let needles: Vec<_> = needles.into_iter().filter_map(Needle::new).collect();
     if needles.is_empty() {
         return None;
     }
@@ -913,7 +932,10 @@ mod tests {
         let paths = vec![path];
         let needles = HashMap::from([(
             "data".to_string(),
-            SubstringPredicate::Contains(vec!["Bootstrap completed for TPU".to_string()]),
+            SubstringPredicate::Contains(vec![Needle::new(
+                "Bootstrap completed for TPU".to_string(),
+            )
+            .unwrap()]),
         )]);
         let indices = crate::indices::test_index_registry();
         let artifacts = crate::indices::sidecar_artifacts(&paths);
@@ -981,11 +1003,11 @@ mod tests {
         let needles = HashMap::from([
             (
                 "key".to_string(),
-                SubstringPredicate::Contains(vec!["/middle".to_string()]),
+                SubstringPredicate::Contains(vec![Needle::new("/middle".to_string()).unwrap()]),
             ),
             (
                 "data".to_string(),
-                SubstringPredicate::Contains(vec!["Model".to_string()]),
+                SubstringPredicate::Contains(vec![Needle::new("Model".to_string()).unwrap()]),
             ),
         ]);
         let ranges = HashMap::from([(
@@ -1037,7 +1059,10 @@ mod tests {
         let paths = vec![path];
         let needles = HashMap::from([(
             "data".to_string(),
-            SubstringPredicate::Contains(vec!["Bootstrap completed for TPU".to_string()]),
+            SubstringPredicate::Contains(vec![Needle::new(
+                "Bootstrap completed for TPU".to_string(),
+            )
+            .unwrap()]),
         )]);
         let indices = crate::indices::test_index_registry();
 
@@ -1226,5 +1251,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn needles_decomposed_once_prune_like_per_segment_decomposition() {
+        use crate::indices::trigram::{
+            read_column_from_bytes, serialize_sidecar, TrigramIndex, SIDECAR_SPAN_ROWS,
+        };
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+        use arrow::record_batch::RecordBatch;
+
+        let long = "checkpoint shard upload ".repeat(12);
+        let spans = [
+            "Bootstrap completed for TPU v6e-4".to_string(),
+            "héllo wörld aaaaaa abcabcabc".to_string(),
+            format!("{long}done"),
+            "idle heartbeat ok".to_string(),
+        ];
+        let data: Vec<&str> = spans
+            .iter()
+            .flat_map(|line| std::iter::repeat_n(line.as_str(), SIDECAR_SPAN_ROWS))
+            .collect();
+        let schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("data", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from_iter_values(1..=data.len() as i64)),
+                Arc::new(StringArray::from(data)),
+            ],
+        )
+        .unwrap();
+        let built = TrigramIndex::build(&[batch], "data").unwrap();
+        let bytes = serialize_sidecar(
+            built.len() as u32,
+            "",
+            None,
+            None,
+            std::slice::from_ref(&built),
+        );
+        let index = read_column_from_bytes(&bytes, "data").unwrap();
+        assert_eq!(index.len(), spans.len());
+
+        let cases: Vec<Vec<String>> = vec![
+            vec!["Bootstrap completed".into()],
+            vec!["TPU".into()],
+            vec!["aaaaaa".into()],
+            vec!["abcabcabc".into()],
+            vec!["wörld".into()],
+            vec!["ö w".into()],
+            vec![long.clone()],
+            vec![format!("{long}missing")],
+            vec!["ab".into()],
+            vec!["ab".into(), "heartbeat".into()],
+            vec!["héllo".into(), "abcabc".into()],
+            vec!["Bootstrap".into(), "heartbeat".into()],
+            vec!["zq-absent".into(), "TPU".into(), "ok".into()],
+        ];
+        let mut pruned_some = false;
+        for needles in cases {
+            // The previous path: decompose each needle again for this segment.
+            let mut expected = vec![true; index.len()];
+            for needle in &needles {
+                if let Some(mask) = index.keep_mask(needle) {
+                    for (keep, matches) in expected.iter_mut().zip(mask) {
+                        *keep &= matches;
+                    }
+                }
+            }
+            let predicate = SubstringPredicate::Contains(
+                needles.iter().cloned().filter_map(Needle::new).collect(),
+            );
+            assert_eq!(
+                predicate.keep_mask(&index, index.len()),
+                expected,
+                "needles {needles:?}"
+            );
+            pruned_some |= expected.contains(&false);
+        }
+        assert!(pruned_some, "the cases must exercise pruning");
+        assert!(Needle::new("ab".to_string()).is_none());
     }
 }

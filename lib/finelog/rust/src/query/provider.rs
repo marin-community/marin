@@ -2649,7 +2649,9 @@ mod tests {
         let indices = crate::indices::test_index_registry();
         let needles = HashMap::from([(
             "data".to_string(),
-            crate::query::trigram_prune::SubstringPredicate::Contains(vec!["DEBUG".to_string()]),
+            crate::query::trigram_prune::SubstringPredicate::Contains(vec![
+                crate::query::trigram_prune::Needle::new("DEBUG".to_string()).unwrap(),
+            ]),
         )]);
         let pruning = crate::query::trigram_prune::plan_segments(
             &paths,
