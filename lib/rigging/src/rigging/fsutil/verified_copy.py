@@ -14,8 +14,9 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
+from botocore.exceptions import ClientError
 from fsspec import AbstractFileSystem
 
 from rigging.filesystem.atomic import atomic_rename
@@ -162,7 +163,8 @@ class _CopiedFile:
     sha256: str
     size: int
     expected_etag: str | None
-    source_etag: str | None
+    # The source's ETag recomputed from the bytes read; None when it cannot be recomputed.
+    read_etag: str | None
 
 
 class _CopyDisposition(StrEnum):
@@ -184,7 +186,12 @@ class _ResumeMarker:
     size: int
     sha256: str
     staging_identity: str
-    source: SourceVerification = SOURCE_RECORDED_BEFORE_CHECK
+    source_check: SourceCheck = SourceCheck.UNCHECKED
+    source_unchecked_reason: SourceUncheckedReason | None = SourceUncheckedReason.RECORDED_BEFORE_CHECK
+
+    @property
+    def source(self) -> SourceVerification:
+        return SourceVerification(self.source_check, self.source_unchecked_reason)
 
 
 @dataclass(frozen=True)
@@ -438,7 +445,8 @@ def _copy_or_resume(
                 source.size,
                 copied.sha256,
                 staging_identity,
-                copied.source,
+                copied.source.check,
+                copied.source.reason,
             )
         ),
     )
@@ -568,11 +576,18 @@ class EtagForm(StrEnum):
     OTHER = "other"
 
 
+def _identity_etag(identity: str | None) -> str | None:
+    """The unquoted ETag that a :func:`source_identity` string names, or None when it names something else."""
+    key, _, value = (identity or "").partition("=")
+    if f"{key.lower()}=" != ETAG_IDENTITY_PREFIX:
+        return None
+    return value.strip('"')
+
+
 def etag_form(identity: str | None) -> EtagForm:
     """Classify a :func:`source_identity` string by the shape of its ETag; anything else is OTHER."""
-    key, _, value = (identity or "").partition("=")
-    etag = value.strip('"')
-    if key.lower() != "etag":
+    etag = _identity_etag(identity)
+    if etag is None:
         return EtagForm.OTHER
     if _SINGLE_PART_ETAG.fullmatch(etag):
         return EtagForm.SINGLE
@@ -585,10 +600,9 @@ def _source_etag(
     source_fs: AbstractFileSystem, source_path: str, *, expected_size: int, expected_identity: str | None
 ) -> _SourceEtag:
     """Decide how the bytes read from *source_path* can be compared with its ETag."""
-    key, _, value = (expected_identity or "").partition("=")
-    if not _is_s3(source_fs) or key.lower() != "etag":
+    etag = _identity_etag(expected_identity)
+    if not _is_s3(source_fs) or etag is None:
         return _SourceEtag(None, unchecked=SourceUncheckedReason.NO_ETAG)
-    etag = value.strip('"')
     form = etag_form(expected_identity)
     if form is EtagForm.SINGLE:
         return _SourceEtag(etag)
@@ -623,7 +637,7 @@ def _source_verification(
     """Compare the ETag recomputed from the bytes read with the source's, failing only a proven mismatch."""
     if source_etag.unchecked is not None:
         return SourceVerification(SourceCheck.UNCHECKED, source_etag.unchecked)
-    if copied.source_etag == source_etag.etag:
+    if copied.read_etag == source_etag.etag:
         return SOURCE_MATCHED
     if source_etag.part_size is None:
         # A single upload's ETag is not an MD5 under some encryption; only the object's HEAD says so.
@@ -638,15 +652,21 @@ def _source_verification(
             return SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.UNEVEN_PARTS)
     raise VerifiedCopyError(
         f"bytes read from {source_path} do not match its ETag: "
-        f"read {copied.source_etag}, source reports {source_etag.etag}"
+        f"read {copied.read_etag}, source reports {source_etag.etag}"
     )
+
+
+class _S3Api(Protocol):
+    """The S3 API passthrough that s3fs filesystems offer."""
+
+    def call_s3(self, method: str, **kwargs: Any) -> dict[str, Any]: ...
 
 
 def _head_part(source_fs: AbstractFileSystem, source_path: str, part_number: int | None) -> dict[str, Any]:
     """``HeadObject`` for one part of an S3 object, or for the whole object when *part_number* is None."""
     bucket, _, key = source_path.partition("/")
     part = {} if part_number is None else {"PartNumber": part_number}
-    return cast(Any, source_fs).call_s3("head_object", Bucket=bucket, Key=key, **part)
+    return cast(_S3Api, source_fs).call_s3("head_object", Bucket=bucket, Key=key, **part)
 
 
 def _is_encrypted_without_md5(head: dict[str, Any]) -> bool:
@@ -655,11 +675,42 @@ def _is_encrypted_without_md5(head: dict[str, Any]) -> bool:
 
 def _s3_error_code(error: BaseException) -> str | None:
     """The S3 error code of *error*, which s3fs keeps on the botocore error it wraps."""
-    for candidate in (error, error.__cause__):
-        response = getattr(candidate, "response", None)
-        if isinstance(response, dict):
-            return response.get("Error", {}).get("Code")
-    return None
+    cause = error.__cause__
+    if not isinstance(cause, ClientError):
+        return None
+    return cause.response.get("Error", {}).get("Code")
+
+
+class _ReadEtag:
+    """Recompute a source ETag from the bytes read, as far as *source_etag* allows.
+
+    A source written in the destination's part size shares *destination_parts*, which the copy
+    already feeds, so those bytes are not hashed a second time.
+    """
+
+    def __init__(self, source_etag: _SourceEtag, destination_parts: _MultipartEtag | None):
+        checked = source_etag.unchecked is None
+        self._md5 = hashlib.md5(usedforsecurity=False) if checked and source_etag.part_size is None else None
+        self._parts: _MultipartEtag | None = None
+        self._shares_destination = False
+        if checked and source_etag.part_size is not None:
+            self._shares_destination = (
+                destination_parts is not None and destination_parts.part_size == source_etag.part_size
+            )
+            self._parts = destination_parts if self._shares_destination else _MultipartEtag(source_etag.part_size)
+
+    def update(self, data: bytes) -> None:
+        if self._md5 is not None:
+            self._md5.update(data)
+        if self._parts is not None and not self._shares_destination:
+            self._parts.update(data)
+
+    def etag(self) -> str | None:
+        if self._md5 is not None:
+            return self._md5.hexdigest()
+        if self._parts is not None:
+            return self._parts.multipart_etag()
+        return None
 
 
 def _copy_with_hash(
@@ -674,14 +725,7 @@ def _copy_with_hash(
         destination_fs.makedirs(parent, exist_ok=True)
     digest = hashlib.sha256()
     multipart_etag = _MultipartEtag(S3_UPLOAD_PART_BYTES) if _has_fixed_s3_uploads(destination_fs) else None
-    source_md5 = None
-    source_parts = None
-    if source_etag.unchecked is None and source_etag.part_size is None:
-        source_md5 = hashlib.md5(usedforsecurity=False)
-    elif source_etag.unchecked is None and source_etag.part_size is not None:
-        # A source written in our own part size needs no second pass over the bytes.
-        shared = multipart_etag is not None and source_etag.part_size == S3_UPLOAD_PART_BYTES
-        source_parts = multipart_etag if shared else _MultipartEtag(source_etag.part_size)
+    read_etag = _ReadEtag(source_etag, multipart_etag)
     copied_size = 0
     is_s3 = _is_s3(destination_fs)
     destination_options: dict[str, int | bool] = {"autocommit": False} if is_s3 else {}
@@ -694,10 +738,7 @@ def _copy_with_hash(
                 digest.update(chunk)
                 if multipart_etag is not None:
                     multipart_etag.update(chunk)
-                if source_md5 is not None:
-                    source_md5.update(chunk)
-                if source_parts is not None and source_parts is not multipart_etag:
-                    source_parts.update(chunk)
+                read_etag.update(chunk)
                 destination.write(chunk)
                 copied_size += len(chunk)
             destination.close()
@@ -719,12 +760,7 @@ def _copy_with_hash(
     expected_etag = (
         multipart_etag.etag(copied_size) if multipart_etag is not None and copied_size >= S3_UPLOAD_PART_BYTES else None
     )
-    read_etag = None
-    if source_md5 is not None:
-        read_etag = source_md5.hexdigest()
-    elif source_parts is not None:
-        read_etag = source_parts.multipart_etag()
-    return _CopiedFile(digest.hexdigest(), copied_size, expected_etag, read_etag)
+    return _CopiedFile(digest.hexdigest(), copied_size, expected_etag, read_etag.etag())
 
 
 def _verify_destination(
@@ -779,7 +815,7 @@ def _resume_marker(filesystem: AbstractFileSystem, path: str) -> _ResumeMarker |
         return None
     try:
         data = _read_json(filesystem, path)
-        source = data.get("source") or {}
+        source = recorded_source_verification(data.get("source_check"), data.get("source_unchecked_reason"))
         return _ResumeMarker(
             source_path=str(data["source_path"]),
             source_identity=str(data["source_identity"]) if data.get("source_identity") is not None else None,
@@ -787,7 +823,8 @@ def _resume_marker(filesystem: AbstractFileSystem, path: str) -> _ResumeMarker |
             size=int(data["size"]),
             sha256=str(data["sha256"]),
             staging_identity=str(data["staging_identity"]),
-            source=recorded_source_verification(source.get("check"), source.get("reason")),
+            source_check=source.check,
+            source_unchecked_reason=source.reason,
         )
     except (KeyError, TypeError, ValueError, VerifiedCopyError) as error:
         logger.warning("Ignoring invalid verified-copy resume marker %s: %s", path, error)

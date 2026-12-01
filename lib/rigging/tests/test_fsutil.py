@@ -461,10 +461,21 @@ def test_verified_copy_s3_head_metadata_preserves_copy_and_detects_overwrite(
     assert (destination / "weights.bin").read_bytes() == b"first!!"
 
 
+def _route_source(monkeypatch, source: Path, filesystem, source_path: str) -> None:
+    """Make verified copies read *source* through *filesystem*; every other URL routes as usual."""
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    def route(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(source):
+            return filesystem, source_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", route)
+
+
 def _route_versioned_source(monkeypatch, source: Path, head_version):
     """Serve *source* as an S3-like source listed at ``version-1`` whose ``info`` reports *head_version*()."""
     source_filesystem, source_path = verified_copy_module.filesystem_for(str(source))
-    original_filesystem_for = verified_copy_module.filesystem_for
 
     def object_info(path, version):
         info = source_filesystem.info(path)
@@ -481,13 +492,7 @@ def _route_versioned_source(monkeypatch, source: Path, head_version):
             return object_info(path, head_version())
 
     versioned_source = VersionedSource()
-
-    def route(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
-        if url == str(source):
-            return versioned_source, source_path
-        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
-
-    monkeypatch.setattr(verified_copy_module, "filesystem_for", route)
+    _route_source(monkeypatch, source, versioned_source, source_path)
     return versioned_source, source_path
 
 
@@ -1909,20 +1914,12 @@ def test_verified_copy_records_the_source_check_and_counts_older_records_as_unch
     source.mkdir()
     (source / "weights.bin").write_bytes(_SOURCE_BYTES)
     local, source_path = verified_copy_module.filesystem_for(str(source))
-    original_filesystem_for = verified_copy_module.filesystem_for
 
     class ListedS3Source(_S3Source):
         def find(self, path, *, detail):
             return {name: self.info(name) for name in self.filesystem.find(path)}
 
-    s3_source = ListedS3Source(local, _SINGLE_ETAG)
-
-    def route(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
-        if url == str(source):
-            return s3_source, source_path
-        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
-
-    monkeypatch.setattr(verified_copy_module, "filesystem_for", route)
+    _route_source(monkeypatch, source, ListedS3Source(local, _SINGLE_ETAG), source_path)
 
     first = verified_copy_prefix(str(source), str(destination), workers=1)
 

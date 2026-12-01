@@ -246,22 +246,23 @@ def test_only_a_bucket_copy_gets_more_worker_memory_and_disk_for_its_largest_sha
     assert (bucket.cpu, bucket.ram, bucket.disk) == (2, "32g", "11g")
 
 
-def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as_copied(tmp_path, monkeypatch) -> None:
-    def list_with_etags(url: str) -> dict[str, dict]:
-        # A local directory stands in for a bucket; object stores also list an ETag for each object.
-        root = Path(url)
-        return {
-            str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
-            for path in root.rglob("*")
-            if path.is_file()
-        }
+def _list_local_with_etags(url: str) -> dict[str, dict]:
+    """List a local directory standing in for a bucket; object stores also list an ETag for each object."""
+    root = Path(url)
+    return {
+        str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
-    monkeypatch.setattr(copy_prefix, "list_objects", list_with_etags)
+
+def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as_copied(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(copy_prefix, "list_objects", _list_local_with_etags)
     destination = tmp_path / "destination"
     destination.mkdir()
     (destination / "a").write_bytes(b"made-up a")
     (destination / "b").write_bytes(b"made-up b")
-    etags = {path: entry["ETag"].strip('"') for path, entry in list_with_etags(str(destination)).items()}
+    etags = {path: entry["ETag"].strip('"') for path, entry in _list_local_with_etags(str(destination)).items()}
     files = (SourceFile("a", 9, "ETag=src-a"), SourceFile("b", 9, "ETag=src-b"))
     shard = CopyShard(shard_id(files), "s3://src/p", str(destination), files)
     records = tmp_path / "destination.copy-status" / "shards"
@@ -281,22 +282,14 @@ def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as
 def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_record_and_last_line(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    def list_with_etags(url: str) -> dict[str, dict]:
-        root = Path(url)
-        return {
-            str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
-            for path in root.rglob("*")
-            if path.is_file()
-        }
-
     files = [SourceFile(name, 9, f"ETag=src-{name}") for name in ("a", "b", "c")]
-    monkeypatch.setattr(copy_prefix, "list_objects", list_with_etags)
+    monkeypatch.setattr(copy_prefix, "list_objects", _list_local_with_etags)
     monkeypatch.setattr(copy_prefix, "source_files", lambda url: files)
     destination = tmp_path / "destination"
     destination.mkdir()
     for file in files:
         (destination / file.path).write_bytes(f"made-up {file.path}".encode())
-    etags = {path: entry["ETag"].strip('"') for path, entry in list_with_etags(str(destination)).items()}
+    etags = {path: entry["ETag"].strip('"') for path, entry in _list_local_with_etags(str(destination)).items()}
     shard = CopyShard(shard_id(files), "s3://src/p", str(destination), tuple(files))
     records = tmp_path / "destination.copy-status" / "shards"
     records.mkdir(parents=True)
@@ -370,5 +363,5 @@ def test_the_job_is_submitted_in_the_inherited_band_unless_batch_is_requested(mo
     )
 
     assert result.exit_code == 0, result.output
-    # Before the option existed the script passed no band, which the client sends as INHERIT.
+    # Without --priority the client sends INHERIT and Iris chooses the band.
     assert submitted.get("priority_band", job_pb2.PRIORITY_BAND_INHERIT) == band
