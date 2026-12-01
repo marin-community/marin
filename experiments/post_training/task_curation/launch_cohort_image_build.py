@@ -36,6 +36,29 @@ def ghcr_auth_header() -> str:
     return base64.b64encode((credential["Username"] + ":" + credential["Secret"]).encode()).decode()
 
 
+def _log_free_lines(stdout: str) -> list[str]:
+    """The output lines that are not iris log noise or the OAuth scope warning."""
+    return [
+        line.strip()
+        for line in stdout.splitlines()
+        if line.strip() and not line.startswith("I2026") and not line.startswith("Not all requested scopes")
+    ]
+
+
+def wait_terminal_state(stdout: str) -> str:
+    """The job state `iris job wait` prints: its final non-log line."""
+    lines = _log_free_lines(stdout)
+    return lines[-1] if lines else ""
+
+
+def describe_state(stdout: str) -> str | None:
+    """The job state `iris job describe` records, or None when it printed no state."""
+    for line in _log_free_lines(stdout):
+        if line.startswith("State:"):
+            return line.split()[1]
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -80,13 +103,48 @@ def main() -> None:
             f'echo "{digest_binding}" >> /tmp/bindings.txt; '
         )
     command = "set -eu; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
-    command = "set -eu; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
 
     environment = {
         **os.environ,
         "ATLAS_GHCR_DOCKER_CONFIG": json.dumps({"auths": {"ghcr.io": {"auth": ghcr_auth_header()}}}),
     }
     job_name = args.job_name
+
+    # The command is idempotent on its own output: a job that already ran and
+    # succeeded needs no resubmission — a resume completes its bindings. A job
+    # at any other state refuses (a failed build is a real signal; a retry
+    # takes a fresh job name).
+    describe = subprocess.run(
+        ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "describe", f"/benfeuer/{job_name}"],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    existing = describe_state(describe.stdout)
+    if existing == "succeeded":
+        print(f"build job already succeeded: /benfeuer/{job_name}")
+    elif existing is not None:
+        raise SystemExit(f"the build job {job_name} sits at {existing}; a retry takes a fresh job name")
+    else:
+        _submit(args, contexts, job_name, command, environment)
+
+    wait = ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", f"/benfeuer/{job_name}"]
+    wait_state = subprocess.run(wait, env=environment, capture_output=True, text=True)
+    if wait_state.returncode or wait_terminal_state(wait_state.stdout) != "succeeded":
+        print(wait_state.stdout[-2000:], file=sys.stderr)
+        raise SystemExit(f"the build job {job_name} did not succeed")
+    print(f"build job succeeded: /benfeuer/{job_name}")
+
+    lines = [f"{entry['source_id']} {registry_binding(cohort_reference(entry))}" for entry in contexts]
+    bindings_path = Path("build") / f"{job_name}-bindings.txt"
+    bindings_path.write_text("\n".join(lines) + "\n")
+    upload = ["uv", "run", "--no-sync", "fsutil", "cp", str(bindings_path), args.bindings_uri]
+    subprocess.run(upload, check=True, stdout=subprocess.DEVNULL)
+    print(f"bindings written: {args.bindings_uri}")
+
+
+def _submit(args: argparse.Namespace, contexts: list[dict], job_name: str, command: str, environment: dict) -> None:
+    """Submit the regional build job; the wait loop resumes it from the registry."""
     args_list = [
         "uv",
         "run",
@@ -153,20 +211,6 @@ def main() -> None:
     if completed.returncode:
         raise SystemExit(completed.returncode)
     print(f"cohort image build job submitted: /benfeuer/{job_name}")
-
-    wait = ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", f"/benfeuer/{job_name}"]
-    wait_state = subprocess.run(wait, env=environment, capture_output=True, text=True)
-    if wait_state.returncode or "State: succeeded" not in wait_state.stdout:
-        print(wait_state.stdout[-2000:], file=sys.stderr)
-        raise SystemExit(f"the build job {job_name} did not succeed")
-    print(f"build job succeeded: /benfeuer/{job_name}")
-
-    lines = [f"{entry['source_id']} {registry_binding(cohort_reference(entry))}" for entry in contexts]
-    bindings_path = Path("build") / f"{job_name}-bindings.txt"
-    bindings_path.write_text("\n".join(lines) + "\n")
-    upload = ["uv", "run", "--no-sync", "fsutil", "cp", str(bindings_path), args.bindings_uri]
-    subprocess.run(upload, check=True, stdout=subprocess.DEVNULL)
-    print(f"bindings written: {args.bindings_uri}")
 
 
 def registry_binding(destination: str) -> str:
