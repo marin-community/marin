@@ -244,11 +244,7 @@ def create_ray_wrapped_inference_engines_from_config(
             )
             engine_kwargs["enforce_eager"] = False
 
-    cache_enabled = cfg.generator.get("vllm_compile_cache")
-    if cache_enabled is None:
-        cache_enabled = "IRIS_TASK_ID" in os.environ
-    if engine_kwargs["enforce_eager"]:
-        cache_enabled = False
+    cache_enabled = cfg.generator.get("vllm_compile_cache", False) and not engine_kwargs["enforce_eager"]
 
     # Coordinated DP ranks must restart together after an actor fails during
     # rendezvous, including when their checkpoint is staged on local disk.

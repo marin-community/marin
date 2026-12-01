@@ -19,7 +19,6 @@ from pathlib import Path
 
 import marin.inference.vllm_server as vllm_server
 import pytest
-from marin.inference.config import VllmCompilationCacheMode
 from marin.inference.vllm_server import (
     IsolatedCudaVllm,
     PreinstalledVllm,
@@ -39,7 +38,7 @@ from marin.inference.vllm_server import (
 from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from prometheus_client.parser import text_string_to_metric_families
 from rigging import telemetry
-from rigging.filesystem.vllm_cache import VllmCompilationCache, VllmCompileIdentity
+from rigging.filesystem.vllm_cache import VllmCompilationCache, VllmCompilationCacheMode, VllmCompileIdentity
 from rigging.telemetry.prometheus import PrometheusCollector, PrometheusScraper
 from rigging.testing import RecordingTelemetryTransport
 

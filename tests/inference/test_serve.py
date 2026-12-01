@@ -42,7 +42,6 @@ from marin.inference.config import (
     ServingGeometry,
     SpeculativeMethod,
     SpeculativeServingConfig,
-    VllmCompilationCacheMode,
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
@@ -86,6 +85,7 @@ from marin.inference.vllm_server import (
 from marin.inference.worker import InferenceWorker, run_inference_worker
 from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.vllm_cache import VllmCompilationCacheMode
 from rigging.timing import Timestamp
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
