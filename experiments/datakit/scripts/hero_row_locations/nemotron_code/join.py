@@ -24,6 +24,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_code.join_partition
     audit_partition,
     join_partition,
 )
+from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import provider_inventory_identity
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     MIB,
     pinned_json,
@@ -84,15 +85,27 @@ def prepare(args: argparse.Namespace) -> None:
     identity_schema = identity["schema"]
     legacy_identity = qa and identity_schema == QA_IDENTITY_SCHEMA
     uuid_field = QA_UUID_FIELD if legacy_identity else identity["uuid_field"]
+    provider_uuid_field = identity.get("provider_uuid_field", uuid_field)
     selected = identity["selected_occurrences"]
     files = inventory["files"]
+    projection_cluster = inventory["target_cluster"]
+    legacy_qa_projection = (source, projection_cluster) == (QA_SOURCE, 13)
+    physical_identity = provider_inventory_identity(inventory)
+    expected_physical_identity = identity.get("provider_inventory_identity")
+    require(
+        expected_physical_identity == physical_identity
+        or (expected_physical_identity is None and projection_cluster == cluster),
+        "Provider projection does not match the frozen physical input inventory",
+    )
     provider_total_rows = inventory["provider_total_rows"]
     scoped_canary = canary["schema"] == CANARY_SCHEMA and canary["source"] == source and canary["cluster"] == cluster
     require(
         (identity_schema == IDENTITY_SCHEMA or legacy_identity)
         and source == inventory["source"]
-        and cluster == inventory["target_cluster"]
+        and type(projection_cluster) is int
+        and projection_cluster >= 0
         and inventory["status"] == "historical_pins_verified"
+        and inventory.get("provider_uuid_field", provider_uuid_field) == provider_uuid_field
         and 0 < identity["tasks"] <= len(identity["ledgers"])
         and identity["partitions"] == PARTITIONS
         and selected > 0
@@ -143,12 +156,12 @@ def prepare(args: argparse.Namespace) -> None:
         report, pin = control(prefix + "/_complete.json")
         provider_schema = report["schema"]
         require(
-            (provider_schema == PROVIDER_SCHEMA or (qa and provider_schema == QA_PROVIDER_SCHEMA))
+            (provider_schema == PROVIDER_SCHEMA or (legacy_qa_projection and provider_schema == QA_PROVIDER_SCHEMA))
             and report["complete_provider_file"] is True
             and report["text_read"] is False
             and report["source"] == source
-            and report["cluster"] == cluster
-            and report["provider_uuid_field"] == uuid_field
+            and report["cluster"] == projection_cluster
+            and report["provider_uuid_field"] == provider_uuid_field
             and report["partitions"] == PARTITIONS
             and report["inventory_sha256"] == args.inventory_sha256
             and report["file_index"] == expected["file_index"] == file_index
@@ -212,6 +225,8 @@ def prepare(args: argparse.Namespace) -> None:
         "selection_seal": identity["selection_seal"],
         "canary": {"uri": args.canary, "sha256": args.canary_sha256},
         "provider_inventory_sha256": args.inventory_sha256,
+        "provider_projection_cluster": projection_cluster,
+        "provider_inventory_identity": physical_identity,
         "provider_rows": provider_rows,
         "provider_markers": provider_pins,
         "identity_plan_sha256": args.identity_plan_sha256,

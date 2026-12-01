@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Project physical UUID row locations from pinned Nemotron Code v2 files."""
+"""Project physical UUID row locations from pinned Nemotron provider files."""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import json
 import logging
 import re
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
@@ -25,6 +26,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index impo
     pinned_json,
     read_bytes,
     require,
+    sha256,
     stable_json,
     transfer,
     upload_content,
@@ -64,6 +66,52 @@ OUTPUT_CAP = 384 * MIB
 MARKER_CAP = MIB
 PARQUET_MAGIC = b"PAR1"
 PARQUET_TRAILER_BYTES = 8
+
+
+@dataclass(frozen=True)
+class ProviderLayout:
+    root: str
+    files: int
+    filename_digits: int
+    uuid_field: str
+
+    def path(self, index: int) -> str:
+        return f"{self.root}/part_{index:0{self.filename_digits}d}.parquet"
+
+
+PROVIDER_LAYOUTS = {
+    **{
+        SOURCE_PREFIX
+        + split: ProviderLayout(f"{ORIGINAL_ROOT}/{split.replace('_', '-')}", EXPECTED_FILES, 5, PROVIDER_FIELD)
+        for split in SYNTHETIC_SPLITS
+    },
+    "nemotron_sft/sft_code": ProviderLayout(
+        "s3://marin-na/marin/raw/nemotron_pretraining_sft_v1-10f77e/Nemotron-SFT-Code", 78, 6, "id"
+    ),
+    "nemotron_specialized_v1_1/code_concepts": ProviderLayout(
+        "s3://marin-na/marin/raw/nemotron_pretraining_specialized_v1_1-b12f71/Nemotron-Pretraining-Code-Concepts",
+        61,
+        6,
+        "uuid",
+    ),
+    "nemotron_cc_code_v1/all": ProviderLayout("s3://marin-na/marin/raw/nemotron_cc_code_v1-c55cd9/data", 167, 6, "uuid"),
+}
+
+
+def provider_inventory_identity(inventory: dict) -> str:
+    """Hash original file order and byte pins without cluster-specific evidence."""
+    source = inventory["source"]
+    field = inventory.get("provider_uuid_field") or PROVIDER_LAYOUTS[source].uuid_field
+    files = [
+        {
+            "file_index": item["file_index"],
+            "path": item["path"],
+            "raw_rows": item["raw_rows"],
+            "provider_snapshot": {key: item["provider_snapshot"][key] for key in ("ETag", "size")},
+        }
+        for item in inventory["files"]
+    ]
+    return sha256(stable_json({"source": source, "provider_uuid_field": field, "files": files}))
 
 
 class BoundedRemoteFile(io.RawIOBase):
@@ -122,16 +170,19 @@ def parquet_footer(reader):
     return pq.read_metadata(io.BytesIO(header + reader.read(footer_size) + trailer))
 
 
-def projected_uuid_bytes(parquet, expected_rows):
+def projected_uuid_bytes(parquet, expected_rows, uuid_field):
     """Validate the provider footer and determine the sole column's projected bytes."""
     require(parquet.metadata.num_rows == expected_rows, "Provider footer row count differs from historical pin")
-    arrow_field = parquet.schema_arrow.field(PROVIDER_FIELD)
-    require(pa.types.is_string(arrow_field.type), f"Original provider UUID field changed type: {arrow_field.type}")
+    arrow_field = parquet.schema_arrow.field(uuid_field)
+    require(
+        pa.types.is_string(arrow_field.type) or pa.types.is_large_string(arrow_field.type),
+        f"Original provider UUID field changed type: {arrow_field.type}",
+    )
     rows = projected = 0
     for group_index in range(parquet.num_row_groups):
         group = parquet.metadata.row_group(group_index)
         columns = (group.column(i) for i in range(group.num_columns))
-        (selected,) = (item for item in columns if item.path_in_schema == PROVIDER_FIELD)
+        (selected,) = (item for item in columns if item.path_in_schema == uuid_field)
         require(
             group.num_rows > 0 and selected.total_compressed_size > 0 and not selected.file_path,
             "Invalid original provider row group",
@@ -144,7 +195,7 @@ def projected_uuid_bytes(parquet, expected_rows):
     return projected
 
 
-def partition_uuid_rows(parquet, file_index, path):
+def partition_uuid_rows(parquet, file_index, path, uuid_field):
     """Write each UUID and its physical row to the partition selected by its first byte."""
     locations = [[] for _ in range(PARTITIONS)]
     uuids = [[] for _ in range(PARTITIONS)]
@@ -179,7 +230,7 @@ def partition_uuid_rows(parquet, file_index, path):
         for group_index in range(parquet.num_row_groups):
             first_row = file_row
             for batch in parquet.iter_batches(
-                columns=[PROVIDER_FIELD],
+                columns=[uuid_field],
                 row_groups=[group_index],
                 batch_size=BATCH_ROWS,
                 use_threads=False,
@@ -216,7 +267,7 @@ def marker_binding(item, inventory_sha256, route_sha256):
         "file_index": item["file_index"],
         "provider_uri": item["path"],
         "provider_snapshot": item["provider_snapshot"],
-        "provider_uuid_field": PROVIDER_FIELD,
+        "provider_uuid_field": item["provider_uuid_field"],
         "provider_rows": item["raw_rows"],
         "partitions": PARTITIONS,
         "text_read": False,
@@ -285,9 +336,9 @@ def project_one_file(item, inventory_sha256, route, route_sha256, output_prefix,
                 with BoundedRemoteFile(stream, snapshot["size"], FOOTER_CAP) as reader:
                     metadata = parquet_footer(reader)
                     with pq.ParquetFile(reader, metadata=metadata, pre_buffer=False) as parquet:
-                        projected = projected_uuid_bytes(parquet, item["raw_rows"])
+                        projected = projected_uuid_bytes(parquet, item["raw_rows"], item["provider_uuid_field"])
                         reader.limit = PROVIDER_READ_CAP
-                        counts = partition_uuid_rows(parquet, index, work)
+                        counts = partition_uuid_rows(parquet, index, work, item["provider_uuid_field"])
                         actual = reader.bytes_read
             require(provider_snapshot(fs, key) == snapshot, f"Original R2 file {index} changed during projection")
 
@@ -326,24 +377,23 @@ def load_inputs(inventory_uri, inventory_sha256, legacy_config, legacy_config_sh
     inventory = pinned_json(inventory_uri, inventory_sha256, MARKER_CAP)
     files = inventory["files"]
     source, target_cluster = inventory["source"], inventory["target_cluster"]
-    split = source.removeprefix(SOURCE_PREFIX)
+    layout = PROVIDER_LAYOUTS.get(source)
     require(
-        source == SOURCE_PREFIX + split
-        and split in SYNTHETIC_SPLITS
+        layout is not None
         and type(target_cluster) is int
         and target_cluster >= 0
         and inventory["status"] == "historical_pins_verified"
-        and len(files) == EXPECTED_FILES
+        and len(files) == layout.files
+        and inventory.get("provider_uuid_field", layout.uuid_field) == layout.uuid_field
         and sum(item["raw_rows"] for item in files) == inventory["provider_total_rows"]
         and sum(item["provider_snapshot"]["size"] for item in files) == inventory["provider_total_object_bytes"],
-        "Inventory does not bind a complete historical Nemotron Code v2 synthetic split",
+        "Inventory does not bind a complete historical Nemotron split",
     )
-    original_root = f"{ORIGINAL_ROOT}/{split.replace('_', '-')}"
     for index, item in enumerate(files):
         pin = item["provider_snapshot"]
         require(
             item["file_index"] == index
-            and item["path"] == f"{original_root}/part_{index:05d}.parquet"
+            and item["path"] == layout.path(index)
             and re.fullmatch("[0-9a-f]{64}", item["historical_marker_sha256"])
             and re.fullmatch(r'"[0-9a-f]{32}(?:-[0-9]+)?"', pin["ETag"])
             and type(pin["size"]) is int
@@ -373,7 +423,10 @@ def load_inputs(inventory_uri, inventory_sha256, legacy_config, legacy_config_sh
         and buckets["marin-us-east-02a"].store == cluster_config.StoreType.COREWEAVE,
         "Provider and output buckets do not route to their pinned backends",
     )
-    return [item | {"source": source, "target_cluster": target_cluster} for item in files], route
+    return [
+        item | {"source": source, "target_cluster": target_cluster, "provider_uuid_field": layout.uuid_field}
+        for item in files
+    ], route
 
 
 def add_input_arguments(parser: argparse.ArgumentParser) -> None:

@@ -253,7 +253,8 @@ uv run --no-sync python -m "$workflow" run cc-code project --help
 | `stack-v3` | `requests`, `config`, `scan`, `reduce`, `verify`. Use the prepared requests and pinned replacement snapshot when replaying an existing run. |
 | `nemotron-v21` | `uuid plan` and the first `uuid extract` batch, then `uuid-stripe` and `uuid-reduce`. Run `provider scan`, `provider reduce`, and `verify source` with the UUID marker and audit pins. |
 | `cc-code` | `project`, `index`, `audit`. Each takes `--config` and `--config-sha256`. Projection consumes the frozen UUID index, verifies original text for the first file, and binds every projected file to the historical selected IDs. |
-| `nemotron-code` | `preflight`, `canary`, `verify-canary`, `identity prepare`, `identity duplicates`, then `identity extract` and `project`. Finish with `join prepare`, `join run`, `join audit`, and `join seal`. |
+| `nemotron-code` | `prepare`, `canary`, `verify-canary`, `identity prepare`, `identity duplicates`, then `identity extract` and `project`. Finish with `join prepare`, `join run`, `join audit`, and `join seal`. |
+| `original-rows` | `prepare inventory` and `prepare bind`, then `locate keys`, `locate prepare-keys`, `locate scan`, `locate prepare-provider`, `locate join`, `locate audit`, and `locate seal`. |
 
 The packaged workers can run from a checkout with access to the pinned inputs.
 A new run needs fresh output roots and consumer configs bound to those roots.
@@ -262,19 +263,40 @@ checkpoints first. Nemotron CC v2.1 includes worker digests in its write
 bindings. Its verifier can read an earlier seal with explicit
 `--source-marker` and `--source-marker-sha256` pins.
 
-The Nemotron Code v2 synthetic workflow takes a digest-pinned inventory of
-original R2 files, the matching legacy bucket configuration, and a canary
-config bound to the frozen cluster selection. The preflight verifies each
-file's object pin, row count, and projected UUID bytes. The canary compares
-original text hashes and retained UUIDs across one file and rechecks
-historical physical witnesses. Read back the canary outputs before scaling.
+The Nemotron UUID workflow covers Code v2 synthetic, CC Code v1, SFT Code
+and Code Concepts. `prepare` binds a new frozen selection to a prior
+reconstruction plan and independently verified locator receipts. It records
+the original R2 file pins, row counts, and projected UUID bytes. Keep the
+inventory, history, legacy bucket configuration, and generated canary
+configuration as digest-pinned run inputs.
 
-Scan the normalization duplicate sidecars before extracting selected UUID
-bindings across all ledgers. The provider stage reads only the UUID column.
-After both sets of receipts are complete, the partition join retains every
-original file offset for the main and alternate UUIDs. The audit verifies
-those coordinates and reconciles the frozen quality buckets. The seal covers
-one source in one frozen selection.
+The canary compares original text hashes and retained UUIDs across one
+file and rechecks historical physical witnesses. For an established recipe,
+`prepare --canary-ledgers N` pins an evenly spaced sample of the current
+selection ledgers. This sample is recorded in the canary readback. The
+subsequent audit always checks the entire frozen source selection.
+
+Scan all normalization duplicate sidecars, including shards with zero
+selected rows, before extracting selected UUID bindings. The provider
+stage reads only the UUID column. To reuse a completed projection on
+another cluster, give `join prepare` the earlier digest-pinned inventory
+and provider output root. The join checks that the ordered original file
+paths, object pins, row counts, and UUID field match the current provider
+inventory exactly. The selection bindings, partition join, and audit are
+specific to the current frozen cluster. The seal reconciles main and
+alternate coordinates across every partition and quality bucket.
+
+The original-row workflow handles retained UUIDs and canonical content
+replay. The inventory pins the provider file order and object snapshots.
+Reuse that inventory across clusters and bind each new selection to its
+source recipe. Content replay retains every matching original coordinate,
+including each document's ordinal when one provider row yields multiple
+documents. The audit reconciles those locations to the frozen counts.
+
+Run `coverage --selection-seal URI --selection-seal-sha256 SHA
+--receipt URI SHA --minimum-percent 95` with one `--receipt` for each sealed
+source. The command verifies their selection binding and exact source and
+quality-bucket counts before reporting the remaining occurrences.
 
 ### Verify the current catalogue
 

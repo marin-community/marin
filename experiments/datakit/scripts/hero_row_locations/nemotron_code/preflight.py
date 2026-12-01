@@ -36,7 +36,7 @@ def check(item, route):
             with BoundedRemoteFile(stream, observed["size"], FOOTER_CAP) as reader:
                 metadata = parquet_footer(reader)
                 with pq.ParquetFile(reader, metadata=metadata, pre_buffer=False) as parquet:
-                    projected = projected_uuid_bytes(parquet, item["raw_rows"])
+                    projected = projected_uuid_bytes(parquet, item["raw_rows"], item["provider_uuid_field"])
                 footer_bytes = reader.bytes_read
         require(provider_snapshot(fs, key) == observed, "Original object changed while verifying metadata")
     return {

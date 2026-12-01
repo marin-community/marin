@@ -7,10 +7,12 @@ import argparse
 import json
 import logging
 import re
+import sqlite3
 import tempfile
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -20,6 +22,7 @@ from rigging.filesystem import cluster_config
 from rigging.filesystem.buckets import filesystem_for
 
 from experiments.datakit.scripts.hero_row_locations.nemotron_code.identity import DEFAULT_UUID_FIELD
+from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import PROVIDER_LAYOUTS
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
     MIB,
@@ -89,9 +92,9 @@ def provider_projection(path, config):
     replay = provider_normalizer(recipe)
     canonical_by_row = []
     offsets_by_id = defaultdict(list)
-    for batch in parquet.iter_batches(columns=["content"], batch_size=4096, use_threads=False):
+    for batch in parquet.iter_batches(columns=[recipe.text_field], batch_size=4096, use_threads=False):
         for text in batch.column(0).to_pylist():
-            rows = list(replay([{"content": text}]))
+            rows = list(replay([{recipe.text_field: text}]))
             require(len(rows) <= 1, "Expected a single rendered document per original row")
             identity = bytes.fromhex(rows[0]["id"]) if rows else None
             if identity is not None:
@@ -99,7 +102,7 @@ def provider_projection(path, config):
             canonical_by_row.append(identity)
     uuid_by_row = []
     offsets_by_uuid = defaultdict(list)
-    uuid_field = config.get("uuid_field", DEFAULT_UUID_FIELD)
+    uuid_field = config.get("provider_uuid_field", config.get("uuid_field", DEFAULT_UUID_FIELD))
     for batch in parquet.iter_batches(columns=[uuid_field], batch_size=65536, use_threads=False):
         for item in batch.column(0).to_pylist():
             value = UUID(item).bytes
@@ -131,6 +134,50 @@ def audit_historical_file(config, work, canonical_by_row, uuid_by_row):
             previous = offset
             checked += 1
     require(checked == prior["matching_provider_rows"], "Incomplete verification of historical file witness")
+    path.unlink()
+    return checked
+
+
+def historical_index_coordinates(path, index, manifest_sha256, binding_sha256):
+    """Read one file's historical canonical ID and physical row witnesses."""
+    with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+        require(
+            connection.execute("SELECT sha256 FROM catalog").fetchall() == [(manifest_sha256,)]
+            and connection.execute("SELECT sha256 FROM native_binding").fetchall() == [(binding_sha256,)],
+            "Historical locator index belongs to another source or identity binding",
+        )
+        yield from connection.execute(
+            "SELECT id,file_row,output_index FROM documents WHERE file_index=? "
+            "UNION ALL SELECT id,file_row,output_index FROM alternatives WHERE file_index=? ORDER BY file_row",
+            (index, index),
+        )
+
+
+def audit_historical_index(config, work, canonical_by_row):
+    prior = config["historical_index_receipt"]
+    receipt = pinned_json(prior["marker_uri"], prior["marker_sha256"])
+    manifest = receipt["binding"]["source_manifest_sha256"]
+    require(
+        receipt["complete_source_locators"]
+        and receipt["complete_index"]
+        and receipt["proof_type"] == "retained_provider_uuid"
+        and receipt["documents_without_selected_main_row"] == 0
+        and manifest == prior["source_manifest_sha256"],
+        "Historical locator index is incomplete or bound to another source",
+    )
+    path = work / "old-verified-index.sqlite"
+    download(receipt["index"], path, receipt["index_bytes"], receipt["index_sha256"], 256 * MIB)
+    checked, previous = 0, -1
+    for identity, offset, output in historical_index_coordinates(
+        path, config.get("provider_file_index", 0), manifest, receipt["uuid_binding_sha256"]
+    ):
+        require(
+            output == 0 and previous < offset < len(canonical_by_row) and identity == canonical_by_row[offset],
+            "Original provider row disagrees with a historical canonical locator",
+        )
+        previous = offset
+        checked += 1
+    require(checked == prior["matching_provider_rows"] > 0, "Incomplete historical locator readback")
     path.unlink()
     return checked
 
@@ -206,7 +253,22 @@ def load_selection(config):
         and source["quality_counts"] == config["selected_quality_counts"],
         "Sealed source differs from the canary input scope",
     )
-    return source
+    scope = config.get("canary_selection")
+    if scope is None:
+        return source
+    indices = scope["ledger_indices"]
+    require(
+        0 < len(indices) == len(scope["ledger_marker_sha256"]) <= len(source["ledgers"])
+        and indices == sorted(set(indices))
+        and 0 <= indices[0] <= indices[-1] < len(source["ledgers"])
+        and scope["selected_occurrences"] == sum(scope["quality_counts"].values()) > 0,
+        "Pinned canary ledger scope differs from the frozen source",
+    )
+    return {
+        "ledgers": [source["ledgers"][index] for index in indices],
+        "selected_occurrences": scope["selected_occurrences"],
+        "quality_counts": scope["quality_counts"],
+    }
 
 
 def process_ledger(config, projections, index, uri, budget):
@@ -226,6 +288,8 @@ def process_ledger(config, projections, index, uri, budget):
     size = fs.size(key)
     require(0 < size <= 8 * MIB and size < budget, "Selected ledger exceeds the read bound")
     selected, norm, dup, marker_sha, ledger_sha = selected_ledger(config["normalized_source"], ledger)
+    if scope := config.get("canary_selection"):
+        require(marker_sha == scope["ledger_marker_sha256"][index], "Canary ledger differs from its pinned marker")
     # Exact normalization groups by canonical ID before writing both branches
     # under the same shard basename. The raw-text projection still compares
     # every original offset independently and rejects any missed alternative.
@@ -330,10 +394,18 @@ def main():
     cluster_config.reset_data_config_cache()
     require(cluster_config.data_buckets()["marin-na"].store == cluster_config.StoreType.R2, "Original route is not R2")
     require(
-        config["recipe"]["transform"] == "direct" and config["recipe"]["text_field"] == "content",
-        "The Nemotron Code canary requires the frozen direct content recipe",
+        config["recipe"]["transform"] == "direct" and config["recipe"]["text_field"] in {"content", "text"},
+        "The Nemotron canary requires a frozen direct text recipe",
     )
-    require(config["provider_uri"].startswith("s3://marin-na/"), "Original route is outside the pinned R2 bucket")
+    layout = PROVIDER_LAYOUTS.get(setup["source"])
+    index = config.get("provider_file_index", 0)
+    require(
+        layout is not None
+        and 0 <= index < layout.files
+        and config["provider_uri"] == layout.path(index)
+        and config.get("provider_uuid_field", config.get("uuid_field", DEFAULT_UUID_FIELD)) == layout.uuid_field,
+        "Original file and identity field differ from the historical provider layout",
+    )
     require(
         re.fullmatch(r"s3://marin-us-east-02a/marin/user/[^/]+/[^/]+", args.output),
         "Canary output must be a private East canary prefix",
@@ -351,7 +423,10 @@ def main():
         LOG.info("Downloaded and rechecked the single frozen original R2 object")
         projections = provider_projection(original, config)
         original.unlink()
-        old_checked = audit_historical_file(config, work, projections[0], projections[2])
+        if "historical_index_receipt" in config:
+            old_checked = audit_historical_index(config, work, projections[0])
+        else:
+            old_checked = audit_historical_file(config, work, projections[0], projections[2])
         LOG.info("Rechecked %d historical provider rows", old_checked)
         counts, outputs = scan_selected(config, selection, projections, work, started + WORK_SECONDS)
         refs = [upload_content(path, args.output, path.name, OUTPUT_CAP) for path in outputs]
@@ -371,7 +446,7 @@ def main():
                 "historical_cluster22_witnesses_rechecked": old_checked,
                 "canonical_and_native_projection_row_set_parity": True,
                 "complete_original_provider_file": True,
-                "complete_frozen_source_selection_checked": True,
+                "complete_frozen_source_selection_checked": len(selection["ledgers"]) == config["selected_ledgers"],
                 "complete_source": False,
                 "complete_cluster": False,
                 "duration_seconds": time.monotonic() - started,

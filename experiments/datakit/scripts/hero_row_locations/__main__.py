@@ -9,6 +9,7 @@ import sys
 from importlib import import_module
 
 from experiments.datakit.scripts.hero_row_locations import catalogue
+from experiments.datakit.scripts.hero_row_locations.coverage import add_cli as add_coverage_cli
 
 WORKFLOWS = {
     "selection": {
@@ -37,12 +38,17 @@ WORKFLOWS = {
         "audit": "hero_row_locations.cc_code.audit",
     },
     "nemotron-code": {
+        "prepare": "hero_row_locations.nemotron_code.prepare",
         "preflight": "hero_row_locations.nemotron_code.preflight",
         "canary": "hero_row_locations.nemotron_code.canary",
         "verify-canary": "hero_row_locations.nemotron_code.verify_canary",
         "identity": "hero_row_locations.nemotron_code.identity",
         "project": "hero_row_locations.nemotron_code.project",
         "join": "hero_row_locations.nemotron_code.join",
+    },
+    "original-rows": {
+        "prepare": "hero_row_locations.original_rows_plan",
+        "locate": "hero_row_locations.original_rows",
     },
 }
 MODULE_ROOT = "experiments.datakit.scripts"
@@ -58,6 +64,7 @@ def main() -> None:
     run.add_argument("stage")
     run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments to the stage, including --help")
     catalogue.add_cli(commands)
+    add_coverage_cli(commands)
     args = parser.parse_args()
 
     if args.command == "plan":

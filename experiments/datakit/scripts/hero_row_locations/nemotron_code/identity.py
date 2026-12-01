@@ -17,6 +17,7 @@ from uuid import UUID
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from marin.datakit import partition_filename
 from rigging.filesystem.buckets import filesystem_for
 
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
@@ -38,7 +39,10 @@ from experiments.datakit.store.normalized_provider_uuids import _column_bytes
 DEFAULT_UUID_FIELD = "nemotron_pretraining_id"
 PLAN_SCHEMA = "hero-nemotron-code-identity-plan-v1"
 PARTITIONS = 64
-MAX_DUPLICATE_BYTES = 128 * MIB
+MAX_DUPLICATE_BYTES = 512 * MIB
+MAX_DUPLICATE_ROWS = 8_000_000
+MAX_LEDGER_DUPLICATE_ROWS = 500_000
+MAX_LEDGER_DUPLICATE_BYTES = 32 * MIB
 MAX_PAYLOAD_BYTES = 32 * MIB
 MAX_TASK_PROJECTED_BYTES = GIB
 MAX_TASK_ROWS = 6_000_000
@@ -83,7 +87,7 @@ def prepare(selection_dir, canary_config, output_root, destination):
     require(
         summary["complete_cluster"]
         and summary["target_cluster"] == cluster
-        and len(ledgers) >= PARTITIONS
+        and ledgers
         and len(ledgers) == config["selected_ledgers"]
         and selection["selected_occurrences"] == config["selected_occurrences"]
         and len(set(ledgers)) == len(ledgers)
@@ -95,10 +99,12 @@ def prepare(selection_dir, canary_config, output_root, destination):
     (source,) = [item for item in inventory["sources"] if item["marin_source"] == source_name]
     outputs = source["normalized_outputs"]
     root = source["normalized_artifact"]
+    normalization_shards = source["normalized_shard_count_hint"]
     require(
         root.startswith(EAST)
-        and source["normalized_shard_count_hint"] == len(ledgers)
-        and outputs["counters"]["normalize/duplicate_records_out"] == config["duplicate_rows"]
+        and normalization_shards >= len(ledgers)
+        and outputs["counters"].get("normalize/duplicate_records_out", 0) == config["duplicate_rows"]
+        and 0 <= config["duplicate_rows"] <= MAX_DUPLICATE_ROWS
         and setup["normalized_main_output_dir"] == outputs["main_output_dir"]
         and setup["normalized_duplicate_output_dir"] == outputs["dup_output_dir"],
         "Normalization identity, duplicate count, or full-shard coverage differs",
@@ -114,12 +120,14 @@ def prepare(selection_dir, canary_config, output_root, destination):
         "schema": PLAN_SCHEMA,
         **setup,
         "uuid_field": config.get("uuid_field", DEFAULT_UUID_FIELD),
+        "provider_uuid_field": config.get("provider_uuid_field", config.get("uuid_field", DEFAULT_UUID_FIELD)),
         "ledgers": ledgers,
         "selected_occurrences": selection["selected_occurrences"],
         "quality_counts": quality,
         "duplicate_rows": config["duplicate_rows"],
-        "tasks": PARTITIONS,
+        "tasks": min(PARTITIONS, len(ledgers)),
         "partitions": PARTITIONS,
+        "normalization_shards": normalization_shards,
         "output_root": output_root.rstrip("/"),
         "worker_sha256": local_pin(Path(__file__)),
         "selection_seal": {"uri": config["selection_seal_uri"], "sha256": config["selection_seal_sha256"]},
@@ -128,19 +136,24 @@ def prepare(selection_dir, canary_config, output_root, destination):
         "normalization_records": records,
         "canary_config_sha256": sha256(raw),
     }
+    if "provider_inventory_identity" in config:
+        identity = config["provider_inventory_identity"]
+        require(DIGEST.fullmatch(identity), "Invalid original provider inventory identity")
+        plan["provider_inventory_identity"] = identity
     with destination.open("xb") as stream:
         stream.write(stable_json(plan))
-    print(json.dumps({"plan": str(destination), "sha256": local_pin(destination), "tasks": PARTITIONS}))
+    print(json.dumps({"plan": str(destination), "sha256": local_pin(destination), "tasks": plan["tasks"]}))
 
 
 def verify_inputs(plan, plan_sha, canary_uri, canary_sha, *, verify_summary):
     require(plan["worker_sha256"] == local_pin(Path(__file__)), "Identity worker differs from the reviewed plan")
     require(
         plan["schema"] == PLAN_SCHEMA
-        and plan["tasks"] == plan["partitions"] == PARTITIONS
-        and len(plan["ledgers"]) >= PARTITIONS
+        and plan["partitions"] == PARTITIONS
+        and plan["tasks"] == min(PARTITIONS, len(plan["ledgers"])) > 0
+        and plan["normalization_shards"] >= len(plan["ledgers"])
         and plan["selected_occurrences"] == sum(plan["quality_counts"].values()) > 0
-        and plan["duplicate_rows"] >= 0
+        and 0 <= plan["duplicate_rows"] <= MAX_DUPLICATE_ROWS
         and plan["output_root"].startswith(PRIVATE_EAST),
         "Unexpected identity reduction scope",
     )
@@ -201,6 +214,28 @@ def marker_for(uri):
     return uri.removesuffix("metadata.parquet") + "_complete.json"
 
 
+def read_duplicate_shard(plan, path):
+    fs, key = filesystem_for(path)
+    before = snapshot(path)
+    uuid_field = plan["uuid_field"]
+    with fs.open(key, "rb", block_size=65_536, cache_type="none") as stream:
+        parquet = pq.ParquetFile(stream, pre_buffer=False)
+        charge = _column_bytes(parquet, {"id", uuid_field})
+        require(
+            charge <= MAX_LEDGER_DUPLICATE_BYTES
+            and parquet.metadata.num_rows <= min(MAX_LEDGER_DUPLICATE_ROWS, plan["duplicate_rows"]),
+            f"Duplicate shard exceeds bound: {path}",
+        )
+        if parquet.metadata.num_rows:
+            values = parquet.read(columns=["id", uuid_field], use_threads=False)
+            ids = parse_ids(values["id"].to_pylist())
+            uuids = parse_uuids(values[uuid_field].to_pylist())
+        else:
+            ids, uuids = [], []
+    require(snapshot(path) == before, f"Duplicate input changed while reading: {path}")
+    return before, ids, uuids, charge
+
+
 def duplicate_input(plan, index):
     ledger = plan["ledgers"][index]
     uri = marker_for(ledger)
@@ -220,20 +255,7 @@ def duplicate_input(plan, index):
         f"Invalid frozen source ledger marker: {uri}",
     )
     duplicate = plan["normalized_duplicate_output_dir"] + "/" + suffix
-    fs, key = filesystem_for(duplicate)
-    before = snapshot(duplicate)
-    uuid_field = plan["uuid_field"]
-    with fs.open(key, "rb", block_size=65_536, cache_type="none") as stream:
-        parquet = pq.ParquetFile(stream, pre_buffer=False)
-        charge = _column_bytes(parquet, {"id", uuid_field})
-        require(charge <= MIB and parquet.metadata.num_rows <= 4096, f"Duplicate shard exceeds bound: {duplicate}")
-        if parquet.metadata.num_rows:
-            values = parquet.read(columns=["id", uuid_field], use_threads=False)
-            ids = parse_ids(values["id"].to_pylist())
-            uuids = parse_uuids(values[uuid_field].to_pylist())
-        else:
-            ids, uuids = [], []
-    require(snapshot(duplicate) == before, f"Duplicate input changed while reading: {duplicate}")
+    before, ids, uuids, charge = read_duplicate_shard(plan, duplicate)
     pin = {
         "index": index,
         "normalized": main,
@@ -260,19 +282,24 @@ def verify_payload(pin, cap):
     require(len(raw) == pin["size"] and sha256(raw) == pin["sha256"], "Checkpoint payload differs")
 
 
-def duplicate_stage(plan, binding, root, work, deadline):
+def duplicate_stage(plan: dict, binding: str, root: str, work: Path, deadline: float) -> dict:
     prefix = f"{root}/duplicates"
     marker = f"{prefix}/_complete.json"
     if object_exists(marker):
         report = json.loads(read_bytes(marker, 2 * MIB))
         require(
-            report["binding_sha256"] == binding and report["duplicate_rows"] == plan["duplicate_rows"],
+            report["binding_sha256"] == binding
+            and report["duplicate_rows"] == plan["duplicate_rows"]
+            and report["duplicate_shards"] == plan["normalization_shards"],
             "Duplicate checkpoint scope differs",
         )
         verify_payload(report["duplicates"], MAX_DUPLICATE_BYTES)
         verify_payload(report["input_pins"], 8 * MIB)
+        if plan["normalization_shards"] > len(plan["ledgers"]):
+            verify_payload(report["unselected_duplicate_pins"], 8 * MIB)
         return report
     pins, ids, uuids = [], [], []
+    unselected_pins = []
     total_bytes = 0
     with ThreadPoolExecutor(max_workers=12) as pool:
         for start in range(0, len(plan["ledgers"]), 48):
@@ -281,6 +308,32 @@ def duplicate_stage(plan, binding, root, work, deadline):
                 lambda i: duplicate_input(plan, i), range(start, min(len(plan["ledgers"]), start + 48))
             ):
                 pins.append(pin)
+                ids.extend(shard_ids)
+                uuids.extend(shard_uuids)
+                total_bytes += charge
+                require(
+                    len(ids) <= plan["duplicate_rows"] and total_bytes <= MAX_DUPLICATE_BYTES,
+                    "Duplicate source exceeded its frozen row/byte budget",
+                )
+        # Normalize emits a standard duplicate sidecar for every partition,
+        # including partitions with no selected main row in this cluster.
+        count = plan["normalization_shards"]
+        origin = plan["normalized_duplicate_output_dir"]
+        all_shards = {f"{origin}/{partition_filename(index, count)}" for index in range(count)}
+        selected_shards = {pin["duplicate"] for pin in pins}
+        require(
+            selected_shards <= all_shards and len(selected_shards) == len(plan["ledgers"]),
+            "Selected duplicate paths differ from the frozen normalization shard layout",
+        )
+        remaining = sorted(all_shards - selected_shards)
+        for start in range(0, len(remaining), 48):
+            require(monotonic() < deadline, "Duplicate scan reached its deadline")
+            for uri, (before, shard_ids, shard_uuids, charge) in zip(
+                remaining[start : start + 48],
+                pool.map(lambda uri: read_duplicate_shard(plan, uri), remaining[start : start + 48]),
+                strict=True,
+            ):
+                unselected_pins.append({"uri": uri, "snapshot": before, "duplicate_rows": len(shard_ids)})
                 ids.extend(shard_ids)
                 uuids.extend(shard_uuids)
                 total_bytes += charge
@@ -303,14 +356,20 @@ def duplicate_stage(plan, binding, root, work, deadline):
     pq.write_table(pairs, parquet, compression="zstd")
     inventory = work / "input-pins.json"
     inventory.write_bytes(stable_json(pins))
+    artifacts = [("duplicates", parquet, MAX_DUPLICATE_BYTES), ("input_pins", inventory, 8 * MIB)]
+    if unselected_pins:
+        unselected = work / "unselected-duplicate-pins.json"
+        unselected.write_bytes(stable_json(unselected_pins))
+        artifacts.append(("unselected_duplicate_pins", unselected, 8 * MIB))
     parts = {}
-    for name, path, cap in (("duplicates", parquet, MAX_DUPLICATE_BYTES), ("input_pins", inventory, 8 * MIB)):
+    for name, path, cap in artifacts:
         pin = upload_content(path, prefix, path.name, cap)
         parts[name] = {"uri": pin.pop("path"), **pin}
     report = {
         "binding_sha256": binding,
         "duplicate_rows": len(ids),
         "duplicate_projected_bytes": total_bytes,
+        "duplicate_shards": len(pins) + len(unselected_pins),
         "ledgers": len(pins),
         **parts,
     }

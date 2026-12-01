@@ -19,12 +19,15 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_code import project
 
 @pytest.fixture(
     params=[
-        ("synthetic_question_answering", project.QA_MARKER_SCHEMA),
-        ("synthetic_code_review", project.MARKER_SCHEMA),
+        (project.QA_SOURCE, project.QA_MARKER_SCHEMA),
+        ("nemotron_code_v2/synthetic_code_review", project.MARKER_SCHEMA),
+        ("nemotron_sft/sft_code", project.MARKER_SCHEMA),
+        ("nemotron_specialized_v1_1/code_concepts", project.MARKER_SCHEMA),
     ]
 )
 def pinned_source(tmp_path, monkeypatch, request):
-    split, schema = request.param
+    source_name, schema = request.param
+    layout = project.PROVIDER_LAYOUTS[source_name]
     source = tmp_path / "provider.parquet"
     uuids = [
         "00000000-0000-0000-0000-000000000001",
@@ -38,15 +41,16 @@ def pinned_source(tmp_path, monkeypatch, request):
     table = pa.table(
         {
             "content": [random.randbytes(128 * 1024).hex() for _ in uuids],
-            project.PROVIDER_FIELD: uuids,
+            layout.uuid_field: pa.array(uuids, pa.large_string()),
         }
     )
     pq.write_table(table, source, row_group_size=2)
     item = {
         "file_index": 2,
         "raw_rows": len(uuids),
-        "path": f"{project.ORIGINAL_ROOT}/{split.replace('_', '-')}/part_00002.parquet",
-        "source": project.SOURCE_PREFIX + split,
+        "path": layout.path(2),
+        "source": source_name,
+        "provider_uuid_field": layout.uuid_field,
         "target_cluster": 13,
         "provider_snapshot": {"ETag": '"content-etag"', "size": source.stat().st_size},
         "historical_marker_sha256": "1" * 64,
@@ -87,6 +91,7 @@ def test_projection_preserves_repeated_physical_uuids_and_reuses_checkpoint(tmp_
     marker = json.loads(raw)
     assert marker["schema"] == schema
     assert marker["source"] == item["source"] and marker["cluster"] == item["target_cluster"]
+    assert marker["provider_uuid_field"] == item["provider_uuid_field"]
     assert marker["provider_rows"] == len(uuids)
     assert marker["provider_range_read_bytes"] < source.stat().st_size // 4
     assert marker["complete_provider_file"] is True and marker["text_read"] is False

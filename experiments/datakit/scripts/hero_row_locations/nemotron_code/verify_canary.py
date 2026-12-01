@@ -44,11 +44,16 @@ def readback(receipt, config, selections, work):
         download(reference["path"], work / name, reference["size"], reference["sha256"], OUTPUT_CAP)
     ledger_checks = [json.loads(line) for line in (work / "ledgers.jsonl").read_text().splitlines()]
     require(
-        len(ledger_checks) == config["selected_ledgers"]
-        and [row["ledger_index"] for row in ledger_checks] == list(range(config["selected_ledgers"]))
+        len(ledger_checks) == len(selections["ledgers"])
+        and [row["ledger_index"] for row in ledger_checks] == list(range(len(selections["ledgers"])))
         and [row["uri"] for row in ledger_checks] == selections["ledgers"],
         "Canary ledger verification did not cover the exact frozen selection",
     )
+    if scope := config.get("canary_selection"):
+        require(
+            [row["marker_sha256"] for row in ledger_checks] == scope["ledger_marker_sha256"],
+            "Canary readback contains a different ledger marker",
+        )
 
     occurrence_groups = iter(
         itertools.groupby(records(work / "occurrences.parquet", OCCURRENCE_SCHEMA), key=lambda row: row["ledger_index"])
@@ -120,7 +125,7 @@ def readback(receipt, config, selections, work):
     ):
         require(metrics[field] == receipt[field], f"Canary physical coverage count differs: {field}")
     require(
-        all(count <= config["selected_quality_counts"][band] for band, count in matched_quality.items())
+        all(count <= selections["quality_counts"][band] for band, count in matched_quality.items())
         and metrics["selected_occurrences_with_primary_in_file"] > 0,
         "Canary matched coverage does not fit the frozen source quality totals",
     )
@@ -137,10 +142,12 @@ def main():
     raw = args.config.read_bytes()
     config = json.loads(raw)
     setup = config["normalized_source"]
+    selected = load_selection(config)
     receipt = pinned_json(args.receipt, args.receipt_sha256)
     legacy = receipt["schema"] == LEGACY_QA_SCHEMA and setup["source"] == QA_SOURCE and setup["target_cluster"] == 13
     selection_key = "complete_frozen_qa_selection_checked" if legacy else "complete_frozen_source_selection_checked"
-    historical = config["historical_native_receipt"]["matching_provider_rows"]
+    historical_receipt = config.get("historical_index_receipt") or config["historical_native_receipt"]
+    historical = historical_receipt["matching_provider_rows"]
     require(
         (legacy or receipt["schema"] == CANARY_SCHEMA)
         and receipt["source"] == setup["source"]
@@ -152,18 +159,17 @@ def main():
         and receipt["original_file_rows_examined"] == config["provider_rows"]
         and receipt["historical_cluster22_witnesses_rechecked"] == historical
         and receipt["canonical_and_native_projection_row_set_parity"] is True
-        and receipt[selection_key] is True
+        and receipt[selection_key] is (len(selected["ledgers"]) == config["selected_ledgers"])
         and receipt["complete_original_provider_file"] is True
         and receipt["complete_source"] is False
         and receipt["complete_cluster"] is False
-        and receipt["ledgers_examined"] == config["selected_ledgers"]
-        and receipt["selected_occurrences_examined"] == config["selected_occurrences"]
-        and receipt["quality_counts_examined"] == config["selected_quality_counts"],
+        and receipt["ledgers_examined"] == len(selected["ledgers"])
+        and receipt["selected_occurrences_examined"] == selected["selected_occurrences"]
+        and receipt["quality_counts_examined"] == selected["quality_counts"],
         "One-file completion receipt diverges from the approved canary scope",
     )
     prefix = args.receipt.removesuffix("/_complete.json") + "/"
     require(all(reference["path"].startswith(prefix) for reference in receipt["outputs"]), "Output outside canary root")
-    selected = load_selection(config)
     with tempfile.TemporaryDirectory(prefix="hero-code-canary-readback-") as directory:
         metrics = readback(receipt, config, selected, Path(directory))
     result = {
@@ -174,6 +180,8 @@ def main():
         "receipt_sha256": args.receipt_sha256,
         "config_sha256": sha256(raw),
         "read_back_outputs": 3,
+        "selection_ledgers_checked": len(selected["ledgers"]),
+        "selection_occurrences_checked": selected["selected_occurrences"],
         **metrics,
     }
     with args.out.open("x") as stream:
