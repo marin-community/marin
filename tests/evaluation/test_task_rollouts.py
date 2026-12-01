@@ -1703,6 +1703,38 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
     assert outcomes == ["infra_error", "graded"]
 
 
+@pytest.mark.asyncio
+async def test_one_episodes_unexpected_harness_error_leaves_the_other_episodes_running(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+    failures = [RuntimeError("Failed to start tmux session")]
+
+    async def run_pi(context, complete):
+        if failures:
+            raise failures.pop()
+        await asyncio.sleep(0.05)
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
+    )
+    arguments = {
+        "machine_factories": {"shellsim": ShellSimMachineFactory()},
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    first = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    final = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+
+    assert sorted(row["outcome"] for row in first) == ["graded", "graded", "infra_error"]
+    assert sorted(row["outcome"] for row in final) == ["graded", "graded", "graded", "infra_error"]
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 
