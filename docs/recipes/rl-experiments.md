@@ -105,6 +105,31 @@ uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium --sft mixture-262k-176node --version 2026.11.19.1 --plan
 ```
 
+### Validate on held-out curriculum prompts
+
+`train-long-agentic-curriculum` runs the agentic RL stage of the long loop for a fixed update
+count: 72 updates for Mochi at 32 × 8 and 36 for Snowball at 64 × 8, the same 2,304 prompt groups
+as the [Experiment 4 RL reference](https://github.com/marin-community/marin/issues/11337#issuecomment-7056588184).
+It samples 200 prompts uniformly from the `--tasks` training selection with the preset seed and
+removes every task that shares a task or prompt identity with them. The derived selection records
+its parent, seed, population and held-out task IDs, and both training and validation read it.
+
+The preset evaluates the held-out prompts every 3 updates with one answer per prompt and keeps
+each evaluation's checkpoint. The best checkpoint maximizes the arithmetic mean of the last three
+evaluations; every evaluation in the window must meet the 99% coverage requirement, the earlier
+checkpoint wins ties, and the window survives a restart. The run exports that checkpoint.
+
+Because the holdout comes from each run's own selection, scores are comparable only between runs
+on the same `--tasks` selection. Training also drops the agentic family-balanced batch mix: the
+remainder's per-family counts cannot guarantee the full mix's rollout pools. The preset owns its
+checkpoint and export policy, so it refuses `--checkpoints`, `--checkpoint-every` and `--export`.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long-agentic-curriculum --sft mixture-262k-176node \
+  --tasks "$TASK_SELECTION" --version 2026.12.01.1 --plan
+```
+
 ### Convert released agent tasks
 
 Run `uv run python -m experiments.post_training.task_curation.swe_verified_release --source "$INPUT_URI"`
