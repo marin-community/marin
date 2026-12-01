@@ -24,6 +24,7 @@ This file covers how to run it.
 | `src/taskforge/arms.py` | the S and T transition tables |
 | `src/taskforge/coordinator.py` | stage → exit → edge loop, budgets, bounded stage replay |
 | `src/taskforge/driver.py` | CLI: runs a shard of proposals, publishes to S3, resumes |
+| `src/taskforge/repair.py` | `repair(task) -> TaskSpec`: repairs one source task in process |
 | `src/taskforge/wiring.py` | builds resources and config from the policy for a host |
 | `experiments/taskforge/run_taskforge.py` | submits one Iris driver job per shard |
 
@@ -64,6 +65,29 @@ task, and lowering refuses a revision that changes either, since they join the t
 the author's `submit` reports it in the same session. A relaunch whose input file no longer matches
 the published workpiece, or whose published events have no workpiece, fails without publishing,
 rather than resuming another version's event stream; use a new `--output` for a re-converted input.
+
+### Repairing in process
+
+`taskforge.repair.repair` runs the same source-task workpiece in process and returns the accepted `TaskSpec`:
+
+```python
+from taskforge.repair import RepairFailed, repair
+
+repaired = await repair(task)                # controls=(), policy=DEFAULT_POLICY
+repaired = await repair(task, controls, policy=DEFAULT_POLICY.overlaid({"adversary.roster": ["adversary"]}))
+repaired = await repair(task, findings=("The grader accepts an empty reply.",))
+```
+
+`findings` are what the caller already knows is wrong with the task. Every `author.repair` prompt lists
+them before review's findings. They reach the author only when review asks for changes: a task that passes
+validation as written comes back unchanged.
+
+It always uses arm T, so a repair author can check a fix with `validate` before submitting. It reads the
+model endpoint and keys as the driver does (`GLM_BASE_URL` or `GLM_RELAY_JOB`, `GLM_API_KEY`, and optionally
+`PARALLEL_API_KEY`, from Iris secret files or the environment), and its sandboxes need an Iris controller
+(`IRIS_CONTROLLER_URL` or an Iris job). A rejected, abandoned or held repair raises `RepairFailed`, whose
+`workpiece` holds the decisions and validation evidence. Pass `log=` an `EventLog` with a durable sink to keep
+the event stream; the default log is in memory, so an interrupted repair starts over.
 
 ## Running on the cluster
 

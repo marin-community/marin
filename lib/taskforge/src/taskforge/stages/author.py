@@ -112,7 +112,7 @@ def opening_prompt(workpiece: Workpiece, policy: Policy) -> str:
     decision = workpiece.decisions[-1] if workpiece.decisions else None
     if not isinstance(decision, Modify):
         raise ValueError(f"Workpiece {workpiece.id} has no proposal, so its author session needs review's findings")
-    return policy.prompt("author.repair").render(kind="review", detail="\n".join(decision.findings))
+    return policy.prompt("author.repair").render(kind="review", detail=workpiece.findings_detail(decision.findings))
 
 
 def source_environment(workpiece: Workpiece, policy: Policy) -> EnvironmentRequirements | None:

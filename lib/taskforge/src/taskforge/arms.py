@@ -75,7 +75,7 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             else:
                 system = tuple(message for message in previous.messages if message.role == "system")
                 key = "author.revision" if wp.proposal is not None else "author.repair"
-                prompt = policy.prompt(key).render(kind="review", detail="\n".join(findings))
+                prompt = policy.prompt(key).render(kind="review", detail=wp.findings_detail(findings))
                 session = Conversation((*system, Message(Role.USER, prompt)), previous.tool_schemas)
             return wp.with_(
                 round=wp.round + 1,

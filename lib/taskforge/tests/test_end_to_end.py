@@ -23,6 +23,7 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge import checkpoint, driver
+from taskforge import repair as repair_module
 from taskforge.config import TaskforgeConfig
 from taskforge.coordinator import STAGE_REPLAY_ATTEMPTS, run_workpiece
 from taskforge.effects.events import StageCompleted
@@ -36,7 +37,7 @@ from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Abandon, Accept, BandRules, Budget, Cause, Decision, Incomplete, Modify, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Conversation, Submission, Terminal, Workpiece
-from taskforge.policy import Policy, load_policy
+from taskforge.policy import SOURCE_TASK_ID, Policy, load_policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
 from taskforge.resources.env import CommandResult, EnvFactory, FakeCommand, FakeEnv, ShellboxEnv
@@ -894,3 +895,94 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     with pytest.raises(RuntimeError, match=re.escape("broken.task.json")):
         await driver.run(driver_args)
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
+
+
+def fake_repair_runtime(
+    monkeypatch: pytest.MonkeyPatch, setup: TaskforgeConfig, bundle: Resources
+) -> list[tuple[Policy, str]]:
+    """Give ``repair`` a fake endpoint and runtime; return the policy and arm of each runtime it opens."""
+    monkeypatch.setenv("GLM_BASE_URL", "http://fake/v1")
+    monkeypatch.setenv("GLM_API_KEY", "fake")
+    monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
+    opened: list[tuple[Policy, str]] = []
+
+    @asynccontextmanager
+    async def fake_runtime(
+        policy: Policy, arm: str, _source: EndpointSource, _key: str
+    ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
+        opened.append((policy, arm))
+        yield setup, bundle
+
+    monkeypatch.setattr(repair_module, "runtime", fake_runtime)
+    return opened
+
+
+async def test_repair_returns_the_authors_revision_of_a_task_without_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = arithmetic_task()
+    bundle = resources(Envs(), script(repair_module.REPAIR_ARM))
+    opened = fake_repair_runtime(monkeypatch, config(repair_module.REPAIR_ARM), bundle)
+
+    repaired = await repair_module.repair(task)
+
+    ((policy, arm),) = opened
+    assert arm == repair_module.REPAIR_ARM
+    assert policy.setting(SOURCE_TASK_ID, str) == task.id
+    assert (repaired.id, repaired.source) == (task.id, task.source)
+    assert isinstance(bundle.inference, FakeInference) and bundle.inference.requests, "an author revised the task"
+
+
+async def test_repair_returns_a_task_whose_controls_pass_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = arithmetic_task()
+    controls = (
+        Control(Candidate("12"), RewardBand(Outcome.GRADED, 1, 1), ControlKind.POSITIVE),
+        Control(Candidate("9"), RewardBand(Outcome.GRADED, 0, 0), ControlKind.NEGATIVE),
+    )
+    bundle = resources(Envs(), ())
+    fake_repair_runtime(monkeypatch, config(repair_module.REPAIR_ARM), bundle)
+
+    assert await repair_module.repair(task, controls) == task
+    assert isinstance(bundle.inference, FakeInference) and not bundle.inference.requests
+
+
+async def test_repair_raises_with_the_workpiece_when_review_never_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arm = repair_module.REPAIR_ARM
+    bundle = resources(Envs(), (*script(arm), *script(arm)))
+    fake_repair_runtime(monkeypatch, replace(config(arm), review=needs_revision), bundle)
+
+    with pytest.raises(repair_module.RepairFailed) as failure:
+        await repair_module.repair(arithmetic_task())
+
+    wp = failure.value.workpiece
+    assert wp.terminal is Terminal.ABANDONED
+    assert isinstance(wp.decisions[-1], Abandon)
+    assert wp.decisions[-1].reasons[0] == "budget.max_modify_rounds exhausted after 1 modify rounds"
+
+
+async def test_repair_findings_open_every_repair_session_before_reviews(monkeypatch: pytest.MonkeyPatch) -> None:
+    arm = repair_module.REPAIR_ARM
+    bundle = resources(Envs(), (*script(arm), *script(arm)))
+    setup = replace(config(arm), review=needs_revision)
+    fake_repair_runtime(monkeypatch, setup, bundle)
+    diagnosis = ("The grader accepts an empty reply.",)
+
+    with pytest.raises(repair_module.RepairFailed) as failure:
+        await repair_module.repair(arithmetic_task(), findings=diagnosis)
+
+    assert isinstance(bundle.inference, FakeInference)
+    openings = [
+        request.messages[1].content
+        for request in bundle.inference.requests
+        if len(request.messages) == 2 and request.messages[1].role == "user"
+    ]
+    revisions = [decision for decision in failure.value.workpiece.decisions if isinstance(decision, Modify)]
+    assert len(revisions) == 2, "the intake modify and one charged modify each open a repair session"
+    assert openings == [
+        setup.policy.prompt("author.repair").render(kind="review", detail="\n".join((*diagnosis, *modify.findings)))
+        for modify in revisions
+    ]

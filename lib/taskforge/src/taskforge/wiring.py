@@ -19,6 +19,7 @@ from iris.cluster.client import get_job_info
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
+from rigging.secrets import get_secret, require_secret
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
@@ -97,6 +98,28 @@ def endpoint_source(base_url: str | None, relay_job: str | None, token: str, mod
         return RelayEndpoint(relay_job, token, Pool(pool), model)
     assert base_url is not None
     return FixedEndpoint(GlmEndpoint(base_url, token, Pool(pool)))
+
+
+WEB_KEY_SECRET = "PARALLEL_API_KEY"
+"""The author's web-tools key; absent or empty leaves the web tools without a key."""
+
+
+def environment_endpoint(policy: Policy) -> EndpointSource:
+    """The model endpoint named by ``GLM_BASE_URL`` or ``GLM_RELAY_JOB``, with the ``GLM_API_KEY`` secret.
+
+    The secret is read from the Iris secret files first and the environment second.
+    """
+    return endpoint_source(
+        os.environ.get("GLM_BASE_URL"),
+        os.environ.get("GLM_RELAY_JOB"),
+        require_secret("GLM_API_KEY"),
+        policy.setting("author.model", str),
+        policy.setting("provider.pool", str),
+    )
+
+
+def environment_web_key() -> str:
+    return get_secret(WEB_KEY_SECRET) or ""
 
 
 @dataclass(frozen=True, slots=True)
