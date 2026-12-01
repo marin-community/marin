@@ -31,12 +31,22 @@ layout needs its own catalog entry or a `--model-config` YAML instead. `--name` 
 the model in run records, so give each checkpoint its own.
 
 Add `--dry-run` to print each server's launch without submitting, and `--limit 20` for a smoke run first. A full
-launch must run from a clean checkout. All 23 evaluations share one server, four at a time; the judges (Together
-`openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from GCP Secret Manager, and agent task
-machines run on Daytona with the evaluation organisation's key. Like every CoreWeave launch, the command needs
-CoreWeave storage credentials (`CW_KEY_ID`, `CW_KEY_SECRET`) in its environment to read the checkpoint and write
-records. Use
-`--priority batch` for routine checks and `interactive` when someone is waiting.
+launch must run from a clean checkout. The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`)
+read `TOGETHER_API_KEY` from GCP Secret Manager, and agent task machines run on Daytona with the evaluation
+organisation's key. Like every CoreWeave launch, the command needs CoreWeave storage credentials (`CW_KEY_ID`,
+`CW_KEY_SECRET`) in its environment to read the checkpoint and write records. Use `--priority batch` for routine
+checks and `interactive` when someone is waiting.
+
+One launch starts one server per model and runs all 23 evaluations on it at once, the six agent evaluations
+(Terminal-Bench 2.1, OT-TBLite, DS-1000 and the three SWE-bench sets) included: the launcher splits a model's
+evaluations across servers only where their judges need different keys, and every judge here uses the same one.
+The full policy's runs instead gave each time-limited agent evaluation its own server, by launching it separately
+with `--evaluations`, so that its episodes' time limits did not run against a server busy with chat evaluations.
+The mini does not, to keep one server per model. Running 23 evaluations at once on one server is untested: the
+first timing run measures whether agent episodes still finish within their package limits and whether the
+evaluation worker's memory holds. To separate the agent evaluations, launch them with
+`--evaluations tb2,ot-tblite,ds-1000,swebench-multilingual,swebench-pro-hard,swebench-science` and the rest in a
+second launch.
 
 Read results with
 
@@ -50,8 +60,9 @@ their item count as an item cap, so EvalDash flags them as capped.
 
 ## Expected wall-clock
 
-The policy runs all 23 evaluations on a model's server at once (`evaluations_per_server`), because a small
-evaluation's length is set by its slowest reply or agent episode, not by its item count. Estimated from the full
+The policy runs all 23 evaluations on a model's server at once (`evaluations_per_server` is 23), because a small
+evaluation's length is set by its slowest reply or agent episode, not by its item count; four at a time, as the
+full policy runs, would take 3–10 hours. Estimated from the full
 policy's run times and reply lengths, with server start and corpus fetch (about 25 minutes) included:
 
 | Model class | Estimate |
