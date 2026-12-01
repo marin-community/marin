@@ -16,6 +16,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    VLLM_LAUNCHER_ENV_KEYS,
     ObjectStoreLoadMode,
     SpeculativeServingConfig,
     VllmSource,
@@ -31,23 +32,6 @@ _TYPED_PROCESS_ENV = {
     "VLLM_USE_FLASHINFER_SAMPLER": "vllm_use_flashinfer_sampler",
     "VLLM_USE_NCCL_SYMM_MEM": "vllm_use_nccl_symm_mem",
 }
-# These settings belong to the launcher, Iris topology, or the managed compilation cache.
-_LAUNCHER_VLLM_ENV = frozenset(
-    {
-        "VLLM_CACHE_ROOT",
-        "VLLM_COMPILE_CACHE_SAVE_FORMAT",
-        "VLLM_DP_MASTER_IP",
-        "VLLM_DP_MASTER_PORT",
-        "VLLM_DP_RANK",
-        "VLLM_DP_RANK_LOCAL",
-        "VLLM_DP_SIZE",
-        "VLLM_ENGINE_READY_TIMEOUT_S",
-        "VLLM_HOST_IP",
-        "VLLM_PORT",
-        "VLLM_TARGET_DEVICE",
-        "VLLM_XLA_CACHE_PATH",
-    }
-)
 
 
 class ServeBackend(StrEnum):
@@ -156,7 +140,7 @@ class ServeConfig:
         for key, value in self.vllm_env.items():
             if (field_name := _TYPED_PROCESS_ENV.get(key)) is not None:
                 raise ValueError(f"Set {key} through serve.{field_name}.")
-            if key in _LAUNCHER_VLLM_ENV:
+            if key in VLLM_LAUNCHER_ENV_KEYS:
                 raise ValueError(f"The launcher manages {key}. Remove it from vllm_env.")
             if key == "VLLM_API_KEY":
                 raise ValueError("vllm_env cannot contain credentials such as VLLM_API_KEY")

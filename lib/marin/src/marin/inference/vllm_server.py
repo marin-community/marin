@@ -44,7 +44,9 @@ from marin.inference.backend import OPENAI_API_SUFFIX
 from marin.inference.config import (
     STANDARD_VLLM_METRIC_FAMILIES,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
+    VLLM_ENGINE_READY_TIMEOUT_ENV,
     VLLM_METRIC_PREFIX,
+    VLLM_TARGET_DEVICE_ENV,
     WORKER_PYTHON_VERSION,
     InferenceModelConfig,
     VllmCompilationCacheMode,
@@ -362,7 +364,7 @@ class IsolatedTpuVllm:
     def env(self) -> dict[str, str]:
         # vLLM targets CUDA unless VLLM_TARGET_DEVICE is set; the uvx build subprocess
         # inherits this from the launch environment.
-        return {"VLLM_TARGET_DEVICE": "tpu"}
+        return {VLLM_TARGET_DEVICE_ENV: "tpu"}
 
     def cache_identity(self) -> str:
         return f"tpu:{self.vllm_ref}:{self.tpu_inference_ref}:{self.python_version}:{self.torch_backend}"
@@ -1072,7 +1074,7 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # Large object-store checkpoints can legitimately take longer than vLLM's 600-second default
     # to stream on a busy cluster. Keep the frontend alive through load and initialization; Marin's
     # outer inference readiness timeout remains the whole-server failure boundary.
-    ("VLLM_ENGINE_READY_TIMEOUT_S", "1500"),
+    (VLLM_ENGINE_READY_TIMEOUT_ENV, "1500"),
 )
 
 

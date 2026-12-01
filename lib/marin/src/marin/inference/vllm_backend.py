@@ -13,6 +13,7 @@ from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FOR
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    VLLM_ENGINE_READY_TIMEOUT_ENV,
     InferenceModelConfig,
     VllmEngineConfig,
     VllmLauncherType,
@@ -30,8 +31,6 @@ from marin.inference.vllm_server import (
     VllmType,
     _is_object_store_path,
 )
-
-_VLLM_ENGINE_READY_TIMEOUT_ENV = "VLLM_ENGINE_READY_TIMEOUT_S"
 
 
 def vllm_launcher(config: VllmEngineConfig) -> VllmLauncher:
@@ -59,7 +58,7 @@ def _with_subprocess_env(
     subprocess_env: Mapping[str, str] | None,
     startup_timeout_seconds: int,
 ) -> VllmLauncher:
-    environment = {_VLLM_ENGINE_READY_TIMEOUT_ENV: str(startup_timeout_seconds)}
+    environment = {VLLM_ENGINE_READY_TIMEOUT_ENV: str(startup_timeout_seconds)}
     if subprocess_env:
         environment.update(subprocess_env)
     return VllmLauncherWithEnvironment(launcher, environment)

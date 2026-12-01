@@ -23,7 +23,12 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.execution.fingerprint import canonical_json
-from marin.inference.config import VllmCompilationCacheMode
+from marin.inference.config import (
+    VLLM_CACHE_ROOT_ENV,
+    VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV,
+    VLLM_XLA_CACHE_PATH_ENV,
+    VllmCompilationCacheMode,
+)
 from marin.profiling.trace_summary import sha256_for_path
 
 logger = logging.getLogger(__name__)
@@ -520,15 +525,15 @@ class VllmCompilationCache:
         child_environment.update(
             {
                 "JAX_COMPILATION_CACHE_DIR": str(local_cache_dir / _XLA_CACHE_SUBDIR),
-                "VLLM_XLA_CACHE_PATH": str(local_cache_dir / _XLA_CACHE_SUBDIR),
+                VLLM_XLA_CACHE_PATH_ENV: str(local_cache_dir / _XLA_CACHE_SUBDIR),
                 "JAX_ENABLE_COMPILATION_CACHE": "1",
                 "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": _CACHE_ALL_ENTRIES,
                 "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": _CACHE_ALL_ENTRIES,
-                "VLLM_CACHE_ROOT": str(local_cache_dir / "vllm"),
+                VLLM_CACHE_ROOT_ENV: str(local_cache_dir / "vllm"),
                 "TORCHINDUCTOR_CACHE_DIR": str(local_cache_dir / "torchinductor"),
                 "TRITON_CACHE_DIR": str(local_cache_dir / "triton"),
                 "CUDA_CACHE_PATH": str(local_cache_dir / "cuda"),
-                "VLLM_COMPILE_CACHE_SAVE_FORMAT": "binary",
+                VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV: "binary",
             }
         )
         cache = cls(

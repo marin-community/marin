@@ -293,9 +293,14 @@ def test_vllm_env_rejects_tpu_before_resolving_the_checkpoint(tmp_path, tpu_type
         )
 
 
-def test_vllm_env_rejects_levanter_at_model_config_time():
-    with pytest.raises(ValueError, match="vllm_env requires the vLLM backend"):
-        ServeConfig(backend=ServeBackend.LEVANTER, vllm_env={"VLLM_LOGGING_LEVEL": "WARNING"})
+def test_catalog_rejects_vllm_env_for_levanter(tmp_path):
+    body = "name: levanter-model\nlocation: org/model\nserve:\n  backend: levanter\n"
+    path = _write(tmp_path, "model.yaml", body)
+    load_model_config(path)
+
+    path.write_text(body + '  vllm_env: {VLLM_LOGGING_LEVEL: "WARNING"}\n')
+    with pytest.raises(ParsingError):
+        load_model_config(path)
 
 
 @pytest.mark.parametrize(
