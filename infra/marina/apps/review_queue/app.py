@@ -398,7 +398,11 @@ async def refresh_snapshot(connection: Connection, client: httpx.AsyncClient, sn
 async def sync_prs(connection: Connection, client: httpx.AsyncClient, snapshot: Row) -> int:
     """Fetch the next batch and return the retry delay in seconds."""
     cutoff = datetime.now(UTC) - HISTORY_WINDOW
-    if snapshot.history_since is None or not cutoff - DISCOVERY_INTERVAL < snapshot.history_since <= cutoff:
+    if (
+        snapshot.history_since is None
+        or not cutoff - DISCOVERY_INTERVAL < snapshot.history_since <= cutoff
+        or any("head_sha" not in pr for pr in snapshot.open_prs)
+    ):
         snapshot = await refresh_snapshot(connection, client, snapshot)
     metadata = {row.number: row for row in connection.execute(READ_METADATA)}
     missing = prs_needing_metadata(snapshot, metadata)

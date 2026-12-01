@@ -109,7 +109,8 @@ def test_activity_distinguishes_other_humans_feedback_and_approval():
 
 def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -> None:
     number = 12228
-    updated = datetime.now(UTC).isoformat()
+    now = datetime.now(UTC)
+    updated = now.isoformat()
     pull = {
         "number": number,
         "title": "Example PR",
@@ -158,6 +159,15 @@ def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -
     try:
         with engine.begin() as connection:
             app.migrate(connection)
+            legacy_pull = app.pr_summary(pull)
+            del legacy_pull["head_sha"]
+            connection.execute(
+                text(
+                    "UPDATE queue_snapshot SET refreshed_at = :now, history_since = :cutoff, open_prs = :pulls"
+                ).bindparams(bindparam("pulls", type_=JSONB)),
+                {"now": now, "cutoff": now - app.HISTORY_WINDOW, "pulls": [legacy_pull]},
+            )
+            legacy_review = {"login": "alice", "submitted_at": updated, "response_hours": None, "response_at": None}
             connection.execute(
                 text(
                     """
@@ -165,7 +175,7 @@ def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -
                     VALUES (:number, :updated, 10, :reviews, '{}')
                 """
                 ).bindparams(bindparam("reviews", type_=JSONB)),
-                {"number": number, "updated": updated, "reviews": [{"login": "alice", "submitted_at": updated}]},
+                {"number": number, "updated": updated, "reviews": [legacy_review]},
             )
             asyncio.run(sync(connection))
             snapshot = app.queue_payload(connection)
