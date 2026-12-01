@@ -3435,7 +3435,7 @@ def test_confidence_export_reconciles_real_source_vectors_at_every_level(tmp_pat
         assert totals["subject_only"] == [0, 100]
 
 
-def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalog_database, catalog_query, tmp_path):
+def test_overlap_refresh_binds_frozen_inputs_and_serves_selected_measurement(catalog_database, catalog_query, tmp_path):
     root = str(tmp_path / "catalog")
     publish_sample(root, "frozen")
     load_catalog(CurationCatalog(root), catalog_query)
