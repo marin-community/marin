@@ -13,9 +13,12 @@ directive.
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import subprocess
+import sys
+import urllib.request
 from pathlib import Path
 
 BUILDER = (
@@ -25,7 +28,8 @@ BUILDER = (
 PACKAGE = "ghcr.io/marin-community/rl-data-cohort-taskspec"
 
 
-def ghcr_auth() -> str:
+def ghcr_auth_header() -> str:
+    """The Basic-auth header value for the local Docker credential helper."""
     config = json.loads((Path.home() / ".docker" / "config.json").read_text())
     helper = config.get("credHelpers", {}).get("ghcr.io") or config["credsStore"]
     credential = json.loads(subprocess.check_output([f"docker-credential-{helper}", "get"], input=b"ghcr.io\n"))
@@ -78,7 +82,10 @@ def main() -> None:
     command = "set -eu; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
     command = "set -eu; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
 
-    environment = {**os.environ, "ATLAS_GHCR_DOCKER_CONFIG": json.dumps({"auths": {"ghcr.io": {"auth": ghcr_auth()}}})}
+    environment = {
+        **os.environ,
+        "ATLAS_GHCR_DOCKER_CONFIG": json.dumps({"auths": {"ghcr.io": {"auth": ghcr_auth_header()}}}),
+    }
     job_name = args.job_name
     args_list = [
         "uv",
@@ -146,7 +153,46 @@ def main() -> None:
     if completed.returncode:
         raise SystemExit(completed.returncode)
     print(f"cohort image build job submitted: /benfeuer/{job_name}")
-    print(f"bindings will land at: {args.bindings_uri}")
+
+    wait = ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", f"/benfeuer/{job_name}"]
+    wait_state = subprocess.run(wait, env=environment, capture_output=True, text=True)
+    if wait_state.returncode or "State: succeeded" not in wait_state.stdout:
+        print(wait_state.stdout[-2000:], file=sys.stderr)
+        raise SystemExit(f"the build job {job_name} did not succeed")
+    print(f"build job succeeded: /benfeuer/{job_name}")
+
+    lines = [f"{entry['source_id']} {registry_binding(cohort_reference(entry))}" for entry in contexts]
+    bindings_path = Path("build") / f"{job_name}-bindings.txt"
+    bindings_path.write_text("\n".join(lines) + "\n")
+    upload = ["uv", "run", "--no-sync", "fsutil", "cp", str(bindings_path), args.bindings_uri]
+    subprocess.run(upload, check=True, stdout=subprocess.DEVNULL)
+    print(f"bindings written: {args.bindings_uri}")
+
+
+def registry_binding(destination: str) -> str:
+    """The bindings line for one built destination: its registry-resolved digest pin.
+
+    The job's own stdout (``cat /tmp/bindings.txt``) is not captured anywhere a
+    submitter can read, so the authoritative source is the registry: the tag the
+    job pushed resolves to its manifest digest, which is the pin a rewrite binds.
+    """
+    repository = destination.partition(":")[0]
+    tag = destination.partition(":")[2]
+    token_request = urllib.request.Request(
+        f"https://ghcr.io/token?scope=repository:{repository.partition('ghcr.io/')[2]}:pull",
+        headers={"Authorization": f"Basic {ghcr_auth_header()}"},
+    )
+    token = json.loads(urllib.request.urlopen(token_request).read())["token"]
+    request = urllib.request.Request(
+        f"https://ghcr.io/v2/{repository.partition('ghcr.io/')[2]}/manifests/{tag}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json",
+        },
+    )
+    raw = urllib.request.urlopen(request).read()
+    digest = hashlib.sha256(raw).hexdigest()
+    return f"{destination}@{repository}@sha256:{digest}"
 
 
 if __name__ == "__main__":
