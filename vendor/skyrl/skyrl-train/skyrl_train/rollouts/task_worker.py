@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from jinja2 import TemplateError
-from daytona import DaytonaError
+from daytona.v2 import DaytonaError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -225,8 +225,7 @@ def _failure_diagnostics(
         diagnostics["status_code"] = error.status_code
     if isinstance(error, TaskMachineError) and error.__cause__ is not None:
         diagnostics["machine_operation"] = error.operation.value
-        if isinstance(error.__cause__, DaytonaError):
-            diagnostics.update(daytona_error_diagnostics(error.__cause__))
+        diagnostics.update(daytona_error_diagnostics(error.__cause__))
     if isinstance(error, TimeoutError):
         exception_type = {
             RolloutOperation.ATTEMPT: TRIAL_TIMEOUT_ERROR,

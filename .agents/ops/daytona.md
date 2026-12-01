@@ -1,7 +1,9 @@
 # Daytona operations for agentic RL
 
-Use this runbook when task attempts fail during sandbox setup, snapshot quota
-prevents a launch, or completed attempts leave provider capacity occupied. Iris
+Use this runbook when task attempts fail during sandbox setup, a project limit
+prevents a launch, or completed attempts leave provider capacity occupied. Shellbox
+uses the Daytona v2 API (SDK `daytona` 2.x, `daytona.v2`); the existing RL, eval
+and data keys authenticate there. Iris
 job operations remain in [Iris OPS](../../lib/iris/OPS.md).
 
 ## Credentials and account selection
@@ -11,11 +13,9 @@ authenticate successfully against the wrong account. Do not substitute it for
 the RL key. Resolve the credential through the launcher's supported secret
 indirection and verify that the coordinator and rollout workers receive it.
 
-Checkpoint evaluation uses the Daytona **eval** account for declarative image
-builds. The evaluation TaskSpecs select the `daytona-eval` backend and training
-tasks select `daytona`. Keep both credentials separately named through the
-coordinator and task launcher. A `DaytonaValidationError` about declarative
-builds identifies an account or build permission failure.
+Checkpoint evaluation uses the Daytona **eval** account. The evaluation TaskSpecs
+select the `daytona-eval` backend and training tasks select `daytona`. Keep both
+credentials separately named through the coordinator and task launcher.
 
 The keys live in Google Secret Manager in project `hai-gcp-models`:
 `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
@@ -34,10 +34,9 @@ export DAYTONA_EVAL_API_KEY="$(gcloud secrets versions access latest \
 
 The Marin RL coordinator allowlist forwards both names. Under
 `environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`,
-`eval_api_key_env: DAYTONA_EVAL_API_KEY`, and `eval_image_build: declarative`.
-The task launcher reads those fields and rejects missing credentials. These
-paths are relative to `skyrl` in the generated launch config. Shellbox fixes the
-provider endpoint and target for both accounts.
+and `eval_api_key_env: DAYTONA_EVAL_API_KEY`. The task launcher reads those
+fields and rejects missing credentials. These paths are relative to `skyrl` in
+the generated launch config.
 
 With [the explicit coordinator-secret declaration](https://github.com/marin-community/marin/pull/10333),
 also set `IrisSkyRLExecution.required_env_vars` to
@@ -81,242 +80,116 @@ preserves other settings, including compaction. Omit the kwarg to keep the
 image's setting; the pinned Pi 0.87.0 defaults to five minutes. This override
 does not extend Harbor or provider execution deadlines.
 
-## Snapshot preflight and reclamation
+## Image preflight
 
-Shellbox identifies snapshots for all launchers. One snapshot
-covers one image source (a registry image, or a Docker build context with its
-Dockerfile contents) and one CPU, memory, disk and GPU request. Memory and disk
-round up to whole GiB. The name is `shellbox-` plus the first 40 hex characters
-of `sha256(image_source_key(source) + json(resources))`, so a changed image
-reference, build context or resource request selects a different snapshot. A
-moved registry tag keeps its snapshot name. Harbor passes its task
-image and resource values to Shellbox and does not name, round or build
-snapshots itself.
+Shellbox identifies images for all launchers. One image covers one image source:
+a registry image, or a Docker build context with its Dockerfile contents. The
+name is `shellbox-` plus the first 40 hex characters of
+`sha256(image_source_key(source))`, so a changed image reference or build context
+selects a different image. A moved registry tag keeps its image name. CPU, memory
+and disk are set on each sandbox and are not part of the identity. Harbor passes
+its task image to Shellbox and does not name or build images itself.
 
-Use `shellbox-daytona-snapshots` from a checkout instead of ad-hoc SDK scripts.
-It reads credentials from an explicit environment variable and never falls back
-to the SDK's ambient account selection:
+Use `shellbox-daytona-images` from a checkout instead of ad-hoc SDK scripts. It
+reads credentials from an explicit environment variable and never falls back to
+the SDK's ambient account selection:
 
 ```bash
-# RL account used by training.
 : "${DAYTONA_RL_API_KEY:?Load the dedicated RL key through the configured secret provider}"
-
-uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
+uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-images \
   --api-key-env DAYTONA_RL_API_KEY inventory
 ```
 
-Pass `--api-key-env DAYTONA_EVAL_API_KEY` to inventory or purge the eval account
-used for validation builds.
-
-Read the account's current quota and inventory before submission. Snapshot quota
-and live sandbox capacity are separate limits. A successful GPU allocation proves
-neither is available.
-
-`shellbox-daytona-usage` reads every page of the sandbox inventory and reports
-headroom per region. It does not call the organization-usage endpoint, which
-rejects API keys with 401. The quota presets are the `ACCOUNT_LIMITS` mapping in
-`lib/shellbox/src/shellbox/backends/daytona/usage_cli.py` — the single source of
-record. They hold the account owner's limits (2026-11-19) for the `us` region,
-the one Daytona region Marin launches in (`DAYTONA_TARGET`); add further regions
-to that mapping when the owner supplies their rows.
-
-```bash
-uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
-  --api-key-env DAYTONA_RL_API_KEY --cpu 2 --memory-gib 8 --disk-gib 8 --json
-
-uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
-  --all --cpu 4 --memory-gib 8 --disk-gib 10 --headroom 0.2 --json
-```
-
-`--all` uses the dedicated keys: eval = `DAYTONA_EVAL_API_KEY`,
-rl = `DAYTONA_RL_API_KEY`, data = `DAYTONA_DATA_API_KEY`. Missing keys produce
-explicit skipped-account entries. A single standard key selects its quota
-preset. For another variable, select the limits explicitly, for example
-`--api-key-env DAYTONA_API_KEY --limits eval`. Check that this variable holds
-the intended account's key. The ambient `DAYTONA_API_KEY` never selects an
-account by itself.
-
-Daytona enforces quota per region (and per sandbox class) with no organization
-total, so the command groups inventory usage by each sandbox's `target` and
-compares it only with that region's recorded limits; it never sums across
-regions. Each preset also caps one sandbox at 4 vCPU, 8 GiB RAM and 10 GiB
-disk. The report converts decimal GB quotas to GiB to match inventory
-allocations, and `--memory-gib` and `--disk-gib` take whole GiB. The command
-does not fetch live quotas.
-
-The report counts every state. Compute is charged for `creating`, `restoring`,
-`started`, `starting`, `stopping`, `pending_build`, `building_snapshot`,
-`unknown`, `pulling_snapshot`, `forking`, `pausing` and `resuming`.
-`resizing` and `snapshotting` also charge compute when their desired state is
-`started`. Disk is charged for every compute state plus `stopped`, `paused`,
-`archiving`, `resizing` and `snapshotting`, regardless of desired state.
-`destroyed`, `destroying`, `error`, `build_failed` and `archived` consume
-nothing. These rules follow the provider's
-[compute](https://github.com/daytonaio/daytona/blob/b5a5d9e/apps/api/src/organization/constants/sandbox-states-consuming-compute.constant.ts)
-and [disk](https://github.com/daytonaio/daytona/blob/b5a5d9e/apps/api/src/organization/constants/sandbox-states-consuming-disk.constant.ts)
-quota state definitions. Unrecognized API states and missing desired states for
-conditional compute fail the reading. For each resource, `remaining` is `max(0, quota - used)`,
-and `available` is `max(0, quota * (1 - headroom) - used)`. The default
-`--headroom 0.2` reserves 20% of each region's quota. Each region's
-`max_concurrency.limit` is the minimum of `floor(available / per_sandbox_request)`
-across CPU, RAM and disk. A profile above any per-sandbox maximum gets a zero
-limit.
-
-JSON includes `organization_id`, `observed_at`, `usage_source`, `quota_source`,
-`headroom_fraction`, `per_sandbox`, account-wide `sandboxes` (`total`,
-`started`, `by_state`), and `regions`. Each `regions` entry is keyed by region
-and carries that region's `limits`, `resources`, and `sandboxes` (`total`,
-`compute_charged`, `disk_charged`). A supplied profile adds `max_concurrency`
-per region (`profile`, `by_resource`, `exceeds_per_sandbox_maximum`, `limit`).
-Resource fields are `quota`, `used`, `remaining` and `available`.
-An empty inventory reports zero usage and a null organization ID, without
-querying snapshots or volumes. Duplicate IDs, mixed organizations, regions
-without recorded limits, or missing active allocations fail the reading instead
-of reporting free capacity.
-
-Inventory estimates capacity at read time. It reserves no capacity. Re-read it
-before and during submissions, include the entire simultaneous batch, and
-back off when it does not fit. Keep lane admission locks and pending-create
-reservations: this read-only command does not coordinate concurrent submitters
-or enforce creation-rate limits. Snapshot quota is separate.
-
-1. Inventory snapshots in the intended account, including every result page:
-
-   ```bash
-   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
-     --api-key-env DAYTONA_RL_API_KEY inventory --json
-   ```
-
-   The command paginates through the inventory and reports state, organization
-   ownership, resources, last use and whether each snapshot is stale, fresh,
-   unclassified or provider-owned (`general`). `general=true` snapshots are
-   outside account cleanup scope. Never substitute another account's key to
-   overcome a quota limit.
-2. Determine the snapshots required by the dataset and pinned backend. Count
-   distinct environment contents, including fixtures, rather than assuming one
-   snapshot per task or counting Dockerfiles alone. Emit the effective inputs
-   from the job config that launches the trials:
+1. Emit the effective image inputs from the job config that launches the trials:
 
    ```bash
    PYTHONPATH=lib/marin/src uv run --isolated --project vendor/harbor --frozen \
      --extra runtime python lib/marin/src/marin/evaluation/harbor/trial_driver.py \
-     snapshot-specs experiments/evaluation/configs/harbor/ot-tblite.yaml \
-     > /tmp/required-snapshots.json
+     image-specs experiments/evaluation/configs/harbor/ot-tblite.yaml \
+     > /tmp/required-images.json
    ```
 
-   `snapshot-specs` applies the job's `environment.override_*` values and resource
-   enforcement policy as a trial does, resolves each dataset task, and emits the
-   Shellbox spec JSON. Do not hand-write task-level CPU or memory values: the
-   snapshot name follows the effective request. For example, `ot-tblite` launches
-   at 2 CPU, 8192 MB memory and 8192 MB storage regardless of task-level values.
-   For SkyRL, use the selected TaskRolloutSpecs and the deployment's
-   `environment.task_sessions.task_spec` bindings to determine the effective
-   image and resource requests. Use `--specs -` on the next commands to read stdin.
-   When the launch overrides the dataset through a runtime overlay file, pass it
-   as a second argument (`snapshot-specs <policy> <overlay>`); otherwise the
-   stable policy's own task set is emitted.
-
-   `plan` reports each required name as `missing` or its current state:
+   `image-specs` applies the job's runtime overlay when one is passed as a second
+   argument (`image-specs <policy> <overlay>`), resolves each dataset task, and
+   emits the Shellbox spec JSON. For SkyRL, use the selected TaskRolloutSpecs and the
+   deployment's `environment.task_sessions.task_spec` bindings to determine the effective
+   image requests. Use `--specs -` on the next commands to read stdin.
+2. `plan` reports each required name as `missing` or its current status:
 
    ```bash
-   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
-     --api-key-env DAYTONA_RL_API_KEY plan \
-     --specs /tmp/required-snapshots.json
+   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-images \
+     --api-key-env DAYTONA_RL_API_KEY plan --specs /tmp/required-images.json
    ```
 
-   Creating missing snapshots is the preflight itself. Run `ensure` in the account
-   that launches the trials:
+3. `ensure` imports or builds the missing images and waits until each is ready.
+   Run it in the account that launches the trials:
 
    ```bash
-   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
-     --api-key-env DAYTONA_RL_API_KEY ensure \
-     --specs /tmp/required-snapshots.json
+   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-images \
+     --api-key-env DAYTONA_RL_API_KEY ensure --specs /tmp/required-images.json
    ```
 
-   `ensure` waits for every snapshot to become active. The RL account rejects
-   declarative image builds, so a Dockerfile-only task must be prepared as a
-   digest-pinned registry image before preflight. The worked example above does
-   not clear this bar as-is: `ot-tblite` resolves only Dockerfile-based tasks
-   (every emitted spec names a `dockerfile`, not an image), so running `ensure`
-   with that output in the RL account fails with the declarative-build
-   rejection. Prebuild those environments, publish them as registry images, and
-   repin the task configs to the digest-pinned references before relying on
-   `ensure` in the RL account; a dataset whose tasks already use registry
-   images needs no extra step. Do not create trial snapshots in the eval
-   account. If validation creates declarative snapshots there, purge that
-   account with the same commands and `--api-key-env DAYTONA_EVAL_API_KEY`.
-3. On every snapshot check, classify a snapshot as stale when its last use was
-   more than one hour ago (`now_utc - last_used_utc > 3600 seconds`). Use actual
-   last-use evidence, not creation time, snapshot state, or an unfamiliar name.
-   Exactly one hour does not exceed the threshold. If last-use evidence is
-   missing or ambiguous, report that snapshot as unclassified; do not invent a
-   timestamp or silently treat it as fresh. The command uses the provider's
-   timezone-aware `last_used_at` value and compares it in UTC.
-4. Purge **all stale snapshots** in the authorized account on every check,
-   whether or not quota is exhausted. Do not stop after freeing the slots needed
-   for the next launch:
+   Sandbox creation also ensures its image, so preflight only moves the import
+   or build ahead of the first trial. A failed image is submitted once more,
+   because concurrent identical builds can report a transient failure; a second
+   failure raises with the provider's error.
 
-   ```bash
-   # Preview exact targets first.
-   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
-     --api-key-env DAYTONA_RL_API_KEY purge
-   # Delete them. Every target is revalidated immediately before deletion.
-   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
-     --api-key-env DAYTONA_RL_API_KEY purge --apply
-   ```
+Shellbox never deletes images on its own: an unreferenced image can be one
+prepared for trials that have not started. Delete images only on an explicit
+operator request, with `prune`. It selects Shellbox-named images that no spec in
+`--keep-specs` names, optionally only those older than `--older-than-days`, and
+lists them; `--delete` deletes them and keeps any image a sandbox still uses:
 
-   `purge` enumerates the account's sandboxes before deleting anything, keeps every
-   stale snapshot that a sandbox still references (`kept <name> (referenced by a
-   sandbox)`), and aborts without deleting when sandbox references cannot be
-   enumerated. It re-reads each remaining target's last use so a snapshot used
-   since the inventory is also kept. Provider deletion is asynchronous: `removal
-   pending <name>` means the delete was accepted but a follow-up inventory still
-   observes it. Do not repeat the deletion merely because removal is asynchronous.
-5. Re-inventory after cleanup. Report remaining stale targets and deletion
-   failures rather than claiming cleanup succeeded. Recheck quota, create any
-   required snapshots that are now missing with `ensure`, and verify their active
-   state before launching trials. A reference in a future launch configuration
-   alone does not exempt an unused snapshot from the one-hour purge rule.
+```bash
+uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-images \
+  --api-key-env DAYTONA_RL_API_KEY prune --keep-specs /tmp/required-images.json \
+  --older-than-days 14
+```
 
-`--min-idle-seconds` changes the idle threshold for a deliberate one-off check;
-the default is 3600 and matches the policy. The same operations are available as
-Python entrypoints from `shellbox.backends.daytona.snapshot` (`list_snapshots`,
-`classify_snapshot`, `purge_stale_snapshots`, `snapshot_name`) when a launcher
-must embed them.
+`trial_driver image-specs` emits keep specs only for Harbor job configs; curated
+evaluations and RL have no spec emitter, so prune their accounts by age alone
+between campaigns. Run `prune --delete` only while no campaign is launching: a
+trial whose image is deleted after its preflight fails its create with
+`DaytonaProvisioningError`. Review the list, then rerun with `--delete`.
 
-Existing authorization to remove stale snapshots need not be requested again.
-The default one-hour rule and full stale-set purge were explicitly supplied by
-the operator on 2026-10-07. They apply within the authorized account; they do not
-grant access to other accounts or authorize deleting unclassified snapshots.
-Report what was removed and whether rebuilding is possible; deletion is not a
-recoverable local-cache operation.
+`shellbox-daytona-usage` reads the project's limits and live use: the
+organization's concurrent-sandbox, image, volume and snapshot limits, the
+per-sandbox CPU and memory maxima, and sandbox counts by state. v2 has no
+per-region CPU, memory or disk quota; the concurrent-sandbox limit bounds a
+launch. The `max concurrency` line keeps the headroom (default 20%, `--headroom`)
+of the remaining concurrent-sandbox limit. `--cpu` (vCPUs) and `--memory-gib`
+check a per-sandbox request against the maxima; a request above them fails at
+creation:
 
-Do not assume launcher cleanup enforces this rule. MarinSkyRL campaign revision
-`f8d6cf25235c20cb8365069c7561026100231ca7`, in
-[`cloud/iris/iris_backend.py`](https://github.com/marin-community/MarinSkyRL/blob/f8d6cf25235c20cb8365069c7561026100231ca7/cloud/iris/iris_backend.py),
-uses a two-hour cutoff, selects only names starting with `harbor__`, falls back
-to creation time for never-used snapshots, and skips cleanup when the optional
-Daytona SDK is unavailable. That implementation does not satisfy the newer
-one-hour, all-stale-account-snapshots policy. Run the account-wide check above
-with an installed SDK until the selected launcher implements the current rule.
+```bash
+uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
+  --api-key-env DAYTONA_RL_API_KEY --cpu 2 --memory-gib 8
+```
 
-Use the pinned provider SDK through these Shellbox entrypoints for remote
-snapshot operations. Harbor's `cache clean` command cleans local Docker images
-and the local Harbor cache; it is not a Daytona snapshot-quota remedy.
+`--all` reads the three known accounts in one sweep (eval =
+`DAYTONA_EVAL_API_KEY`; rl = `DAYTONA_RL_API_KEY`; data = `DAYTONA_DATA_API_KEY`).
+`DAYTONA_API_KEY` is never an account selector here. `--json` emits the
+machine-readable report. The reading moves as lanes start and stop, so re-read
+before large submissions.
 
-Quota exhaustion can fail every trial before scoring. Inspect an actual trial
-exception and preserve it separately from model errors. After any backend or
-snapshot change, run the campaign's end-to-end smoke before scaling collection.
+Limit exhaustion can fail every trial before scoring. Shellbox retries throttled
+creation until the create deadline. A full concurrent-sandbox or image limit, a
+lost or timed-out request, a conflict or a server error while preparing, creating
+or deleting a sandbox raises `MachineUnavailable`, which task retry policies retry;
+any other provisioning failure raises `DaytonaProvisioningError`. Each keeps the SDK
+error as its cause, and SkyRL records its error code (`LIMIT_EXCEEDED` for a full
+limit) as `provider_error_code`. Inspect an actual trial exception and
+preserve it separately from model errors. After any backend or image change, run the campaign's
+end-to-end smoke before scaling collection.
 
 ## Sandbox lifecycle and idle cleanup
 
-Shellbox creates each sandbox with a 15-minute auto-stop and deletion on stop,
-and an open machine renews the sandbox's activity every five minutes. Daytona
-does not count a running command as activity. A sandbox stops only when its
-owning process stops renewing it, and Daytona then deletes it. Many stopped
-`shellbox-` sandboxes that each lived 15 to 20 minutes mean the renewal is
-missing. Long commands then fail mid-trial with `failed to resolve container IP
-... Is the Sandbox started?`. A provider failure on a sandbox that is no longer
+Shellbox creates each sandbox with a 30-minute idle timeout that deletes it, and
+an open machine resets the idle timer every ten minutes. Daytona does not count a
+running command as activity. A sandbox expires only when its owning process stops
+resetting the timer, or at its TTL (360 minutes by default). Many `shellbox-`
+sandboxes deleted about 30 minutes after creation mean the renewal is missing;
+long commands then fail mid-trial. A provider failure on a sandbox that is no longer
 started surfaces as `MachineTerminated`. So does a timed-out command that Shellbox
 cannot stop or clean up, because Shellbox then closes the machine. A lost
 provider connection, or a 502, 503 or 504 from Daytona's proxy for a started
@@ -401,10 +274,11 @@ re-measurement; none changes a task's own instruction, files or grader.
    does. Pin every base by digest; a floating tag fails spec validation. A step
    the lowering cannot express (a multi-stage build, a user creation, an
    unsupported interpreter) defers the task instead of approximating it.
-2. **Normalize the machine shape.** Identity includes the machine resources, so
-   declare one shape (for example 2 CPU / 4096 MB / 10240 MB) for task and
-   verifier machines. Differing shapes multiply snapshot names without changing
-   the environment.
+2. **Normalize the machine shape.** Daytona v2 image identity excludes machine
+   resources, so differing shapes no longer multiply identities. Counts recorded
+   for v0 snapshots included resources and are not comparable with v2 image
+   counts. The ten-environment threshold came from the v0 snapshot quota; read the
+   account's current image limit with `shellbox-daytona-usage`.
 3. **Keep the archive's environment in the converted task.** A converted task
    runs in the environment its archive specifies:
    `environment_fidelity.environment_unused` rejects a spec that replaces the
@@ -420,12 +294,11 @@ Re-measure with the production path, not a reimplementation:
 `experiments/post_training/task_curation/daytona_identity.py` materializes each
 task's environment, builds the `MachineSpec` through Harbor's mapping
 (`harbor.environments.daytona.machine_spec`), names it with
-`shellbox.backends.daytona.machine.snapshot_identity`, and runs
-`daytona_execution_failure` per task. Record the resulting count, the ten-snapshot
-threshold and the basis on the source; the verdict
+`shellbox.backends.daytona.images.image_request_for_spec`, and runs
+`daytona_execution_failure` per task. Record the resulting count, the
+ten-environment threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
-procedure creates or deletes a snapshot; cleanup stays with the operator
-procedure above.
+procedure creates or deletes an image.
 
 Publish the converted cohort to the `open-athena` Hugging Face org as a **private**
 repository (`experiments/post_training/task_curation/calibforge_publish.py`), with a
@@ -445,8 +318,5 @@ Transferred from MarinSkyRL revision
 - [RL diagnostics](https://github.com/marin-community/MarinSkyRL/blob/544d5d6f14116a06bde0209352585903133bd618/.agents/ops/rl-diagnostics.md):
   agentic failure interpretation, progress, concurrency, and timing semantics.
 
-The snapshot-reclamation checklist incorporates the operator's 2026-10-07
-instruction to purge every snapshot unused for more than one hour on every
-check. This threshold was supplied separately from the source runbooks. The
-cancellation incident is additional operational evidence, not cross-account
+The cancellation incident is additional operational evidence, not cross-account
 cleanup authority.

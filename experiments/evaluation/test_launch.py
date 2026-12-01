@@ -777,10 +777,10 @@ def agent_command(tmp_path, agent_selection, monkeypatch) -> list[str]:
 
 
 @pytest.mark.parametrize("backend", ["docker", "local"])
-def test_a_backend_override_drops_the_daytona_image_build(agent_command, agent_selection, submitted_batches, backend):
+def test_a_backend_override_keeps_the_task_machine_resources(agent_command, agent_selection, submitted_batches, backend):
     agent_selection.write_text(
         "evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n"
-        "    run:\n      task_machine:\n        image_build: declarative\n        cpus: 2\n"
+        "    run:\n      task_machine:\n        cpus: 2\n"
     )
 
     result = CliRunner().invoke(cli, [*agent_command, "--task-machine-backend", backend])

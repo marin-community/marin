@@ -6,7 +6,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import pytest
-from daytona import DaytonaConnectionError
+from daytona.v2 import ConnectionError as DaytonaConnectionError
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -22,7 +22,7 @@ from skyrl_train.rollouts.workers import WorkerShard
 from skyrl_train.rollouts.machines import OwnedMachineFactory
 from rigging.task_errors import RetrySettings, RetryDisposition
 from skyrl_train.trajectory_runners.model_clients import ModelServerError
-from daytona import DaytonaError
+from daytona.v2 import DaytonaError
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryBatch
 from skyrl_train.rollouts.training_record import TrainingRollout
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task

@@ -1,16 +1,32 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Daytona provider causes expressed through the shared task error schema."""
+"""Daytona provider causes expressed through the shared task error schema.
 
-from typing import NotRequired, TypedDict
+Callers classify persisted failures by exception class name, and the v2 SDK's
+names (``ConnectionError``, ``RateLimitError``, ``ConflictError``) also name
+other libraries' errors, so provisioning failures leave the machine factory
+as ``MachineUnavailable`` or ``DaytonaProvisioningError`` with the SDK error as
+their cause.
+"""
 
-from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from http import HTTPStatus
+from typing import TypedDict
+
+from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError, DaytonaTimeoutError
+from daytona.v2 import DaytonaError as DaytonaV2Error
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
+from shellbox.machine import MachineUnavailable
 from shellbox.task_errors import ERROR_CATEGORIES
 
 DAYTONA_DELETE_OPERATION = "delete"
+# Gateway and availability statuses a Daytona API request may return before or after running it.
+GATEWAY_STATUS = frozenset({HTTPStatus.BAD_GATEWAY, HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT})
+# Daytona v2 error codes are short upper-case identifiers such as LIMIT_EXCEEDED.
+ERROR_CODE_LIMIT = 64
 
 
 def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity:
@@ -27,50 +43,65 @@ def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity
     return identity
 
 
+def is_ambiguous_daytona_error(error: DaytonaError) -> bool:
+    """Whether Daytona may have run a request whose answer never arrived.
+
+    A lost connection, a gateway status and a timeout are ambiguous. Repeat such a request
+    only when it is idempotent, or read its effect back first.
+    """
+    return isinstance(error, (DaytonaConnectionError, DaytonaTimeoutError)) or error.status_code in GATEWAY_STATUS
+
+
 DAYTONA_DIAGNOSTIC_CALLS = frozenset(
     {
-        ("daytona._async.daytona", "create"),
-        ("daytona._async.daytona", "_create"),
-        ("daytona._async.daytona", "delete"),
-        ("daytona._async.snapshot", "get"),
-        ("daytona._async.snapshot", "create"),
-        ("daytona._async.sandbox", "wait_for_sandbox_start"),
-        ("daytona._async.process", "exec"),
-        ("daytona._async.filesystem", "upload_file_stream"),
-        ("daytona._async.filesystem", "download_file"),
-        ("daytona_api_client_async.api.sandbox_api", "create_sandbox"),
-        ("daytona_api_client_async.api.sandbox_api", "get_toolbox_proxy_url"),
-        ("daytona_api_client_async.api.sandbox_api", "get_sandbox"),
+        ("daytona.v2.daytona", "create"),
+        ("daytona.v2.daytona", "delete"),
+        ("daytona.v2.daytona", "find_by_name"),
+        ("daytona.v2.services", "get"),
+        ("daytona.v2.services", "pull"),
+        ("daytona.v2.services", "build_from_context"),
+        ("daytona.v2.process", "run"),
+        ("daytona.v2.process", "start"),
+        ("daytona.v2.process", "stream_logs"),
+        ("daytona.v2.process", "write_stdin"),
+        ("daytona.v2.process", "kill_all"),
+        ("daytona.v2.filesystem", "write_bytes"),
+        ("daytona.v2.filesystem", "read_bytes"),
+        ("daytona.v2.filesystem", "upload_file"),
+        ("daytona.v2.filesystem", "download_file"),
+        ("daytona.v2.sandbox", "reset_idle_timer"),
     }
 )
-DAYTONA_RATE_LIMIT_HEADERS = frozenset(
-    f"{prefix}-{throttler}"
-    for prefix in ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after")
-    for throttler in ("anonymous", "authenticated", "sandbox-create", "sandbox-lifecycle")
-) | {"retry-after"}
 
 
-class DaytonaErrorDiagnostics(TypedDict):
+class DaytonaErrorDiagnostics(TypedDict, total=False):
     provider_sdk_call: str
-    provider_rate_limits: NotRequired[dict[str, int]]
+    provider_retry_after_seconds: int
+    provider_error_code: str
 
 
-def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
-    """Return allowlisted SDK call and rate-limit metadata without response text."""
+def daytona_error_diagnostics(error: BaseException) -> DaytonaErrorDiagnostics:
+    """Return the SDK call, retry hint and error code of the first Daytona error in ``error``'s causes.
+
+    Shellbox raises provider failures under its own types, so the SDK error can be a cause
+    of the error a caller sees. Response text is never read.
+    """
+    provider_error: BaseException | None = error
+    seen = set()
+    while not isinstance(provider_error, DaytonaV2Error):
+        if provider_error is None or id(provider_error) in seen:
+            return {}
+        seen.add(id(provider_error))
+        provider_error = provider_error.__cause__
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
-    rate_limits = {
-        name.lower(): int(value)
-        for name, value in (error.headers or {}).items()
-        if name.lower() in DAYTONA_RATE_LIMIT_HEADERS
-        and isinstance(value, str)
-        and value.isascii()
-        and value.isdecimal()
-        and len(value) <= 12
-    }
-    if rate_limits:
-        diagnostics["provider_rate_limits"] = rate_limits
+    retry_after = provider_error.retry_after_seconds
+    if type(retry_after) is int and retry_after >= 0:
+        diagnostics["provider_retry_after_seconds"] = retry_after
+    code = provider_error.code
+    if isinstance(code, str) and code.isascii() and code.isidentifier() and len(code) <= ERROR_CODE_LIMIT:
+        diagnostics["provider_error_code"] = code
     # This identifies an SDK call, not the HTTP phase of a compound operation.
-    nested_error: BaseException | None = error
+    nested_error: BaseException | None = provider_error
     seen = set()
     while nested_error is not None and id(nested_error) not in seen:
         seen.add(id(nested_error))
@@ -84,3 +115,22 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
         # The SDK translates HTTP errors with `raise ... from None`.
         nested_error = nested_error.__cause__ or nested_error.__context__
     return diagnostics
+
+
+class DaytonaProvisioningError(RuntimeError):
+    """Daytona refused to prepare, create or delete a sandbox, or an image or sandbox failed."""
+
+
+@asynccontextmanager
+async def provisioning_failures(action: str) -> AsyncIterator[None]:
+    """Raise a provider error from ``action`` as ``MachineUnavailable`` when a retry may succeed.
+
+    A lost or timed-out request, a throttle, a full limit, a conflict and a server error
+    are transient; any other failure raises ``DaytonaProvisioningError``.
+    """
+    try:
+        yield
+    except DaytonaError as error:
+        if daytona_error_identity(error, operation=action).retry_disposition is RetryDisposition.TRANSIENT:
+            raise MachineUnavailable(f"Daytona cannot {action}: {error}") from error
+        raise DaytonaProvisioningError(f"Daytona could not {action}: {error}") from error
