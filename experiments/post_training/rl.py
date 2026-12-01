@@ -115,8 +115,6 @@ class SFTModelPreset(Protocol):
     @property
     def recipe(self) -> object: ...
 
-    def on_cluster(self, cluster: str | None) -> SFTModelPreset: ...
-
     def model(
         self, *, coordinator_cluster: str | None = None, coordinator_prefix: str | None = None
     ) -> ArtifactHfModel: ...
@@ -1062,8 +1060,7 @@ def command(
                 )
             from experiments.sft.launcher import HFModel, SFTSpec  # noqa: PLC0415 - load only for --sft
 
-            # The regional binding supplies both the export and its timeout.
-            sft = by_name[sft_name].on_cluster(preset.recipe.layout.cluster)
+            sft = by_name[sft_name]
             try:
                 initializer = sft.model(
                     coordinator_cluster=preset.recipe.layout.cluster,

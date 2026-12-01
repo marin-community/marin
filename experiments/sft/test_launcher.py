@@ -4,7 +4,6 @@
 import json
 import sys
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -190,9 +189,6 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
         return SimpleNamespace(wait=lambda **kwargs: None)
 
     monkeypatch.setattr("marin.experiment.train.run_levanter_train_lm", configs.append)
-    monkeypatch.setattr(
-        "experiments.post_training.snowball_sft.CacheCatalog.load", lambda _path: _catalog_in("s3://marin-us-east-02a")
-    )
     args = ("--preset", MIXTURE_262K_32NODE.name)
     with set_current_client(SimpleNamespace(submit=submit)):
         assert invoke_sft(monkeypatch, SNOWBALL_SFT, *args) == 0
@@ -219,41 +215,11 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
     assert "--xla_gpu_shard_autotuning=false" in flags
 
 
-def _catalog_in(bucket):
-    entry = SimpleNamespace(cache_dir=f"{bucket}/marin/grug-sft/cache/train")
-    return SimpleNamespace(splits={"train": {"sft/source": entry}})
-
-
-def test_snowball_262k_mixture_follows_the_rl_coordinator_to_its_regional_copy(tmp_path, monkeypatch):
+def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
-    # Each catalog lists caches in the bucket that holds it, as the copied catalog does.
-    monkeypatch.setattr(
-        "experiments.post_training.snowball_sft.CacheCatalog.load",
-        lambda path: _catalog_in("s3://" + path.removeprefix("s3://").split("/")[0]),
-    )
-    manifests = []
     for cluster in ("cw-us-east-02a", "cw-rno2a"):
-        step = MIXTURE_262K_32NODE.model(coordinator_cluster=cluster).step
-        # No target cluster places the SFT job on the coordinator's own controller.
-        assert step.runtime_args["train_resources"].target_cluster is None
-        manifest = step.deps[0]
-        config = materialized_config(manifest, str(tmp_path))
-        manifest.run(config)
-        [published] = Path(config["output"]).iterdir()
-        manifests.append(published.read_text())
-    source, regional = manifests
-    assert regional == source.replace("s3://marin-us-east-02a/", "s3://marin-us-east-08a/")
+        resources = MIXTURE_262K_32NODE.model(coordinator_cluster=cluster).step.runtime_args["train_resources"]
+        # No target cluster or region places the SFT job on the coordinator's own controller.
+        assert (resources.target_cluster, resources.regions) == (None, ())
     with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
-        MIXTURE_262K_32NODE.model(coordinator_cluster="cw-us-west-04a")
-
-
-def test_snowball_262k_mixture_refuses_a_regional_catalog_that_reads_the_source_bucket(tmp_path, monkeypatch):
-    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
-    monkeypatch.setattr(
-        "experiments.post_training.snowball_sft.CacheCatalog.load", lambda _path: _catalog_in("s3://marin-us-east-02a")
-    )
-    manifest = MIXTURE_262K_32NODE.model(coordinator_cluster="cw-rno2a").step.deps[0]
-    config = materialized_config(manifest, str(tmp_path))
-    with pytest.raises(ValueError, match="1 caches outside s3://marin-us-east-08a"):
-        manifest.run(config)
-    assert not Path(config["output"]).exists()
+        MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
