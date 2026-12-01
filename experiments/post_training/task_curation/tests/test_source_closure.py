@@ -102,6 +102,90 @@ def test_verified_receipt_rejects_a_sha_mismatch(tmp_path):
         verified_receipt_bytes(SealedReceipt(uri=f"file://{receipt}", sha256="1" * 64))
 
 
+def test_containment_accepts_a_ruled_subset_measurement(tmp_path):
+    """mix_h4's real receipt numbers: forward 0.9870 into mix_h8, reverse 0.7122.
+
+    The duplicate verdict is bidirectional by definition, so this row reads
+    partial_overlap; the ruled containment reading accepts the forward
+    direction alone because the keeper serves every task the subset
+    contributes.
+    """
+    row = {
+        "similarity": {"left": "TaskTrove:DCAgent__mix_h4_binary_easy", "right": CANONICAL},
+        "verdict": {"label": "partial_overlap"},
+        "measurement": {
+            "left_to_right": {"fraction": 0.9870, "exact_fraction": 0.9870},
+            "right_to_left": {"fraction": 0.7122, "exact_fraction": 0.7122},
+        },
+    }
+    receipt = tmp_path / "containment.json"
+    receipt.write_text(json.dumps({"reviews": [row]}))
+    source = "TaskTrove:DCAgent__mix_h4_binary_easy"
+    assert duplicate_counterpart_violation(receipt.read_bytes(), source, CANONICAL) is None
+
+
+def test_containment_refuses_a_reverse_direction_only_match(tmp_path):
+    """A keeper-into-source measurement proves nothing about the source's tasks.
+
+    The reverse direction at or above the threshold with the source's own
+    content below it must still refuse.
+    """
+    row = {
+        "similarity": {"left": SOURCE, "right": CANONICAL},
+        "verdict": {"label": "partial_overlap"},
+        "measurement": {
+            "left_to_right": {"fraction": 0.7122, "exact_fraction": 0.7122},
+            "right_to_left": {"fraction": 0.9993, "exact_fraction": 0.9993},
+        },
+    }
+    receipt = tmp_path / "reverse-only.json"
+    receipt.write_text(json.dumps({"reviews": [row]}))
+    assert "non-duplicate verdict" in duplicate_counterpart_violation(receipt.read_bytes(), SOURCE, CANONICAL)
+
+
+def test_containment_reads_the_pair_orientation(tmp_path):
+    """The same containment measured with the source on the right still reads forward."""
+    row = {
+        "similarity": {"left": CANONICAL, "right": "TaskTrove:DCAgent__mix_h4_binary_easy"},
+        "verdict": {"label": "partial_overlap"},
+        "measurement": {
+            "left_to_right": {"fraction": 0.7122, "exact_fraction": 0.7122},
+            "right_to_left": {"fraction": 0.9870, "exact_fraction": 0.9870},
+        },
+    }
+    receipt = tmp_path / "flipped.json"
+    receipt.write_text(json.dumps({"reviews": [row]}))
+    source = "TaskTrove:DCAgent__mix_h4_binary_easy"
+    assert duplicate_counterpart_violation(receipt.read_bytes(), source, CANONICAL) is None
+
+
+def test_containment_claims_record_the_direction_and_numbers(tmp_path):
+    row = {
+        "similarity": {"left": "TaskTrove:DCAgent__mix_h4_binary_easy", "right": CANONICAL},
+        "verdict": {"label": "partial_overlap"},
+        "measurement": {
+            "left_to_right": {"fraction": 0.9870, "exact_fraction": 0.9870},
+            "right_to_left": {"fraction": 0.7122, "exact_fraction": 0.7122},
+        },
+    }
+    receipt = tmp_path / "containment.json"
+    receipt.write_text(json.dumps({"reviews": [row]}))
+    config = SourceClosureConfig(
+        source_id="TaskTrove:DCAgent__mix_h4_binary_easy",
+        reason="duplicate-of-source",
+        ruling="close mix_h4 as the family's subset member; mix_h8 stays the keeper",
+        duplicate_of_source=DuplicateOfSourceEvidence(
+            canonical_source_id=CANONICAL,
+            receipt=SealedReceipt(uri=str(receipt), sha256=hashlib.sha256(receipt.read_bytes()).hexdigest()),
+        ),
+    )
+    claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
+    assert claim.reason is ExclusionReason.DUPLICATE_OF_SOURCE
+    assert "one-directional containment" in claim.evidence.message
+    assert "0.9870" in claim.evidence.message
+    assert CANONICAL in claim.evidence.message
+
+
 def test_duplicate_claim_shape(tmp_path):
     receipt = _overlap_receipt(tmp_path)
     config = _duplicate_config(receipt)

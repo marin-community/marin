@@ -13,7 +13,10 @@ maintained landing.
 
 Three reasons are implemented: ``duplicate-of-source`` (a canonical keeper plus a
 sealed overlap/census/provenance receipt — an overlap-shaped receipt's
-duplicate verdict must name the canonical keeper as the counterpart),
+duplicate verdict must name the canonical keeper as the counterpart, and a
+coordinator-ruled containment satisfies the check in its place: the source's
+content measured into the Available keeper at or above the duplicate threshold,
+the subset reading a family's partial-overlap members close under),
 ``license-ban`` (the sealed license assessment; the claim carries the
 receipt-backed preserve-measured-population binding the taxonomy requires) and
 ``delivery-contract-missing`` (a sealed census measuring the population's rows
@@ -44,6 +47,7 @@ from taskcompendium.source_fingerprints import DuplicateLabel
 
 from experiments.post_training.task_curation.claim_retirement import CLAIMS_DOCUMENT_RELPATH
 from experiments.post_training.task_curation.fingerprint_refresh import refresh_fingerprints
+from experiments.post_training.task_curation.task_neighbors import DUPLICATE_THRESHOLD
 
 STATUS_EXTRAS_OUTPUT = "infra/marina/apps/rl_data_catalog/dist/measurements/source-status-extras.json"
 CLOSURE_TEST_COMMAND = (
@@ -151,7 +155,14 @@ def duplicate_counterpart_violation(receipt_bytes: bytes, source_id: str, canoni
 
     A census or provenance receipt carries no reviews block and binds as plain
     provenance; an overlap-shaped receipt must name the canonical keeper as the
-    duplicate verdict's counterpart.
+    duplicate verdict's counterpart. A coordinator-ruled containment also
+    satisfies the check: the source's content is measured into the canonical
+    keeper (source→canonical at or above the duplicate threshold) without the
+    reverse — a subset member of a family whose every task the keeper already
+    serves. A reverse-direction-only match (canonical→source at or above the
+    threshold while the source's own content measures below it) still refuses:
+    that direction proves the keeper contains the source's neighborhood, not
+    that the source's tasks are served.
     """
     try:
         document = json.loads(receipt_bytes)
@@ -165,8 +176,64 @@ def duplicate_counterpart_violation(receipt_bytes: bytes, source_id: str, canoni
         if {similarity.get("left"), similarity.get("right")} == {source_id, canonical_source_id}:
             if row.get("verdict", {}).get("label") == DuplicateLabel.DUPLICATE.value:
                 return None
+            if contained_in_canonical(row, source_id, canonical_source_id):
+                return None
             return "the receipt pairs the source with its canonical keeper at a non-duplicate verdict"
     return f"the overlap receipt carries no duplicate verdict pairing {source_id} with {canonical_source_id}"
+
+
+def contained_in_canonical(row: dict, source_id: str, canonical_source_id: str) -> bool:
+    """One ruled containment reading of an overlap row's measured directions.
+
+    The duplicate verdict is bidirectional by definition; the containment
+    reading accepts the forward direction alone — the source's content
+    measured into the canonical keeper at or above the duplicate threshold —
+    because a subset's every task is served by the keeper regardless of how
+    much of the keeper it accounts for. The measured fractions are exact in
+    these receipts (the confidence bounds equal the point estimates), so the
+    forward fraction alone decides. A reverse-direction-only match (the keeper
+    into the source) does not satisfy this reading.
+    """
+    fraction = forward_fraction(row, source_id, canonical_source_id)
+    return fraction is not None and fraction >= DUPLICATE_THRESHOLD
+
+
+def forward_fraction(row: dict, source_id: str, canonical_source_id: str) -> float | None:
+    """The overlap row's source→canonical measured fraction, when it pairs them.
+
+    Directional: the pair's left/right orientation selects which measured
+    direction is the source's content flowing into the canonical keeper.
+    Returns None when the row pairs other sources or carries no numeric
+    fraction.
+    """
+    similarity = row.get("similarity", {})
+    measurement = row.get("measurement", {})
+    left, right = similarity.get("left"), similarity.get("right")
+    if (left, right) == (source_id, canonical_source_id):
+        fraction = measurement.get("left_to_right", {}).get("fraction")
+    elif (left, right) == (canonical_source_id, source_id):
+        fraction = measurement.get("right_to_left", {}).get("fraction")
+    else:
+        return None
+    return fraction if isinstance(fraction, (int, float)) else None
+
+
+def contained_in_canonical_row(receipt_bytes: bytes, source_id: str, canonical_source_id: str) -> float | None:
+    """The receipt's measured source→canonical fraction, for the claim record."""
+    try:
+        document = json.loads(receipt_bytes)
+    except json.JSONDecodeError:
+        return None
+    reviews = document.get("reviews")
+    if not isinstance(reviews, list):
+        return None
+    for row in reviews:
+        if not isinstance(row, dict) or row.get("verdict", {}).get("label") == DuplicateLabel.DUPLICATE.value:
+            continue
+        fraction = forward_fraction(row, source_id, canonical_source_id)
+        if fraction is not None and fraction >= DUPLICATE_THRESHOLD:
+            return fraction
+    return None
 
 
 def closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> ExclusionClaim:
@@ -189,12 +256,26 @@ def _closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusi
         )
         if violation:
             raise ValueError(violation)
+        containment = contained_in_canonical_row(
+            receipt_bytes, config.source_id, config.duplicate_of_source.canonical_source_id
+        )
         message = (
             f"Coordinator ruling: {config.ruling} The sealed receipt proves duplicate-of-source against the "
             f"canonical keeper {config.duplicate_of_source.canonical_source_id}, which stays canonical for the "
             f"shared tasks. Clears when a replacement ruling admits {config.source_id} with the pairs "
             f"acknowledged or retires {config.duplicate_of_source.canonical_source_id} in favor of {config.source_id}."
         )
+        if containment is not None:
+            message = (
+                f"Coordinator ruling: {config.ruling} The sealed receipt proves duplicate-of-source through "
+                f"one-directional containment: {config.source_id} measures into the canonical keeper "
+                f"{config.duplicate_of_source.canonical_source_id} at {containment:.4f} content-nn-v4 forward "
+                f"overlap (at or above the {DUPLICATE_THRESHOLD} duplicate threshold; the reverse direction "
+                "measures below it — a subset whose every task the Available keeper already serves). "
+                f"The keeper stays canonical for the shared tasks. Clears when a replacement ruling admits "
+                f"{config.source_id} with the pairs acknowledged or retires "
+                f"{config.duplicate_of_source.canonical_source_id} in favor of {config.source_id}."
+            )
         return ExclusionClaim(
             reason=ExclusionReason.DUPLICATE_OF_SOURCE,
             evidence=ExclusionEvidence(
