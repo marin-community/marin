@@ -1,4 +1,5 @@
 const FAVORITES_KEY = "marin.review-queue.favorites.v1";
+const REVIEWER_KEY = "marin.review-queue.reviewer";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
 const FIRST_REVIEW = "first-review";
@@ -27,12 +28,12 @@ function ageDays(pr) {
   return Math.max(0, Math.floor((Date.now() - Date.parse(pr.created_at)) / 86400000));
 }
 
-function queueActivity(pr, reviewer) {
+function queueActivity(pr, reviewer, reviewStatus) {
   if (pr.activity == null) return ["checking", "Checking activity"];
   const others = Object.entries(pr.activity).filter(([login]) => login !== reviewer);
   if (others.some(([, kind]) => kind === "approved")) return ["other-approval", "Approved by someone else"];
   if (others.length) return ["other-feedback", "Feedback from someone else"];
-  if (!Object.keys(pr.activity).length && pr.reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
+  if (!Object.keys(pr.activity).length && reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
   return null;
 }
 
@@ -43,21 +44,13 @@ function statusPill(kind, label) {
   return status;
 }
 
-function prRow(pr, reviewer) {
-  const row = document.createElement("div");
+function prRow(pr, statuses = [], tag = "div") {
+  const row = document.createElement(tag);
   row.className = "pr-row";
   const subject = document.createElement("span");
   subject.className = "pr-subject";
   subject.append(link(pr.html_url, `#${pr.number} ${pr.title}`, "pr-title"));
-  if (reviewer) {
-    const activity = queueActivity(pr, reviewer);
-    if (activity?.[0] === FIRST_REVIEW) {
-      subject.append(statusPill(...activity));
-    } else {
-      subject.append(statusPill(pr.reviewStatus, pr.reviewStatus === PENDING ? "Pending" : "Reviewed"));
-      if (activity) subject.append(statusPill(...activity));
-    }
-  }
+  for (const status of statuses) subject.append(statusPill(...status));
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
@@ -96,6 +89,45 @@ function emptyMessage(list, message) {
   empty.className = "empty";
   empty.textContent = message;
   list.append(empty);
+}
+
+function normalizeHandle(value) {
+  const handle = value?.trim().replace(/^@/, "").toLowerCase();
+  return GITHUB_HANDLE.test(handle ?? "") ? handle : "";
+}
+
+function renderPendingReviews(reviewer, group, ready, unavailable) {
+  if (!reviewer) return;
+  const panel = $("pending-requests");
+  if (!ready) {
+    panel.replaceChildren();
+    emptyMessage(panel, unavailable ? "Queue unavailable." : `Loading review requests for @${reviewer}…`);
+    return;
+  }
+
+  const pending = (group?.openPulls ?? [])
+    .filter((pr) => pr.reviewStatus === PENDING)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const focusedLink = panel.contains(document.activeElement) ? document.activeElement.href : null;
+  panel.replaceChildren();
+  if (!pending.length) {
+    emptyMessage(panel, `No open PRs awaiting review from @${reviewer}.`);
+  } else {
+    const heading = document.createElement("h3");
+    heading.className = "pending-heading";
+    heading.textContent = `@${reviewer} · ${pending.length} pending ${pending.length === 1 ? "PR" : "PRs"}`;
+    const list = document.createElement("ul");
+    list.className = "pending-list";
+    for (const pr of pending) {
+      const activity = queueActivity(pr, reviewer, PENDING);
+      list.append(prRow(pr, activity ? [activity] : [], "li"));
+    }
+    panel.append(heading, list);
+  }
+  if (focusedLink) {
+    const nextFocus = [...panel.querySelectorAll("a")].find((link) => link.href === focusedLink);
+    (nextFocus ?? $("reviewer-handle")).focus({ preventScroll: true });
+  }
 }
 
 function loadFavorites() {
@@ -178,7 +210,13 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
   }
   for (const pr of openPulls.toSorted((a, b) => (
     Number(b.reviewStatus === PENDING) - Number(a.reviewStatus === PENDING) || a.created_at.localeCompare(b.created_at)
-  ))) requestsList.append(prRow(pr, handle));
+  ))) {
+    const activity = queueActivity(pr, handle, pr.reviewStatus);
+    const status = [pr.reviewStatus, pr.reviewStatus === PENDING ? "Pending" : "Reviewed"];
+    const statuses = activity?.[0] === FIRST_REVIEW ? [] : [status];
+    if (activity) statuses.push(activity);
+    requestsList.append(prRow(pr, statuses));
+  }
   if (history.length) {
     const heading = document.createElement("h3");
     heading.textContent = "Recent reviews";
@@ -242,7 +280,7 @@ function reviewerGroups(prs, stats, favorites) {
 }
 
 function sortedReviewers(groups, favorites, order) {
-  return groups.sort((a, b) => {
+  return groups.toSorted((a, b) => {
     const pinned = Number(favorites.has(b.name.toLowerCase())) - Number(favorites.has(a.name.toLowerCase()));
     if (pinned) return pinned;
     const byName = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
@@ -256,13 +294,12 @@ function sortedReviewers(groups, favorites, order) {
   });
 }
 
-function renderReviewers(prs, stats, favorites, expanded, toggleFavorite, order) {
-  const groups = sortedReviewers(reviewerGroups(prs, stats, favorites), favorites, order);
+function renderReviewers(groups, favorites, expanded, toggleFavorite, order) {
   const query = $("search").value.trim().toLowerCase();
   const list = $("reviewers");
   const focused = document.activeElement?.dataset.focus;
   list.replaceChildren();
-  const visible = groups.filter(({ name }) => name.toLowerCase().includes(query));
+  const visible = sortedReviewers(groups, favorites, order).filter(({ name }) => name.toLowerCase().includes(query));
   if (!visible.length) emptyMessage(list, query ? "No matching reviewer in the queue." : "No open reviews.");
   for (const item of visible) list.append(reviewerEntry(item, favorites, expanded, toggleFavorite));
   if (focused) list.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -336,13 +373,30 @@ function renderSyncStatus(queue) {
 
 function startReviewQueue() {
   let current = { prs: [], stats: {}, refreshed_at: null };
+  let groups = [];
+  let unavailable = false;
   let order = { column: "name", direction: 1 };
   let timer;
   const favorites = loadFavorites();
   const expanded = new Set();
+  const reviewerInput = $("reviewer-handle");
+  const url = new URL(window.location.href);
+  let reviewer = normalizeHandle(url.searchParams.get("reviewer")) || normalizeHandle(localStorage.getItem(REVIEWER_KEY));
 
-  function render() {
-    renderReviewers(current.prs, current.stats, favorites, expanded, toggleFavorite, order);
+  function renderPending() {
+    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
+    renderPendingReviews(reviewer, group, Boolean(current.refreshed_at), unavailable);
+  }
+
+  function renderWorkload() {
+    if (current.refreshed_at) renderReviewers(groups, favorites, expanded, toggleFavorite, order);
+  }
+
+  function updateGroups() {
+    groups = reviewerGroups(current.prs, current.stats, favorites);
+    const handles = groups.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
+    $("reviewer-handles").replaceChildren(...handles.map((handle) => new Option(handle, handle)));
+    renderWorkload();
   }
 
   function changeSort(column, direction) {
@@ -356,7 +410,7 @@ function startReviewQueue() {
       button.dataset.direction = active ? (direction === 1 ? "ascending" : "descending") : "";
       button.setAttribute("aria-label", active ? `${button.textContent}, ${button.dataset.direction}` : button.textContent);
     }
-    if (current.refreshed_at) render();
+    renderWorkload();
   }
 
   function toggleFavorite(name) {
@@ -364,7 +418,7 @@ function startReviewQueue() {
     if (favorites.has(key)) favorites.delete(key);
     else favorites.add(key);
     localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
-    render();
+    updateGroups();
     if (document.activeElement === document.body) $("search").focus({ preventScroll: true });
   }
 
@@ -373,7 +427,8 @@ function startReviewQueue() {
     const changed = JSON.stringify(next) !== JSON.stringify(current);
     current = next;
     if (current.refreshed_at && changed) {
-      render();
+      updateGroups();
+      renderPending();
       renderOtherQueues(current.prs);
     }
     renderSyncStatus(current);
@@ -381,6 +436,8 @@ function startReviewQueue() {
 
   async function refresh() {
     clearTimeout(timer);
+    unavailable = false;
+    if (!current.refreshed_at) renderPending();
     $("refresh").disabled = true;
     try {
       await loadQueue();
@@ -393,6 +450,8 @@ function startReviewQueue() {
     } catch (error) {
       $("updated").textContent = `${error.message}${current.refreshed_at ? " Showing the last loaded queue." : ""}`;
       if (!current.refreshed_at) {
+        unavailable = true;
+        renderPending();
         $("reviewers").replaceChildren();
         emptyMessage($("reviewers"), "Queue unavailable.");
       }
@@ -402,8 +461,26 @@ function startReviewQueue() {
     }
   }
 
+  reviewerInput.value = reviewer;
+  reviewerInput.addEventListener("input", () => reviewerInput.setCustomValidity(""));
+  $("reviewer-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const handle = normalizeHandle(reviewerInput.value);
+    if (!handle) {
+      reviewerInput.setCustomValidity("Enter a GitHub handle, such as @octocat.");
+      reviewerInput.reportValidity();
+      return;
+    }
+    reviewer = handle;
+    reviewerInput.value = handle;
+    localStorage.setItem(REVIEWER_KEY, handle);
+    const queueUrl = new URL(window.location.href);
+    queueUrl.searchParams.set("reviewer", handle);
+    window.history.replaceState(null, "", queueUrl);
+    renderPending();
+  });
   $("refresh").addEventListener("click", refresh);
-  $("search").addEventListener("input", render);
+  $("search").addEventListener("input", renderWorkload);
   for (const [column, { label, direction }] of Object.entries(sortColumns)) {
     const option = new Option(column === "name" ? "Name" : label, column);
     $("sort").append(option);

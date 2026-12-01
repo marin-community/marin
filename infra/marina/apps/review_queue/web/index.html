@@ -18,7 +18,7 @@
       <section class="intro" aria-labelledby="page-title">
         <div class="intro-copy">
           <h1 id="page-title">Review queue<span class="title-period">.</span></h1>
-          <p class="lede">See who is reviewing open PRs before asking for another.</p>
+          <p class="lede">Find PRs awaiting your review and see how work is shared across reviewers.</p>
         </div>
         <div class="controls">
           <div class="sync-status">
@@ -26,13 +26,29 @@
             <progress id="sync-progress" value="0" max="1" aria-label="PR metadata synced" hidden></progress>
             <span id="updated" class="updated" aria-live="polite"></span>
           </div>
-          <button id="refresh" type="button">Refresh</button>
+          <button id="refresh" class="primary-button" type="button">Refresh</button>
+        </div>
+      </section>
+
+      <section class="pending-queue" aria-labelledby="pending-title">
+        <div class="section-heading">
+          <h2 id="pending-title">Pending reviews</h2>
+          <form id="reviewer-form" class="filters" action="" method="get">
+            <label class="filter-label">GitHub handle
+              <input id="reviewer-handle" name="reviewer" type="text" list="reviewer-handles" placeholder="e.g. @octocat" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            </label>
+            <datalist id="reviewer-handles"></datalist>
+            <button type="submit" class="primary-button">Show queue</button>
+          </form>
+        </div>
+        <div id="pending-requests" class="pending-requests" aria-live="polite">
+          <p class="empty">Enter a GitHub handle to see open PRs awaiting their review.</p>
         </div>
       </section>
 
       <section class="queue" aria-labelledby="queue-title">
         <div class="section-heading">
-          <div><h2 id="queue-title">Reviewers</h2><p id="history-window" class="window-note"></p></div>
+          <div><h2 id="queue-title">Reviewer workload</h2><p id="history-window" class="window-note"></p></div>
           <div class="filters">
             <label class="filter-label">Find or star a handle <input id="search" type="search" placeholder="Search reviewers" autocomplete="off"></label>
             <label class="filter-label mobile-sort">Sort by
