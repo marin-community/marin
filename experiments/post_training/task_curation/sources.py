@@ -5,6 +5,7 @@
 
 from dataclasses import replace
 from functools import lru_cache
+from logging import getLogger
 from pathlib import Path
 
 from finestore.rl.curation import OversightLevel, WithinSourceDedupEvidence
@@ -115,7 +116,10 @@ from experiments.post_training.task_curation.exclusion_registry import (
     preserves_measured_population,
 )
 from experiments.post_training.task_curation.grading_binding import bind_grading_census
-from experiments.post_training.task_curation.ingest_registration import registered_sources
+from experiments.post_training.task_curation.ingest_registration import (
+    registered_sources,
+    repair_admission_source_ids,
+)
 from experiments.post_training.task_curation.lexical_binding import bind_lexical_measurement
 from experiments.post_training.task_curation.lexical_policy import source_lexical_use
 from experiments.post_training.task_curation.license_binding import (
@@ -141,6 +145,8 @@ from experiments.post_training.task_curation.remediation_binding import (
 from experiments.post_training.task_curation.retirement import retired_admission_source_ids
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.within_source_binding import bind_within_source_dedup, read_dedup_receipts
+
+logger = getLogger(__name__)
 
 CASCADE_RETAINED_SUBSETS = ("multi-domain-RL", "MOPD")
 
@@ -677,6 +683,14 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
         raise ValueError("A source cannot select both empty and admitted oracle releases")
     originals = sources_before_oracle_filtration(candidate_dedup=candidate_dedup)
     sources = dict(originals)
+    # A registered repair admission supersedes the source's original-admission
+    # receipt chains: the qualified retained binding is the live population, and a
+    # ruled drop or re-pin legitimately moves the measured state away from the
+    # pre-repair population the old receipt recorded. Bind while the receipt still
+    # describes the source (some sample panels pin the oracle-bound release); fall
+    # back to the unbound entry when it no longer does — qualified_source re-binds
+    # the retained pin either way.
+    superseded = repair_admission_source_ids()
     # Ordinary claims skip admission-evidence bindings. Explicit execution and
     # license exclusions preserve those bindings as population lineage. The
     # claims-registry exclusion is the status, and the evidence re-seals at its
@@ -690,10 +704,22 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
     for source_id, receipt in receipts.items():
         if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
+        if source_id in superseded:
+            try:
+                sources[source_id] = bind_oracle_filtered_release(sources[source_id], receipt)
+            except ValueError as error:
+                logger.info("Superseding %s's empty-release receipt binding: %s", source_id, error)
+            continue
         sources[source_id] = bind_oracle_filtered_release(sources[source_id], receipt)
     for source_id, receipt in admitted.items():
         if source_id not in sources or source_id in claim_carried:
             continue  # the R40 freeze routes sources admitted after the cut to R41
+        if source_id in superseded:
+            try:
+                sources[source_id] = bind_oracle_admitted_release(sources[source_id], receipt)
+            except ValueError as error:
+                logger.info("Superseding %s's oracle-admission receipt binding: %s", source_id, error)
+            continue
         sources[source_id] = bind_oracle_admitted_release(sources[source_id], receipt)
     sources = {source_id: crosscode_python_repair.bind_source(source) for source_id, source in sources.items()}
     # The oracle-flow conversion admissions (the 2026-11-26 base-pinned conversions):

@@ -4,6 +4,7 @@
 """Read Atlas ingest qualifications through the existing retained-source binding."""
 
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 from finestore.rl.curation import TaskFormat
@@ -116,3 +117,18 @@ def registered_sources(sources: dict[str, RlDataSource]) -> dict[str, RlDataSour
             )
         result[source_id] = qualified_source(record)
     return result
+
+
+@cache
+def repair_admission_source_ids() -> frozenset[str]:
+    """The sources a registered repair admission replaces with its retained binding.
+
+    A landed repair supersedes the source's original-admission receipt chains: the
+    qualified retained binding is the source's live population, so the legacy
+    oracle-admission binding no longer applies (its population is the pre-repair
+    one, and a ruled drop or re-pin legitimately moves the source's measured
+    state away from it).
+    """
+    documents = {path.name: read_registry_json(path) for path in sorted(REGISTRATION_DIRECTORY.glob("*.json"))}
+    records = receipts_from_documents(documents, IngestAdmission, "ingest admission")
+    return frozenset(source_id for source_id, record in records.items() if record.policy.mode is IngestMode.REPAIR)
