@@ -115,11 +115,11 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
 @pytest.mark.parametrize(
     ("decorator", "flags", "expected_tags", "expected_description"),
     [
-        (rl_build_options, [], job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_RL), None),
+        (rl_build_options, [], job_pb2.JobTags(category="rl"), None),
         (
             rl_build_options(tracking_category="evaluation"),
             [],
-            job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION),
+            job_pb2.JobTags(category="evaluation"),
             None,
         ),
         (
@@ -133,7 +133,7 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
                 "Canary run",
             ],
             job_pb2.JobTags(
-                category=job_pb2.JOB_CATEGORY_CI_TESTING,
+                category="ci-testing",
                 gh_issue="https://github.com/marin-community/marin/issues/7",
             ),
             "Canary run",

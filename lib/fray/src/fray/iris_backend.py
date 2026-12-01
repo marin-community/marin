@@ -39,9 +39,9 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.platforms.k8s.coreweave_topology import COSCHEDULE_LEAFGROUP, gpu_gang_coscheduling_level
 from iris.cluster.types import (
-    JOB_CATEGORIES,
     CoschedulingConfig,
     EnvironmentSpec,
+    JobCategory,
     ResourceSpec,
     gh_issue_url,
     tpu_device,
@@ -174,10 +174,10 @@ def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | Non
     """
     if tracking_category is None and tracking_gh_issue is None:
         return None
-    if tracking_category is not None and tracking_category not in JOB_CATEGORIES:
-        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {sorted(JOB_CATEGORIES)}")
+    if tracking_category is not None and tracking_category not in JobCategory:
+        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {', '.join(JobCategory)}")
     return job_pb2.JobTags(
-        category=JOB_CATEGORIES[tracking_category] if tracking_category is not None else None,
+        category=tracking_category,
         gh_issue=gh_issue_url(tracking_gh_issue) if tracking_gh_issue is not None else None,
     )
 

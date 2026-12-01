@@ -159,7 +159,7 @@ ORDER BY accelerator_hours DESC;
 
 `iris.controller_db__job_config.tags` holds the job's tags as a JSON object
 (keys `category` and `gh_issue`; `json_get(tags, 'category')`),
-copied as written with the category as its lowercase name (`pre-training`) and
+copied as written with the category as its `JobCategory` value (`pre-training`) and
 `gh_issue` as the issue URL (`https://github.com/<owner>/<repo>/issues/<n>`), or NULL for an untagged job; jobs submitted before tags existed are
 untagged. `description` is the job's own free-form description, copied as
 written, or NULL; a child job does not carry its parent's, so join to the root

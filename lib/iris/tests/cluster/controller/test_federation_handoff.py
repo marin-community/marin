@@ -426,7 +426,7 @@ def test_a_federated_job_carries_its_tags_and_description_to_the_peer(tmp_path, 
         manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
 
         request = _cluster_pinned_request("fed-tags")
-        request.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION))
+        request.tags.CopyFrom(job_pb2.JobTags(category="evaluation"))
         request.description = "Sweep sizes."
         parent_service.launch_job(request, None)
         promote_queued_federation(manager, parent_state)

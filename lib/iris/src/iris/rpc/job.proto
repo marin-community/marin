@@ -721,42 +721,13 @@ enum EgressPolicy {
   EGRESS_POLICY_ALLOWLIST = 4;
 }
 
-// The kind of work a job does. On a root job it is what the whole job tree is
-// for; on a child job, what that child does. The controller refuses a value
-// not listed here. Each value's lowercase name is stored in the controller DB
-// and kept in Finelog permanently, so once released, values may be added but
-// never renamed or removed.
-enum JobCategory {
-  JOB_CATEGORY_UNSPECIFIED = 0;
-  // Base and MoE language-model training.
-  JOB_CATEGORY_PRE_TRAINING = 1;
-  // Supervised and preference fine-tuning (SFT, DPO).
-  JOB_CATEGORY_SFT = 2;
-  // Reinforcement learning runs.
-  JOB_CATEGORY_RL = 3;
-  // Benchmark and eval runs, and the harness or scoring job itself.
-  JOB_CATEGORY_EVALUATION = 4;
-  // Download, normalization, dedup, decontamination, tokenization and
-  // synthetic data pipelines.
-  JOB_CATEGORY_DATA_PROCESSING = 5;
-  // Inference servers and their workers; on a root job, a standing service.
-  JOB_CATEGORY_INFERENCE = 6;
-  // A training job, usually a child job of a pre-training, SFT, or RL job.
-  JOB_CATEGORY_TRAINING = 7;
-  // Canaries, ferries, CI and smoke runs.
-  JOB_CATEGORY_CI_TESTING = 8;
-  // Dev sessions, interactive and one-off engineering runs, ad hoc benchmarks.
-  JOB_CATEGORY_DEVELOPMENT = 9;
-  // Platform services, dashboards and maintenance jobs.
-  JOB_CATEGORY_INFRASTRUCTURE = 10;
-}
-
 // A job's classification, for compute accounting. Written to the Finelog
 // iris.controller_db__job_config table's tags column as a JSON object; empty fields
-// are omitted, and the category is its lowercase name (JOB_CATEGORY_PRE_TRAINING
-// is "pre-training").
+// are omitted.
 message JobTags {
-  JobCategory category = 1;
+  // The kind of work the job does: a value of iris.cluster.types.JobCategory
+  // ("pre-training"). The controller refuses any other value.
+  string category = 1;
   // The GitHub issue the job is for, as its URL
   // (https://github.com/<owner>/<repo>/issues/<n>); the controller refuses any
   // other form (iris.cluster.types.GH_ISSUE_URL).

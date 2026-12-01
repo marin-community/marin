@@ -59,7 +59,7 @@ def _fully_populated_request(job_id: JobName) -> controller_pb2.Controller.Launc
             job_pb2.EgressRule(cidr="203.0.113.0/24"),
         ],
         tags=job_pb2.JobTags(
-            category=job_pb2.JOB_CATEGORY_PRE_TRAINING,
+            category="pre-training",
             gh_issue="https://github.com/marin-community/marin/issues/1",
         ),
         description="Sweep tokenizer sizes.",
