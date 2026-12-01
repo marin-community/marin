@@ -377,6 +377,7 @@ def _replica_collectives(hlo: str, mesh) -> list[Collective]:
     return out
 
 
+@pytest.mark.timeout(180)
 def test_microbatched_step_matches_the_whole_batch(accumulation_runs):
     # Two microbatches of unequal routed tokens give the whole batch's loss, metrics and (through SGD) gradients:
     # each microbatch's loss share and the once-per-step reduction of the float32 sums reorder sums only (8.6e-8
@@ -392,6 +393,7 @@ def test_microbatched_step_matches_the_whole_batch(accumulation_runs):
     assert max(errors.values()) <= 1e-6, errors
 
 
+@pytest.mark.timeout(180)
 def test_zero1_matches_microbatching_and_crosses_the_replicas_once(accumulation_runs):
     # In mixed precision: float32 parameters, optimizer state and sums, a bfloat16 compute copy.
     microbatched, zero1 = accumulation_runs((2, False, MIXED_POLICY), (2, True, MIXED_POLICY))

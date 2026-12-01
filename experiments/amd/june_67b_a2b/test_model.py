@@ -65,6 +65,7 @@ def _loss_and_grads(params_like, tokens, loss_weight, mask):
     return value, metrics, grads, all_reduces
 
 
+@pytest.mark.timeout(180)
 def test_amd_model_trains_like_june_from_the_same_parameters():
     with use_test_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
         tokens = jax.random.randint(jax.random.key(1), (BATCH, CONFIG.max_seq_len), 0, CONFIG.vocab_size)
