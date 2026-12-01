@@ -219,9 +219,16 @@ class HarborDataset:
         return self.images or self.recipe
 
 
-def huggingface_packages(repo: str, revision: str) -> HarborRepoSource:
-    """The packages of a Hugging Face dataset repository at a full commit, one top-level directory each."""
-    return HarborRepoSource(repo, revision, read=package_rows)
+def huggingface_packages(
+    repo: str,
+    revision: str,
+    *,
+    root: str = "",
+    recursive: bool = False,
+    split: str | None = None,
+) -> HarborRepoSource:
+    """The packages of a Hugging Face dataset repository at a full commit."""
+    return HarborRepoSource(repo, revision, read=package_rows, root=root, recursive=recursive, split=split)
 
 
 def github_packages(
