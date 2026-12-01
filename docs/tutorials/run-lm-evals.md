@@ -225,7 +225,10 @@ Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 Curated agent benchmarks on Daytona use the same eval-org key as Harbor:
 `DAYTONA_EVAL_API_KEY` from the launch environment, then the `DAYTONA_EVAL_API_KEY`
 secret in the `hai-gcp-models` GCP project. The evaluation worker receives it as its
-`DAYTONA_API_KEY` secret and may reach `app.daytona.io`. Judged agent graders use the
+`DAYTONA_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on
+Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
+the agent's changes execute only on Daytona. Graders run on the task machines' backend
+in general, and in the worker's local sandbox when a run has no task machines. Judged agent graders use the
 curated `judge`, `judge_endpoint` and `judge_api_key` run settings; task machines
 receive no judge credentials.
 
@@ -284,6 +287,33 @@ Means, instruction weights, classification rates, perplexity and grouped scores 
 from protocol metadata. Dataset snapshot identities and the summary revision keep
 different protocols distinct in dashboard comparisons. See
 [evaluation tasks](../references/evaluation-tasks.md) for the raw contract.
+
+### Review a launch in EvalDash
+
+Open [EvalDash](https://marina.oa.dev/evaldash/) and paste the launch ID into
+**Search runs**. **Launches** groups evaluations that share a launch ID.
+Open a launch title to see its evaluations and their status. To find failures
+across launches, open **All runs**, clear any launch or search filter, and set
+**Filters → Status** to `failed`. Copy the URL to share that search.
+
+![Recent evaluation launches with their completion counts](../images/evaldash-launches.png)
+
+Open a run to see its score, interval, and any ungraded items. **Samples**
+opens its recorded examples. Choose **Incorrect** and **Open viewer** to
+inspect a prediction alongside the reference answer and the grader's evidence.
+
+![A graded MMLU sample with the predicted and target choices marked](../images/evaldash-sample.png)
+
+For a head-to-head review, open **Compare**, choose two to four models and
+select a benchmark. **Shared only** lists settings scored by every model.
+**All recorded** includes settings with partial coverage and shows the model count beside each. For
+a review starting from one specific setting, find it in **Benchmarks**, then
+check the models and choose **Compare**.
+
+Follow one model’s symbol down the overview to scan its scores.
+Choose a benchmark and **Fit to scores** to inspect small
+differences and their intervals. **Full scale** restores the full percentage
+axis for binary metrics. Open a source link to inspect the run behind an estimate.
 
 ## Use the shared launcher in a pipeline
 
