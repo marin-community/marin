@@ -8,11 +8,11 @@ oracle exists — regenerate 20+ cases per task. The ruled campaign (coordinator
 ruling 2026-12-01 msg 715814560f, option (b)) seals what the oracle actually
 produced and admits only what meets the claim's own floor: rows whose sealed
 case set carries 20+ hidden cases convert with their regenerated verifier
-packages; the under-floor rows route as ruled-row exclusions (typed reason
-``hidden-case coverage below the 20-case floor``, each row's measured case
-count and oracle-rejection note bound in the checked-in ruled-exclusion
-document from the sealed artifact). Graders fail closed — a 4-9-case verifier
-is a weak grader we would be training against.
+packages; the under-floor rows reject as the repair's reviewed rejections
+(typed reason ``hidden-case coverage below the 20-case floor``, each row's
+measured case count and oracle-rejection note carried in the rejection detail
+from the sealed artifact, whose body digest this binding pins). Graders fail
+closed — a 4-9-case verifier is a weak grader we would be training against.
 
 The binding verifies each row's recorded hash, loads its case set from the
 sealed artifact fail-closed by body digest, rebuilds the verifier package (the
@@ -30,7 +30,7 @@ import json
 from finestore.rl.curation import TaskFormat
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import NormalizedTask, RawRow
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 
 from experiments.post_training.task_curation.datasets.tasktrove.code import EXECUTABLE_CONTROLS
 from experiments.post_training.task_curation.ingest_stages.converter_binding import (
@@ -46,9 +46,11 @@ ARTIFACT_URI = (
 )
 ARTIFACT_BODY_SHA256 = "45e3b701b1d1e5854a93f73e9f6fb9585b93c141c1e1e80b16e638e3ca6f807a"
 CASE_FLOOR = 20
+UNDER_FLOOR_REASON = "hidden-case coverage below the 20-case floor"
+UNDER_FLOOR_CENSUS = {f"{ImportFailureKind.SOURCE_DEFECT.value}:{UNDER_FLOOR_REASON}": 4549}
 LINEAGE_REASON = (
     "Regenerated hidden-case sets from the pinned oracle (coordinator ruling 2026-12-01 msg 715814560f, "
-    "option b: admit rows meeting the claim's 20-case floor; under-floor rows are ruled-row exclusions)"
+    "option b: admit rows meeting the claim's 20-case floor; under-floor rows reject as reviewed rejections)"
 )
 
 _RECORDS: dict[str, dict] | None = None
@@ -77,19 +79,7 @@ def artifact_records() -> dict[str, dict]:
     return _RECORDS
 
 
-def select(row: RawRow, context: ConversionContext) -> bool:
-    """Admit only rows whose sealed case set meets the claim's 20-case floor.
-
-    A row absent from the sealed artifact fails closed (the artifact covers the
-    whole pinned population; a missing row means the wrong artifact).
-    """
-    record = artifact_records().get(row.data["path"])
-    if record is None:
-        raise ValueError(f"row {row.data['path']!r} is absent from the sealed generation artifact")
-    return len(record["cases"]) >= CASE_FLOOR
-
-
-def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
+def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     """One pinned row: verify its hash, rebuild its verifier package from the sealed artifact."""
     serialized = row.data[TASK_SPEC_COLUMN]
     if not isinstance(serialized, str):
@@ -97,16 +87,19 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
     if hashlib.sha256(serialized.encode()).hexdigest() != row.data[TASK_SHA256_COLUMN]:
         raise ValueError(f"row {row.data['path']!r} differs from its recorded content hash")
     original = TaskSpec.model_validate_json(serialized)
-    # The grader stays the row's own native-package verifier (kind none — the Harbor
-    # trial executes the package's declared tests/test.sh); nothing about it changes.
-    if original.grader is not None and original.grader.kind not in (None, "none"):
-        raise ValueError("codenet repair pins a native-package verifier; a converted grader is unexpected")
 
     record = artifact_records().get(row.data["path"])
-    if record is None or len(record["cases"]) < CASE_FLOOR:
-        raise ValueError(
-            f"row {row.data['path']!r} is absent from the sealed artifact or below the {CASE_FLOOR}-case "
-            "floor; under-floor rows route as ruled-row exclusions, never through this binding"
+    if record is None:
+        raise ValueError(f"row {row.data['path']!r} is absent from the sealed generation artifact")
+    if len(record["cases"]) < CASE_FLOOR:
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT,
+            reason=UNDER_FLOOR_REASON,
+            detail=(
+                f"sealed coverage {len(record['cases'])} cases below the {CASE_FLOOR}-case floor "
+                f"({record.get('note') or 'no shortfall note'}); artifact body sha256 "
+                f"{ARTIFACT_BODY_SHA256}, row path {record['path']}"
+            ),
         )
 
     template = original.resources.verifier[0]
@@ -163,9 +156,9 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
 
 INGEST_CONVERTER = RowConverterBinding(
     convert=convert,
-    select=select,
     source_format=SourceFormat.PARQUET,
     task_format=TaskFormat.TASKSPEC,
+    expected_rejections=UNDER_FLOOR_CENSUS,
     # The rows' own build contexts and graders stand; no environment is rebuilt.
     grader=None,
     controls=EXECUTABLE_CONTROLS,

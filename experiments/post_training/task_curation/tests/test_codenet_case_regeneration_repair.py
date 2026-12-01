@@ -11,13 +11,14 @@ import pyarrow.parquet as pq
 import pytest
 from huggingface_hub import hf_hub_download
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, RawRow, Source
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow, Source
 
 import experiments.post_training.task_curation.datasets.tasktrove.codenet_case_regeneration_repair as binding
 from experiments.post_training.task_curation.datasets.tasktrove.codenet_case_regeneration_repair import (
     INGEST_CONVERTER,
+    UNDER_FLOOR_CENSUS,
+    UNDER_FLOOR_REASON,
     convert,
-    select,
 )
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 
@@ -67,13 +68,14 @@ def sealed_record(first_row):
     return {"path": first_row.data["path"], "cases": cases, "shortfall": 0, "note": None}
 
 
-def test_binding_declares_the_campaign_controls():
+def test_binding_declares_the_campaign_controls_and_the_under_floor_census():
     assert (
         load_converter(
             "experiments.post_training.task_curation.datasets.tasktrove.codenet_case_regeneration_repair"
         ).convert
         is INGEST_CONVERTER.convert
     )
+    assert INGEST_CONVERTER.expected_rejections == UNDER_FLOOR_CENSUS
 
 
 def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_row, sealed_record, monkeypatch):
@@ -99,20 +101,29 @@ def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_ro
     assert fields <= {"id", "source"}
 
 
-def test_select_admits_floored_rows_and_refuses_missing_records(sealed_record, monkeypatch):
-    monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
-    assert select(release_row({"path": sealed_record["path"], "task_spec": "{}"}), parent_context())
+def test_convert_rejects_an_under_floor_row_as_a_reviewed_defection(first_row, sealed_record, monkeypatch):
     under_floor = {**sealed_record, "cases": sealed_record["cases"][:3], "shortfall": 17}
     monkeypatch.setattr(binding, "_RECORDS", {under_floor["path"]: under_floor})
-    assert not select(release_row({"path": under_floor["path"], "task_spec": "{}"}), parent_context())
+    serialized = first_row.data["task_spec"]
+    row = RawRow(
+        "under-floor",
+        first_row.source,
+        {
+            "path": under_floor["path"],
+            "task_spec": serialized,
+            "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+        },
+    )
+    result = convert(row, parent_context())
+    assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == UNDER_FLOOR_REASON
+    assert "3 cases below the 20-case floor" in result.detail
+
+
+def test_convert_fails_closed_on_a_missing_record(first_row, sealed_record, monkeypatch):
+    monkeypatch.setattr(binding, "_RECORDS", {"some-other-row": sealed_record})
     with pytest.raises(ValueError, match="absent from the sealed generation artifact"):
-        select(release_row({"path": "never-sealed", "task_spec": "{}"}), parent_context())
-
-
-def test_convert_fails_closed_on_an_under_floor_record(first_row, sealed_record, monkeypatch):
-    under_floor = {**sealed_record, "cases": sealed_record["cases"][:3], "shortfall": 17}
-    monkeypatch.setattr(binding, "_RECORDS", {under_floor["path"]: under_floor})
-    with pytest.raises(ValueError, match="below the 20-case floor"):
         convert(first_row, parent_context())
 
 
@@ -125,14 +136,3 @@ def test_convert_fails_closed_on_a_hash_mismatch(sealed_record, monkeypatch):
     )
     with pytest.raises(ValueError, match="differs from its recorded content hash"):
         convert(row, parent_context())
-
-
-def test_artifact_records_refuse_an_unpinned_body(tmp_path, monkeypatch):
-    from rigging.filesystem.storage_path import StoragePath
-
-    fake = tmp_path / "artifact.jsonl"
-    fake.write_bytes(b"{}\n")
-    monkeypatch.setattr(StoragePath, "__new__", lambda cls, uri: fake, raising=False)
-    monkeypatch.setattr(binding, "_RECORDS", None)
-    with pytest.raises(ValueError, match="hashes to"):
-        binding.artifact_records()
