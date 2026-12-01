@@ -212,6 +212,127 @@ PYTHON_SESSION_LAUNCHER = (
     "sys.exit(128 - rc if rc < 0 else rc)"
 )
 
+# Static POSIX shell body for timed Iris commands. ``_timed_script`` prepends a short header of ``_sb_*``
+# assignments and ``set -- <argv>`` so no values are interpolated into this script body.
+TIMED_SUPERVISOR = r"""
+_sb_session_entry='printf "%s\n" "$$" > "$1"; _in=$2; _out=$3; _err=$4; shift 4; exec "$@" < "$_in" > "$_out" 2> "$_err"'
+
+_sb_group_alive() {
+    if [ -r /proc/1/stat ]; then
+        sh -c "$_sb_group_probe" shellbox-probe "$1"
+        [ "$?" -ne "$_sb_absent_rc" ]
+    else
+        kill -0 -"$1" 2>/dev/null
+    fi
+}
+
+_sb_start_timer() {
+    (
+        _done=0
+        _spid=
+        # The parent sends SIGTERM as soon as the command exits. If SIGTERM arrives before sleep starts
+        # (or before _spid is set), _done=1 makes the subshell exit immediately instead of sleeping or
+        # signaling a finished process group.
+        trap '_done=1; if [ -n "$_spid" ]; then kill "$_spid" 2>/dev/null; exit 0; fi' TERM
+        [ "$_done" = 1 ] && exit 0
+        sleep "$_sb_limit" &
+        _spid=$!
+        [ "$_done" = 1 ] && { kill "$_spid" 2>/dev/null; exit 0; }
+        wait "$_spid" 2>/dev/null
+        _spid=
+        # Once the deadline expires, ignore late SIGTERM so a racing normal exit cannot abort teardown.
+        trap ':' TERM
+        [ "$_done" = 0 ] || exit 0
+        : > "$_sb_timed_out"
+        # Wait briefly for the foreground launcher to record its PGID when the deadline is very short.
+        _i=0
+        while [ ! -s "$_sb_pgid" ] && [ "$_i" -lt 50 ]; do
+            sleep 0.02
+            _i=$((_i + 1))
+        done
+        if read -r _g < "$_sb_pgid" 2>/dev/null && [ "$_g" -gt 1 ] 2>/dev/null; then
+            kill -TERM -"$_g" 2>/dev/null
+            _i=0
+            while [ "$_i" -lt "$_sb_kill_ticks" ] && _sb_group_alive "$_g"; do
+                sleep "$_sb_poll"
+                _i=$((_i + 1))
+            done
+            if _sb_group_alive "$_g"; then
+                kill -KILL -"$_g" 2>/dev/null
+                _i=0
+                while [ "$_i" -lt "$_sb_drain_ticks" ] && _sb_group_alive "$_g"; do
+                    sleep "$_sb_poll"
+                    _i=$((_i + 1))
+                done
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    _sb_tpid=$!
+}
+
+_sb_run_in_session() {
+    case "$_sb_session_mode" in
+        wait)
+            setsid -w -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            ;;
+        plain)
+            setsid -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            ;;
+        python3)
+            python3 -I -c "$_sb_python_launcher" \
+                sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            ;;
+    esac
+}
+
+_sb_report() {
+    _sb_rc=$1
+    # First check avoids interrupting a timer that already fired and started tearing down the group.
+    if [ ! -f "$_sb_timed_out" ]; then
+        kill -TERM "$_sb_tpid" 2>/dev/null
+        wait "$_sb_tpid" 2>/dev/null
+        # Second check catches a timer that woke and created $_sb_timed_out just before receiving SIGTERM.
+        if [ ! -f "$_sb_timed_out" ]; then
+            if [ -s "$_sb_pgid" ]; then
+                printf '%s %s END\n' "$_sb_exited_marker" "$_sb_rc"
+            else
+                printf '%s\n' "$_sb_launch_failed_marker"
+            fi
+            exit "$_sb_rc"
+        fi
+    fi
+    wait "$_sb_tpid" 2>/dev/null
+    if read -r _sb_g < "$_sb_pgid" 2>/dev/null && [ "$_sb_g" -gt 1 ] 2>/dev/null && ! _sb_group_alive "$_sb_g"; then
+        printf '%s\n' "$_sb_timed_out_marker"
+    fi
+    exit "$_sb_timeout_rc"
+}
+
+: > "$_sb_out" && : > "$_sb_err"
+cd "$_sb_cwd" || { printf '%s 1 END\n' "$_sb_exited_marker"; exit 1; }
+_sb_session_mode=
+if command -v setsid >/dev/null 2>&1; then
+    if setsid -w -- sh -c true >/dev/null 2>&1; then
+        _sb_session_mode=wait
+    elif setsid -- sh -c true >/dev/null 2>&1; then
+        _sb_session_mode=plain
+    fi
+fi
+if [ -z "$_sb_session_mode" ] && command -v python3 >/dev/null 2>&1 && python3 -I -c '' >/dev/null 2>&1; then
+    _sb_session_mode=python3
+fi
+if [ -n "$_sb_session_mode" ]; then
+    _sb_start_timer
+    _sb_run_in_session "$@"
+    _sb_report "$?"
+else
+    "$@" < "$_sb_in" > "$_sb_out" 2> "$_sb_err"
+    _sb_rc=$?
+    printf '%s %s END\n' "$_sb_exited_marker" "$_sb_rc"
+    exit "$_sb_rc"
+fi
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class _CommandExec:
@@ -255,79 +376,28 @@ def _timed_script(
     - No complete marker: teardown could not be confirmed (or no session launcher was available);
       caller closes the sandbox.
     """
-    stdin_q = shlex.quote(stdin_path) if stdin_path is not None else "/dev/null"
-    stdout_q = shlex.quote(stdout_path)
-    stderr_q = shlex.quote(stderr_path)
-    pgid_q = shlex.quote(pgid_path)
-    timed_out_q = shlex.quote(timed_out_path)
-    cwd_q = shlex.quote(cwd)
-    cmd = shlex.join(argv)
-    limit_str = f"{timeout:g}"
-    poll_str = f"{TIMEOUT_POLL_INTERVAL:g}"
-    kill_ticks = max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))
-    drain_ticks = max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))
-    group_probe = shlex.quote(PROBE_PROCESS_GROUP_COMMAND)
-    python_launcher = shlex.quote(PYTHON_SESSION_LAUNCHER)
-    setsid_inner = f'printf "%s\\n" "$$" > "$1"; shift; exec "$@" < {stdin_q} > {stdout_q} 2> {stderr_q}'
-    setsid_args = f'sh -c {shlex.quote(setsid_inner)} shellbox-pgid {pgid_q} "$@"'
-    supervised_branch = (
-        "_group_alive() { "
-        f'if [ -r /proc/1/stat ]; then sh -c {group_probe} shellbox-probe "$1"; '
-        f'[ "$?" -ne {PROCESS_GROUP_ABSENT_EXIT_CODE} ]; '
-        'else kill -0 -"$1" 2>/dev/null; fi; }; '
-        "( done=0; spid=; "
-        'trap \'done=1; if [ -n "$spid" ]; then kill "$spid" 2>/dev/null; exit 0; fi\' TERM; '
-        '[ "$done" = 1 ] && exit 0; '
-        f"sleep {limit_str} & spid=$!; "
-        '[ "$done" = 1 ] && { kill "$spid" 2>/dev/null; exit 0; }; '
-        'wait "$spid" 2>/dev/null; spid=; '
-        "trap ':' TERM; "
-        '[ "$done" = 0 ] || exit 0; '
-        f": > {timed_out_q}; "
-        f'i=0; while [ ! -s {pgid_q} ] && [ "$i" -lt 50 ]; do sleep 0.02; i=$((i + 1)); done; '
-        f'if read -r g < {pgid_q} 2>/dev/null && [ "$g" -gt 1 ] 2>/dev/null; then '
-        'kill -TERM -"$g" 2>/dev/null; '
-        f'i=0; while [ "$i" -lt {kill_ticks} ] && _group_alive "$g"; do sleep {poll_str}; i=$((i + 1)); done; '
-        'if _group_alive "$g"; then '
-        'kill -KILL -"$g" 2>/dev/null; '
-        f'i=0; while [ "$i" -lt {drain_ticks} ] && _group_alive "$g"; do sleep {poll_str}; i=$((i + 1)); done; '
-        "fi; fi ) </dev/null >/dev/null 2>&1 & tpid=$!; "
-        'case "$_session_mode" in '
-        f"wait) setsid -w -- {setsid_args} ;; "
-        f"plain) setsid -- {setsid_args} ;; "
-        f"python3) python3 -I -c {python_launcher} {setsid_args} ;; "
-        "esac; rc=$?; "
-        f'if [ ! -f {timed_out_q} ]; then kill -TERM "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null; '
-        f"if [ ! -f {timed_out_q} ]; then "
-        f"if [ -s {pgid_q} ]; then printf '%s %s END\\n' {exited_marker} \"$rc\"; "
-        f"else printf '%s\\n' {launch_failed_marker}; fi; "
-        'exit "$rc"; fi; fi; '
-        'wait "$tpid" 2>/dev/null; '
-        f'if read -r g < {pgid_q} 2>/dev/null && [ "$g" -gt 1 ] 2>/dev/null && ! _group_alive "$g"; then '
-        f"printf '%s\\n' {timed_out_marker}; fi; exit {TIMED_OUT_EXIT_CODE}"
-    )
-    direct_branch = (
-        f'"$@" < {stdin_q} > {stdout_q} 2> {stderr_q}; rc=$?; '
-        f'printf \'%s %s END\\n\' {exited_marker} "$rc"; exit "$rc"'
-    )
-    return (
-        f"{exports}\n"
-        f": > {stdout_q} && : > {stderr_q}\n"
-        f"cd {cwd_q} || {{ printf '%s 1 END\\n' {exited_marker}; exit 1; }}\n"
-        f"set -- {cmd}\n"
-        "_session_mode=\n"
-        "if command -v setsid >/dev/null 2>&1; then\n"
-        "if setsid -w -- sh -c true >/dev/null 2>&1; then _session_mode=wait; "
-        "elif setsid -- sh -c true >/dev/null 2>&1; then _session_mode=plain; fi\n"
-        "fi\n"
-        'if [ -z "$_session_mode" ] && command -v python3 >/dev/null 2>&1 '
-        "&& python3 -I -c '' >/dev/null 2>&1; then _session_mode=python3; fi\n"
-        'if [ -n "$_session_mode" ]; then\n'
-        f"{supervised_branch}\n"
-        "else\n"
-        f"{direct_branch}\n"
-        "fi"
-    )
+    assignments = {
+        "_sb_in": stdin_path if stdin_path is not None else "/dev/null",
+        "_sb_out": stdout_path,
+        "_sb_err": stderr_path,
+        "_sb_pgid": pgid_path,
+        "_sb_timed_out": timed_out_path,
+        "_sb_cwd": cwd,
+        "_sb_limit": f"{timeout:g}",
+        "_sb_poll": f"{TIMEOUT_POLL_INTERVAL:g}",
+        "_sb_kill_ticks": str(max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))),
+        "_sb_drain_ticks": str(max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))),
+        "_sb_exited_marker": exited_marker,
+        "_sb_timed_out_marker": timed_out_marker,
+        "_sb_launch_failed_marker": launch_failed_marker,
+        "_sb_group_probe": PROBE_PROCESS_GROUP_COMMAND,
+        "_sb_absent_rc": str(PROCESS_GROUP_ABSENT_EXIT_CODE),
+        "_sb_timeout_rc": str(TIMED_OUT_EXIT_CODE),
+        "_sb_python_launcher": PYTHON_SESSION_LAUNCHER,
+    }
+    header = "\n".join(f"{name}={shlex.quote(value)}" for name, value in assignments.items())
+    parts = [part for part in (exports, header, f"set -- {shlex.join(argv)}", TIMED_SUPERVISOR) if part]
+    return "\n".join(parts)
 
 
 def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: str, run_id: str) -> _CommandExec:
