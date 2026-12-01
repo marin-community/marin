@@ -215,7 +215,10 @@ def baked_sample(
     for task in sampled:
         for grader in (False, True):
             environment = task.grader.environment if grader else task.environment_requirements
-            if environment is None or not environment.setup_commands:
+            # A docker_build-declared environment bakes even without setup: the
+            # production rollout's verifier machine takes no declared context, so
+            # the environment must resolve to a digest-pinned image regardless.
+            if environment is None or (not environment.setup_commands and environment.docker_build is None):
                 continue
             identity = canonical_sha256(environment.model_dump(mode="json"))
             if identity in built:

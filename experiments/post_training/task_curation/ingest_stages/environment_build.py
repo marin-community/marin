@@ -11,6 +11,16 @@ module is the ingest chain's equivalent (ruling 2026-11-28): the declared enviro
 bytes are kept intact, the setup is baked into a digest-pinned image in-region through
 the maintained taskforge Iris image builder, the controls run on that image offline, and
 the artifact digest is recorded in the receipt.
+
+A converted native-cohort row may instead declare its environment as a ``docker_build``
+context — the package Dockerfile whose ``FROM`` base the repair already digest-pinned —
+with the package's task-start setup as declared setup commands (ruling 2026-11-30). The
+bake materializes the declared context and extends it: the declared Dockerfile runs
+first, then the role-scoped staged files copy in, then the declared setup replays on
+top. The environment is rewritten onto the built image with its ``docker_build`` and
+setup cleared, so both the controls and the production rollout — whose verifier machine
+takes no declared context — resolve it. A ``docker_build`` environment without setup
+commands bakes the declared context alone.
 """
 
 import re
@@ -22,6 +32,7 @@ from iris.rpc import job_pb2
 from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.resources import resource_bytes
 from taskforge.sandbox.image_builder import (
     REGISTRY_CREDENTIAL_ENV,
@@ -60,6 +71,11 @@ APT_INVOCATION = re.compile(r"(?<![\w-])apt(?:-get)?(?![\w-])")
 """A declared setup command that invokes apt or apt-get (as a shell word, so
 ``adapt`` or ``snappy`` never match)."""
 
+SETUP_FILES_PREFIX = "setup_files/"
+"""The package-relative prefix the shared-source adapters' bootstrap material rides
+under (the native package layout the conversion retains); the task-start setup
+reads it at this raw path below ``/`` on the machine that runs the setup."""
+
 
 def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ...]:
     """The absolute lock-file paths the environment's setup commands install from."""
@@ -76,20 +92,87 @@ def setup_resource_files(task: TaskSpec, *, grader: bool) -> dict[str, bytes]:
     machine stages ``all`` and worker resources at their declared paths below ``/``,
     and the grader's machine stages the same resources again — a workspace grader
     replays the actor's setup, and the actor lock rides as a worker resource both
-    machines see — plus its verifier resources below ``/tests``.
+    machines see — plus its verifier resources below ``/tests``. The shared-source
+    adapters' bootstrap archive rides in verifier resources at its package-relative
+    ``setup_files/`` path, and the task-start setup reads it there (the native
+    package layout the conversion retains), so a ``setup_files/``-rooted verifier
+    resource stages at its raw path below ``/`` on both roles.
     """
     files: dict[str, bytes] = {}
     for resource in (*task.resources.all, *task.resources.worker):
         files[f"/{resource.path}"] = resource_bytes(resource)
-    if grader:
-        for resource in task.resources.verifier:
+    for resource in task.resources.verifier:
+        if resource.path.startswith(SETUP_FILES_PREFIX):
+            files[f"/{resource.path}"] = resource_bytes(resource)
+        elif grader:
             files[f"/tests/{resource.path}"] = resource_bytes(resource)
     return files
 
 
+def declared_base(dockerfile: str) -> str:
+    """The first ``FROM`` base a declared Dockerfile builds on."""
+    for line in dockerfile.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("FROM"):
+            parts = stripped.split()
+            if len(parts) >= 2:
+                return parts[1]
+    raise ValueError("The declared Dockerfile carries no FROM instruction")
+
+
+def compose_declared_context(environment: EnvironmentRequirements, files: Mapping[str, bytes], directory: Path) -> str:
+    """Write the declared context extended with the staged files and setup; return its bytes.
+
+    The declared Dockerfile runs first (its ``FROM`` must be digest-pinned: the build
+    is deterministic from pinned inputs), then the role-scoped staged files copy in
+    at their absolute guest paths, then the declared setup commands replay on top —
+    the same noninteractive guards the image-declared route applies. A staged file
+    must not collide with the declared context's own files.
+    """
+    if environment.docker_build is None:
+        raise ValueError("A declared-context bake requires the environment's docker_build")
+    if environment.docker_image is not None:
+        raise ValueError("A declared-context bake requires no image beside the declared context")
+    source = materialize_docker_build(environment.docker_build, directory)
+    dockerfile_bytes = source.dockerfile.read_bytes()
+    base = declared_base(dockerfile_bytes.decode())
+    if "@" not in base:
+        raise ValueError(f"The declared context's base must be digest-pinned: {base}")
+    declared_paths = {resource.path for resource in environment.docker_build.files}
+    dockerfile = dockerfile_bytes.decode()
+    if not dockerfile.endswith("\n"):
+        dockerfile += "\n"
+    additions = []
+    for path in sorted(files):
+        mirror = Path(path).relative_to("/").as_posix()
+        if mirror in declared_paths:
+            raise ValueError(f"The staged file {path} collides with the declared context's {mirror}")
+        target = directory / mirror
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(files[path])
+        additions.append(f"COPY {mirror} {path}")
+    if any(APT_INVOCATION.search(command) for command in environment.setup_commands):
+        additions.append("ARG DEBIAN_FRONTEND=noninteractive")
+    if any("pip install" in command for command in environment.setup_commands):
+        additions.append("ENV PIP_IGNORE_INSTALLED=1")
+    for command in environment.setup_commands:
+        additions.append(f"RUN {command}")
+    if additions:
+        dockerfile = dockerfile + "\n".join(additions) + "\n"
+    (directory / "Dockerfile").write_text(dockerfile)
+    return dockerfile
+
+
 def write_context(environment: EnvironmentRequirements, files: Mapping[str, bytes], directory: Path) -> str:
-    """Write the build context: the declared base, the lock files, the declared setup."""
+    """Write the build context: the declared base, the lock files, the declared setup.
+
+    A ``docker_build``-declared environment composes its declared context instead: the
+    declared Dockerfile first, then the staged files, then the setup. The directory
+    must not exist for that route (the materializer writes a fresh context).
+    """
     if environment.docker_image is None:
+        if environment.docker_build is not None:
+            return compose_declared_context(environment, files, directory)
         raise ValueError("An environment image builds from the task's declared pinned base")
     if "@" not in environment.docker_image:
         raise ValueError(f"The declared base must be digest-pinned: {environment.docker_image}")
@@ -165,13 +248,20 @@ def environment_image(
     files the setup commands install from). The Dockerfile keeps the declared base
     and replays the declared setup commands verbatim, so the image is exactly the
     environment the task declares, with its setup already applied. Returns the
-    pushed digest-pinned reference and the build context's identity digest.
+    pushed digest-pinned reference and the build context's identity digest: the
+    composed Dockerfile plus every context file's bytes, so a declared context's
+    own files are part of the identity.
     """
     with TemporaryDirectory(prefix="atlas-env-build-") as directory:
-        context = Path(directory)
+        context = Path(directory) / "context"
         dockerfile = write_context(environment, files, context)
         reference = publish_with_builder(context, repository, controller_url=controller_url, credential=credential)
-    identity = canonical_sha256({"dockerfile": dockerfile, "files": {path: files[path].hex() for path in sorted(files)}})
+        context_files = {
+            path.relative_to(context).as_posix(): path.read_bytes().hex()
+            for path in sorted(context.rglob("*"))
+            if path.is_file() and path.name != "Dockerfile"
+        }
+    identity = canonical_sha256({"dockerfile": dockerfile, "files": context_files})
     return reference, identity
 
 
@@ -187,12 +277,18 @@ def bake_environment(
 
     The task's environment is rewritten to the built image with its setup cleared
     (the setup is baked), and the receipt entry carries the image reference and
-    identity digest. The declared bytes ride unchanged inside the build.
+    identity digest. The declared bytes ride unchanged inside the build. A
+    ``docker_build``-declared environment bakes even without setup commands: the
+    production rollout's verifier machine takes no declared context, so the
+    environment must resolve to a digest-pinned image regardless.
     """
     environment = task.grader.environment if grader else task.environment_requirements
-    if environment is None or not environment.setup_commands:
+    if environment is None or (not environment.setup_commands and environment.docker_build is None):
         return task, {}
-    files = setup_resource_files(task, grader=grader)
+    # Staged files ride a context only when that role's setup replays against them: a
+    # setup-less declared context builds bare (the private bootstrap archive must not
+    # embed into an image nothing consumes it in).
+    files = setup_resource_files(task, grader=grader) if environment.setup_commands else {}
     reference, identity = environment_image(
         environment, files, repository=repository, controller_url=controller_url, credential=credential
     )
@@ -201,10 +297,17 @@ def bake_environment(
 
 
 def rewrite_baked(task: TaskSpec, *, grader: bool, reference: str) -> TaskSpec:
-    """Point one of the task's environments at an already-built image, setup cleared."""
-    baked = (task.grader.environment if grader else task.environment_requirements).model_copy(
-        update={"docker_image": reference, "setup_commands": ()}
-    )
+    """Point one of the task's environments at an already-built image, setup cleared.
+
+    A ``docker_build``-declared environment clears its context too: the model
+    forbids an image beside a declared context, and the built image is that
+    context's deterministic build.
+    """
+    current = task.grader.environment if grader else task.environment_requirements
+    update: dict[str, str | tuple[str, ...] | None] = {"docker_image": reference, "setup_commands": ()}
+    if current.docker_build is not None:
+        update["docker_build"] = None
+    baked = current.model_copy(update=update)
     if grader:
         return task.model_copy(update={"grader": task.grader.model_copy(update={"environment": baked})})
     return task.model_copy(update={"environment_requirements": baked})
