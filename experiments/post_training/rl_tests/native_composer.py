@@ -5,9 +5,10 @@
 
 ``rl_gate._native_config`` starts a fresh SkyRL CPU interpreter for every composition,
 and much of each call is interpreter start-up and native imports. This worker runs the
-same module with the same arguments in one SkyRL interpreter and returns the same
-stdout, stderr and exit status, so ``rl_gate._native_config`` reads the progress file
-and maps failures exactly as in production.
+same module with the same arguments and environment in one SkyRL interpreter and
+returns its stdout, stderr and exit status, so ``rl_gate._native_config`` still reads
+the progress file and maps failures. Modules and global state persist between calls;
+``test_reused_native_composer_matches_fresh_process`` compares the two paths.
 """
 
 import json
@@ -20,9 +21,11 @@ from marin.rl.skyrl import skyrl_cpu_environment
 from experiments.post_training import rl_gate as gate
 
 _WORKER_PROGRAM = """
-import contextlib, io, json, runpy, sys, traceback
+import contextlib, io, json, os, runpy, sys, traceback
 for line in sys.stdin:
     request = json.loads(line)
+    os.environ.clear()
+    os.environ.update(request["env"])
     sys.argv = [request["module"], *request["args"]]
     stdout, stderr = io.StringIO(), io.StringIO()
     returncode = 0
@@ -46,8 +49,9 @@ for line in sys.stdin:
 class NativeComposer:
     """Serve ``rl_gate.run_skyrl_cpu`` calls for the native configuration module from one process.
 
-    Other commands, and tests that replace ``rl_gate.run_skyrl_cpu`` themselves, keep the
-    original subprocess path.
+    Each call replaces the worker's ``os.environ`` with the environment a fresh process
+    would get. Other commands, and tests that replace ``rl_gate.run_skyrl_cpu``
+    themselves, keep the original subprocess path.
     """
 
     def __init__(self):
@@ -59,11 +63,12 @@ class NativeComposer:
         self, command: list[str], *, env_vars: Mapping[str, str] | None = None, timeout: float | None = None, **kwargs
     ) -> subprocess.CompletedProcess[str]:
         interpreter, *options = command[:4]
-        if options != ["-I", "-m", gate._NATIVE_CONFIG_MODULE] or env_vars or kwargs:
+        if options != ["-I", "-m", gate._NATIVE_CONFIG_MODULE] or kwargs:
             return self._run_skyrl_cpu(command, env_vars=env_vars, timeout=timeout, **kwargs)
         process = self._worker(interpreter)
         assert process.stdin is not None and process.stdout is not None
-        process.stdin.write(json.dumps({"module": gate._NATIVE_CONFIG_MODULE, "args": command[4:]}) + "\n")
+        request = {"module": gate._NATIVE_CONFIG_MODULE, "args": command[4:], "env": skyrl_cpu_environment(env_vars)}
+        process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
         ready, _, _ = select.select([process.stdout], [], [], timeout)
         if not ready:
