@@ -661,6 +661,11 @@ such as training or evaluation, and `policy_step` is the step of the weights tha
 of the same repetition, from 0. `rollout_id` is the `rollout_id` of `run_task`, so give each task attempt a
 unique one.
 
+Marin evaluations write these rows when `EvaluationRunConfig.rollout_content_fraction` is set, from
+`marin.rollouts.finelog.rollout_log`. The worker's rows carry the `run_id` of the evaluation and the execution
+of its orchestrator, so they join `marin.rollout_runs`. The trials of one source row form a rollout group:
+`repetition_index` is the trial and `retry_index` the attempt's retry.
+
 In the events table, payloads share the columns `duration`, `stop_reason`, `done`, and `error`, so the meaning
 of those follows `event_type`. Other columns name their payload: `tool_call_id` and `tool_name` are the `call_id`
 and `name` of `ToolCallCompleted`, `grade_status` and `grade_failure` the `status` and `failure` of `Graded`,

@@ -64,6 +64,7 @@ from marin.inference.iris import (
     serve_inference,
 )
 from marin.rollouts.catalog import RolloutRunKind, record_rollout_run, rollout_run_record
+from marin.rollouts.finelog import rollout_run_env
 
 logger = logging.getLogger(__name__)
 
@@ -482,6 +483,7 @@ def _run_one_evaluation(
                 )
         allowed_env_keys = (*EVAL_RUNTIME_ENV_KEYS, *evaluation.secret_env_keys)
         evaluation_env = {key: env_vars[key] for key in allowed_env_keys if key in env_vars}
+        evaluation_env |= rollout_run_env(evaluation.identity.run_id)
         outcome = run_evaluation(
             evaluation.executor,
             session,

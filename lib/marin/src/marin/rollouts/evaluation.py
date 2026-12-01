@@ -103,6 +103,8 @@ from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
 
+from marin.rollouts.finelog import RolloutLog
+
 logger = logging.getLogger(__name__)
 
 # Raw evidence and turn metadata key naming the root, run identity and evidence blob of a reused model response.
@@ -211,6 +213,8 @@ class EvaluationRunConfig(RunModel):
     task_secrets: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Worker variables that task machines may read through ``${NAME}`` templates; the run supplies their values."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
+    rollout_content_fraction: float | None = Field(default=None, ge=0, le=1, exclude_if=lambda value: value is None)
+    """The share of attempts whose transcripts go to Finelog's rollout tables; ``None`` writes no rollout events."""
 
 
 def saved_task_fields(task: TaskSpec, mode: TaskEvidence) -> dict[str, Any]:
@@ -769,6 +773,7 @@ async def _score_rollout(
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
+    rollout_log: RolloutLog | None,
 ) -> Outcome:
     task = case.task
     options = generation_options(protocol, config, attempt.trial)
@@ -826,7 +831,17 @@ async def _score_rollout(
     permanent_error = None
     agent_broke_machine = False
     try:
-        result = await engine.run_task(spec, policy_model)
+        # The trials of one source row form a rollout group.
+        observer = (
+            None
+            if rollout_log is None
+            else rollout_log.observer(
+                group_id=f"{attempt.dataset}/{attempt.source_row}",
+                repetition_index=attempt.trial,
+                retry_index=attempt.retry,
+            )
+        )
+        result = await engine.run_task(spec, policy_model, observer=observer)
         rollout, grade = result.rollout, result.grade
     except GradedRolloutInterrupted as error:
         rollout, grade = error.rollout, error.grade
@@ -943,6 +958,7 @@ async def run_evaluation(
     completion_model: Model | None = None,
     likelihood: LikelihoodScorer | None = None,
     reuse_from: str | None = None,
+    rollout_log: RolloutLog | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -954,6 +970,7 @@ async def run_evaluation(
     ``config.task_machine`` and the factory registered for its backend.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
+    ``rollout_log``, if supplied, receives the events of every attempt that runs through RolloutEngine.
     """
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
@@ -1157,6 +1174,7 @@ async def run_evaluation(
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,
+                    rollout_log=rollout_log,
                 )
                 failures += outcome is Outcome.INFRA_ERROR
 

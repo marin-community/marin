@@ -8,6 +8,7 @@ import functools
 import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import nullcontext
 from types import MappingProxyType
 from typing import Any
 
@@ -42,6 +43,7 @@ from marin.rollouts.evaluation import (
     HarnessFactory,
     run_evaluation,
 )
+from marin.rollouts.finelog import rollout_log
 
 DEFAULT_MAX_ATTEMPTS = 3
 # The Iris image's native build exposes the Linux namespace and pidfd APIs Shellbox requires.
@@ -253,7 +255,9 @@ async def execute(
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
     machines = machine_factories(config, daytona)
-    async with model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
+    fraction = config.rollout_content_fraction
+    events = nullcontext() if fraction is None else rollout_log(phase="eval", content_fraction=fraction)
+    async with events as log, model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
             datasets,
             output,
@@ -267,6 +271,7 @@ async def execute(
             tokenizer=tokenizer,
             judge_connection=judge_connection,
             reuse_from=responses_from,
+            rollout_log=log,
         )
 
 
