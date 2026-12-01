@@ -82,8 +82,14 @@ import jmp
 from fray.types import ANY_REGION, GpuConfig, ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.compat.hf_checkpoints import is_hf_model_id
-from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
-from levanter.data.text.formats import ChatLmDatasetFormat
+from levanter.data.text.datasets import (
+    ConcatDatasetComponent,
+    DatasetComponent,
+    DatasetComponentBase,
+    LmDataConfig,
+    UrlDatasetSourceConfig,
+)
+from levanter.data.text.formats import ChatLmDatasetFormat, LmDatasetFormatBase
 from levanter.eval_audit import InitialEvalMatchConfig
 from levanter.main.train_lm import TrainLmConfig
 from levanter.models.lm_model import LmConfig
@@ -95,6 +101,7 @@ from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.artifact import Artifact, is_mutable_version
 from marin.execution.lazy import ArtifactStep, StepContext, lower
+from marin.execution.remote import FailureBudget
 from marin.execution.step_runner import StepRunner
 from marin.experiment.checkpoints import HfToLevanterCheckpoint
 from marin.experiment.train import train_job
@@ -365,6 +372,7 @@ class HFModel(_LevanterModelSource):
     model: LmConfig = field(default_factory=Qwen3Config)
     eos_token_ids: Sequence[int] = LLAMA3_CHAT_EOS_TOKEN_IDS
     task_timeout_seconds: int | None = None
+    failure_budget: FailureBudget = field(default_factory=FailureBudget)
     # Built once: ArtifactStep compares by identity, so init_deps and build_train_config must share it.
     _mirror: ArtifactStep[LevanterCheckpoint] | None = field(init=False, repr=False, compare=False)
 
@@ -383,7 +391,7 @@ class HFModel(_LevanterModelSource):
     @property
     def run(self) -> Callable[..., None]:
         timeout = None if self.task_timeout_seconds is None else Duration.from_seconds(self.task_timeout_seconds)
-        return partial(train_job, timeout=timeout)
+        return partial(train_job, timeout=timeout, failure_budget=self.failure_budget)
 
     def init_deps(self) -> tuple[ArtifactStep, ...]:
         return () if self._mirror is None else (self._mirror,)
@@ -646,6 +654,9 @@ class SFTSpec:
     field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
+    prepared_data_format: LmDatasetFormatBase | None = None
+    """Read every cached prepared-data component through this format, with ``pack`` and ``pack_lookahead_window``."""
+    pack_lookahead_window: int | None = None
     per_device_parallelism: int = -1
     env_vars: Mapping[str, str] = field(default_factory=dict)
     xla_flags: tuple[str, ...] = ()
@@ -958,6 +969,20 @@ def _resolve_epoch_steps(ctx: StepContext, spec: SFTSpec, chat_cache: ArtifactSt
     return math.ceil(spec.num_train_epochs * total_tokens / (spec.seq_len * spec.batch_size))
 
 
+def _prepared_component(component: DatasetComponentBase, spec: SFTSpec) -> DatasetComponentBase:
+    if isinstance(component, ConcatDatasetComponent):
+        return replace(
+            component,
+            children={name: _prepared_component(child, spec) for name, child in component.children.items()},
+        )
+    if not isinstance(component, DatasetComponent):
+        raise ValueError("Prepared data format overrides require cached dataset components")
+    assert spec.prepared_data_format is not None
+    return replace(
+        component, format=spec.prepared_data_format, pack=spec.pack, pack_lookahead_window=spec.pack_lookahead_window
+    )
+
+
 def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterCheckpoint]:
     """The chat-SFT run as a lazy ``ArtifactStep[LevanterCheckpoint]``.
 
@@ -984,10 +1009,25 @@ def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterC
             assert spec.num_train_steps is not None
             if ctx.is_fingerprint:
                 data_config = LmDataConfig(tokenizer=prepared.tokenizer, auto_build_caches=False)
-                return {"prepared_data_manifest": path, "training": train_config(ctx, data_config, spec.num_train_steps)}
+                config = {
+                    "prepared_data_manifest": path,
+                    "training": train_config(ctx, data_config, spec.num_train_steps),
+                }
+                if spec.prepared_data_format is not None:
+                    config["prepared_data_format"] = spec.prepared_data_format
+                    config["pack_lookahead_window"] = spec.pack_lookahead_window
+                    config["pack"] = spec.pack
+                return config
             data_config = prepared.load(ctx)
             if data_config.tokenizer != model.resolve_tokenizer(ctx):
                 raise ValueError("prepared_data file tokenizer must match the resolved SFT model tokenizer")
+            if spec.prepared_data_format is not None:
+                data_config = replace(
+                    data_config,
+                    components={
+                        name: _prepared_component(component, spec) for name, component in data_config.components.items()
+                    },
+                )
             return train_config(ctx, data_config, spec.num_train_steps)
 
     elif spec.num_train_epochs is not None:

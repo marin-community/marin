@@ -47,6 +47,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | `openthoughts-32k-4node` | OpenThoughts Agent SFT with one conversation per sequence. | 4 nodes × 8 H100s | The five-update smoke used 17.0 H100-hours. | Final Levanter HF export. |
 | `mixture-262k-32node` | Snowball SFT with the published [supervised mixture](https://github.com/marin-community/marin/pull/11120) and its packed chat format. | 32 nodes × 8 H100s | The H100 smoke used a five-update override. | Final Levanter HF export with FP32 weights. |
 | `v10-1-262k-32node` | 360 updates on the sealed V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
+| `exp7-262k-32node` | Experiment 7: one epoch (1,680 updates) of the sealed V10.1 mix with Experiment 6's native SFT controls. | 32 nodes × 8 H100s on `cw-rno2a` | CPU plan only on this preset. | Final Levanter HF export in BF16. |
 
 ### Mochi
 
@@ -81,6 +82,16 @@ is a published LM data manifest pinned by the SHA-256 that its release seal reco
 a manifest that no longer matches. To train on another sealed mix, add it there and declare a preset
 with its update count. `snowball_rl --sft <preset>` and `mochi_rl --sft <preset>` start RL from the
 resulting export.
+
+`exp7-262k-32node` ports Experiment 6's resolved SFT controls, which
+`experiments/post_training/snowball_sft_data/exp6-sft-controls.json` freezes with their source
+artifact: MuonH with FP32 parameters and BF16 compute, 30 warmup updates then a constant learning
+rate and a linear cooldown over the final 15% of updates to a 0.1× floor, token-weighted
+accumulation, z-loss, special-token head reseeding and update scaling, optimizer offload, context
+parallelism 8 within each node, and the initial C4 reference check. It reads the release's cached
+`input_ids` through a text view, so every non-padding position carries loss, packing 256 documents
+with lookahead 128. Each training task may retry twice on failure, with 64 failed attempts across
+the job.
 
 The 176-node preset uses the original production training artifact and checkpoint schedule. Pass
 `--export` to request its associated export. Use `--steps` to run a bounded variant in scratch storage.
