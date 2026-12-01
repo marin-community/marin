@@ -77,7 +77,11 @@ def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     def download(repo_id, repo_type="dataset", revision=None, filename=None):
         assert revision in state["revisions"], "download at an unknown revision"
         payload = state["files"][filename]
-        path = tmp_path / filename.replace("/", "-")
+        # A subdirectory keeps the downloaded document off the pointer's own path: a
+        # caller reading the registry (e.g. a publish guard) must not overwrite the
+        # index it is about to commit.
+        path = tmp_path / "downloads" / filename.replace("/", "-")
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
         return str(path)
 
@@ -108,6 +112,61 @@ def test_acknowledgements_resolve_from_a_committed_pointer(tmp_path: Path, hub: 
     )
     source_duplicates.publish_acknowledgements(pointer, document, message="Seed acknowledgements")
     assert source_duplicates.load_acknowledgements(pointer) == document
+
+
+def test_acknowledgements_publish_refuses_to_drop_entries_without_revocation(tmp_path: Path, hub: dict):
+    """A publish that would erase existing keys refuses (the 2026-11-30 structured_outputs
+    incident: a wholesale replacement wiped the registry's other 1,022 entries)."""
+    pointer = tmp_path / "acknowledgements.json"
+    keep, drop = "a" * 64, "b" * 64
+    reference_data.create_reference_index(
+        pointer,
+        "open-athena/marin-source-duplicate-acknowledgements",
+        {"acknowledgements.json": json.dumps({}, indent=2).encode()},
+        message="Seed the pointer",
+    )
+    source_duplicates.publish_acknowledgements(pointer, {keep: "keep", drop: "drop"}, message="Seed")
+    with pytest.raises(ValueError, match="drop existing keys without revoking"):
+        source_duplicates.publish_acknowledgements(pointer, {keep: "keep"}, message="Wholesale replacement")
+    assert source_duplicates.load_acknowledgements(pointer) == {keep: "keep", drop: "drop"}
+
+
+def test_acknowledgements_publish_revokes_named_keys_only(tmp_path: Path, hub: dict):
+    pointer = tmp_path / "acknowledgements.json"
+    keep, drop = "a" * 64, "b" * 64
+    reference_data.create_reference_index(
+        pointer,
+        "open-athena/marin-source-duplicate-acknowledgements",
+        {"acknowledgements.json": json.dumps({}, indent=2).encode()},
+        message="Seed the pointer",
+    )
+    source_duplicates.publish_acknowledgements(pointer, {keep: "keep", drop: "drop"}, message="Seed")
+    source_duplicates.publish_acknowledgements(
+        pointer,
+        {keep: "keep", "c" * 64: "new"},
+        message="Revoke one key with a recorded reason",
+        revocations={drop},
+    )
+    assert source_duplicates.load_acknowledgements(pointer) == {keep: "keep", "c" * 64: "new"}
+
+
+def test_acknowledgements_revocation_names_existing_keys_only(tmp_path: Path, hub: dict):
+    pointer = tmp_path / "acknowledgements.json"
+    reference_data.create_reference_index(
+        pointer,
+        "open-athena/marin-source-duplicate-acknowledgements",
+        {"acknowledgements.json": json.dumps({}, indent=2).encode()},
+        message="Seed the pointer",
+    )
+    source_duplicates.publish_acknowledgements(pointer, {"a" * 64: "one"}, message="Seed")
+    with pytest.raises(ValueError, match="does not carry"):
+        source_duplicates.publish_acknowledgements(
+            pointer,
+            {"a" * 64: "one"},
+            message="Revoking an absent key",
+            revocations={"f" * 64},
+        )
+    assert source_duplicates.load_acknowledgements(pointer) == {"a" * 64: "one"}
 
 
 def test_acknowledgements_accept_a_plain_document(tmp_path: Path):

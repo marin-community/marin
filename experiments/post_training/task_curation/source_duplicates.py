@@ -68,8 +68,39 @@ def load_acknowledgements(path: Path) -> dict[str, str]:
     return merged
 
 
-def publish_acknowledgements(pointer_path: Path, document: dict[str, str], *, message: str) -> str:
-    """Rewrite the referenced acknowledgements document and bump the committed pointer."""
+def publish_acknowledgements(
+    pointer_path: Path,
+    document: dict[str, str],
+    *,
+    message: str,
+    revocations: set[str] | None = None,
+) -> str:
+    """Rewrite the referenced acknowledgements document and bump the committed pointer.
+
+    A publish that would drop existing acknowledgement keys refuses: the registry is a
+    waiver set whose entries outlive any one publish, and a wholesale replacement
+    silently erases every other pair's recorded ruling (the 2026-11-30 structured_outputs
+    incident). Removing keys requires naming them in ``revocations`` — an explicit
+    revocation the caller owns and the message records — and the removed keys must exist
+    in the current document, so a revocation never restyles as an accident.
+    """
+    try:
+        current = load_acknowledgements(pointer_path)
+    except ValidationError:
+        # A freshly seeded pointer's referenced document is empty: nothing to drop yet.
+        current = {}
+    dropped = set(current) - set(document)
+    unexpected = dropped - set(revocations or ())
+    if unexpected:
+        preview = ", ".join(sorted(unexpected)[:4])
+        raise ValueError(
+            "Acknowledgement publish would drop existing keys without revoking them "
+            f"({len(dropped)} dropped, e.g. {preview}); pass the keys in `revocations` "
+            "to remove them explicitly"
+        )
+    missing = set(revocations or ()) - set(current)
+    if missing:
+        raise ValueError(f"Revocation names keys the registry does not carry: {sorted(missing)[:4]}")
     payload = json.dumps(document, indent=2, sort_keys=True) + "\n"
     return commit_reference_documents(pointer_path, {"acknowledgements.json": payload.encode()}, message=message)
 
