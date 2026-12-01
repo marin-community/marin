@@ -97,12 +97,13 @@ h2 { margin: 0; font-size: 25px; letter-spacing: -.04em; font-weight: 600; }
 .pr-subject { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
 .status-pill { padding: 2px 7px; border-radius: 8px; background: #edf0ea; color: #415b4a; font-size: 10px; font-weight: 650; }
 .status-pill.first-review { background: #f5ead8; color: #754c11; }
-.status-pill.other-approval { background: #dcefe1; color: #205938; }
-.status-pill.other-feedback { background: #e0edf8; color: #244f71; }
+.status-pill.approved { background: #dcefe1; color: #205938; }
+.status-pill.feedback { background: #e0edf8; color: #244f71; }
 .status-pill.review-changed { background: #ece3f8; color: #51347a; }
 .status-pill.checking { background: transparent; color: var(--muted); }
 .pr-title { overflow-wrap: anywhere; text-decoration: none; font-size: 12px; line-height: 1.4; font-weight: 600; }
 .pr-meta { flex: none; color: var(--muted); font: 10px ui-monospace, monospace; white-space: nowrap; }
+.pr-meta time { white-space: nowrap; }
 .data-note { margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .empty { margin: 0; padding: 18px; color: var(--muted); font-size: 13px; }
 
@@ -117,7 +118,7 @@ h2 { margin: 0; font-size: 25px; letter-spacing: -.04em; font-weight: 600; }
 .team-group strong { font-size: 13px; }
 footer { padding: 23px 0 32px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 
-@media (max-width: 690px) {
+@media (max-width: 740px) {
   .shell { width: min(100% - 32px, 520px); }
   .brand-light { display: none; }
   .intro { align-items: start; flex-direction: column; gap: 12px; }
@@ -138,5 +139,7 @@ footer { padding: 23px 0 32px; color: var(--muted); font-size: 11px; line-height
   .metric-label { position: static; width: auto; height: auto; clip-path: none; white-space: normal; color: var(--muted); font: 11px system-ui, sans-serif; }
   .request-list { padding: 2px 12px 12px; }
   .pr-row { align-items: start; flex-direction: column; gap: 2px; }
+  .pr-subject .pr-title { width: 100%; }
+  .pr-meta { white-space: normal; }
   .other-list { padding: 0 8px 15px; }
 }

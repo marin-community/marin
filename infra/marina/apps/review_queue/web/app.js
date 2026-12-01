@@ -5,10 +5,10 @@ const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILAB
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
-const FIRST_REVIEW = "first-review";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat();
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const sortColumns = {
   name: { label: "Reviewer", direction: 1 },
   pending: { label: "Pending PRs", direction: -1, value: (row) => row.pending.length },
@@ -27,17 +27,25 @@ function link(url, label, className = "") {
   return element;
 }
 
-function ageDays(pr) {
-  return Math.max(0, Math.floor((Date.now() - Date.parse(pr.created_at)) / 86400000));
+function prTime(label, timestamp) {
+  const date = new Date(timestamp);
+  const age = Math.max(0, Math.floor((Date.now() - date.getTime()) / 86400000));
+  const time = document.createElement("time");
+  time.dateTime = timestamp;
+  time.title = dateFormat.format(date);
+  time.textContent = `${label} ${age === 0 ? "today" : `${age}d ago`}`;
+  return time;
 }
 
-function queueActivity(pr, reviewer) {
+function queueStatus(pr) {
+  const activity = Object.values(pr.activity ?? {});
+  if (activity.includes("approved")) return ["approved", "Approved"];
+  if (pr.changesSinceReview === true) return ["review-changed", "Changed since review"];
+  if (pr.changesSinceReview === false) return ["review-unchanged", "Unchanged since review"];
+  if (activity.length) return ["feedback", "Feedback"];
   if (pr.activity == null) return ["checking", "Checking activity"];
-  const others = Object.entries(pr.activity).filter(([login]) => login !== reviewer);
-  if (others.some(([, kind]) => kind === "approved")) return ["other-approval", "Approved by someone else"];
-  if (others.length) return ["other-feedback", "Feedback from someone else"];
-  if (!Object.keys(pr.activity).length && pr.reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
-  return null;
+  if (pr.reviewStatus === PENDING) return ["first-review", "Needs first review"];
+  return ["reviewed", "Reviewed"];
 }
 
 function statusPill(kind, label) {
@@ -47,25 +55,18 @@ function statusPill(kind, label) {
   return status;
 }
 
-function prRow(pr, statuses = [], tag = "div") {
+function prRow(pr, status = null, tag = "div") {
   const row = document.createElement(tag);
   row.className = "pr-row";
   const subject = document.createElement("span");
   subject.className = "pr-subject";
   subject.append(link(pr.html_url, `#${pr.number} ${pr.title}`, "pr-title"));
-  for (const status of statuses) subject.append(statusPill(...status));
-  if (pr.changesSinceReview != null) {
-    const badge = pr.changesSinceReview
-      ? statusPill("review-changed", "Changed since review")
-      : statusPill("review-unchanged", "Unchanged since review");
-    subject.append(badge);
-  }
+  if (status) subject.append(statusPill(...status));
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
-  const age = ageDays(pr);
-  const size = pr.lines == null ? "" : ` · ${numberFormat.format(pr.lines)} lines`;
-  meta.textContent = `${age === 0 ? "opened today" : `opened ${age}d ago`}${size}`;
+  meta.append(prTime("opened", pr.created_at), " · ", prTime("updated", pr.updated_at));
+  if (pr.lines != null) meta.append(` · ${numberFormat.format(pr.lines)} lines`);
   row.append(meta);
   return row;
 }
@@ -123,7 +124,7 @@ function renderPendingReviews(reviewer, pending, queueState) {
   }
   if (queueState !== QueueState.READY) {
     panel.replaceChildren();
-    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
+    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading pending reviews for @${reviewer}…`);
     return;
   }
 
@@ -137,10 +138,7 @@ function renderPendingReviews(reviewer, pending, queueState) {
     heading.textContent = `@${reviewer} · ${pending.length} pending ${pending.length === 1 ? "PR" : "PRs"}`;
     const list = document.createElement("ul");
     list.className = "pending-list";
-    for (const pr of pending) {
-      const activity = queueActivity(pr, reviewer);
-      list.append(prRow(pr, activity ? [activity] : [], "li"));
-    }
+    for (const pr of pending) list.append(prRow(pr, queueStatus(pr), "li"));
     panel.append(heading, list);
   }
   if (focusedLink) {
@@ -285,11 +283,7 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
   for (const pr of openPulls.toSorted((a, b) => (
     Number(b.reviewStatus === PENDING) - Number(a.reviewStatus === PENDING) || a.created_at.localeCompare(b.created_at)
   ))) {
-    const activity = queueActivity(pr, handle);
-    const status = [pr.reviewStatus, pr.reviewStatus === PENDING ? "Pending" : "Reviewed"];
-    const statuses = activity?.[0] === FIRST_REVIEW ? [] : [status];
-    if (activity) statuses.push(activity);
-    requestsList.append(prRow(pr, statuses));
+    requestsList.append(prRow(pr, queueStatus(pr)));
   }
   if (history.length) {
     const heading = document.createElement("h3");
@@ -336,7 +330,11 @@ function reviewerGroups(prs, stats, favorites) {
   for (const pr of prs) {
     const reviewers = new Map();
     for (const { login, changes_since_review } of pr.reviewed_reviewers ?? []) {
-      reviewers.set(login.toLowerCase(), { login, status: "reviewed", changesSinceReview: changes_since_review });
+      reviewers.set(login.toLowerCase(), {
+        login,
+        status: changes_since_review === true ? PENDING : "reviewed",
+        changesSinceReview: changes_since_review,
+      });
     }
     for (const { login } of pr.requested_reviewers) {
       const handle = login.toLowerCase();

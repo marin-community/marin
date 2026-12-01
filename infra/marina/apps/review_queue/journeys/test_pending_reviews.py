@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import re
 from pathlib import Path
 
 from marina.applets import parse_applet_manifest
@@ -17,10 +16,11 @@ def pull(number: int, day: int, requested: tuple[str, ...], reviewed: tuple[tupl
         "title": f"PR {number}",
         "html_url": f"{PULL_URL}{number}",
         "created_at": f"2026-11-{day:02d}T00:00:00Z",
+        "updated_at": "2026-11-30T00:00:00Z",
         "requested_reviewers": [{"login": login} for login in requested],
         "reviewed_reviewers": [{"login": login, "changes_since_review": changed} for login, changed in reviewed],
         "requested_teams": [],
-        "activity": {},
+        "activity": {login.lower(): "feedback" for login, _ in reviewed},
         "lines": 42,
     }
 
@@ -29,11 +29,12 @@ def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Jou
     manifest = parse_applet_manifest((Path(__file__).resolve().parents[1] / "applet.toml").read_bytes())
     base = f"{journey.origin}/a/{manifest.applet_id}/"
     pulls = [
-        pull(1, 29, ("Alice",), (("Alice", True),)),
+        pull(1, 29, (), (("Alice", True),)),
         pull(2, 24, ("Alice",), (("Alice", False),)),
         pull(3, 20, (), (("Alice", False),)),
         pull(4, 19, ("Bob",)),
     ]
+    pulls[0]["activity"]["alice"] = "approved"
     snapshot = {
         "prs": pulls,
         "stats": {},
@@ -52,13 +53,14 @@ def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Jou
     expect(links).to_have_text(["#2 PR 2", "#1 PR 1"])
     expect(links.first).to_have_attribute("href", f"{PULL_URL}2")
     rows = pending.get_by_role("listitem")
-    unchanged = rows.filter(has=page.get_by_role("link", name="#2 PR 2", exact=True))
-    changed = rows.filter(has=page.get_by_role("link", name="#1 PR 1", exact=True))
-    expect(unchanged.get_by_text(re.compile(r"^Unchanged\b"))).to_be_visible()
-    expect(changed.get_by_text(re.compile(r"^Changed\b"))).to_be_visible()
+    expect(rows.nth(0).locator(".status-pill")).to_have_text(["Unchanged since review"])
+    approved = rows.nth(1)
+    expect(approved.locator(".status-pill")).to_have_text(["Approved"])
+    expect(approved.get_by_text("opened", exact=False)).to_have_attribute("datetime", "2026-11-29T00:00:00Z")
+    expect(approved.get_by_text("updated", exact=False)).to_have_attribute("datetime", "2026-11-30T00:00:00Z")
     expect(page).to_have_url(bookmark)
 
-    pulls.pop(0)
+    pulls[0] = pull(1, 29, (), (("Alice", False),))
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(links).to_have_text(["#2 PR 2"])
 
