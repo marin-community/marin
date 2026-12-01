@@ -683,11 +683,14 @@ RENAISSANCE_TWO_THEOREMS = (
 
 
 def renaissance_row(**fields):
-    """A Renaissance train ``prove`` row shaped like the pinned payload."""
+    """A Renaissance train ``prove`` row shaped like the pinned payload.
+
+    The staged payload carries no split field — the row id's ``-t####`` tail marks the
+    train split and ``-e####`` the eval split — so the fixture omits any ``split`` key.
+    """
     row = {
         "id": "logic-and-sets-finset_card-d1-t0000",
         "kind": "prove",
-        "split": "train",
         "env": "logic-and-sets",
         "family": "finset_card",
         "msc": "03",
@@ -853,6 +856,8 @@ def test_the_renaissance_intake_binding_excludes_unproved_helpers_as_source_defe
 def test_the_renaissance_intake_binding_selects_train_prove_rows_only():
     assert renaissance_ingest.INGEST_CONVERTER.select(renaissance_row(), None)
     assert not renaissance_ingest.INGEST_CONVERTER.select(dict(renaissance_row(kind="define")), None)
-    assert not renaissance_ingest.INGEST_CONVERTER.select(dict(renaissance_row(split="eval")), None)
+    # The payload carries no split field: the eval split is the row id's ``-e####`` tail.
+    eval_row = dict(renaissance_row(id="logic-and-sets-finset_card-d1-e0000"))
+    assert not renaissance_ingest.INGEST_CONVERTER.select(eval_row, None)
     assert renaissance_ingest.INGEST_CONVERTER.grader is renaissance.LEAN_V4291_GRADER_IMAGE
     assert renaissance_ingest.INGEST_CONVERTER.controls is renaissance_ingest.RENAISSANCE_CONTROLS

@@ -15,6 +15,7 @@ a measured population exclusion, not a converter failure.
 """
 
 import json
+import re
 import tempfile
 from collections.abc import Mapping
 from functools import cache
@@ -38,6 +39,9 @@ from experiments.post_training.task_curation.reference_data import load_referenc
 
 DERIVED_INDEX = Path(__file__).resolve().parents[1] / "derived" / "index.json"
 """The derived-data registry's committed index: the census documents' pins."""
+
+TRAIN_ROW_ID = re.compile(r"-t\d{4}$")
+"""A train row's id tail at the pinned revision: eval rows end ``-e####`` instead."""
 
 RENAISSANCE_PROOFS = "lean/renaissance_proofs.json"
 RENAISSANCE_REPLIES = "lean/renaissance_replies.json"
@@ -144,8 +148,15 @@ def human_proof(task: TaskSpec) -> Reply:
 
 
 def _select(row: Mapping[str, Any], _context: ConversionContext) -> bool:
-    """Keep the train split's proving rows: the eight environments' ``prove`` tasks."""
-    return row.get("kind") == "prove" and row.get("split") == "train"
+    """Keep the train split's proving rows: the eight environments' ``prove`` tasks.
+
+    The staged payload carries no split field — upstream encodes the split in the row
+    id, which ends ``-t####`` on every train row and ``-e####`` on every eval row at
+    the pinned revision (verified exhaustively: 756 train ids all ``-t####``, 216 eval
+    ids all ``-e####``, no overlap). The eight environments' ``train.jsonl`` files are
+    the population the census measured, and every train ``prove`` row is one of theirs.
+    """
+    return row.get("kind") == "prove" and TRAIN_ROW_ID.search(str(row.get("id", ""))) is not None
 
 
 RENAISSANCE_CONTROLS = Controls(golden=human_proof, memory_mb=LEAN_GRADER_MEMORY_MB)
