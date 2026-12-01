@@ -301,7 +301,6 @@ def test_prefill_first_admits_pending_prompts_before_first_decode_call():
             max_seqs_in_prefill=1,
             max_queued_tokens=4,
             max_rounds=8,
-            admission_policy=AdmissionPolicy.PREFILL_FIRST,
         ),
     )
     params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.int32(5))
@@ -312,6 +311,7 @@ def test_prefill_first_admits_pending_prompts_before_first_decode_call():
         poll_requests=lambda _: (),
         on_complete=completed.__setitem__,
         step_callback=decode_calls.append,
+        admission_policy=AdmissionPolicy.PREFILL_FIRST,
     )
 
     assert decode_calls == [0]

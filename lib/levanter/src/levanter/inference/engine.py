@@ -76,11 +76,6 @@ class InferenceEngineConfig:
     page_size: int = 128
     """Tokens per KV page."""
 
-    admission_policy: AdmissionPolicy = AdmissionPolicy.INTERLEAVE
-    """With request polling enabled, PREFILL_FIRST repeats a successful prefill
-    while prompts are pending, a sequence slot is free, and decode has room.
-    """
-
     max_rounds: int = 32
     """Maximum number of while-loop iterations per decode call. Higher values increase throughput but also latency."""
 
@@ -1246,12 +1241,15 @@ class InferenceEngine:
         poll_requests: Callable[[int], Sequence[Request]] | None = None,
         step_callback: Callable[[int], None] | None = None,
         capture_routes: bool = False,
+        admission_policy: AdmissionPolicy = AdmissionPolicy.INTERLEAVE,
     ) -> None:
         """Admit more requests between rounds and publish each response when it finishes.
 
         The nonblocking poll receives free sequence capacity. It returns requests
         with unique IDs and at most that many choices in total. When no work
         remains, the loop returns and the caller can wait for another request.
+        With polling enabled, PREFILL_FIRST repeats a successful prefill while
+        prompts are pending, a sequence slot is free, and decode has room.
         """
         if not requests:
             return
@@ -1329,7 +1327,7 @@ class InferenceEngine:
                     if poll_requests is None or not self.local_map:
                         continue
                     if (
-                        self.config.admission_policy == AdmissionPolicy.PREFILL_FIRST
+                        admission_policy == AdmissionPolicy.PREFILL_FIRST
                         and pending
                         and self.free_slots
                         and len(self.local_map) < self.config.imputed_max_tokens_per_round
