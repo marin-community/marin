@@ -93,7 +93,8 @@ type PackageSource = HarborRepoSource | HarborArchiveSource | HarborHubSource
 class PackageEdit:
     """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``.
 
-    A dataset edits its packages to remove software that Marin runs must not install, or to change how they grade.
+    A dataset edits its packages to remove software that Marin runs must not install, to take the agent offline, to
+    complete its instructions, or to change how they grade.
     """
 
     path: str
