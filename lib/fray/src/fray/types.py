@@ -738,6 +738,9 @@ class JobRequest:
         tracking_gh_issue: The GitHub issue the job is for, as its URL or
             ``<owner>/<repo>#<n>``. None leaves it to the parent job's. Only the
             Iris backend reads it.
+        tracking_description: Free-form text on what the job does, up to the
+            length ``iris job run --tracking-description`` takes. None leaves it
+            to the parent job's. Only the Iris backend reads it.
     """
 
     name: str
@@ -755,6 +758,7 @@ class JobRequest:
     ports: tuple[str, ...] = ()
     tracking_category: str | None = None
     tracking_gh_issue: str | None = None
+    tracking_description: str | None = None
 
     def __post_init__(self):
         if " " in self.name:

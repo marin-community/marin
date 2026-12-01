@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+from iris.actor.resolver import ResolvedEndpoint, ResolveResult
 from iris.cluster.client.job_info import JobInfo
 from iris.cluster.types import JobName
 
@@ -29,6 +30,7 @@ from experiments.post_training.nccl_transport_probe import (
     publish_gate_report,
     rendezvous_endpoint_name,
     resolve_gloo_socket_ifname,
+    wait_for_rendezvous,
     worker_traceback,
     write_worker_result,
 )
@@ -145,6 +147,20 @@ def test_sibling_gpu_gangs_get_separate_rendezvous(mode):
 
     assert endpoint(first, 0) == endpoint(first, 1)
     assert len({endpoint(first, 0), endpoint(second, 0), endpoint(first, 0, attempt=1)}) == 3
+
+
+def test_rendezvous_reads_each_variants_published_port():
+    endpoint = ResolvedEndpoint(
+        url="10.0.0.1:20400",
+        actor_id="coordinator",
+        metadata={"baseline_default_env": "20400", "env_overlay": "23108"},
+    )
+    resolver = SimpleNamespace(resolve=lambda name: ResolveResult(name, [endpoint]))
+
+    assert wait_for_rendezvous(resolver, "nccl-gate") == (
+        "10.0.0.1",
+        {"baseline_default_env": 20400, "env_overlay": 23108},
+    )
 
 
 def test_mapped_nccl_libraries_parses_proc_maps(tmp_path):

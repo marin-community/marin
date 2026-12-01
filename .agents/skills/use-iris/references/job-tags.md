@@ -1,6 +1,6 @@
 # Iris job tags
 
-Tag every root Iris job with `--tracking-category` and `--description`, and
+Tag every root Iris job with `--tracking-category` and `--tracking-description`, and
 with `--tracking-gh-issue` when the job is for a GitHub issue (SDK:
 `IrisClient.submit(tags=job_pb2.JobTags(...))`). The tags go to Finelog
 `iris.controller_db__job_config.tags` and are kept permanently: never put
@@ -45,8 +45,16 @@ group compute by purpose, group by the root job's category, not each job's own.
   inside an Iris job, a launcher runs its graph in place and submits no
   coordinator, so the jobs take the enclosing job's tags.
 
-Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
-`ActorConfig(tracking_category=...)`; only the Iris backend uses them.
+Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...,
+tracking_description=...)` and `ActorConfig(tracking_category=...)`; only the
+Iris backend uses them.
+
+### Names
+
+A tag has two spellings. Among unrelated options or parameters it carries the
+`tracking` prefix: `--tracking-category`, `JobRequest(tracking_gh_issue=...)`.
+Inside `JobTags`, and in the JSON stored from it, it is the plain `category`,
+`gh_issue` or `description`.
 
 ## Description
 

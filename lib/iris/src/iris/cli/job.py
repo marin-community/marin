@@ -1011,7 +1011,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -1090,7 +1090,7 @@ Examples:
     "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _JOB_TAG_RETENTION,
 )
 @click.option(
-    "--description",
+    "--tracking-description",
     type=str,
     default=None,
     help=f"Job tag: free-form text on what the job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. "
@@ -1156,7 +1156,7 @@ def run(
     egress_allow: tuple[str, ...],
     tracking_category: str | None,
     tracking_gh_issue: str | None,
-    description: str | None,
+    tracking_description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1234,10 +1234,10 @@ def run(
             tags=(
                 job_pb2.JobTags(
                     category=JOB_CATEGORIES[tracking_category] if tracking_category else None,
-                    description=description,
+                    description=tracking_description,
                     gh_issue=tracking_gh_issue,
                 )
-                if tracking_category or description or tracking_gh_issue
+                if tracking_category or tracking_description or tracking_gh_issue
                 else None
             ),
         )

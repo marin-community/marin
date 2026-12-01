@@ -963,6 +963,8 @@ def running_task_band_rows(tx: Tx) -> Sequence[Row]:
     return tx.execute(_RUNNING_TASK_BAND_STMT, {"state": job_pb2.TASK_STATE_RUNNING}).all()
 
 
+_UNBUDGETED_PRIORITY_BANDS = (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER)
+
 _USER_SPEND_STMT = (
     select(
         local_tasks.c.job_id,
@@ -973,18 +975,17 @@ _USER_SPEND_STMT = (
     )
     .select_from(local_tasks.join(job_config_table, job_config_table.c.job_id == local_tasks.c.job_id))
     .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True))))
-    .where(job_config_table.c.priority_band != job_pb2.PRIORITY_BAND_BATCH)
+    .where(job_config_table.c.priority_band.not_in(_UNBUDGETED_PRIORITY_BANDS))
     .group_by(local_tasks.c.job_id)
 )
 
 
 def user_spend_rows(tx: Tx) -> Sequence[Row]:
-    """Return per-job resource rows for active, non-BATCH tasks (budget spend basis).
+    """Return per-job resource rows for active tasks outside BATCH and SCAVENGER (budget spend basis).
 
     Each row carries ``(job_id, res_cpu_millicores,
-    res_memory_bytes, res_device_json, task_count)``. ``job_config.priority_band``
-    (the user's requested band) drives the BATCH exclusion, not the stamped
-    ``tasks.priority_band``, so scheduler-downgraded jobs still count.
+    res_memory_bytes, res_device_json, task_count)``. The exclusion uses
+    ``job_config.priority_band`` so scheduler-downgraded jobs still count.
     """
     return tx.execute(_USER_SPEND_STMT, {"states": list(ACTIVE_TASK_STATES)}).all()
 
