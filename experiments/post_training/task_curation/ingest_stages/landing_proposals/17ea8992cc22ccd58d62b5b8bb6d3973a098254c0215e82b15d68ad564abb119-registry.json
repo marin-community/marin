@@ -1,0 +1,42 @@
+{
+  "expected": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "f3a469789d9348f01ba895a79c14861ee4a2b025",
+      "path": "experiments/post_training/task_curation/registry-objects/77f38201e82b4066207e8ed9bad147679be5cb521529faada74c789af87d6abf.json",
+      "sha256": "77f38201e82b4066207e8ed9bad147679be5cb521529faada74c789af87d6abf"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "f3a469789d9348f01ba895a79c14861ee4a2b025",
+      "path": "experiments/post_training/task_curation/registry-objects/2cccc6785e17790090aeafdd27abf5ced06ed7a12cf4b82a365887c208a7ded6.json",
+      "sha256": "2cccc6785e17790090aeafdd27abf5ced06ed7a12cf4b82a365887c208a7ded6"
+    },
+    "dedup": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "0f39143101c7f12fa82d27309efc541ece6f3888",
+      "path": "experiments/post_training/task_curation/registry-objects/2846702ad6a589f663fa1664d55eb995e1204a17f4329ee3f7df10461c833433.json",
+      "sha256": "2846702ad6a589f663fa1664d55eb995e1204a17f4329ee3f7df10461c833433"
+    }
+  },
+  "proposed": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "43fb000d35547f0cacaf2c7c542494a6c83f565c",
+      "path": "experiments/post_training/task_curation/registry-objects/61f9bc146609412bc9ee539a504a372d4c0ade783b3a211670b58246502cdb97.json",
+      "sha256": "61f9bc146609412bc9ee539a504a372d4c0ade783b3a211670b58246502cdb97"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "43fb000d35547f0cacaf2c7c542494a6c83f565c",
+      "path": "experiments/post_training/task_curation/registry-objects/119cea550757d65ec257f64d9fddb3ff02dae719928ac16b4e51aee4ffbf2e56.json",
+      "sha256": "119cea550757d65ec257f64d9fddb3ff02dae719928ac16b4e51aee4ffbf2e56"
+    },
+    "dedup": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "43fb000d35547f0cacaf2c7c542494a6c83f565c",
+      "path": "experiments/post_training/task_curation/registry-objects/2e70a39d16dd852c467136f208a6a7caa7671275f525ea80b1fb0759bda52cea.json",
+      "sha256": "2e70a39d16dd852c467136f208a6a7caa7671275f525ea80b1fb0759bda52cea"
+    }
+  }
+}
