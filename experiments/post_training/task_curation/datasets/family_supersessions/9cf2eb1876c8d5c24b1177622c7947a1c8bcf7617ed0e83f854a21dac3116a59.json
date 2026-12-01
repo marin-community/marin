@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/primeintellect-primeintellect-swe-lego-real-data-verifi-561824bd-retained-20261117swev3r1",
+      "dataset_revision": "1c639de2afbefb1e16e524f3bd2a8af75c78d82f",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/primeintellect-primeintellect-swe-lego-real-data-verifi-561824bd-retained-20261117swev3r1",
+  "old_output_revision": "1c639de2afbefb1e16e524f3bd2a8af75c78d82f",
+  "predecessor_repository": "open-athena/primeintellect-primeintellect-swe-leg-561824bd-retained-79a03757ecdc58af80965bfd2b19977663f15a22",
+  "predecessor_revision": "6d560847dbd51aecc020fab064540b61987c5aba",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/40036c8c6f37009793f59f7127baacbe815604797f5d3fd880bee425a9b542f0.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "8257687eb2272876f819825a79346ff7977b37ce",
+    "sha256": "40036c8c6f37009793f59f7127baacbe815604797f5d3fd880bee425a9b542f0"
+  },
+  "repair_output_repository": "open-athena/primeintellect-primeintellect-swe-leg-561824bd-retained-cf2cd3428442577125d8dc59cf198f449b17350f",
+  "repair_output_revision": "900d902807a040727e597973061ab5be8f624661",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-001.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "e825abc1090467e2118358084b81648933f3dd9b358fe4e2cace3d57adf83db9"
+  },
+  "ruling_message_id": "40036c8c6f37009793f59f7127baacbe",
+  "source_id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified"
+}
