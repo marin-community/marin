@@ -149,8 +149,13 @@ def test_the_coordinator_carries_the_launch_tracking_tags() -> None:
                 description="Made-up canary note.",
             ),
         ),
+        (
+            rl_build_options(tracking_category="evaluation"),
+            ["--tracking-category", "ci-testing"],
+            TrackingOptions(category="ci-testing"),
+        ),
     ],
-    ids=["default", "launcher-category", "flags-win"],
+    ids=["default", "launcher-category", "flags-win", "flag-wins-over-launcher-category"],
 )
 def test_a_launch_is_tagged_with_its_category_unless_tracking_flags_say_otherwise(
     monkeypatch, decorator, flags, tracking
