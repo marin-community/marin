@@ -33,6 +33,7 @@ from levanter.data.mixture import StopStrategy
 from levanter.data.text.datasets import ConcatDatasetComponent, LmDataConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
+from levanter.utils.mesh import MeshConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
@@ -49,6 +50,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     HERO_MIXED_PRECISION_BY_MASTER_PARAM_MODE,
     HERO_TENSORSTORE_CACHE_BYTES,
     HeroThroughputResult,
+    validate_model_split,
 )
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
@@ -87,6 +89,7 @@ from experiments.grug.moe_hero_ep.train import (
     RouterBiasMode,
     TrainingDataMode,
     WatchMode,
+    grug_trainer_mesh_config,
     run_grug,
 )
 
@@ -134,19 +137,25 @@ def build_h100_ladder_sft_run(
     initialize_from: str,
     version: str | None = None,
     nodes: int | None = None,
+    context_axis_size: int = 1,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
 
-    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged.
+    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
+    splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
     """
     rung = _h100_ladder_rung(size)
     if nodes is not None:
         rung = dataclasses.replace(rung, task_count=nodes)
+    if context_axis_size <= 0 or rung.gpus_per_task % context_axis_size:
+        raise ValueError(f"context_axis_size must divide {rung.gpus_per_task} GPUs per node, got {context_axis_size}")
+    expert_axis_size = rung.gpus_per_task // context_axis_size
+    batch_shards = rung.global_device_count // context_axis_size
     base_model = _h100_ladder_model(rung)
     schedule_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(base_model) / (GLOBAL_BATCH_SIZE * SEQ_LEN)))
     plan = ladder_sft_plan(schedule_steps, checkpoint_step(initialize_from))
-    if plan.batch_size % rung.global_device_count:
-        raise ValueError(f"batch {plan.batch_size} must divide {rung.global_device_count} devices")
+    if plan.batch_size % batch_shards:
+        raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
     phase = LCE_PHASES[-1]
     model = dataclasses.replace(
         base_model,
@@ -155,6 +164,7 @@ def build_h100_ladder_sft_run(
         capacity_factor=SFT_CAPACITY_FACTOR,
         pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
     )
+    validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
     pretrain_optimizer = MoeHeuristic().build_optimizer_config(
         num_train_steps=schedule_steps,
         batch_size=GLOBAL_BATCH_SIZE,
@@ -186,7 +196,8 @@ def build_h100_ladder_sft_run(
         watch_mode=WatchMode.INLINE,
         training_data_mode=TrainingDataMode.MIXTURE,
         save_checkpoints=True,
-        expert_axis_size=rung.gpus_per_task,
+        expert_axis_size=expert_axis_size,
+        context_axis_size=context_axis_size,
         replica_axis_size=rung.task_count,
         max_grad_norm=HERO_MAX_GRAD_NORM,
         router_bias_mode=RouterBiasMode.FROZEN,
@@ -234,6 +245,8 @@ def build_h100_ladder_sft_run(
                 process_timeout=PROCESS_STALL_TIMEOUT,
                 startup_timeout=STARTUP_TIMEOUT,
             ),
+            # Context shards hold no separate batch rows, so the batch count excludes them.
+            mesh=grug_trainer_mesh_config(context_axis_size) if context_axis_size > 1 else MeshConfig(),
             use_explicit_mesh_axes=True,
             require_accelerator=True,
             allow_nondivisible_batch_size=False,
@@ -311,9 +324,24 @@ def build_h100_ladder_sft_run(
 @click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
 @click.option("--initialize-from-checkpoint", "initialize_from", required=True, help="The 65K phase's final step.")
 @click.option("--nodes", type=click.IntRange(min=1), default=None, help="8-GPU nodes. Default: the rung's own count.")
+@click.option(
+    "--context-axis-size",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="GPUs per node each sequence is split over; the rest of the node is the expert axis.",
+)
 @build_options
-def main(run_id: str, size: str, initialize_from: str, nodes: int | None) -> ArtifactStep[HeroThroughputResult]:
-    return build_h100_ladder_sft_run(run_id=run_id, size=size, initialize_from=initialize_from, nodes=nodes)
+def main(
+    run_id: str, size: str, initialize_from: str, nodes: int | None, context_axis_size: int
+) -> ArtifactStep[HeroThroughputResult]:
+    return build_h100_ladder_sft_run(
+        run_id=run_id,
+        size=size,
+        initialize_from=initialize_from,
+        nodes=nodes,
+        context_axis_size=context_axis_size,
+    )
 
 
 if __name__ == "__main__":
