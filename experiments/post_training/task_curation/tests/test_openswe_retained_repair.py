@@ -22,6 +22,14 @@ RETAINED_REPO = (
     "open-athena/task-trove-gair-openswe-openswe-oss-2ac88a44-retained-d6758d9dcf16f52a0c8b13edb679953109966e2e"
 )
 RETAINED_REVISION = "d1e1b47c7e07bfd690d47652b63333c1421a6411"
+SERVED_REPO = (
+    "open-athena/task-trove-gair-openswe-openswe-oss-2ac88a44-retained-7db96f851f1115c0bad220b3d1c6b46019ff5fe1"
+)
+SERVED_REVISION = "9ddffef73c66e3bd05827308ae8fa3c68627474e"
+"""The readmission's pin: the retained release the first repair landing published and
+serves — the first run's census pre-dated the acceptance-evidence classification wiring
+(9726cbec8d sealed 9 minutes after its execution revision), so the readmission re-runs
+publication over the served release at the wired tip."""
 
 
 class FakeRow:
@@ -90,3 +98,31 @@ def test_a_row_without_a_serialized_spec_refuses() -> None:
 
     with pytest.raises(ValueError, match="carries no serialized TaskSpec"):
         convert(row, None)
+
+
+@pytest.fixture(scope="module")
+def served() -> list[dict]:
+    path = Path(hf_hub_download(SERVED_REPO, "tasks.parquet", repo_type="dataset", revision=SERVED_REVISION))
+    return pq.read_table(path).to_pylist()
+
+
+def test_the_served_release_rows_keep_the_readmission_contracts(served) -> None:
+    """The readmission pins the served release: every row verifies against its recorded
+    content hash, keeps its executable grader, and retargets onto the served pin — the
+    first landing published these rows, so the readmission re-qualifies exactly them."""
+    assert len(served) > 0
+    for record in _sorted_sample(served, 4):
+        row = FakeRow({**record})
+        row.source = Source(
+            dataset=SERVED_REPO, revision=SERVED_REVISION, row=f"tasks.parquet:{record['path']}", importer_revision="t"
+        )
+        normalized = convert(row, None)
+        produced = json.loads(normalized.task.model_dump_json())
+        expected = json.loads(record["task_spec"])
+        assert produced["id"] == record["id"]
+        for key in set(produced) | set(expected):
+            if key in ("id", "source"):
+                continue
+            assert produced[key] == expected[key], f"{record['id']}: {key} differs"
+        assert produced["source"]["dataset"] == SERVED_REPO
+        assert produced["source"]["revision"] == SERVED_REVISION

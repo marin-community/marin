@@ -1,0 +1,18 @@
+{
+  "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
+  "upstream": {
+    "repository": "open-athena/task-trove-gair-openswe-openswe-oss-2ac88a44-retained-7db96f851f1115c0bad220b3d1c6b46019ff5fe1",
+    "revision": "9ddffef73c66e3bd05827308ae8fa3c68627474e",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments/post_training/task_curation.datasets.openswe.retained_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "atlas-openswe-oss-repair-accept-20261201c",
+    "cluster": "cw-us-east-02a"
+  }
+}
