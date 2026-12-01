@@ -25,18 +25,19 @@ RULED_ROW_IDS = frozenset(
         "rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd",
     }
 )
-"""The two ruled port-3000 rows (tasks.parquet:18/:89); they drop at the publication plan, never convert."""
+"""The two ruled port-3000 rows (tasks.parquet:18/:89); they convert as served
+pass-throughs (no v5 image exists for them) and drop at the publication plan."""
 
 
 class FakeRow:
-    """The staged-row shape the converter consumes: id, source locator, parquet columns."""
+    """The staged-row shape the converter consumes: id, positional locator, parquet columns."""
 
-    def __init__(self, record: dict):
+    def __init__(self, record: dict, index: int):
         self.id = record["id"]
         self.source = Source(
             dataset=SERVED_REPO,
             revision=SERVED_REVISION,
-            row=f"tasks.parquet:{record['path']}",
+            row=f"tasks.parquet:{index}",
             importer_revision="test",
         )
         self.data = record
@@ -53,6 +54,18 @@ def populations() -> dict[str, dict[str, dict]]:
     served = {json.loads(record["task_spec"])["id"]: record for record in _rows(SERVED_REPO, SERVED_REVISION)}
     v5 = {json.loads(record["task_spec"])["id"]: record for record in _rows(V5_REPO, V5_REVISION)}
     return {"served": served, "v5": v5}
+
+
+@pytest.fixture(scope="module")
+def served_locators() -> dict[str, int]:
+    """The served rows' positional parquet locators — what Source.row carries."""
+    return {
+        json.loads(record["task_spec"])["id"]: index for index, record in enumerate(_rows(SERVED_REPO, SERVED_REVISION))
+    }
+
+
+def fake_row(populations: dict, served_locators: dict, task_id: str) -> FakeRow:
+    return FakeRow(populations["served"][task_id], served_locators[task_id])
 
 
 def test_the_image_map_covers_every_non_ruled_served_row(populations) -> None:
@@ -72,10 +85,25 @@ def test_the_ruled_rows_stay_ruled() -> None:
 
 
 @pytest.mark.parametrize("task_id", sorted(RULED_ROW_IDS))
-def test_a_ruled_row_refuses_instead_of_converting(populations, task_id) -> None:
-    """A row without a v5 image (the ruled pair) fails closed rather than converting unpinned."""
-    with pytest.raises(ValueError, match="no v5 image"):
-        convert(FakeRow(populations["served"][task_id]), None)
+def test_a_ruled_row_converts_as_its_served_bytes(populations, served_locators, task_id) -> None:
+    """A ruled row passes through with its served environments; the plan drops it later."""
+    normalized = convert(fake_row(populations, served_locators, task_id), None)
+    produced = json.loads(normalized.task.model_dump_json())
+    expected = json.loads(populations["served"][task_id]["task_spec"])
+    assert _strip_identity(produced) == _strip_identity(expected), task_id
+    assert produced["environment_requirements"]["docker_build"] is not None
+    assert produced["environment_requirements"]["docker_image"] is None
+    assert produced["source"]["row"] == f"tasks.parquet:{served_locators[task_id]}"
+    assert produced["source"]["row"] in {"tasks.parquet:18", "tasks.parquet:89"}
+
+
+def test_a_non_ruled_row_without_an_image_refuses(populations, served_locators, monkeypatch) -> None:
+    """A row the ruled document does not name must not pass through unpinned."""
+    task_id = "rst-validated-004948799384dd00837e6f3ce83a674917f10652c465abff3bf8004e50e6ae64"
+    incomplete = {key: value for key, value in image_map().items() if key != task_id}
+    monkeypatch.setattr("experiments.post_training.task_curation.datasets.rst_v5_repair.image_map", lambda: incomplete)
+    with pytest.raises(ValueError, match="the ruled document does not name"):
+        convert(fake_row(populations, served_locators, task_id), None)
 
 
 def _strip_identity(spec: dict) -> dict:
@@ -116,13 +144,13 @@ def _sample_ids(populations: dict, count: int) -> list[str]:
     return plain[:count] + repaired[:count]
 
 
-def test_conversion_reproduces_the_published_v5_rows(populations) -> None:
+def test_conversion_reproduces_the_published_v5_rows(populations, served_locators) -> None:
     """The converter's rows equal the published v5 rows outside the retargeted identity fields."""
     mismatches = []
     for task_id in _sample_ids(populations, 4):
         served = populations["served"][task_id]
         v5 = populations["v5"][task_id]
-        normalized = convert(FakeRow(served), None)
+        normalized = convert(fake_row(populations, served_locators, task_id), None)
         produced = json.loads(normalized.task.model_dump_json())
         expected = json.loads(v5["task_spec"])
         if _strip_identity(produced) != _strip_identity(expected):
@@ -136,14 +164,14 @@ def test_conversion_reproduces_the_published_v5_rows(populations) -> None:
     assert not mismatches, mismatches
 
 
-def test_the_heredoc_lineage_regenerates_from_served_bytes(populations) -> None:
+def test_the_heredoc_lineage_regenerates_from_served_bytes(populations, served_locators) -> None:
     """The 50 repaired rows' lineage receipts reproduce byte-for-byte from the served rows."""
     repaired = 0
     for task_id, record in populations["v5"].items():
         expected = json.loads(record["task_spec"])
         if HEREDOC_LABEL not in (expected.get("labels") or {}):
             continue
-        normalized = convert(FakeRow(populations["served"][task_id]), None)
+        normalized = convert(fake_row(populations, served_locators, task_id), None)
         produced = json.loads(normalized.task.model_dump_json())
         expected_oracle = {
             resource["path"]: resource

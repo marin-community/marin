@@ -17,10 +17,13 @@ This converter reproduces that release's rows from the served pin's bytes: the
 heredoc introducers normalize exactly as the campaign's repair did (the shared
 ``shell-heredoc-repair-v1`` lineage, regenerated from the served bytes and
 asserted against the published receipts), the environments re-pin to the
-checked-in per-row digest map, and the ruled port-3000 rows drop through the
-checked-in ruled-exclusion document (their locators never select). The
-conversion claims no new contract: every field outside the environment surface
-and the repair's own provenance is byte-identical to the served row.
+checked-in per-row digest map. The two ruled port-3000 rows carry no v5 image
+(the campaign never built the contexts the ruling excludes): they convert as
+their served bytes so they reach the population — the backend stage waives
+their sampled controls (the next same-stratum task replaces them) and the
+retained publication drops them as typed plan drops. The conversion claims no
+new contract: every field outside the environment surface and the repair's own
+provenance is byte-identical to the served row.
 """
 
 import json
@@ -37,13 +40,16 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
     RowConverterBinding,
     retarget_row_identity,
 )
+from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
 from experiments.post_training.task_curation.shell_heredoc_repair import repair_task
+
+SOURCE_ID = "RST:laion/rts-1k-rootless-apptainer"
 
 IMAGES_DOCUMENT_RELPATH = Path("experiments/post_training/task_curation/datasets/rst_v5_images.json")
 
-# The ruled port-3000 rows (tasks.parquet:18/:89) drop through the checked-in
-# ruled-exclusion document, never here; the converter selects every staged row
-# and the publication's plan drop removes the ruled ones.
+# The ruled port-3000 rows (tasks.parquet:18/:89) pass through as served bytes
+# (see _ruled_passthrough): the backend waives their controls and the
+# publication's plan drop removes the ruled ones.
 
 
 @cache
@@ -58,14 +64,10 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
     task = TaskSpec.model_validate_json(row.data["task_spec"])
     if task.id != row.data["id"]:
         raise ValueError(f"the staged row's id differs from its TaskSpec: {row.data['id']} vs {task.id}")
-    images = image_map()
-    if task.id not in images:
-        raise ValueError(
-            f"the served row {task.id} has no v5 image: the ruled rows must not select; "
-            f"this row's locator is {row.source}"
-        )
+    digest = image_map().get(task.id)
+    if digest is None:
+        return _ruled_passthrough(task, row)
     task = repair_task(task)
-    digest = images[task.id]
     environment = task.environment_requirements
     grader = task.grader
     actor = environment.model_copy(update={"docker_build": None, "docker_image": digest})
@@ -79,6 +81,27 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask:
     repaired, changes = retarget_row_identity(
         task.model_copy(update={"environment_requirements": actor, "grader": updated_grader}), row
     )
+    return NormalizedTask(repaired, changes)
+
+
+def _ruled_passthrough(task: TaskSpec, row: RawRow) -> NormalizedTask:
+    """A ruled row converts as its served bytes; the plan drops it, never this converter.
+
+    The ruled rows (the checked-in ruled-exclusion document names their locators)
+    have no v5 image: the campaign never built the contexts the ruling excludes.
+    They must still reach the population — the backend stage waives their sampled
+    controls by swapping the next same-stratum task and the retained publication
+    drops them as typed plan drops, and ``ruled_plan_drop`` refuses a ruled row
+    that is absent from the population. A row without a v5 image that the
+    document does not name is a map defect and refuses.
+    """
+    ruled = {entry.task_id for entry in load_ruled_exclusions(SOURCE_ID)}
+    if row.source.row not in ruled:
+        raise ValueError(
+            f"the served row {task.id} has no v5 image and the ruled document does not name "
+            f"its locator {row.source.row}: the digest map is incomplete"
+        )
+    repaired, changes = retarget_row_identity(task, row)
     return NormalizedTask(repaired, changes)
 
 
