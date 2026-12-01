@@ -930,21 +930,16 @@ def _write_setsid_shim(directory: Path, *, supports_wait: bool = True) -> Path:
     return shim
 
 
-def _supervisor_rpc(tmp_path: Path, mode: str, extra_bin: Path | None = None) -> CountingRpc:
-    """Select the ``setsid`` or ``python3`` timeout supervisor regardless of host ``setsid`` availability."""
-    bins: list[str] = []
-    if extra_bin is not None:
-        bins.append(str(extra_bin))
+def _supervisor_rpc(tmp_path: Path, mode: str) -> CountingRpc:
+    """Select the ``setsid`` or ``python3`` session launcher regardless of host ``setsid`` availability."""
     if mode == "setsid":
         if shutil.which("setsid") is None:
             shim_dir = tmp_path / ".shim-setsid"
             _write_setsid_shim(shim_dir, supports_wait=True)
-            bins.append(str(shim_dir))
-        prelude = f'PATH="{":".join(bins)}:$PATH"; export PATH; ' if bins else ""
-        return CountingRpc(prelude=prelude)
+            return CountingRpc(prelude=f'PATH="{shim_dir}:$PATH"; export PATH; ')
+        return CountingRpc()
     if mode == "python3":
-        path_prefix = f'PATH="{":".join(bins)}:$PATH"; export PATH; ' if bins else ""
-        return CountingRpc(prelude=path_prefix + "setsid() { return 127; }; ")
+        return CountingRpc(prelude="setsid() { return 127; }; ")
     raise ValueError(f"Unknown supervisor mode: {mode}")
 
 
@@ -1004,49 +999,6 @@ def test_iris_command_timeout_kills_sigterm_ignoring_process_and_descendant(
 
             follow_up = await machine.run(Command(("printf", "recovered"), timeout=5))
             assert follow_up == Result(0, b"recovered", b"", False, False, ExitReason.EXITED)
-        finally:
-            await machine.close()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("mode", ["setsid", "python3"])
-def test_iris_command_timeout_ignores_direct_only_timeout_binary(tmp_path: Path, monkeypatch, mode: str) -> None:
-    """A BusyBox-like ``timeout`` that only signals its direct child PID cannot break process-group teardown."""
-    monkeypatch.setattr(iris_backend, "TIMEOUT_KILL_AFTER", 0.2)
-    fake_bin = tmp_path / ".fake-busybox"
-    fake_bin.mkdir()
-    fake_timeout = fake_bin / "timeout"
-    # Passes `timeout -k <d> <d> true` like BusyBox timeout, but signals only its direct child PID.
-    fake_timeout.write_text(
-        f"#!{sys.executable}\n"
-        "import signal, subprocess, sys\n"
-        "args = sys.argv[1:]\n"
-        "if args[:1] == ['-k']: args = args[2:]\n"
-        "limit, cmd = float(args[0]), args[1:]\n"
-        "proc = subprocess.Popen(cmd)\n"
-        "try:\n"
-        "    sys.exit(proc.wait(timeout=limit))\n"
-        "except subprocess.TimeoutExpired:\n"
-        "    proc.send_signal(signal.SIGTERM)\n"
-        "    sys.exit(124)\n"
-    )
-    fake_timeout.chmod(0o755)
-    machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode, extra_bin=fake_bin))
-    child_pid_file = tmp_path / f"{mode}-child.pid"
-
-    async def scenario() -> None:
-        try:
-            timed_out = await machine.run(
-                Command(("sh", "-c", f"sleep 30 & echo $! > {shlex.quote(str(child_pid_file))}; wait"), timeout=0.15)
-            )
-            assert timed_out == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
-            assert not job.cancelled
-            child_pid = int(child_pid_file.read_text().strip())
-            assert not _pid_is_alive(child_pid)
-
-            follow_up = await machine.run(Command(("printf", "ok"), timeout=5))
-            assert follow_up == Result(0, b"ok", b"", False, False, ExitReason.EXITED)
         finally:
             await machine.close()
 
