@@ -35,10 +35,7 @@ ACECODE_GRADE = grade_script(HERE / "acecode_grade.py")
 
 def checks_only_none(case: str) -> bool:
     """Whether the case is ``assert <call> == None`` or ``assert <call> is None``."""
-    try:
-        body = ast.parse(case).body
-    except SyntaxError:
-        return False  # The grader rejects such a case when it runs; this rule only reads well-formed asserts.
+    body = ast.parse(case).body
     test = body[0].test if len(body) == 1 and isinstance(body[0], ast.Assert) else None
     return (
         isinstance(test, ast.Compare)
