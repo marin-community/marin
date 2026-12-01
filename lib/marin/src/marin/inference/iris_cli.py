@@ -239,11 +239,6 @@ def _apply_data_parallel_size(
             raise click.ClickException(
                 f"--tensor-parallel-size x --data-parallel-size needs {chips_needed} chips, but {tpu_type} has {chips}"
             )
-        # Pinned tpu-inference counts two cores per v4/v5p chip, so each DP rank gets half its chips.
-        if tensor_parallel_size > 1 and data_parallel_size > 1 and tpu_type.startswith(("v4", "v5p")):
-            raise click.ClickException(
-                f"{tpu_type} does not support --tensor-parallel-size > 1 with --data-parallel-size > 1 yet"
-            )
     assert isinstance(plan.engine, VllmEngineConfig)
     dp_flag = VLLM_DATA_PARALLEL_SIZE_FLAGS[0]
     if any(normalize_vllm_option(arg.partition("=")[0]) == dp_flag for arg in plan.engine.extra_args):

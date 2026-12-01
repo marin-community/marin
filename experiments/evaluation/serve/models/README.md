@@ -184,8 +184,6 @@ TPU data parallelism:
 
 - Single-host slices only. Each DP rank runs as its own process on its own chips, behind the same
   `vllm-router` as on GPU.
-- TP > 1 with DP > 1 does not work on `v4` or `v5p` yet, so `marin-serve iris` rejects it.
-  The pinned `tpu-inference` gives each rank half the chips it needs there.
 - Large models (such as Snowball 67B on `v5p-8`) need `--memory 400g` and `--wait-timeout 3600`.
   With the `64g` default, the ranks can run out of memory while they load weights at the same time.
 - Pass an HF repo ID, not a `gs://` or `s3://` URI. With a URI, the ranks race to rewrite the same

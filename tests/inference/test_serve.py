@@ -1387,7 +1387,7 @@ def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
 
 @pytest.mark.parametrize(
     ("tpu", "tp", "dp", "accepted"),
-    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", False)],
+    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", True)],
 )
 def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp, accepted):
     result, client, _services, _mint = _invoke_iris_serve(
