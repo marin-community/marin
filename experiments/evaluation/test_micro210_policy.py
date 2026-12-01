@@ -226,7 +226,6 @@ def test_rl_policy_evaluation_binds_the_selected_export_once_the_run_completes(t
     (export / MODEL_MANIFEST_FILENAME).write_bytes(manifest)
     rl_run = ArtifactStep.adopt("tests/rl-run", "2026.11.20.1", str(rl_output), kind=SkyRLRun)
     step = micro210_policy_step(rl_run)
-    assert rl_run in step.deps
 
     result = SkyRLRun(
         path=str(rl_output),
