@@ -32,12 +32,12 @@ from experiments.evaluation.benchmarks.agentic import (
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_WORKSPACE,
-    SWEBENCH_WORKSPACE_TREE,
 )
 from experiments.evaluation.benchmarks.harbor import (
     ARTIFACTS,
     NODE_VERSION,
     PATCH_LARGE_FILE_BYTES,
+    WORKSPACE_TREE,
     HarborConversion,
     HarborDataset,
     PackageEdit,
@@ -287,7 +287,7 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
 
     def run_in(workspace, script):
         localized = (
-            script.replace(SWEBENCH_WORKSPACE_TREE, str(tmp_path / "tree"))
+            script.replace(WORKSPACE_TREE, str(tmp_path / "tree"))
             .replace(ARTIFACTS, str(tmp_path / "artifacts"))
             .replace(SWEBENCH_WORKSPACE, str(workspace))
         )

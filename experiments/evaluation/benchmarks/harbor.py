@@ -344,11 +344,29 @@ ARTIFACTS = "/logs/artifacts"
 MODEL_PATCH = f"{ARTIFACTS}/model.patch"
 
 
-def collect_patch(workspace: str, tree: str) -> str:
-    """The command that writes the changes since the git tree recorded in ``tree`` to ``MODEL_PATCH``."""
+WORKSPACE_TREE = "/opt/marin/workspace-tree"
+"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
+COLLECT_TIMEOUT = 600
+
+
+def workspace_git(workspace: str) -> str:
+    return f"git -c safe.directory={workspace}"
+
+
+def workspace_tree_command(workspace: str) -> str:
+    """The command that records the image's workspace in ``WORKSPACE_TREE``."""
+    git = workspace_git(workspace)
     return (
-        f'set -e; cd {workspace}; git="git -c safe.directory={workspace} -c core.quotePath=false"; '
-        f"tree=$(cat {tree}); $git add -A; "
+        f"mkdir -p {WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {workspace} && {git} add -A"
+        f" && {git} write-tree > {WORKSPACE_TREE} && {git} reset -q"
+    )
+
+
+def patch_collect_command(workspace: str) -> str:
+    """The command that writes the changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``."""
+    return (
+        f'set -e; cd {workspace}; git="{workspace_git(workspace)} -c core.quotePath=false"; '
+        f"tree=$(cat {WORKSPACE_TREE}); $git add -A; "
         '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
         f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {PATCH_LARGE_FILE_BYTES} ]; then '
         '$git rm -q --cached -- "$file"; fi; '
@@ -357,7 +375,7 @@ def collect_patch(workspace: str, tree: str) -> str:
     )
 
 
-def apply_patch(workspace: str, *, on_failure: str = "exit 1") -> str:
+def patch_apply_step(workspace: str, *, on_failure: str = "exit 1") -> str:
     """The verifier step that applies ``MODEL_PATCH`` to a fresh copy of the workspace it was taken against.
 
     Such a patch fails to apply only when grading itself fails, so ``on_failure`` must end the script without a
@@ -366,7 +384,7 @@ def apply_patch(workspace: str, *, on_failure: str = "exit 1") -> str:
     return (
         f"if [ -s {MODEL_PATCH} ]; then\n"
         f'    echo "Applying the agent\'s patch, $(wc -c < {MODEL_PATCH}) bytes"\n'
-        f"    git -c safe.directory={workspace} -C {workspace} apply --binary {MODEL_PATCH} || {on_failure}\n"
+        f"    {workspace_git(workspace)} -C {workspace} apply --binary {MODEL_PATCH} || {on_failure}\n"
         "fi\n"
     )
 

@@ -19,19 +19,21 @@ from taskcompendium.importers.harbor.package import JobSettings
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
     HarborDataset,
     PackageCopy,
     PackageEdit,
-    apply_patch,
-    collect_patch,
     github_packages,
     harbor_source,
     huggingface_packages,
     lock_images,
+    patch_apply_step,
+    patch_collect_command,
     pi_install,
+    workspace_tree_command,
 )
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
 from experiments.evaluation.benchmarks.swebench_pro import (
@@ -323,12 +325,9 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
     images=SWEBENCH_VERIFIED.recipe,
 )
 SWEBENCH_WORKSPACE = "/testbed"
-SWEBENCH_GIT = f"git -c safe.directory={SWEBENCH_WORKSPACE}"
-SWEBENCH_WORKSPACE_TREE = "/opt/marin/workspace-tree"
-"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
-SWEBENCH_COLLECT = collect_patch(SWEBENCH_WORKSPACE, SWEBENCH_WORKSPACE_TREE)
-SWEBENCH_APPLY = apply_patch(SWEBENCH_WORKSPACE)
+SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
+SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
 # The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
 # machine from the same image, with the network they need to install their log parser, which receives the agent's
 # changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
@@ -338,16 +337,14 @@ SWEBENCH_MULTILINGUAL_EDITS = (
     PackageEdit(
         "environment/Dockerfile",
         "RUN mkdir -p /logs\n",
-        "RUN mkdir -p /logs\n"
-        f"RUN mkdir -p {SWEBENCH_WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {SWEBENCH_WORKSPACE} && {SWEBENCH_GIT} add -A"
-        f" && {SWEBENCH_GIT} write-tree > {SWEBENCH_WORKSPACE_TREE} && {SWEBENCH_GIT} reset -q\n",
+        "RUN mkdir -p /logs\n" f"RUN {workspace_tree_command(SWEBENCH_WORKSPACE)}\n",
     ),
     PackageEdit(
         "task.toml",
         SWEBENCH_ENVIRONMENT,
         SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
         + "allow_internet = true\n\n"
-        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = 600\n\n"
+        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = {COLLECT_TIMEOUT}\n\n"
         + SWEBENCH_ENVIRONMENT
         + "allow_internet = false\n",
     ),

@@ -14,25 +14,22 @@ from dataclasses import replace
 from taskcompendium.importers.harbor.package import JobSettings
 
 from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
     HarborDataset,
     PackageEdit,
-    apply_patch,
-    collect_patch,
     github_packages,
+    patch_apply_step,
+    patch_collect_command,
+    workspace_tree_command,
 )
 
 VERSION = "2026.12.01"
-WORKSPACE_TREE = "/opt/marin/workspace-tree"
-"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
 SETUP_TIMEOUT = 300
 WORKSPACE = "/app"
-GIT = f"git -c safe.directory={WORKSPACE}"
-RECORD_WORKSPACE = (
-    f"mkdir -p /opt/marin && cd {WORKSPACE} && {GIT} add -A && {GIT} write-tree > {WORKSPACE_TREE} && {GIT} reset -q"
-)
-COLLECT_PATCH = collect_patch(WORKSPACE, WORKSPACE_TREE)
+RECORD_WORKSPACE = workspace_tree_command(WORKSPACE)
+COLLECT_PATCH = patch_collect_command(WORKSPACE)
 # The package's EXIT trap writes a zero reward on any failure, so a patch that cannot be applied clears it first.
-APPLY_PATCH = apply_patch(WORKSPACE, on_failure="{ trap - EXIT; exit 1; }")
+APPLY_PATCH = patch_apply_step(WORKSPACE, on_failure="{ trap - EXIT; exit 1; }")
 VERIFIER = '[verifier]\nnetwork_mode = "public"\ntimeout_sec = 3000.0\n'
 TEST_WORKDIR = (
     'cd /app 2>/dev/null || cd /testbed 2>/dev/null || { echo "ERROR: Neither /app nor /testbed exists"; exit 1; }\n'
@@ -47,7 +44,7 @@ SWEBENCH_PRO_EDITS = (
         VERIFIER + "collect = []\n",
         VERIFIER
         + 'environment_mode = "separate"\n'
-        + f"\n[[verifier.collect]]\ncommand = '{COLLECT_PATCH}'\ntimeout_sec = 600\n",
+        + f"\n[[verifier.collect]]\ncommand = '{COLLECT_PATCH}'\ntimeout_sec = {COLLECT_TIMEOUT}\n",
     ),
     PackageEdit(
         "task.toml",
