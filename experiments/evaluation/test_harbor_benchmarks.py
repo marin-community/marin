@@ -194,6 +194,36 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
 
+@pytest.mark.parametrize(
+    ("agent", "verifier", "rejected"),
+    [
+        ("cpus = 2\nmemory_mb = 4096", "cpus = 2\nmemory_mb = 4096", False),
+        ("cpus = 2\nmemory_mb = 4096", "cpus = 1", False),
+        ("cpus = 2\nmemory_mb = 4096", "memory_mb = 8192", True),
+        ("cpus = 2", "storage_mb = 20480", True),
+    ],
+    ids=["same-size", "smaller", "more-memory", "disk-the-agent-leaves-unset"],
+)
+def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path, agent, verifier, rejected):
+    directory = tmp_path / "package"
+    write_package(
+        directory,
+        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n{verifier}\n'
+        f'[environment]\ndocker_image = "{IMAGE}"\n{agent}\n',
+    )
+    row = RawRow(
+        id="row",
+        data={"name": "package", "archive": package_archive(directory)},
+        source=Source(dataset="fixture", revision=REVISION, row="package", importer_revision="1"),
+    )
+
+    task = HarborConversion(package_tests, {IMAGE: DIGEST})(row, ConversionContext({}, None))
+
+    assert isinstance(task, ImportRejection) == rejected
+    if rejected:
+        assert task.kind is ImportFailureKind.UNSUPPORTED
+
+
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(
     tmp_path, local_graph, monkeypatch
 ):

@@ -13,7 +13,6 @@ errors and failed API calls that ``finish`` asserts on. Specs live in
 import contextlib
 import logging
 import re
-import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -23,6 +22,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 from playwright.sync_api import Page, expect
+from rigging.port_lease import allocate_tcp_port
 
 from marina.server import MarinaConfig, create_app
 
@@ -57,18 +57,12 @@ _OFFERS_SCRIPT = """
 """
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind((LOOPBACK, 0))
-        return s.getsockname()[1]
-
-
 @dataclass
 class Kernel:
     """A kernel serving ``config`` on a loopback port from a background thread."""
 
     config: MarinaConfig
-    port: int = field(default_factory=free_port)
+    port: int = field(default_factory=allocate_tcp_port)
     _server: uvicorn.Server | None = None
     _thread: threading.Thread | None = None
 
