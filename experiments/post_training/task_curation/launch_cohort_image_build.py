@@ -102,7 +102,20 @@ def main() -> None:
             "--reproducible --image-name-with-digest-file=/tmp/digest.txt; "
             f'echo "{digest_binding}" >> /tmp/bindings.txt; '
         )
-    command = "set -eu; " + " ".join(loop_lines) + " cat /tmp/bindings.txt"
+    command = (
+        "set -eu; "
+        # kaniko's snapshot denylist auto-detects mounted paths from
+        # /proc/self/mountinfo, and every Iris task mounts its workdir volume at
+        # /app — so writes under /app (the cohort Dockerfiles' WORKDIR and its
+        # COPY targets) silently vanish from the built image. The build runs
+        # privileged and unmounts /app first; the builder image carries no /app,
+        # so nothing else is exposed. Fail closed if the mount survives.
+        "cd /; umount /app; "
+        "grep -qs ' /app ' /proc/self/mountinfo && "
+        "{ echo '/app is still mounted; the snapshot denylist would drop it' >&2; exit 1; } || true; "
+        + " ".join(loop_lines)
+        + " cat /tmp/bindings.txt"
+    )
 
     environment = {
         **os.environ,
@@ -169,6 +182,8 @@ def _submit(args: argparse.Namespace, contexts: list[dict], job_name: str, comma
         "259200",
         "--priority",
         "interactive",
+        "--container-profile",
+        "privileged",
         "--job-name",
         job_name,
         "--secret-behavior",
