@@ -87,7 +87,6 @@ _LOSS_FINITE_KEY = "train/loss_finite"
 _INPUTS_VALID_KEY = "train/inputs_valid"
 # Checked every step: a step whose update is non-finite still has a finite loss.
 _ALWAYS_FINITE_KEYS = ("train/params_finite", "train/qb_betas_finite")
-# More skipped steps in a row than this means the data, not a damaged buffer, fails the input check.
 _MAX_CONSECUTIVE_SKIPPED_STEPS = 3
 # The hyperparameters (learning rate, ...) of the optimizer state a step returns, which the step-info hook logs.
 _OPTIMIZER_HYPERPARAMS_KEY = "optimizer_hyperparams"
@@ -366,8 +365,7 @@ def _make_train_step(
             no_updates = jax.tree.map(jnp.zeros_like, qb_params) if compute_watch else None
             return kept, jnp.array(True), no_updates
 
-        # A step whose inputs were damaged leaves the state as it was, apart from the step count: its batch is skipped.
-        # A conditional, not a select, so a normal step makes no extra pass over the state.
+        # lax.cond avoids an extra pass over the state on valid steps.
         (params, opt_state, ema_params, pending_qb_betas, compute_params), updates_finite, updates = jax.lax.cond(
             inputs_valid, updated_state, kept_state, None
         )

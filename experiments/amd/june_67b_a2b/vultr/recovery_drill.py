@@ -166,7 +166,7 @@ class _Faults:
 
 
 def _damaged_arrays(batch, vocab_size: int) -> dict[str, str]:
-    """The input arrays of ``batch`` outside the ranges ``train._batch_inputs_valid`` checks, with their first values."""
+    """Report invalid token IDs, invalid weights, and mismatched segment IDs."""
     host = multihost_utils.process_allgather(batch, tiled=True)
     found = {}
 

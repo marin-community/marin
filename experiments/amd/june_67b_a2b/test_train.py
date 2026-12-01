@@ -220,7 +220,7 @@ def test_nonfinite_state_raises_one_step_late_and_is_never_checkpointed(trainer)
         assert run.error.startswith("Non-finite Grug state at step 3"), run.error
         # Steps 0 and 1 were hooked; step 2 was not.
         assert [s for s, *_ in run.hooks] == [0, 1]
-    # Without a checkpointer, step 3 was dispatched before step 2's loss was fetched.
+    # Without a checkpointer, step 3 was dispatched before step 2's finiteness flags were fetched.
     assert unchecked.dispatched == 4
     # With one, step 2 is checked before its state can be saved: no state after the non-finite step is saved.
     assert checked.checkpoints is not None and [s for s, *_ in checked.checkpoints] == [1, 2]
