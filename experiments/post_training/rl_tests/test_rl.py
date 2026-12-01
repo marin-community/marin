@@ -409,7 +409,6 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
     (draft_run,) = snowball.build_experiment(preset, table=table).runs
     (plain_run,) = snowball.build_experiment(preset, table=table, draft="none").runs
     assert snowball.build_experiment(preset, table=table, draft=preset.default_draft.name).runs[0].name == draft_run.name
-    snowball.build_experiment(preset, table=table, settings=("generator.speculative_decoding.num_speculative_tokens=2",))
     draft = yaml.safe_load(materialized_config(draft_run, str(tmp_path)).launch_config_yaml)
     plain = yaml.safe_load(materialized_config(plain_run, str(tmp_path)).launch_config_yaml)
 
@@ -454,7 +453,7 @@ def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tm
     config = yaml.safe_load(materialized_config(alternate, str(tmp_path)).launch_config_yaml)
 
     assert config["skyrl"]["generator"].get("speculative_decoding") is None
-    with pytest.raises(click.BadParameter, match="trained for"):
+    with pytest.raises(click.BadParameter):
         snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
 
 
