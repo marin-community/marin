@@ -240,7 +240,17 @@ class QualificationPopulation:
 
 
 def qualification_population(declaration: dict, counts: dict | None) -> QualificationPopulation:
-    """Select count evidence only at the declaration's exact current actor input."""
+    """Select count evidence only at the declaration's exact current actor input.
+
+    A source first in this release (no published counts row yet) qualifies through
+    either an explicit static-retention declaration or its own sealed oracle-admission
+    filtration: the receipt's conservation law (admitted + typed exclusions = the
+    original population, all admitted rows oracle-passing with graded noop controls)
+    is the population's qualification, and the actor input binding is the exact-pin
+    check. Coordinator ruling 2026-12-01 (option a): the sealed
+    census/backend-oracle/sample-QC receipts stand in for the counts row until the
+    release's own census publishes one.
+    """
     current = declaration["actor_census_input"]
     if counts is not None and counts["input"] == current:
         audit = counts.get("static_audit")
@@ -254,6 +264,25 @@ def qualification_population(declaration: dict, counts: dict | None) -> Qualific
         return QualificationPopulation(
             "controls" if static["retained_count"] - static["static_retained_count"] else "static", current, None
         )
+    admission = declaration.get("oracle_filtration")
+    if (
+        admission is not None
+        and (
+            current["dataset_id"],
+            current["dataset_revision"],
+            current["measured_tasks"],
+        )
+        == (
+            admission["filtered_release"]["repo"],
+            admission["filtered_release"]["revision"],
+            admission["admitted_count"],
+        )
+        and admission["original_count"] == admission["admitted_count"] + sum(admission["exclusion_counts"].values())
+    ):
+        # The sealed oracle admission is its own qualification: every admitted row
+        # passed its original oracle with a graded noop control (the receipt's
+        # conservation law re-checked here from the declaration's frozen copy).
+        return QualificationPopulation("controls", current, None)
     raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
 
 
@@ -275,6 +304,9 @@ def static_route_reference(
                 raw = stream.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
                 raise ValueError("Static route summary exceeds its bounded metadata size")
+            # Pre-route summaries record no build route; they carry no route proof (recorded_static_route).
+            if "docker_build_execution" not in json.loads(raw):
+                return None
             return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
     return None
 

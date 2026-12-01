@@ -453,3 +453,36 @@ def test_current_static_binding_outweighs_stale_cached_counts_without_accepting_
     }
     with pytest.raises(ValueError, match="current-input counts"):
         qualification_population(foreign, stale)
+
+
+def test_sealed_oracle_admission_qualifies_a_first_release_source_at_its_exact_pin():
+    actor = {
+        "dataset_id": "fixture/admitted",
+        "dataset_revision": "new-pin",
+        "task_specs_sha256": "a" * 64,
+        "measured_tasks": 32,
+    }
+    admission = {
+        "filtered_release": {"repo": "fixture/admitted", "revision": "new-pin"},
+        "admitted_count": 32,
+        "original_count": 40,
+        "exclusion_counts": {"oracle_failed": 8},
+    }
+    declaration = {"actor_census_input": {**actor, "measured_tasks": 32}, "oracle_filtration": admission}
+    selected = qualification_population(declaration, None)
+    assert selected.mode == "controls" and selected.current_input == declaration["actor_census_input"]
+    assert selected.static_audit is None
+    # a foreign pin never qualifies, even with an admission recorded
+    foreign_pin = {
+        **declaration,
+        "actor_census_input": {**actor, "dataset_revision": "other-pin", "measured_tasks": 32},
+    }
+    with pytest.raises(ValueError, match="current-input counts"):
+        qualification_population(foreign_pin, None)
+    # a non-conserving admission is not a qualification
+    unbalanced = {
+        **declaration,
+        "oracle_filtration": {**admission, "admitted_count": 33},
+    }
+    with pytest.raises(ValueError, match="current-input counts"):
+        qualification_population(unbalanced, None)

@@ -19,7 +19,8 @@ from taskcompendium.models import DockerBuildContext, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.release_stages import reverification_static_route as route
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, seal_json
+from experiments.post_training.task_curation.release_stages.reverification_plan import static_route_reference
 from experiments.post_training.task_curation.release_stages.reverification_static_route import qualification_route
 from experiments.post_training.task_curation.tests.test_reverification import probes, task_document
 from lib.taskcompendium.tests.test_root_delivery_contract import delivered_contract
@@ -235,3 +236,52 @@ def test_registered_correction_submits_only_its_bound_request_and_landed_driver(
     assert specification.secrets == ()
     driver = json.loads((tmp_path / "drivers" / ("c" * 40 + ".json")).read_text())
     assert driver["revision"] == "c" * 40 and driver["code"] == archive.model_dump(mode="json")
+
+
+ACTOR_INPUT = {
+    "dataset_id": "open-athena/fixture",
+    "dataset_revision": "1" * 40,
+    "converter_revision": "2" * 40,
+    "converter_version": "v1",
+    "measured_tasks": 1,
+    "task_specs_sha256": "3" * 64,
+    "evidence_url": "memory://census",
+    "carry_forward": None,
+}
+
+
+def _pre_route_summary_reference() -> ArtifactRef:
+    """Seal a pre-route static-retention summary: no recorded build route."""
+    summary = {
+        "source": {
+            "source_id": "Marin:no-oracle",
+            "current_input": ACTOR_INPUT,
+            "source_release": {
+                "repo": "open-athena/fixture",
+                "revision": "1" * 40,
+                "url": "https://huggingface.co/datasets/open-athena/fixture/tree/" + "1" * 40,
+            },
+            "input_cohort_sha256": "6" * 64,
+            "policy": (
+                NoOracleExecutabilityPolicy(
+                    version=1,
+                    decision={"uri": "memory://ruling", "sha256": "4" * 64},
+                    executability_proof_required_for_no_oracle=False,
+                ).model_dump(mode="json")
+            ),
+            "intended_use": "train",
+        },
+        "oracle_filter_sha256": "5" * 64,
+        "executability": "unmeasured",
+        "exclusion_counts": {},
+        "static_retained_count": 1,
+    }
+    return seal_json("memory://retention/static-retention.json", summary)
+
+
+def test_pre_route_static_retention_summaries_are_not_frozen_as_route_proofs():
+    summary = _pre_route_summary_reference()
+    assert (
+        static_route_reference("Marin:no-oracle", {"qualifications": {}}, summary.model_dump(mode="json"), ACTOR_INPUT)
+        is None
+    )
