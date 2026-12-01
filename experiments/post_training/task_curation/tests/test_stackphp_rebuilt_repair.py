@@ -21,7 +21,7 @@ DECLARED_REPO = (
     "open-athena/task-trove-laion-exp-rpt-stack-php-la-f36f9e0b-retained-3a3c2f6f1f8fa816567f2aca465e1de82b48d271"
 )
 DECLARED_REVISION = "bd558ebd2a1a1c754c093f8a48cb7ca91625c9fd"
-REPUBLISHED_REVISION = "6d7c41ea3d44c879b7c0ba737fc811bbacaf8540"
+REPUBLISHED_REVISION = "a521622ebe9ad02678577be37e78406b82dd7558"
 
 
 class FakeRow:

@@ -4,15 +4,17 @@
 """Requalify the stack-php retained pin onto its rebuilt grader image.
 
 The declared retained release carries every row's actor and grader environment
-as a Docker build context whose Dockerfile creates ``/app/autoload.php`` only
-through a heredoc RUN — kaniko v1.24.0 silently skips heredoc RUN layers, so the
-first rebuild's pinned image provably lacked the file and PHPUnit exited 3
-before writing its reward (the 2026-12-01 acceptance failures). The fix-forward
-rebuilt the same declared environment from a corrected context (the heredoc
-re-expressed as ``COPY autoload.php /app/autoload.php``, byte-identical
-411-byte autoload.php, buildkit-proven), republished the release onto the
-digest-pinned image through the superseded-rewrite chain, and the acceptance
-measured the repaired population.
+as a Docker build context whose Dockerfile writes ``/app/autoload.php``. Every
+Iris task mounts its workdir volume at ``/app``, and the kaniko builder's
+snapshot denylist auto-detects mounted paths from ``/proc/self/mountinfo`` — so
+both early rebuilds (the original heredoc RUN form and the corrected ``COPY``
+form) recorded successful builds while silently dropping every write under
+``/app``: the pinned images lacked ``autoload.php`` and PHPUnit exited 3 before
+writing its reward (the 2026-12-01 acceptance failures). The fix-forward build
+unmounts the workdir before kaniko (fail-closed on a surviving mount), rebuilt
+the same declared environment — byte-identical 411-byte autoload.php —
+republished the release onto the digest-pinned image through the
+superseded-rewrite chain, and the acceptance measured the repaired population.
 
 This converter reproduces that repaired population from the declared pin's own
 bytes: each row verifies against its recorded content hash, both environments
@@ -40,16 +42,18 @@ LOCATOR_COLUMN = "path"
 
 REBUILT_IMAGE = (
     "ghcr.io/marin-community/rl-data-cohort-taskspec"
-    "@sha256:602f81c76e1271f826976664983d45aafdac04dcf2e181da6be2fc6d165513e7"
+    "@sha256:a19491895dcf565f01f629c4f3c41271a1c62668e166c5f31d0941efca848e77"
 )
 """The in-region rebuild of the cohort's one shared context (job
-``atlas-stack-php-image-build-20261201b``): the digest-pinned image both the
-actor and the grader environment re-pin onto."""
+``atlas-stack-php-image-build-20261201c``, with the workdir mount unmounted
+before kaniko): the digest-pinned image both the actor and the grader
+environment re-pin onto."""
 
 ENVIRONMENT_REPAIR_REASON = (
-    "The declared build context's heredoc RUN layer is silently skipped by the kaniko "
-    "builder, so the first rebuild's image lacked /app/autoload.php; both environments "
-    "re-pin to the digest-pinned rebuild from the corrected context"
+    "The Iris task's /app workdir mount sits on the kaniko snapshot denylist, so "
+    "every build silently dropped writes under /app and the pinned images lacked "
+    "/app/autoload.php; both environments re-pin to the digest-pinned rebuild from "
+    "the mount-free build"
 )
 
 
