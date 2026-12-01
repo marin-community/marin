@@ -11,8 +11,8 @@ Python values, and rows whose entry a fresh dataset does not reproduce are rejec
 wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to five pinned scorers.
-Both reject a row whose reference names a SymPy class that the repaired scorer scores 0 on its task, such
-as an ``Integral`` the generator left unevaluated.
+Both also reject a row whose reference answer the repaired scorer would score 0, such as an ``Integral``
+the generator left unevaluated.
 """
 
 import json
@@ -250,9 +250,9 @@ class RecordedControls(BaseModel):
 
 
 def _task_solving_reference_defect(task_name: str, reference: str | None) -> ImportRejection | None:
-    """Reject a reference that names a SymPy class the repaired scorer scores 0 on ``task_name``.
+    """Reject a reference that the repaired scorer would score 0 because it names ``Integral`` or ``Poly``.
 
-    The scorer looks for the class in the reply without its Python comments, so this check does too.
+    Python comments are ignored, as the scorer ignores them.
     """
     if task_name not in TASK_SOLVING_CLASSES or reference is None:
         return None

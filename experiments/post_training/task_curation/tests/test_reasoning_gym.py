@@ -172,23 +172,13 @@ def test_generated_row_with_repaired_scorer_is_kept(task_name):
     assert isinstance(result, TaskSpec)
 
 
-# The generator builds this entry's sin factor as an undefined function, so SymPy leaves its integral unevaluated.
-UNEVALUATED_INTEGRAL_ENTRY = ("intermediate_integration", 11)
-UNEVALUATED_INTEGRAL_REFERENCE = "-Integral(x**2*sin(2*x), x) + C"
-
-
-def test_generated_row_whose_reference_is_an_unevaluated_integral_is_rejected():
-    row = generated_row(*UNEVALUATED_INTEGRAL_ENTRY)
-    assert row["entry"]["answer"] == UNEVALUATED_INTEGRAL_REFERENCE
-    result = convert_row(RECIPES["reasoning_gym_generated"], row)
-    assert isinstance(result, ImportRejection)
-    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
-
-
-def test_tasktrove_row_whose_reference_is_an_unevaluated_integral_is_rejected():
-    entry = generated_row(*UNEVALUATED_INTEGRAL_ENTRY)["entry"]
-    assert entry["answer"] == UNEVALUATED_INTEGRAL_REFERENCE
-    result = convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
+    # The generator builds this entry's sin factor as an undefined function, so SymPy leaves its integral unevaluated.
+    row = generated_row("intermediate_integration", 11)
+    entry = row["entry"]
+    assert entry["answer"] == "-Integral(x**2*sin(2*x), x) + C"
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
 

@@ -63,9 +63,9 @@ def _parse_expr_non_math_names() -> frozenset[str]:
 
 
 PARSE_EXPR_NON_MATH_NAMES = _parse_expr_non_math_names()
-# SymPy classes the gate allows that do the task on the question's own expression: the integration scorers
-# differentiate the reply, which turns an unevaluated ``Integral`` back into its integrand, and ``Poly`` expands its
-# argument.
+# A reply that wraps the question in one of these classes earns full reward without solving it: the integration
+# scorers differentiate the reply, which turns an unevaluated ``Integral`` back into the integrand, and ``Poly``
+# expands the product it wraps.
 UNEVALUATED_INTEGRAL = re.compile(r"\bIntegral\b")
 TASK_SOLVING_CLASSES = {
     "intermediate_integration": UNEVALUATED_INTEGRAL,
@@ -177,7 +177,7 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
     """Score with targeted fixes while retaining unaffected upstream scorers.
 
     An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code. A reply
-    that names a SymPy class of ``TASK_SOLVING_CLASSES`` scores 0 on its task.
+    that wraps the question in ``Integral`` or ``Poly`` scores 0.
     """
     if dataset == "complex_arithmetic":
         # The pinned scorer's min(1, exp(-distance)) turns NaN distance into full reward.
