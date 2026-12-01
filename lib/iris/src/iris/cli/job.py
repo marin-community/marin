@@ -50,11 +50,11 @@ from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_
 from iris.cluster.redaction import redact_submit_argv
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
-    JOB_CATEGORIES,
     MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     ResourceSpec,
     gh_issue_url,
@@ -1080,7 +1080,7 @@ Examples:
 )
 @click.option(
     "--tracking-category",
-    type=click.Choice(list(JOB_CATEGORIES)),
+    type=click.Choice([category.value for category in JobCategory]),
     default=None,
     help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
     + _FINELOG_NOTICE,
@@ -1236,10 +1236,7 @@ def run(
             bundle_exclude=bundle_exclude,
             extra_bundle_includes=include,
             tags=(
-                job_pb2.JobTags(
-                    category=JOB_CATEGORIES[tracking_category] if tracking_category else None,
-                    gh_issue=tracking_gh_issue,
-                )
+                job_pb2.JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
                 if tracking_category or tracking_gh_issue
                 else None
             ),

@@ -334,12 +334,12 @@ def test_job_config_rows_carry_inherited_tags_and_each_jobs_own_description(stat
     rows = _attach(state, "marin")
     root = make_job_request("train")
     issue = "https://github.com/marin-community/marin/issues/1"
-    root.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_PRE_TRAINING, gh_issue=issue))
+    root.tags.CopyFrom(job_pb2.JobTags(category="pre-training", gh_issue=issue))
     root.description = "Sweep sizes."
     submit_job(state, "train", root)
     submit_job(state, "/test-user/train/data", make_job_request("/test-user/train/data"))
     evaluation = make_job_request("/test-user/train/eval")
-    evaluation.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION))
+    evaluation.tags.CopyFrom(job_pb2.JobTags(category="evaluation"))
     evaluation.description = "Score the sweep."
     submit_job(state, "/test-user/train/eval", evaluation)
     submit_job(state, "untagged", make_job_request("untagged"))

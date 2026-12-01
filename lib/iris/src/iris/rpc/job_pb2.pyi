@@ -101,20 +101,6 @@ class EgressPolicy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     EGRESS_POLICY_INTERNET: _ClassVar[EgressPolicy]
     EGRESS_POLICY_NONE: _ClassVar[EgressPolicy]
     EGRESS_POLICY_ALLOWLIST: _ClassVar[EgressPolicy]
-
-class JobCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    JOB_CATEGORY_UNSPECIFIED: _ClassVar[JobCategory]
-    JOB_CATEGORY_PRE_TRAINING: _ClassVar[JobCategory]
-    JOB_CATEGORY_SFT: _ClassVar[JobCategory]
-    JOB_CATEGORY_RL: _ClassVar[JobCategory]
-    JOB_CATEGORY_EVALUATION: _ClassVar[JobCategory]
-    JOB_CATEGORY_DATA_PROCESSING: _ClassVar[JobCategory]
-    JOB_CATEGORY_INFERENCE: _ClassVar[JobCategory]
-    JOB_CATEGORY_TRAINING: _ClassVar[JobCategory]
-    JOB_CATEGORY_CI_TESTING: _ClassVar[JobCategory]
-    JOB_CATEGORY_DEVELOPMENT: _ClassVar[JobCategory]
-    JOB_CATEGORY_INFRASTRUCTURE: _ClassVar[JobCategory]
 JOB_STATE_UNSPECIFIED: JobState
 JOB_STATE_PENDING: JobState
 JOB_STATE_BUILDING: JobState
@@ -178,17 +164,6 @@ EGRESS_POLICY_CLUSTER: EgressPolicy
 EGRESS_POLICY_INTERNET: EgressPolicy
 EGRESS_POLICY_NONE: EgressPolicy
 EGRESS_POLICY_ALLOWLIST: EgressPolicy
-JOB_CATEGORY_UNSPECIFIED: JobCategory
-JOB_CATEGORY_PRE_TRAINING: JobCategory
-JOB_CATEGORY_SFT: JobCategory
-JOB_CATEGORY_RL: JobCategory
-JOB_CATEGORY_EVALUATION: JobCategory
-JOB_CATEGORY_DATA_PROCESSING: JobCategory
-JOB_CATEGORY_INFERENCE: JobCategory
-JOB_CATEGORY_TRAINING: JobCategory
-JOB_CATEGORY_CI_TESTING: JobCategory
-JOB_CATEGORY_DEVELOPMENT: JobCategory
-JOB_CATEGORY_INFRASTRUCTURE: JobCategory
 
 class Empty(_message.Message):
     __slots__ = ()
@@ -795,9 +770,9 @@ class JobTags(_message.Message):
     __slots__ = ("category", "gh_issue")
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
     GH_ISSUE_FIELD_NUMBER: _ClassVar[int]
-    category: JobCategory
+    category: str
     gh_issue: str
-    def __init__(self, category: _Optional[_Union[JobCategory, str]] = ..., gh_issue: _Optional[str] = ...) -> None: ...
+    def __init__(self, category: _Optional[str] = ..., gh_issue: _Optional[str] = ...) -> None: ...
 
 class EgressRule(_message.Message):
     __slots__ = ("domain", "cidr", "ports")
