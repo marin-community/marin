@@ -23,11 +23,13 @@ from scripts.ops.storage import copy_prefix
 from scripts.ops.storage.copy_prefix import (
     CopiedObject,
     CopyShard,
+    ListedObject,
     Progress,
     SourceFile,
     _copy_job,
     _copy_shard,
     _pending_shards,
+    destination_for,
     destination_prefix,
     pack_shards,
     progress_line,
@@ -36,7 +38,6 @@ from scripts.ops.storage.copy_prefix import (
     source_etag_forms_line,
     source_files,
     storage_prefix,
-    worker_resources,
 )
 
 
@@ -91,8 +92,8 @@ def test_a_recorded_shard_is_copied_again_when_a_destination_object_no_longer_ma
     files = (SourceFile("a", 10, "ETag=src-a"), SourceFile("b", 20, "ETag=src-b"))
     shard = CopyShard(shard_id(files), "s3://src/p", "s3://dst/p", files)
     record = [CopiedObject("a", 10, "ETag=src-a", "etag=dst-a"), CopiedObject("b", 20, "ETag=src-b", "etag=dst-b")]
-    destination = {"a": {"size": 10, "ETag": '"dst-a"'}, "b": {"size": 20, "ETag": '"dst-b"'}}
-    overwritten = {**destination, "b": {"size": 20, "ETag": '"other"'}}
+    destination = {"a": ListedObject(10, "etag=dst-a", None), "b": ListedObject(20, "etag=dst-b", None)}
+    overwritten = {**destination, "b": ListedObject(20, "etag=other", None)}
     expired = {"a": destination["a"]}
 
     assert shard_is_copied(shard, record, destination)
@@ -398,8 +399,8 @@ def test_only_a_bucket_copy_gets_more_worker_memory_and_disk_for_its_largest_sha
     to_store = CopyShard(shard_id(files), "s3://src/p", "s3://dst/p", files)
     to_bucket = CopyShard(shard_id(files), "s3://src/p", "hf://buckets/owner/archive/p", files)
 
-    store = worker_resources(to_store.destination_url, [to_store])
-    bucket = worker_resources(to_bucket.destination_url, [to_bucket])
+    store = destination_for(to_store.destination_url).worker_resources([to_store])
+    bucket = destination_for(to_bucket.destination_url).worker_resources([to_bucket])
 
     assert (store.cpu, store.ram, store.disk) == (2, "8g", "10g")
     assert (bucket.cpu, bucket.ram, bucket.disk) == (2, "32g", "11g")

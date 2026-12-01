@@ -73,7 +73,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import click
 from fray.types import ResourceConfig
@@ -230,13 +230,7 @@ def is_hugging_face_url(url: str) -> bool:
 
 def destination_prefix(url: str) -> str:
     """Return a CoreWeave or Hugging Face bucket destination without a trailing slash."""
-    if not is_hugging_face_url(url):
-        return storage_prefix(url)
-    try:
-        uri = parse_bucket_url(url)
-    except TransferError as error:
-        raise click.BadParameter(str(error)) from error
-    return f"hf://buckets/{uri.id}/{uri.path_in_repo}"
+    return _destination_type(url).prefix(url)
 
 
 def prefixes_overlap(left: str, right: str) -> bool:
@@ -275,25 +269,183 @@ def shard_record_url(destination_url: str, shard_id: str) -> str:
     return f"{shard_records_url(destination_url)}/{shard_id}{SHARD_RECORD_SUFFIX}"
 
 
-def listed_objects(url: str, paths: Iterable[str]) -> dict[str, dict[str, Any]]:
-    """Listing entries below *url*, keyed by relative key, covering at least those of *paths* that exist.
+@dataclass(frozen=True)
+class ListedObject:
+    """One object as its store lists it.
 
-    A Hugging Face bucket is asked for exactly *paths*; an object store lists the whole prefix.
+    Attributes:
+        identity: The destination identity in the form a shard record stores; None when the store
+            lists none for this object.
     """
-    if not is_hugging_face_url(url):
-        return list_objects(url)
-    return {
-        path: {"size": file.size, "xet_hash": file.xet_hash, "LastModified": file.uploaded_at}
-        for path, file in bucket_file_info(url, paths).items()
-    }
+
+    size: int
+    identity: str | None
+    modified: datetime | None
 
 
-def listed_identity(entry: Mapping[str, Any]) -> str:
-    """The destination identity a listing entry carries, in the form a shard record stores."""
-    etag = object_etag(dict(entry))
-    if etag is not None:
-        return f"{ETAG_IDENTITY_PREFIX}{etag}"
-    return f"{XET_IDENTITY_PREFIX}{entry['xet_hash']}"
+class Destination(Protocol):
+    """Where a copy writes: the data below a prefix and the status records beside it."""
+
+    url: str
+    # Whether an Iris cluster runs in this destination's region, for ``--run-near destination``.
+    has_cluster: bool
+
+    @staticmethod
+    def prefix(url: str) -> str:
+        """Return *url* without a trailing slash, or raise ``click.BadParameter`` if it cannot be a destination."""
+        ...
+
+    def objects(self, url: str, paths: Iterable[str]) -> dict[str, ListedObject]:
+        """Objects below *url*, keyed by relative key, covering at least those of *paths* that exist."""
+        ...
+
+    def read_json(self, url: str) -> Any: ...
+
+    def write_json(self, url: str, value: Any) -> None: ...
+
+    def remove(self, url: str) -> None:
+        """Remove the object at *url* if it exists."""
+        ...
+
+    def copy_shard(self, shard: "CopyShard") -> list["CopiedObject"]:
+        """Copy and verify every file of *shard*."""
+        ...
+
+    def refuse_unstorable(self, source_url: str, files: Sequence["SourceFile"]) -> None:
+        """Raise ``ValueError`` if this destination cannot hold one of *files*."""
+        ...
+
+    def plan_lines(self, pending: Sequence["CopyShard"]) -> list[str]:
+        """Lines the plan reports for this destination before any copy."""
+        ...
+
+    def worker_resources(self, pending: Sequence["CopyShard"]) -> ResourceConfig:
+        """What each worker requests to copy *pending*."""
+        ...
+
+
+class ObjectStoreDestination:
+    """A CoreWeave prefix; workers stream each file into it."""
+
+    has_cluster = True
+
+    def __init__(self, url: str):
+        self.url = url
+
+    @staticmethod
+    def prefix(url: str) -> str:
+        return storage_prefix(url)
+
+    def objects(self, url: str, paths: Iterable[str]) -> dict[str, ListedObject]:
+        # An object store lists the whole prefix.
+        return {
+            path: ListedObject(
+                size=int(entry["size"]),
+                identity=f"{ETAG_IDENTITY_PREFIX}{etag}" if (etag := object_etag(entry)) is not None else None,
+                modified=entry.get("LastModified"),
+            )
+            for path, entry in list_objects(url).items()
+        }
+
+    def read_json(self, url: str) -> Any:
+        filesystem, path = filesystem_for(url)
+        with filesystem.open(path, "r") as file:
+            return json.load(file)
+
+    def write_json(self, url: str, value: Any) -> None:
+        filesystem, path = filesystem_for(url)
+        with filesystem.open(path, "w") as file:
+            json.dump(value, file)
+
+    def remove(self, url: str) -> None:
+        filesystem, path = filesystem_for(url)
+        if filesystem.exists(path):
+            filesystem.rm(path)
+
+    def copy_shard(self, shard: "CopyShard") -> list["CopiedObject"]:
+        return _copy_to_object_store(shard)
+
+    def refuse_unstorable(self, source_url: str, files: Sequence["SourceFile"]) -> None:
+        pass
+
+    def plan_lines(self, pending: Sequence["CopyShard"]) -> list[str]:
+        return []
+
+    def worker_resources(self, pending: Sequence["CopyShard"]) -> ResourceConfig:
+        return WORKER_RESOURCES
+
+
+class BucketDestination:
+    """A prefix in a Hugging Face bucket; workers hold a shard on disk and upload it."""
+
+    has_cluster = False
+
+    def __init__(self, url: str):
+        self.url = url
+
+    @staticmethod
+    def prefix(url: str) -> str:
+        try:
+            uri = parse_bucket_url(url)
+        except TransferError as error:
+            raise click.BadParameter(str(error)) from error
+        return f"hf://buckets/{uri.id}/{uri.path_in_repo}"
+
+    def objects(self, url: str, paths: Iterable[str]) -> dict[str, ListedObject]:
+        # A bucket is asked for exactly *paths*.
+        return {
+            path: ListedObject(file.size, f"{XET_IDENTITY_PREFIX}{file.xet_hash}", file.uploaded_at)
+            for path, file in bucket_file_info(url, paths).items()
+        }
+
+    def read_json(self, url: str) -> Any:
+        return json.loads(read_bucket_file(url))
+
+    def write_json(self, url: str, value: Any) -> None:
+        write_bucket_file(url, json.dumps(value).encode())
+
+    def remove(self, url: str) -> None:
+        parent, _, name = url.rpartition("/")
+        if bucket_file_info(parent, [name]):
+            delete_bucket_files(parent, [name])
+
+    def copy_shard(self, shard: "CopyShard") -> list["CopiedObject"]:
+        return _copy_to_bucket(shard)
+
+    def refuse_unstorable(self, source_url: str, files: Sequence["SourceFile"]) -> None:
+        largest = max(files, key=lambda file: file.size)
+        if largest.size > BUCKET_MAX_FILE_BYTES:
+            raise ValueError(
+                f"{source_url}/{largest.path} is {format_size(largest.size)}; "
+                f"Hugging Face accepts no file above {format_size(BUCKET_MAX_FILE_BYTES)}"
+            )
+
+    def plan_lines(self, pending: Sequence["CopyShard"]) -> list[str]:
+        """Report the bucket files already at the paths the pending shards would write."""
+        sizes = {file.path: file.size for shard in pending for file in shard.files}
+        existing = self.objects(self.url, sizes)
+        resized = sum(entry.size != sizes[path] for path, entry in existing.items())
+        return [
+            f"already in the bucket at paths to copy: {len(existing)} files, {resized} with a different size. "
+            "A file with other content is never replaced; its shard fails until the file is removed"
+        ]
+
+    def worker_resources(self, pending: Sequence["CopyShard"]) -> ResourceConfig:
+        """A bucket copy needs disk for its largest pending shard and more memory for the upload."""
+        if not pending:
+            return WORKER_RESOURCES
+        largest_shard = max(_shard_bytes([shard]) for shard in pending)
+        disk = f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g"
+        return replace(WORKER_RESOURCES, ram=BUCKET_WORKER_RAM, disk=disk)
+
+
+def _destination_type(url: str) -> type[ObjectStoreDestination] | type[BucketDestination]:
+    return BucketDestination if is_hugging_face_url(url) else ObjectStoreDestination
+
+
+def destination_for(url: str) -> Destination:
+    """The destination that *url* names. The URL's scheme is read here and nowhere else."""
+    return _destination_type(url)(url)
 
 
 def list_objects(url: str) -> dict[str, dict[str, Any]]:
@@ -350,32 +502,15 @@ def pack_shards(files: Sequence[SourceFile], target_bytes: int, max_files: int) 
     return [tuple(group[start : start + max_files]) for group in by_bytes for start in range(0, len(group), max_files)]
 
 
-def shard_record_objects(destination_url: str, shards: Iterable[CopyShard]) -> dict[str, dict[str, Any]]:
-    """Listing entries of the shard records below the destination's status prefix, keyed by shard ID."""
+def shard_record_objects(destination: Destination, shards: Iterable[CopyShard]) -> dict[str, ListedObject]:
+    """The shard records listed below the destination's status prefix, keyed by shard ID."""
     names = [f"{shard.shard_id}{SHARD_RECORD_SUFFIX}" for shard in shards]
-    records = listed_objects(shard_records_url(destination_url), names)
+    records = destination.objects(shard_records_url(destination.url), names)
     return {
         path.removesuffix(SHARD_RECORD_SUFFIX): entry
         for path, entry in records.items()
         if path.endswith(SHARD_RECORD_SUFFIX)
     }
-
-
-def _write_json(url: str, value: Any) -> None:
-    if is_hugging_face_url(url):
-        write_bucket_file(url, json.dumps(value).encode())
-        return
-    filesystem, path = filesystem_for(url)
-    with filesystem.open(path, "w") as file:
-        json.dump(value, file)
-
-
-def _read_json(url: str) -> Any:
-    if is_hugging_face_url(url):
-        return json.loads(read_bucket_file(url))
-    filesystem, path = filesystem_for(url)
-    with filesystem.open(path, "r") as file:
-        return json.load(file)
 
 
 def _copy_shard(shard: CopyShard) -> int:
@@ -386,8 +521,9 @@ def _copy_shard(shard: CopyShard) -> int:
         f"{shard.source_url} -> {shard.destination_url}"
     )
 
-    copied = _copy_to_bucket(shard) if is_hugging_face_url(shard.destination_url) else _copy_to_object_store(shard)
-    _write_json(shard_record_url(shard.destination_url, shard.shard_id), [asdict(c) for c in copied])
+    destination = destination_for(shard.destination_url)
+    copied = destination.copy_shard(shard)
+    destination.write_json(shard_record_url(shard.destination_url, shard.shard_id), [asdict(c) for c in copied])
     _report(f"shard {shard.shard_id}: recorded {len(copied)} verified files")
     return len(copied)
 
@@ -482,7 +618,9 @@ def _shard_bytes(shards: Sequence[CopyShard]) -> int:
     return sum(file.size for shard in shards for file in shard.files)
 
 
-def shard_is_copied(shard: CopyShard, record: Sequence[CopiedObject] | None, destination: Mapping[str, Any]) -> bool:
+def shard_is_copied(
+    shard: CopyShard, record: Sequence[CopiedObject] | None, destination: Mapping[str, ListedObject]
+) -> bool:
     """Whether *record* covers every file of *shard* and each destination object still matches it."""
     if record is None:
         return False
@@ -494,19 +632,21 @@ def shard_is_copied(shard: CopyShard, record: Sequence[CopiedObject] | None, des
             item is None
             or entry is None
             or item.source_identity != file.identity
-            or int(entry["size"]) != file.size
-            or listed_identity(entry) != item.destination_identity
+            or entry.size != file.size
+            or entry.identity != item.destination_identity
         ):
             return False
     return True
 
 
-def _shard_records(shards: Sequence[CopyShard], destination_url: str) -> dict[str, list[CopiedObject]]:
+def _shard_records(shards: Sequence[CopyShard], destination: Destination) -> dict[str, list[CopiedObject]]:
     """Read every shard record that exists at the destination, keyed by shard ID."""
-    recorded = shard_record_objects(destination_url, shards)
+    recorded = shard_record_objects(destination, shards)
     with_record = [shard for shard in shards if shard.shard_id in recorded]
     with ThreadPoolExecutor(max_workers=RECORD_READ_THREADS) as pool:
-        records = pool.map(lambda shard: _read_json(shard_record_url(destination_url, shard.shard_id)), with_record)
+        records = pool.map(
+            lambda shard: destination.read_json(shard_record_url(destination.url, shard.shard_id)), with_record
+        )
         return {
             shard.shard_id: [CopiedObject(**item) for item in record]
             for shard, record in zip(with_record, records, strict=True)
@@ -514,16 +654,17 @@ def _shard_records(shards: Sequence[CopyShard], destination_url: str) -> dict[st
 
 
 def _unmatched_shards(
-    shards: Sequence[CopyShard], records: Mapping[str, Sequence[CopiedObject]], destination_url: str
+    shards: Sequence[CopyShard], records: Mapping[str, Sequence[CopiedObject]], destination: Destination
 ) -> list[CopyShard]:
     """Shards without a record, or with a destination object that no longer matches it."""
     with_record = [shard for shard in shards if shard.shard_id in records]
-    destination = listed_objects(destination_url, (file.path for shard in with_record for file in shard.files))
-    return [shard for shard in shards if not shard_is_copied(shard, records.get(shard.shard_id), destination)]
+    listed = destination.objects(destination.url, (file.path for shard in with_record for file in shard.files))
+    return [shard for shard in shards if not shard_is_copied(shard, records.get(shard.shard_id), listed)]
 
 
 def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
-    return _unmatched_shards(shards, _shard_records(shards, destination_url), destination_url)
+    destination = destination_for(destination_url)
+    return _unmatched_shards(shards, _shard_records(shards, destination), destination)
 
 
 @dataclass(frozen=True)
@@ -576,11 +717,8 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     if not files:
         raise ValueError(f"{source_url} holds no files")
     largest = max(files, key=lambda file: file.size)
-    if is_hugging_face_url(destination_url) and largest.size > BUCKET_MAX_FILE_BYTES:
-        raise ValueError(
-            f"{source_url}/{largest.path} is {format_size(largest.size)}; "
-            f"Hugging Face accepts no file above {format_size(BUCKET_MAX_FILE_BYTES)}"
-        )
+    destination = destination_for(destination_url)
+    destination.refuse_unstorable(source_url, files)
     shards = [
         CopyShard(shard_id(group), source_url, destination_url, group)
         for group in pack_shards(files, TARGET_SHARD_BYTES, MAX_SHARD_FILES)
@@ -590,34 +728,11 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     _report(f"already copied and matching: {len(shards) - len(pending)} shards")
     _report(f"to copy: {len(pending)} shards, {format_size(_shard_bytes(pending))}")
     _report(source_etag_forms_line(files))
-    if is_hugging_face_url(destination_url):
-        _report(existing_files_line(pending, destination_url))
-    worker_disk = worker_resources(destination_url, pending).disk
+    for line in destination.plan_lines(pending):
+        _report(line)
+    worker_disk = destination.worker_resources(pending).disk
     _report(f"largest file: {format_size(largest.size)}; each worker gets {worker_disk} disk")
     return shards, pending
-
-
-def existing_files_line(pending: Sequence[CopyShard], destination_url: str) -> str:
-    """Report the bucket files already at the paths the pending shards would write."""
-    sizes = {file.path: file.size for shard in pending for file in shard.files}
-    existing = listed_objects(destination_url, sizes)
-    resized = sum(int(entry["size"]) != sizes[path] for path, entry in existing.items())
-    return (
-        f"already in the bucket at paths to copy: {len(existing)} files, {resized} with a different size. "
-        "A file with other content is never replaced; its shard fails until the file is removed"
-    )
-
-
-def worker_resources(destination_url: str, pending: Sequence[CopyShard]) -> ResourceConfig:
-    """Worker resources for the copy.
-
-    A Hugging Face copy needs disk for its largest pending shard and more memory for the upload.
-    """
-    if not is_hugging_face_url(destination_url) or not pending:
-        return WORKER_RESOURCES
-    largest_shard = max(_shard_bytes([shard]) for shard in pending)
-    disk = f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g"
-    return replace(WORKER_RESOURCES, ram=BUCKET_WORKER_RAM, disk=disk)
 
 
 @dataclass(frozen=True)
@@ -659,6 +774,7 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
     total_files = sum(len(shard.files) for shard in shards)
     earlier_bytes = total_bytes - _shard_bytes(pending)
     earlier_files = total_files - sum(len(shard.files) for shard in pending)
+    destination = destination_for(destination_url)
     records_url = shard_records_url(destination_url)
     started_at = datetime.now(UTC)
     started = time.monotonic()
@@ -667,12 +783,16 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
     def report() -> None:
         while not stop.wait(PROGRESS_INTERVAL):
             try:
-                records = shard_record_objects(destination_url, pending)
+                records = shard_record_objects(destination, pending)
             except Exception as error:
                 # One failed listing must not end progress reports for the rest of a long copy.
                 _report(f"progress report skipped: listing {records_url} failed: {error!r}")
                 continue
-            written = {shard_id for shard_id, entry in records.items() if entry["LastModified"] >= started_at}
+            written = {
+                shard_id
+                for shard_id, entry in records.items()
+                if entry.modified is not None and entry.modified >= started_at
+            }
             copied = [shard for shard_id, shard in pending_by_id.items() if shard_id in written]
             copied_bytes = _shard_bytes(copied)
             progress = Progress(
@@ -694,30 +814,21 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
         thread.join()
 
 
-def _remove_completion_record(destination_url: str) -> None:
-    """Remove a completion record left by an earlier run, so it cannot vouch for this one."""
-    if is_hugging_face_url(destination_url):
-        if bucket_file_info(status_url(destination_url), [COMPLETION_RECORD]):
-            delete_bucket_files(status_url(destination_url), [COMPLETION_RECORD])
-        return
-    filesystem, completion = filesystem_for(completion_record_url(destination_url))
-    if filesystem.exists(completion):
-        filesystem.rm(completion)
-
-
 def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     """Iris-side entrypoint: plan, copy the pending shards, verify, and write the completion record."""
     shards, pending = _plan(source_url, destination_url)
+    destination = destination_for(destination_url)
     if pending:
-        _remove_completion_record(destination_url)
+        # A completion record left by an earlier run must not vouch for this one.
+        destination.remove(completion_record_url(destination_url))
         _report(f"copying {len(pending)} shards on up to {max_workers} workers")
-        resources = worker_resources(destination_url, pending)
+        resources = destination.worker_resources(pending)
         ctx = ZephyrContext(name="copy-prefix", resources=resources, max_workers=max_workers)
         with _progress_reports(shards, pending, destination_url):
             ctx.execute(Dataset.from_list(pending).map(_copy_shard))
 
-    records = _shard_records(shards, destination_url)
-    remaining = _unmatched_shards(shards, records, destination_url)
+    records = _shard_records(shards, destination)
+    remaining = _unmatched_shards(shards, records, destination)
     if remaining:
         sample = ", ".join(file.path for file in remaining[0].files[:5])
         raise RuntimeError(
@@ -726,7 +837,7 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
         )
     total_files = sum(len(shard.files) for shard in shards)
     totals = source_check_totals(records.values())
-    _write_json(
+    destination.write_json(
         completion_record_url(destination_url),
         {
             "source": source_url,
@@ -777,7 +888,7 @@ def main(source_url: str, destination_url: str, run_near: str, max_workers: int,
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     source = storage_prefix(source_url)
     destination = destination_prefix(destination_url)
-    if is_hugging_face_url(destination) and RunNear(run_near) == RunNear.DESTINATION:
+    if not destination_for(destination).has_cluster and RunNear(run_near) == RunNear.DESTINATION:
         raise click.BadParameter("a Hugging Face destination has no cluster; the copy runs near the source")
     if prefixes_overlap(source, destination) or prefixes_overlap(source, status_url(destination)):
         raise click.BadParameter("source and destination prefixes overlap")
