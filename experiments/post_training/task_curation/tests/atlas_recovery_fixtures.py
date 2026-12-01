@@ -8,7 +8,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
-from finestore.atlas.schema import install_schema
+from finestore.atlas.schema import apply_migrations
 from finestore.atlas.types import CodeIdentity
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
@@ -173,5 +173,5 @@ def recovery_empty_engine(adapter_postgres):
 @pytest.fixture
 def recovery_engine(recovery_empty_engine):
     with recovery_empty_engine.begin() as connection:
-        install_schema(connection)
+        apply_migrations(connection)
     return recovery_empty_engine

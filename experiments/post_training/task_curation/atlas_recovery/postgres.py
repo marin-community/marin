@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO
 
-from finestore.atlas.schema import install_schema
+from finestore.atlas.schema import apply_migrations
 from iris.client.client import iris_ctx
 from iris.cluster.client import get_job_info
 from iris.cluster.platforms.types import find_free_port
@@ -86,7 +86,7 @@ def bootstrap_roles(engine: Engine, manifest: GateManifest, *, command_password:
                 {"command": command_password, "reader": reader_password},
             )
             connection.exec_driver_sql(ROLE_BOOTSTRAP)
-            install_schema(connection)
+            apply_migrations(connection)
             install_controls(connection, manifest)
             connection.exec_driver_sql(ROLE_GRANTS)
     except DBAPIError:

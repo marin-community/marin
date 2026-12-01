@@ -4,7 +4,7 @@
 """Disposable real PostgreSQL for the experiment's Atlas adapter tests."""
 
 import pytest
-from finestore.atlas.schema import install_schema
+from finestore.atlas.schema import apply_migrations
 from finestore.testing.atlas import seed_atlas
 from marina.testing import isolated_database, test_database
 from sqlalchemy import create_engine, text
@@ -22,7 +22,7 @@ def adapter_case(adapter_postgres):
         engine = create_engine(url)
         try:
             with engine.begin() as connection:
-                install_schema(connection)
+                apply_migrations(connection)
                 case = seed_atlas(connection)
                 connection.execute(
                     text(

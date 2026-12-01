@@ -46,7 +46,7 @@ require explicit operational approval before provisioning.
 
 ## Schema installation
 
-`schema.install_schema(connection)` requires an explicit PostgreSQL transaction.
+`schema.apply_migrations(connection)` requires an explicit PostgreSQL transaction.
 It takes a transaction-scoped migration lock, installs the ordered SQL resources,
 and records each migration's digest. Reinstall verifies those digests. A changed
 installed migration or an unknown newer migration is refused. Migration 2 adds
