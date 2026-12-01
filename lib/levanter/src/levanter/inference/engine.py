@@ -47,6 +47,8 @@ from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_
 logger = logging.getLogger(__name__)
 
 _release_finished_slots = jax.jit(DecodeState.free_pages_for_finished, donate_argnums=0)
+_STOP_SEQUENCE_AXIS = "stop_seq"
+_STOP_TOKEN_AXIS = "position"
 
 
 class AdmissionPolicy(StrEnum):
@@ -75,7 +77,9 @@ class InferenceEngineConfig:
     """Tokens per KV page."""
 
     admission_policy: AdmissionPolicy = AdmissionPolicy.INTERLEAVE
-    """PREFILL_FIRST gives pending prompts another prefill turn after a successful prefill when decode has space."""
+    """With request polling enabled, PREFILL_FIRST repeats a successful prefill
+    while prompts are pending, a sequence slot is free, and decode has room.
+    """
 
     max_rounds: int = 32
     """Maximum number of while-loop iterations per decode call. Higher values increase throughput but also latency."""
@@ -1067,8 +1071,8 @@ class InferenceEngine:
             stop_tokens = np.full(
                 (
                     max_slots,
-                    stop_tokens_template.axis_size("stop_seq"),
-                    stop_tokens_template.axis_size("position"),
+                    stop_tokens_template.axis_size(_STOP_SEQUENCE_AXIS),
+                    stop_tokens_template.axis_size(_STOP_TOKEN_AXIS),
                 ),
                 INVALID,
                 dtype=np.int32,
@@ -1183,7 +1187,9 @@ class InferenceEngine:
                 stop_tokens=(
                     None
                     if stop_tokens is None
-                    else hax.named(jnp.asarray(stop_tokens, dtype=jnp.int32), axis=("seq", "stop_seq", "position"))
+                    else hax.named(
+                        jnp.asarray(stop_tokens, dtype=jnp.int32), axis=("seq", _STOP_SEQUENCE_AXIS, _STOP_TOKEN_AXIS)
+                    )
                 ),
                 temperature=jnp.asarray(temperatures, dtype=jnp.float32),
                 top_p=jnp.asarray(top_ps, dtype=jnp.float32),
@@ -1203,8 +1209,8 @@ class InferenceEngine:
             self.config.validate_request_size(len(request.prompt_tokens), request.n_generations)
             stops = request.decode_params.stop_tokens
             if stops is not None and (
-                stops.axis_size("stop_seq") > self.config.max_stop_seqs
-                or stops.axis_size("position") > self.config.max_stop_tokens
+                stops.axis_size(_STOP_SEQUENCE_AXIS) > self.config.max_stop_seqs
+                or stops.axis_size(_STOP_TOKEN_AXIS) > self.config.max_stop_tokens
             ):
                 raise ValueError("Requested stop-token configuration exceeds service capacity")
 
@@ -1262,7 +1268,7 @@ class InferenceEngine:
         page_requirements: dict[int, _KvPageReservation] = {}
         num_pages = self.gen_state.decode_state.page_table.num_pages
 
-        def admit(incoming: Sequence[Request]) -> None:
+        def queue_requests(incoming: Sequence[Request]) -> None:
             self._validate_generation_requests(incoming)
             if seen_ids.intersection(request.request_id for request in incoming):
                 raise ValueError("Request IDs must be unique during continuous generation")
@@ -1304,7 +1310,7 @@ class InferenceEngine:
                         route_chunks.pop((request_id, choice), None)
                 on_complete(request_id, GenerationResult(tokens, logprobs, sum(map(len, tokens)), routes))
 
-        admit(requests)
+        queue_requests(requests)
         decode_iteration = 0
         while outstanding:
             if not pending and self.free_slots and poll_requests is not None:
@@ -1313,7 +1319,7 @@ class InferenceEngine:
                 if incoming:
                     if sum(request.n_generations for request in incoming) > available:
                         raise ValueError("The request poll returned more choices than available slots")
-                    admit(incoming)
+                    queue_requests(incoming)
             if pending and self.free_slots:
                 prefill_outputs = self._prefill_batch(pending, page_requirements, capture_routes)
                 if prefill_outputs is not None:
@@ -1332,44 +1338,51 @@ class InferenceEngine:
 
             if step_callback is not None:
                 step_callback(decode_iteration)
-            iter_start = time.time()
-
-            future_state, decode_outputs = _run_generation_loop(
-                self.gen_state,
-                self.model,
-                self.sampler,
-                # TODO: tune max_tokens_per_round
-                self.config.imputed_max_tokens_per_round,
-                self.config.max_rounds,
-                capture_routes,
-            )
-            submit_done = time.time()
-            # Time spent with device executing (and the host thread waiting)
-            self.gen_state = future_state
-            device_time = time.time() - submit_done
-
-            extract_start = time.time()
-            new_tokens = self._extract_outputs(decode_outputs, route_chunks)
-            extract_time = time.time() - extract_start
-
-            iter_end = time.time()
-            iter_time = iter_end - iter_start
-            # Host time is everything except the device execution wait
-            host_time = max(iter_time - device_time, 0.0)
-            submit_time = submit_done - iter_start
-            if iter_time > 0:
-                tps_total = new_tokens / iter_time
-                logger.info(
-                    f"Decode iter: total {iter_time:.3f}s (device {device_time:.3f}s, host {host_time:.3f}s, "
-                    f"submit {submit_time:.3f}s), "
-                    f"{tps_total:.2f} tok/s, {new_tokens} new"
-                    f" (extract {extract_time:.3f}s)"
-                )
-
+            new_tokens = self._decode_round(route_chunks, capture_routes)
             publish_finished()
             decode_iteration += 1
             if new_tokens == 0 and outstanding:
                 raise RuntimeError("Inference made no progress with unfinished requests")
+
+    def _decode_round(
+        self,
+        route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None,
+        capture_routes: bool,
+    ) -> int:
+        iter_start = time.time()
+
+        future_state, decode_outputs = _run_generation_loop(
+            self.gen_state,
+            self.model,
+            self.sampler,
+            # TODO: tune max_tokens_per_round
+            self.config.imputed_max_tokens_per_round,
+            self.config.max_rounds,
+            capture_routes,
+        )
+        submit_done = time.time()
+        # Time spent with device executing (and the host thread waiting)
+        self.gen_state = future_state
+        device_time = time.time() - submit_done
+
+        extract_start = time.time()
+        new_tokens = self._extract_outputs(decode_outputs, route_chunks)
+        extract_time = time.time() - extract_start
+
+        iter_end = time.time()
+        iter_time = iter_end - iter_start
+        # Host time is everything except the device execution wait
+        host_time = max(iter_time - device_time, 0.0)
+        submit_time = submit_done - iter_start
+        if iter_time > 0:
+            tps_total = new_tokens / iter_time
+            logger.info(
+                f"Decode iter: total {iter_time:.3f}s (device {device_time:.3f}s, host {host_time:.3f}s, "
+                f"submit {submit_time:.3f}s), "
+                f"{tps_total:.2f} tok/s, {new_tokens} new"
+                f" (extract {extract_time:.3f}s)"
+            )
+        return new_tokens
 
     def write_kernel_jaxprs(self, path, log_artifacts: bool = True):
         """
