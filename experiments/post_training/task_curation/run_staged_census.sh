@@ -36,9 +36,12 @@ TARBALL="https://github.com/marin-community/marin/archive/$REVISION.tar.gz"
 curl -fsSL --retry 5 --retry-delay 5 -o "marin-$REVISION.tar.gz" "$TARBALL"
 tar -tzf "marin-$REVISION.tar.gz" > /dev/null
 tar -xzf "marin-$REVISION.tar.gz" -C "$WORKDIR"
-test -f "marin-$REVISION/experiments/post_training/task_curation/staged_census.py" \
+# GitHub names the archive root by the revision's resolved full sha; derive it
+# from the tarball instead of assuming the requested revision's spelling.
+TREE=$(tar -tzf "marin-$REVISION.tar.gz" | head -n1 | cut -d/ -f1)
+test -f "$TREE/experiments/post_training/task_curation/staged_census.py" \
   || { echo "staged census: the extracted tree is missing the census module" >&2; exit 1; }
-cd "marin-$REVISION"
+cd "$TREE"
 
 SLUG=$(printf '%s' "$SOURCE_ID" | sed -e 's/^[^:]*://' -e 's#[/@]#-#g' | tr '[:upper:]' '[:lower:]')
 CENSUS_OUT="$WORKDIR/census/$SLUG"
