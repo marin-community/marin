@@ -762,8 +762,9 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-"""
+""",
 )
+
 
 def upgrade(connection: Connection) -> None:
     for statement in STATEMENTS:

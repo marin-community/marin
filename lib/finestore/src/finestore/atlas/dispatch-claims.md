@@ -1,7 +1,7 @@
 # PostgreSQL dispatch claims
 
-Dispatch execution authority is independent of Iris receipt PRs #12483–#12485
-and their controller rollout. PostgreSQL owns the active worker epoch through
+Dispatch execution authority is independent of the controller rollout: PostgreSQL
+owns the active worker epoch through
 `atlas_ledger.aggregate_head.fencing_token`, the only epoch/lease head; Iris
 supplies compute. The schema installs through the numbered migration runner
 (`migrations/m####_*.py`, recorded in `atlas_ledger.schema_migrations`), with

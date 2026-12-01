@@ -299,8 +299,8 @@ The experiment bindings are in `experiments/post_training/task_curation`:
   remain failed/infra. Retry counts alone never imply exhaustion. Exhaustion needs
   an explicit ledger budget result or a typed provider signal.
 
-Revision 7 uses [PostgreSQL dispatch claims](dispatch-claims.md) for the authority
-cutover. `ClaimReconciliation` and `claim_submission.submit_claimed` have no Iris
+The authority cutover uses [PostgreSQL dispatch claims](dispatch-claims.md).
+`ClaimReconciliation` and `claim_submission.submit_claimed` have no Iris
 lookup dependency. The provider-receipt path below remains an explicit binding
 for the earlier recovery harness and its sealed evidence; its liveness limitation
 does not gate the claim protocol. Both bindings use the same command handlers.
