@@ -89,6 +89,7 @@ def test_binding_declares_the_campaign_controls_and_the_under_floor_census():
 
 def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_row, sealed_record, monkeypatch):
     monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
+    monkeypatch.setattr(binding, "resolve_base_digest", lambda base: f"{base}@sha256:{'a' * 64}", raising=False)
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
     task = result.task
@@ -107,7 +108,25 @@ def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_ro
     lineage = json.loads(base64.b64decode(metadata.source.content_base64))["case_regeneration"]
     assert lineage["cases"] == len(sealed_record["cases"]) and lineage["floor"] == 20
     fields = {change.field for change in result.changes}
-    assert fields <= {"id", "source"}
+    assert fields <= {"id", "source", "environment_requirements.docker_build"}
+
+
+def test_convert_pins_the_declared_contexts_floating_base(first_row, sealed_record, monkeypatch):
+    """The actor Dockerfile's floating FROM lands digest-pinned (the environment build's gate)."""
+    monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
+    monkeypatch.setattr(binding, "resolve_base_digest", lambda base: f"{base}@sha256:{'b' * 64}")
+    result = convert(first_row, parent_context())
+    task = result.task
+    build = task.environment_requirements.docker_build
+    dockerfile = next(
+        base64.b64decode(item.source.content_base64).decode()
+        for item in build.files
+        if item.path.lower().endswith("dockerfile")
+    )
+    assert f"FROM python:3.12-slim@sha256:{'b' * 64}" in dockerfile
+    assert "FROM python:3.12-slim\n" not in dockerfile
+    pin_change = next(change for change in result.changes if change.field == "environment_requirements.docker_build")
+    assert "python:3.12-slim" in pin_change.original
 
 
 def test_convert_rejects_an_under_floor_row_as_a_reviewed_defection(first_row, sealed_record, monkeypatch):

@@ -30,7 +30,13 @@ import json
 from finestore.rl.curation import TaskFormat
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
+from taskcompendium.pipeline.models import (
+    ImportFailureKind,
+    ImportRejection,
+    NormalizationChange,
+    NormalizedTask,
+    RawRow,
+)
 
 from experiments.post_training.task_curation.datasets.tasktrove.code import EXECUTABLE_CONTROLS
 from experiments.post_training.task_curation.ingest_stages.converter_binding import (
@@ -38,6 +44,15 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
     TASK_SPEC_COLUMN,
     RowConverterBinding,
     retarget_row_identity,
+)
+from experiments.post_training.task_curation.native_source_conversion import (
+    pinned_dockerfile,
+    resolve_base_digest,
+)
+
+BASE_PIN_REASON = (
+    "The declared context's FROM base pinned to its registry digest (the environment build requires "
+    "deterministic bases)"
 )
 
 ARTIFACT_URI = (
@@ -148,10 +163,52 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
             )
         rebuilt.append(item)
     resources = original.resources.model_copy(update={"verifier": tuple(rebuilt) + tuple(regenerated)})
-
     repaired_task = original.model_copy(update={"resources": resources})
+    changes = []
+
+    # The rows' actor Dockerfiles carry floating FROM bases (e.g. python:3.12-slim);
+    # the environment build demands digest-pinned bases. Pin them through the
+    # native-conversion route's own registry-backed pinner.
+    build = original.environment_requirements.docker_build
+    if build is not None:
+        pinned_files = []
+        base_pins: dict[str, str] = {}
+        for file_item in build.files:
+            content = base64.b64decode(file_item.source.content_base64).decode()
+            if not file_item.path.lower().endswith("dockerfile"):
+                pinned_files.append(file_item)
+                continue
+            pinned_text, pins = pinned_dockerfile(content, resolve=resolve_base_digest)
+            for pin in pins:
+                base_pins[pin.base] = pin.pinned
+            pinned_files.append(
+                file_item.model_copy(
+                    update={
+                        "source": file_item.source.model_copy(
+                            update={"content_base64": base64.b64encode(pinned_text.encode()).decode()}
+                        )
+                    }
+                )
+            )
+        if base_pins:
+            repaired_task = repaired_task.model_copy(
+                update={
+                    "environment_requirements": original.environment_requirements.model_copy(
+                        update={"docker_build": build.model_copy(update={"files": tuple(pinned_files)})}
+                    )
+                }
+            )
+            changes.append(
+                NormalizationChange(
+                    field="environment_requirements.docker_build",
+                    reason=BASE_PIN_REASON,
+                    original=json.dumps(sorted(base_pins)),
+                    replacement=json.dumps(base_pins),
+                )
+            )
+
     repaired, identity = retarget_row_identity(repaired_task, row)
-    return NormalizedTask(repaired, identity)
+    return NormalizedTask(repaired, tuple(changes) + tuple(identity))
 
 
 INGEST_CONVERTER = RowConverterBinding(
