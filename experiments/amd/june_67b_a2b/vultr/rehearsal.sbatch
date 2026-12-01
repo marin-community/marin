@@ -18,7 +18,7 @@ OUT=$WORK/e2e-rehearsal/runs
 TAG=${TAG:-$SLURM_JOB_ID}
 PHASES=${PHASES:-K D C R}
 MAX_RESTARTS=${MAX_RESTARTS:-3}
-LOG_SYNC_DIR=$PWD/logs/e2e/$SLURM_JOB_ID
+LOG_SYNC_DIR=$PWD/logs/e2e/$SLURM_JOB_ID$REQUEUE_SUFFIX
 mkdir -p "$OUT" "$LOG_SYNC_DIR"
 BASE_XLA_FLAGS=$XLA_FLAGS
 # Bitwise resume comparison needs deterministic reductions in K and R.
@@ -44,6 +44,7 @@ run_phase() {
     echo "=== $name attempt $attempt exit $rc end $(date -u +%FT%T)"
     sync_logs
     [ $rc -eq 0 ] && return 0
+    [ $rc -eq 126 ] && requeue_slurm_job
     attempt=$((attempt + 1))
     [ $attempt -gt "$MAX_RESTARTS" ] && return $rc
   done
@@ -53,6 +54,7 @@ run_phase() {
 # step-STEP checkpoint of RUN is committed.
 kill_after_checkpoint() {
   local run=$1 step=$2 delay=$3
+  [ "${SLURM_RESTART_COUNT:-0}" = 0 ] || return 0
   while [ ! -f "$OUT/$run/checkpoints/step-$step/metadata.json" ]; do sleep 5; done
   sleep "$delay"
   echo "=== SIGKILL rehearsal on ${NODES[1]} at $(date -u +%FT%T)"

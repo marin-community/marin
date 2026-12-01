@@ -15,7 +15,7 @@ source experiments/amd/june_67b_a2b/vultr/launch_env.sh
 OUT=$WORK/corruption-recovery/runs
 RUN=${RUN:-drill-$SLURM_JOB_ID}
 MAX_RESTARTS=${MAX_RESTARTS:-3}
-LOG_SYNC_DIR=$PWD/logs/drill/$RUN
+LOG_SYNC_DIR=$PWD/logs/drill/$RUN$REQUEUE_SUFFIX
 mkdir -p "$OUT" "$LOG_SYNC_DIR"
 while sleep 60; do sync_logs; done &
 syncer=$!
@@ -25,6 +25,7 @@ trap 'kill $syncer 2>/dev/null; sync_logs' EXIT
 # checkpoint commits.
 abort_after_checkpoint() {
   local step=$1 delay=$2 node
+  [ "${SLURM_RESTART_COUNT:-0}" = 0 ] || return 0
   node=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | tail -1)
   while [ ! -f "$OUT/$RUN/checkpoints/step-$step/metadata.json" ]; do sleep 5; done
   sleep "$delay"
@@ -48,6 +49,7 @@ while :; do
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"
   sync_logs
   [ $rc -eq 0 ] && break
+  [ $rc -eq 126 ] && requeue_slurm_job
   attempt=$((attempt + 1))
   [ $attempt -gt "$MAX_RESTARTS" ] && break
 done
