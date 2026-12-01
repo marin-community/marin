@@ -233,6 +233,55 @@ def test_static_retention_zero_claims_record_the_2026_11_28_ruling():
     assert "blocker contracts are qualified" in explanation.clears
 
 
+BACKEND_UNPROVEN_V11_SOURCES = (
+    "TaskTrove:laion__exp_rpt_bugsinpy-v4",
+    "TaskTrove:laion__exp_rpt_nemotron-junit-v6",
+    "TaskTrove:laion__exp_rpt_stack-junit-v6",
+    "TaskTrove:laion__magicoder-v4",
+    "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3",
+    "TaskTrove:laion__nemotron-gym-litmus-bench-v2",
+    "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+)
+"""The 2026-12-01 coordinator v11 status-ruling: these 8 were Excluded at v10 and the
+blanket unsafe-census gate revert restored their v10 Available derivation, but no
+acceptance evidence proves their backend, so they return to Excluded pending a v12
+declarative acceptance run."""
+
+
+V11_KEPT_AVAILABLE_SOURCES = (
+    "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
+    "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+)
+"""The same ruling keeps the two acceptance-evidenced sources Available."""
+
+
+@pytest.mark.data_integration
+def test_the_v11_backend_unproven_ruling_excludes_exactly_the_eight():
+    """The 2026-12-01 v11 status-ruling (coordinator): exactly these 8 are Excluded.
+
+    The blanket unsafe-census admission gate revert restored the sources the gate
+    demoted to their v10 derivation, which promoted 10 sources that were Excluded at
+    v10: the 2 with acceptance evidence stay Available and the other 8 return to
+    Excluded through a typed no-supported-backend claim ("backend unproven;
+    acceptance run required") pinning each source's sealed actor census receipt.
+    The 18 sources the gate demoted stay Available at their v10 status.
+    """
+    sources = all_sources()
+    for source_id in BACKEND_UNPROVEN_V11_SOURCES:
+        source = sources[source_id]
+        assert source.status is SourceStatus.EXCLUDED, source_id
+        claims = manual_exclusion_claims(source_id)
+        assert len(claims) == 1, source_id
+        assert claims[0].reason is ExclusionReason.NO_SUPPORTED_BACKEND, source_id
+        assert claims[0].evidence.kind is ExclusionEvidenceKind.CHECK_OUTPUT, source_id
+        assert claims[0].evidence.uri and claims[0].evidence.sha256, source_id
+        assert "backend unproven; acceptance run required" in claims[0].evidence.message, source_id
+        assert claims[0] in source.declaration.exclusion_claims, source_id
+    for source_id in V11_KEPT_AVAILABLE_SOURCES:
+        assert sources[source_id].status is SourceStatus.AVAILABLE, source_id
+
+
 @pytest.mark.data_integration
 def test_pending_rows_cover_the_intake_queue():
     rows = source_status.pending_rows()
@@ -296,9 +345,9 @@ def test_lexical_only_sources_queue_as_pending_with_the_remediation_stage():
         if (source.info.within_source_dedup.unique_count or 0) <= 0:
             continue
         lexical_only[source.info.id] = source
-        assert (
-            source.status is SourceStatus.PENDING
-        ), f"Lexical-remediation-only source must queue as Pending: {source.info.id}"
+        assert source.status is SourceStatus.PENDING, (
+            f"Lexical-remediation-only source must queue as Pending: {source.info.id}"
+        )
     remediation = {row["id"]: row for row in source_status.remediation_rows()}
     for expected in REBUILT_LEXICAL_ONLY_SOURCES:
         status = {source.info.id: source.status for source in all_sources().values()}[expected]
