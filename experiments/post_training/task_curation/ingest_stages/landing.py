@@ -25,6 +25,9 @@ from experiments.post_training.task_curation.claim_retirement import (
     RECORD_DIRECTORY,
     retire_claim,
 )
+from experiments.post_training.task_curation.datasets.oracle_admitted_releases import (
+    oracle_admitted_release_receipts,
+)
 from experiments.post_training.task_curation.ingest_registration import (
     REGISTRATION_DIRECTORY,
     IngestAdmission,
@@ -189,10 +192,20 @@ def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission
     revision stays pinned to the execution that measured it. A later recipe bump
     at the landing tip mismatches the re-keyed row and the strict binding fails
     closed. ``None`` means the execution sealed no dedup census and the landing
-    keeps the expected dedup pointer unchanged.
+    keeps the expected dedup pointer unchanged — or that the source's dedup
+    evidence already binds through an admitted-release receipt.
     """
     evidence = admission.retained.original_info.within_source_dedup
     if evidence is None:
+        return None
+    if admission.source_id in oracle_admitted_release_receipts():
+        # An oracle-filtered repair cohort's configured dataset rebinds to the admitted
+        # release at assembly time, and that rebind already carries the fresh dedup
+        # evidence (the receipt's ``output_dedup``). The shared dedup document's rows
+        # key the PRE-filtration lineage population, whose dataset is the original
+        # pin: registering the execution's fresh row there contradicts the strict
+        # pre-filter binding (the nl2bash@repaired-20261118 overlap-gate refusals,
+        # 2026-12-01).
         return None
     starting = read_ref(execution.initial_artifacts["starting-declarations"]).get(admission.source_id)
     if starting is None or starting.get("pipeline") is None:

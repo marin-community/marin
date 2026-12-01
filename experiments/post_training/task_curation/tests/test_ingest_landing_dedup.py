@@ -6,6 +6,7 @@
 import json
 from dataclasses import replace
 
+import experiments.post_training.task_curation.ingest_stages.landing as landing
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
@@ -91,6 +92,21 @@ def test_registered_dedup_rows_without_a_receipt_keeps_the_pointer_unchanged(tmp
             )
         }
     )
+
+    assert registered_dedup_rows(execution, admission) is None
+
+
+def test_registered_dedup_rows_skips_a_source_with_an_admitted_release_receipt(tmp_path, request, monkeypatch):
+    """An oracle-filtered repair cohort's configured dataset rebinds to the admitted release
+    at assembly time, and that rebind carries the fresh dedup evidence (the receipt's
+    output_dedup). The shared dedup document keys the pre-filtration lineage population,
+    whose dataset is the original pin, so the landing registers no row for it — a registered
+    row contradicts the strict pre-filter binding (the nl2bash@repaired-20261118 overlap-gate
+    refusals, 2026-12-01)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+    monkeypatch.setattr(landing, "oracle_admitted_release_receipts", lambda: {admission.source_id: object()})
 
     assert registered_dedup_rows(execution, admission) is None
 
