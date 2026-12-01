@@ -647,16 +647,19 @@ enum ExistingJobPolicy {
 }
 
 // A client that does not care about the band leaves it INHERIT. LaunchJob resolves
-// INHERIT to the parent's band, or INTERACTIVE for a root, and stores the result;
+// INHERIT to the parent's band, or for a root to INTERACTIVE or the owner's lower
+// max_band, and stores the result;
 // nothing behind that entry point sees INHERIT, so the scheduler, budget, and
 // dispatch paths only ever compare real bands.
 enum PriorityBand {
-  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE
+  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE or a lower max_band
   PRIORITY_BAND_PRODUCTION = 1;   // admin-only critical work; below SYSTEM
   // Appended at value 4 to preserve the published PRODUCTION/INTERACTIVE/BATCH wire values.
   PRIORITY_BAND_SYSTEM = 4;       // admin-only Iris, Finelog, and hero work
   PRIORITY_BAND_INTERACTIVE = 2;  // normal work, default
   PRIORITY_BAND_BATCH = 3;        // opportunistic, preemptible
+  // Appended at value 5 for the same reason; ranks below BATCH.
+  PRIORITY_BAND_SCAVENGER = 5;    // idle capacity only; every other band preempts it
 }
 
 // Named container security posture. Selects a bundle of container/pod security
@@ -722,8 +725,7 @@ enum EgressPolicy {
 // for; on a child job, what that child does. The controller refuses a value
 // not listed here. Each value's lowercase name is stored in the controller DB
 // and kept in Finelog permanently, so once released, values may be added but
-// never renamed or removed. (Before release, CI_TESTING was named TESTING; the
-// numbers did not change.)
+// never renamed or removed.
 enum JobCategory {
   JOB_CATEGORY_UNSPECIFIED = 0;
   // Base and MoE language-model training.
@@ -754,18 +756,14 @@ enum JobCategory {
 // are omitted, and the category is its lowercase name (JOB_CATEGORY_PRE_TRAINING
 // is "pre-training").
 message JobTags {
-  // Fields 1 (a free-text project) and 2 (a free-text category) were sent by
-  // builds of this change that ran on the marin-dev cluster before it merged.
-  reserved 1, 2;
-  reserved project;
   // Free-form text on what the job does, at most
   // iris.cluster.types.MAX_JOB_DESCRIPTION_CHARS characters.
-  string description = 3;
-  JobCategory category = 4;
+  string description = 1;
+  JobCategory category = 2;
   // The GitHub issue the job is for, as its URL
   // (https://github.com/<owner>/<repo>/issues/<n>); the controller refuses any
   // other form (iris.cluster.types.GH_ISSUE_URL).
-  string gh_issue = 5;
+  string gh_issue = 3;
 }
 
 // A destination an ALLOWLIST task may reach beyond the cluster's allowlist.
