@@ -587,12 +587,12 @@ _ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
 @pytest.mark.parametrize(
     ("description", "tracking", "tags"),
     [
-        (None, TrackingOptions(), job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION)),
-        ("Made-up sweep note.", TrackingOptions(), job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION)),
+        (None, TrackingOptions(), job_pb2.JobTags(category="evaluation")),
+        ("Made-up sweep note.", TrackingOptions(), job_pb2.JobTags(category="evaluation")),
         (
             "Made-up sweep note.",
             TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7),
-            job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_CI_TESTING, gh_issue=_ISSUE_7),
+            job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
         ),
     ],
     ids=["untagged", "description-only", "tracking-flags"],
