@@ -26,7 +26,7 @@ from marin.evaluation.model_config import (
     ServeConfig,
     has_vllm_option,
     serve_config_vllm_args,
-    serve_config_vllm_env,
+    typed_vllm_env,
 )
 from marin.inference.config import (
     BrokerConfig,
@@ -248,9 +248,6 @@ def inference_config_for_model(
         request_timeout_seconds = model.evaluation_request_timeout
     geometry = serving_geometry(model.serve, accelerator)
     serve = resolved_serve_config(model)
-    vllm_env = serve_config_vllm_env(serve)
-    if vllm_env and (serve.backend is not ServeBackend.VLLM or accelerator.platform is not Platform.GPU):
-        raise ValueError("vLLM process settings require the vLLM backend on GPU")
     resolved_instances = serve.instances if instances is None else instances
     # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
     # while a broker worker runs one single-task server. Serve those directly; a failed
@@ -274,6 +271,9 @@ def inference_config_for_model(
         )
     if serve.speculative is not None and accelerator.platform is not Platform.GPU:
         raise ValueError("speculative serving requires the GPU vLLM backend")
+    process_env = typed_vllm_env(serve)
+    if process_env and (serve.backend is not ServeBackend.VLLM or accelerator.platform is not Platform.GPU):
+        raise ValueError("vLLM process settings require the vLLM backend on GPU")
     worker_env = dict(env_vars)
     if serve.hf_hub_disable_xet:
         worker_env["HF_HUB_DISABLE_XET"] = "1"
@@ -302,7 +302,7 @@ def inference_config_for_model(
             )
             environment = create_environment(
                 setup_scripts=[default_setup_script(packages=["marin-core"])],
-                env_vars={**worker_env, **vllm_env},
+                env_vars={**worker_env, **serve.vllm_env, **process_env},
             )
         else:
             engine = LevanterEngineConfig()

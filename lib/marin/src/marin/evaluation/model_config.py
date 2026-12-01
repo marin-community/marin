@@ -16,7 +16,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
-    VLLM_LAUNCHER_ENV_KEYS,
     ObjectStoreLoadMode,
     SpeculativeServingConfig,
     VllmSource,
@@ -31,6 +30,22 @@ _TYPED_PROCESS_ENV = {
     "VLLM_BATCH_INVARIANT": "vllm_batch_invariant",
     "VLLM_USE_FLASHINFER_SAMPLER": "vllm_use_flashinfer_sampler",
     "VLLM_USE_NCCL_SYMM_MEM": "vllm_use_nccl_symm_mem",
+}
+# vLLM names reserved for credentials, worker topology, readiness, and the managed cache.
+_RESERVED_VLLM_ENV = {
+    "VLLM_API_KEY",
+    "VLLM_CACHE_ROOT",
+    "VLLM_COMPILE_CACHE_SAVE_FORMAT",
+    "VLLM_DP_MASTER_IP",
+    "VLLM_DP_MASTER_PORT",
+    "VLLM_DP_RANK",
+    "VLLM_DP_RANK_LOCAL",
+    "VLLM_DP_SIZE",
+    "VLLM_ENGINE_READY_TIMEOUT_S",
+    "VLLM_HOST_IP",
+    "VLLM_PORT",
+    "VLLM_TARGET_DEVICE",
+    "VLLM_XLA_CACHE_PATH",
 }
 
 
@@ -90,7 +105,7 @@ class ServeConfig:
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
-    ``vllm_env`` sets non-secret vLLM environment variables on each GPU serving worker.
+    ``vllm_env`` overrides non-secret environment settings on GPU vLLM workers.
     Multi-node topology flags are owned by the launcher; a typed GPU memory limit cannot also appear
     in the escape hatch.
 
@@ -133,21 +148,15 @@ class ServeConfig:
             raise ValueError("upstream vLLM serving requires an exact vllm_version")
         if self.vllm_version is not None and self.vllm_source is not VllmSource.UPSTREAM:
             raise ValueError("vllm_version requires vllm_source=upstream")
-        if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
-            raise ValueError("vLLM source and plugins require the vLLM backend")
-        if self.vllm_env and self.backend is not ServeBackend.VLLM:
-            raise ValueError("vllm_env requires the vLLM backend")
+        if self.backend is not ServeBackend.VLLM and (
+            self.vllm_source is not None or self.vllm_plugin_requirements or self.vllm_env
+        ):
+            raise ValueError("vLLM source, plugins, and environment overrides require the vLLM backend")
         for key, value in self.vllm_env.items():
-            if (field_name := _TYPED_PROCESS_ENV.get(key)) is not None:
-                raise ValueError(f"Set {key} through serve.{field_name}.")
-            if key in VLLM_LAUNCHER_ENV_KEYS:
-                raise ValueError(f"The launcher manages {key}. Remove it from vllm_env.")
-            if key == "VLLM_API_KEY":
-                raise ValueError("vllm_env cannot contain credentials such as VLLM_API_KEY")
-            if not isinstance(key, str) or _VLLM_ENV_NAME.fullmatch(key) is None:
-                raise ValueError(f"vllm_env keys must be VLLM_ environment variable names, got {key!r}")
-            if not isinstance(value, str) or "\x00" in value:
-                raise ValueError(f"vllm_env[{key!r}] must be a string without null bytes")
+            if key in _TYPED_PROCESS_ENV or key in _RESERVED_VLLM_ENV:
+                raise ValueError(f"{key} is reserved in vllm_env")
+            if not _VLLM_ENV_NAME.fullmatch(key) or "\x00" in value:
+                raise ValueError(f"Invalid vllm_env entry for {key!r}")
         if self.pipeline_parallel_size < 1:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
@@ -267,13 +276,14 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
     return any(arg == option or arg.startswith(f"{option}=") for arg in args)
 
 
-def serve_config_vllm_env(serve: ServeConfig) -> dict[str, str]:
-    """Render explicit vLLM process settings for an Iris GPU worker."""
-    environment = dict(serve.vllm_env)
-    for key, name in _TYPED_PROCESS_ENV.items():
-        if (value := getattr(serve, name)) is not None:
-            environment[key] = str(int(value))
-    return environment
+def typed_vllm_env(serve: ServeConfig) -> dict[str, str]:
+    """Render the typed vLLM process settings."""
+    env = {}
+    for key, field_name in _TYPED_PROCESS_ENV.items():
+        value = getattr(serve, field_name)
+        if value is not None:
+            env[key] = str(int(value))
+    return env
 
 
 def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:

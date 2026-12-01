@@ -22,13 +22,14 @@ from iris.rpc.errors import is_retryable_error
 from rigging.network import interface_for_ipv4
 from rigging.timing import Duration, ExponentialBackoff
 
-from marin.inference.config import VLLM_HOST_IP_ENV, ServingGeometry
+from marin.inference.config import ServingGeometry
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECONDS = 30 * 60.0
 _POLL_SECONDS = 1.0
 _MASTER_PORT = 29500
+_VLLM_HOST_IP_ENV = "VLLM_HOST_IP"
 _GLOO_SOCKET_IFNAME_ENV = "GLOO_SOCKET_IFNAME"
 
 
@@ -99,7 +100,7 @@ class IrisVllmLaunch:
     @property
     def subprocess_env(self) -> dict[str, str]:
         return {
-            VLLM_HOST_IP_ENV: self.host_ip,
+            _VLLM_HOST_IP_ENV: self.host_ip,
             _GLOO_SOCKET_IFNAME_ENV: self.gloo_interface,
         }
 
@@ -278,7 +279,7 @@ def _build_task_launch(
 
 
 def _node_network(job_info: JobInfo) -> tuple[str, str]:
-    host_ip = os.environ.get(VLLM_HOST_IP_ENV, job_info.advertise_host)
+    host_ip = os.environ.get(_VLLM_HOST_IP_ENV, job_info.advertise_host)
     gloo_interface = os.environ.get(_GLOO_SOCKET_IFNAME_ENV) or interface_for_ipv4(host_ip)
     logger.info("vLLM node network: host_ip=%s gloo_interface=%s", host_ip, gloo_interface)
     return host_ip, gloo_interface

@@ -27,31 +27,6 @@ WORKER_PYTHON_VERSION = "3.12"
 # participate in Marin's workspace dependency resolution.
 DEFAULT_CUDA_VLLM_VERSION = "0.25.1"
 VLLM_METRIC_PREFIX = "vllm:"
-VLLM_CACHE_ROOT_ENV = "VLLM_CACHE_ROOT"
-VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV = "VLLM_COMPILE_CACHE_SAVE_FORMAT"
-VLLM_ENGINE_READY_TIMEOUT_ENV = "VLLM_ENGINE_READY_TIMEOUT_S"
-VLLM_HOST_IP_ENV = "VLLM_HOST_IP"
-VLLM_TARGET_DEVICE_ENV = "VLLM_TARGET_DEVICE"
-VLLM_XLA_CACHE_PATH_ENV = "VLLM_XLA_CACHE_PATH"
-
-# These keys belong to worker topology, readiness, or the managed compilation cache.
-VLLM_LAUNCHER_ENV_KEYS = frozenset(
-    {
-        VLLM_CACHE_ROOT_ENV,
-        VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV,
-        "VLLM_DP_MASTER_IP",
-        "VLLM_DP_MASTER_PORT",
-        "VLLM_DP_RANK",
-        "VLLM_DP_RANK_LOCAL",
-        "VLLM_DP_SIZE",
-        VLLM_ENGINE_READY_TIMEOUT_ENV,
-        VLLM_HOST_IP_ENV,
-        "VLLM_PORT",
-        VLLM_TARGET_DEVICE_ENV,
-        VLLM_XLA_CACHE_PATH_ENV,
-    }
-)
-
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
 VLLM_TOPOLOGY_ALIASES = {
     "-tp": "--tensor-parallel-size",

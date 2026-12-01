@@ -430,10 +430,10 @@ def build_evaluation_batch(
         raise ValueError(
             f"{spec.version} requires its historical Evalchemy checkout; curated runs need a new cohort label"
         )
-    accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
     if has_curated_definitions:
         model = pinned_model(model)
     source_model_config = ModelConfigRef.model_validate(asdict(model))
+    accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
     if spec.federated_cluster is not None:
         if accelerator.platform is not Platform.GPU:
             raise ValueError("--federated_cluster requires a GPU accelerator")

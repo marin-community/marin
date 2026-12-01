@@ -53,7 +53,7 @@ serve:                          # ServeConfig -> model-server behavior
   vllm_version: null            # exact upstream PyPI version, e.g. "0.29.0"
   vllm_plugin_requirements: []  # pinned packages installed with GPU vLLM in its isolated environment
   vllm_extra_args: ["--enable-prefix-caching"]   # escape hatch for flags without a typed field
-  vllm_env: {}                  # non-secret vLLM environment overrides for GPU serving
+  vllm_env: {}
   chat_template: null           # jinja served in place of the tokenizer's own
   auto_overrides: true          # derive remaining flags + clamp max_model_len from config.json
 
@@ -73,11 +73,8 @@ agent:                          # AgentConfig -> the Harbor/agentic agent
 `max_model_len` to the model's native limit. `resource_hint.hbm_gb` is portable across TPU and GPU;
 `resource_hint.gpu` declares that the model requires one of the listed exact GPU shapes.
 
-Use `serve.vllm_env` for non-secret `VLLM_*` settings supported by the selected vLLM version.
-Quote the YAML values so vLLM receives the intended strings. The map overrides inherited values on
-every GPU serving worker. Launch configuration rejects a nonempty map for TPU or Levanter serving.
-Marin reserves keys set by typed catalog fields, the launcher, or the managed compilation cache.
-A nonempty map is stored in `record.json` under `model.config.serve` and affects the eval ID.
+Use `serve.vllm_env` for non-secret `VLLM_*` overrides on GPU vLLM. Quote the values.
+Keys owned by typed catalog fields or the launcher are reserved.
 
 For a GPU model whose architecture is supplied by a vLLM plugin, set `vllm_source: upstream`,
 an exact `vllm_version`, and a plugin requirement pinned to a release or commit. These fields are
@@ -139,9 +136,8 @@ Each task runs one pipeline stage. For example, `resource_hint.gpu: {H100: 8}` w
 `tensor_parallel_size: 8`, `pipeline_parallel_size: 2`, and `data_parallel_size: 1`
 requests 16 GPUs across two tasks and exposes one endpoint.
 
-vLLM splits layers evenly across pipeline stages by default. If that split puts layers that share a
-KV cache on different stages, set `serve.vllm_env.VLLM_PP_LAYER_PARTITION` to the comma-separated
-layer counts. For example, `"35,37"` puts 35 layers on the first stage and 37 on the second.
+Set `serve.vllm_env.VLLM_PP_LAYER_PARTITION` when the default split separates layers that share a
+KV cache. The value `"35,37"` assigns 35 layers to the first stage and 37 to the second.
 
 Multi-node serving requires the vLLM backend, an explicit GPU resource hint, and an explicit
 tensor parallel size. Tensor parallel size times data parallel size must equal GPUs per task.

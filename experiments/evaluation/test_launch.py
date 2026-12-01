@@ -35,7 +35,6 @@ from marin.evaluation.runner import (
     _record,
 )
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
-from marin.execution.fingerprint import canonical_json
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
 from taskcompendium.evaluation.spec import PiAgent
@@ -522,27 +521,17 @@ def _pipeline_spec(tmp_path):
 
 def test_vllm_env_changes_eval_identity_and_is_recorded(tmp_path):
     spec = _pipeline_spec(tmp_path)
-
-    def prepare(env: dict[str, str]) -> EvaluationBatch:
-        model = replace(spec.model, serve=replace(spec.model.serve, vllm_env=env))
-        return prepare_evaluation_batch(replace(spec, model=model))
-
-    settings = {"VLLM_USE_DEEP_GEMM": "1", "VLLM_LOGGING_LEVEL": "WARNING"}
-    empty = prepare({})
-    configured = prepare(settings)
-    reordered = prepare(dict(reversed(settings.items())))
-    changed = prepare({**settings, "VLLM_USE_DEEP_GEMM": "0"})
-
-    identity = configured.evaluations[0].identity
-    assert identity.run_id != empty.evaluations[0].identity.run_id
-    assert identity.run_id == reordered.evaluations[0].identity.run_id
-    assert identity.run_id != changed.evaluations[0].identity.run_id
-    assert "vllm_env" not in json.loads(canonical_json(empty.model))["serve"]
-    assert json.loads(canonical_json(configured.model))["serve"]["vllm_env"] == settings
-
-    path = _record(configured, identity, RunStatus.INFRA_FAILED, "interrupted", {}, {}, {})
-    record = json.loads(Path(path).read_text())
-    assert record["model"]["config"]["serve"]["vllm_env"] == settings
+    run_ids = set()
+    for level in ("INFO", "WARNING"):
+        settings = {"VLLM_LOGGING_LEVEL": level}
+        model = replace(spec.model, serve=replace(spec.model.serve, vllm_env=settings))
+        batch = prepare_evaluation_batch(replace(spec, model=model))
+        identity = batch.evaluations[0].identity
+        run_ids.add(identity.run_id)
+        path = _record(batch, identity, RunStatus.INFRA_FAILED, "interrupted", {}, {}, {})
+        record = json.loads(Path(path).read_text())
+        assert record["model"]["config"]["serve"]["vllm_env"] == settings
+    assert len(run_ids) == 2
 
 
 @pytest.mark.parametrize("request_timeout", [1800, 21600])

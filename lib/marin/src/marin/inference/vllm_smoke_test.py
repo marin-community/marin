@@ -13,7 +13,6 @@ from fray.current_client import current_client
 from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
 
 from marin.inference.config import (
-    VLLM_XLA_CACHE_PATH_ENV,
     InferenceModelConfig,
     VllmCompilationCacheMode,
     VllmEngineConfig,
@@ -170,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     env_vars: dict[str, str] = {}
     if args.local_cache_dir is not None:
         env_vars["JAX_COMPILATION_CACHE_DIR"] = args.local_cache_dir
-        env_vars[VLLM_XLA_CACHE_PATH_ENV] = args.local_cache_dir
+        env_vars["VLLM_XLA_CACHE_PATH"] = args.local_cache_dir
         env_vars["JAX_ENABLE_COMPILATION_CACHE"] = "1"
     compilation_cache_mode = (
         VllmCompilationCacheMode.CALLER_MANAGED if args.local_cache_dir is not None else VllmCompilationCacheMode.MANAGED
