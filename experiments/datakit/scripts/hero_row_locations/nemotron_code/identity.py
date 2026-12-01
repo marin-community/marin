@@ -20,6 +20,12 @@ import pyarrow.parquet as pq
 from marin.datakit import partition_filename
 from rigging.filesystem.buckets import filesystem_for
 
+from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import (
+    FOOTER_CAP,
+    BoundedRemoteFile,
+    parquet_footer,
+    provider_snapshot,
+)
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
     LEDGER_CAP,
@@ -69,7 +75,69 @@ def local_pin(path):
     return sha256(path.read_bytes())
 
 
-def prepare(selection_dir, canary_config, output_root, destination):
+def inspect_duplicate_footers(plan: dict, destination: Path) -> None:
+    """Measure exact duplicate-shard row and compressed identity-byte bounds without reading rows."""
+    for pin in plan["normalization_records"]:
+        require(sha256(read_bytes(pin["uri"], MIB)) == pin["sha256"], "Normalization artifact changed")
+    count = plan["normalization_shards"]
+    root = plan["normalized_duplicate_output_dir"]
+
+    def measure(index):
+        uri = f"{root}/{partition_filename(index, count)}"
+        fs, key = filesystem_for(uri)
+        pin = provider_snapshot(fs, key)
+        with fs.open(key, "rb", block_size=65_536, cache_type="none") as stream:
+            with BoundedRemoteFile(stream, pin["size"], FOOTER_CAP) as reader:
+                metadata = parquet_footer(reader)
+                with pq.ParquetFile(reader, metadata=metadata, pre_buffer=False) as parquet:
+                    charge = _column_bytes(parquet, {"id", plan["uuid_field"]})
+                footer_bytes = reader.bytes_read
+        require(provider_snapshot(fs, key) == pin, f"Duplicate object changed during footer inspection: {uri}")
+        return {
+            "uri": uri,
+            "snapshot": pin,
+            "rows": metadata.num_rows,
+            "compressed_identity_bytes": charge,
+            "footer_bytes": footer_bytes,
+        }
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        files = list(pool.map(measure, range(count)))
+    report = {"source": plan["source"], "normalization_records": plan["normalization_records"], "files": files}
+    duplicate_footer_pins(plan, report)
+    raw = stable_json(report)
+    with destination.open("xb") as stream:
+        stream.write(raw)
+    print(json.dumps({"uri": str(destination), "sha256": sha256(raw), "source": plan["source"]}))
+
+
+def duplicate_footer_pins(plan: dict, report: dict) -> dict:
+    """Require complete frozen footer evidence before allowing skewed duplicate shards."""
+    count = plan["normalization_shards"]
+    root = plan["normalized_duplicate_output_dir"]
+    expected = [f"{root}/{partition_filename(index, count)}" for index in range(count)]
+    files = report["files"]
+    require(
+        report["source"] == plan["source"]
+        and report["normalization_records"] == plan["normalization_records"]
+        and [item["uri"] for item in files] == expected
+        and sum(item["rows"] for item in files) == plan["duplicate_rows"]
+        and sum(item["compressed_identity_bytes"] for item in files) <= MAX_DUPLICATE_BYTES
+        and all(
+            type(item["rows"]) is int
+            and 0 <= item["rows"] <= plan["duplicate_rows"]
+            and type(item["compressed_identity_bytes"]) is int
+            and 0 <= item["compressed_identity_bytes"] <= MAX_DUPLICATE_BYTES
+            and item["snapshot"]["size"] > 0
+            and item["snapshot"]["ETag"]
+            for item in files
+        ),
+        "Duplicate footer inventory does not reproduce frozen sidecar scope within the source budget",
+    )
+    return {item["uri"]: {key: item[key] for key in ("rows", "compressed_identity_bytes", "snapshot")} for item in files}
+
+
+def prepare(selection_dir, canary_config, output_root, destination, *, footer_report=None, footer_report_sha256=None):
     """Build the immutable plan from the saved selection seal and inventory."""
     require(output_root.startswith(PRIVATE_EAST), "Identity output must use a fresh private US East prefix")
     raw = canary_config.read_bytes()
@@ -149,6 +217,14 @@ def prepare(selection_dir, canary_config, output_root, destination):
         identity = config["provider_inventory_identity"]
         require(DIGEST.fullmatch(identity), "Invalid original provider inventory identity")
         plan["provider_inventory_identity"] = identity
+    require(
+        (footer_report is None) == (footer_report_sha256 is None),
+        "Provide both the duplicate footer report and its SHA256",
+    )
+    if footer_report is not None:
+        report = pinned_json(footer_report, footer_report_sha256, 8 * MIB)
+        plan["duplicate_footer_pins"] = duplicate_footer_pins(plan, report)
+        plan["duplicate_footer_report_sha256"] = footer_report_sha256
     with destination.open("xb") as stream:
         stream.write(stable_json(plan))
     print(json.dumps({"plan": str(destination), "sha256": local_pin(destination), "tasks": plan["tasks"]}))
@@ -227,14 +303,25 @@ def read_duplicate_shard(plan, path):
     fs, key = filesystem_for(path)
     before = snapshot(path)
     uuid_field = plan["uuid_field"]
+    footer_pins = plan.get("duplicate_footer_pins")
     with fs.open(key, "rb", block_size=65_536, cache_type="none") as stream:
         parquet = pq.ParquetFile(stream, pre_buffer=False)
         charge = _column_bytes(parquet, {"id", uuid_field})
-        require(
-            charge <= MAX_LEDGER_DUPLICATE_BYTES
-            and parquet.metadata.num_rows <= min(MAX_LEDGER_DUPLICATE_ROWS, plan["duplicate_rows"]),
-            f"Duplicate shard exceeds bound: {path}",
-        )
+        rows = parquet.metadata.num_rows
+        if footer_pins is None:
+            require(
+                charge <= MAX_LEDGER_DUPLICATE_BYTES and rows <= min(MAX_LEDGER_DUPLICATE_ROWS, plan["duplicate_rows"]),
+                f"Duplicate shard exceeds bound: {path}",
+            )
+        else:
+            pin = footer_pins[path]
+            require(
+                before["ETag"] == pin["snapshot"]["ETag"]
+                and int(before["size"]) == pin["snapshot"]["size"]
+                and 0 <= rows == pin["rows"] <= plan["duplicate_rows"]
+                and 0 <= charge == pin["compressed_identity_bytes"] <= MAX_DUPLICATE_BYTES,
+                f"Duplicate shard differs from its pinned footer: {path}",
+            )
         if parquet.metadata.num_rows:
             values = parquet.read(columns=["id", uuid_field], use_threads=False)
             ids = parse_ids(values["id"].to_pylist())
@@ -583,6 +670,12 @@ def main():
     builder.add_argument("--canary-config", required=True, type=Path)
     builder.add_argument("--output-root", required=True)
     builder.add_argument("--out", required=True, type=Path)
+    builder.add_argument("--duplicate-footer-report", type=Path)
+    builder.add_argument("--duplicate-footer-report-sha256")
+    inspector = commands.add_parser("inspect-duplicates")
+    inspector.add_argument("--plan", required=True)
+    inspector.add_argument("--plan-sha256", required=True)
+    inspector.add_argument("--out", required=True, type=Path)
     for name in ("duplicates", "extract"):
         worker = commands.add_parser(name)
         worker.add_argument("--plan", required=True)
@@ -595,7 +688,17 @@ def main():
             worker.add_argument("--task-index", type=int)
     args = parser.parse_args()
     if args.stage == "prepare":
-        prepare(args.selection_dir, args.canary_config, args.output_root, args.out)
+        prepare(
+            args.selection_dir,
+            args.canary_config,
+            args.output_root,
+            args.out,
+            footer_report=args.duplicate_footer_report,
+            footer_report_sha256=args.duplicate_footer_report_sha256,
+        )
+        return
+    if args.stage == "inspect-duplicates":
+        inspect_duplicate_footers(pinned_json(args.plan, args.plan_sha256), args.out)
         return
     require(0 < args.work_seconds <= 7200, "Invalid task wall-time envelope")
     deadline = monotonic() + args.work_seconds
