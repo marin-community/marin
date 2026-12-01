@@ -444,6 +444,9 @@ def copy_verified_object(
     object, and any object smaller than one part, is read back and hashed. A destination that
     fails a check is removed.
 
+    The destination is verified against the bytes read, not against the source's stored content:
+    the source identity is compared before and after the copy and is not recomputed from the bytes.
+
     Args:
         expected_size: Source size recorded before the copy.
         expected_identity: Source identity from :func:`source_identity`, recorded before the copy.

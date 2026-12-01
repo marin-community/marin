@@ -73,7 +73,11 @@ shard with more than 2,000 files. Each Zephyr
 worker copies one shard eight files at a time with the per-object checks of
 `fsutil verified-copy`. Uploads use fixed 50 MiB parts and publish only when
 complete. Each upload's ETag is checked against the bytes read, and objects
-smaller than one part are read back and hashed. After every file in a shard
+smaller than one part are read back and hashed. These checks prove that a
+destination object holds the bytes the worker read. That those bytes are what
+the source stores rests on HTTPS and the size check: the source ETag is compared
+before and after the copy, to catch a source that changed, and is not recomputed
+from the bytes. After every file in a shard
 passes, the worker writes the shard's record under
 `<destination>.copy-status/shards/`. When all shards are done, the job checks
 every destination object's size and ETag against the records and writes

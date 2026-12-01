@@ -17,7 +17,10 @@ shard's ID hashes each file's key, size, and source ETag. Zephyr
 workers copy each shard with ``rigging.fsutil.verified_copy``: an upload in fixed parts
 publishes only when complete, and its size and ETag are checked against the streamed
 bytes; smaller objects are read back and hashed. Each source ETag is checked again after
-its copy. A worker writes the shard's record under ``<destination>.copy-status/shards/``
+its copy. These checks prove that a destination object holds the bytes the worker read. That
+those bytes are what the source stores rests on HTTPS and the size check: the source ETag is
+compared before and after the copy, not recomputed from the bytes. A worker writes the
+shard's record under ``<destination>.copy-status/shards/``
 only after every file in the shard passes.
 
 Resume is per shard and all-or-nothing. A shard counts as copied when its record exists
