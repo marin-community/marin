@@ -293,7 +293,9 @@ function RunHeading({ model }) {
             <dt>Iris job</dt><dd>{model.run.job_id || 'Unavailable'}</dd>
             <dt>Source</dt><dd>Finelog · {model.deployment} · {model.namespace}</dd>
             {start_ms != null && <><dt>Run started</dt><dd>{utc(start_ms)}</dd></>}
-            {end_ms != null && <><dt>Run ended</dt><dd>{utc(end_ms)} · {elapsed(end_ms, start_ms)} elapsed</dd></>}
+            {end_ms != null && <><dt>Run ended</dt><dd>
+              {utc(end_ms)}{start_ms != null && ' · ' + elapsed(end_ms, start_ms) + ' elapsed'}
+            </dd></>}
             {(inferenceGpus || policyGpus) && <>
               <dt>Configured GPUs</dt>
               <dd>{[inferenceGpus && inferenceGpus + ' inference', policyGpus && policyGpus + ' trainer']

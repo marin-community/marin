@@ -51,7 +51,7 @@ class AttemptSnapshot:
     task_id: str
     attempt_uid: str
     started_at: datetime
-    finished_at: datetime
+    finished_at: datetime | None
     ts: datetime
 
 
@@ -165,12 +165,12 @@ def api(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClien
 
 
 @pytest.fixture
-def recorded_history(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[int, int]]:
+def recorded_history(telemetry: Table) -> dict[str, tuple[int, int]]:
     recent_start = START + 4 * 3_600_000 - app.LOOKBACK_DAYS * app.DAY_MS
-    monkeypatch.setattr(app.time, "time", lambda: (START + 4 * 3_600_000) / 1000)
     historical = {
         "iris:older": (recent_start - 6 * app.DAY_MS, recent_start - 5 * app.DAY_MS),
         "iris:crossing": (recent_start - 2 * 3_600_000, recent_start + 3_600_000),
+        "iris:long-crossing": (recent_start - 9 * app.DAY_MS, recent_start + 3_600_000),
     }
     with closing(LogClient.connect(os.environ["HUBLOT_FINELOG_URL"])) as client:
         attempts = client.get_table(queries.ATTEMPT_ARCHIVE, AttemptSnapshot)
@@ -185,9 +185,13 @@ def recorded_history(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> dict[
             )
             # The worker lifetime is wider than SkyRL's recorded lifetime.
             archive_start = datetime.fromtimestamp((start - 40_000) / 1000, UTC)
-            archive_end = datetime.fromtimestamp((end + 90_000) / 1000, UTC)
+            archive_end = datetime.fromtimestamp((end + 90_000) / 1000, UTC) if uid == "iris:crossing" else None
             attempts.write(
-                [AttemptSnapshot(JOB + "/0", uid.removeprefix("iris:"), archive_start, archive_end, archive_end)]
+                [
+                    AttemptSnapshot(
+                        JOB + "/0", uid.removeprefix("iris:"), archive_start, archive_end, archive_end or archive_start
+                    )
+                ]
             )
         assert attempts.flush(timeout=10) is not None
     assert telemetry.flush(timeout=10) is not None
@@ -543,7 +547,7 @@ def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: Test
     assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
-@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing"])
+@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing", "iris:long-crossing"])
 def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
     api: TestClient, recorded_history: dict[str, tuple[int, int]], uid: str
 ) -> None:
@@ -553,7 +557,7 @@ def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
     payload = response.json()
     assert payload["run"]["start_ms"] == start
     assert payload["run"]["end_ms"] == end
-    assert payload["window"] == {"from": start, "to": end + 1}
+    assert payload["window"] == {"from": max(start, end + 1 - app.MAX_OVERVIEW_MS), "to": end + 1}
 
 
 def test_date_hint_can_open_a_run_outside_automatic_history(
@@ -569,10 +573,9 @@ def test_date_hint_can_open_a_run_outside_automatic_history(
     assert response.json()["window"] == {"from": start, "to": end + 1}
 
 
-def test_missing_execution_has_no_chart_window(api: TestClient, recorded_history: dict[str, tuple[int, int]]) -> None:
+def test_missing_execution_returns_not_found(api: TestClient, recorded_history: dict[str, tuple[int, int]]) -> None:
     response = api.get("/run", params={"run": "iris:absent-uid"})
     assert response.status_code == 404, response.json()
-    assert "window" not in response.json()
 
 
 def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, TypedDict, cast
 
@@ -189,17 +189,37 @@ def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatc
 
 
 def _older_attempt_window(read: ReadRows, run: str, recent: Window) -> Window | None:
-    if ATTEMPT_HISTORY_START_MS >= recent.start:
-        return None
     history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
     [bounds] = read(queries.attempt_bounds_sql(run, history), 1)
     started, finished = bounds["start_ms"], bounds["end_ms"]
     if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
         return None
-    end = recent.end if finished is None else min(recent.end, finished + ATTEMPT_MARGIN_MS)
     # The archive locates the attempt. SkyRL records supply the chart bounds.
-    start = max(started - ATTEMPT_MARGIN_MS, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS)
+    start = started - ATTEMPT_MARGIN_MS
+    if finished is None:
+        # A missing Iris finish can still have an older SkyRL terminal record.
+        return Window(start, min(recent.end, started + MAX_OVERVIEW_MS + ATTEMPT_MARGIN_MS))
+    end = min(recent.end, finished + ATTEMPT_MARGIN_MS)
+    start = max(start, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS)
     return Window(start, end) if start < end else None
+
+
+def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch]:
+    matches = {match.execution: match for match in earlier}
+    for match in later:
+        if previous := matches.get(match.execution):
+            starts = [stamp for stamp in (previous.start_ms, match.start_ms) if stamp is not None]
+            ends = [stamp for stamp in (previous.end_ms, match.end_ms) if stamp is not None]
+            match = replace(
+                previous,
+                run_id=match.run_id or previous.run_id,
+                first_ms=min(previous.first_ms, match.first_ms),
+                last_ms=max(previous.last_ms, match.last_ms),
+                start_ms=min(starts, default=None),
+                end_ms=max(ends, default=None),
+            )
+        matches[match.execution] = match
+    return sorted(matches.values(), key=lambda match: match.last_ms, reverse=True)
 
 
 def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
@@ -212,7 +232,8 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
         run = match.execution.link_id
         if match.start_ms is not None:
             search = Window(match.start_ms, search.end)
-    return [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+    return _merge_runs(lifecycle, activity) if activity and lifecycle else activity
 
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
@@ -231,7 +252,8 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
     if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
         older = _older_attempt_window(read, run, search)
         if older is not None:
-            matches = _matches_with_activity(read, run, older, _lifecycle_matches(read, run, older))
+            historical = _lifecycle_matches(read, run, older)
+            matches = _matches_with_activity(read, run, older, _merge_runs(historical, lifecycle))
     if not matches:
         matches = _matches_with_activity(read, run, search, lifecycle)
 

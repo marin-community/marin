@@ -3,12 +3,11 @@
 Open `/hublot/` in Marina and enter an exact Finelog run ID, Iris job path, or
 execution UID. A link with `?run=<execution-id>` opens the recorded run.
 Hublot searches the last seven days on the Marin Finelog hub. For older
-execution UIDs, it uses attempt records from June 1, 2026 UTC onward to find
-the SkyRL telemetry for that run. The Iris archive receives new attempt
-records as jobs run. If automatic lookup fails, try the run's UTC start date.
-Links opened with a date keep it in the URL. If a name matches multiple
-executions, choose one by cluster and job. The time bar controls the chart
-range.
+execution UIDs, it uses retained Iris attempt records to find a run's SkyRL
+telemetry. Iris began writing these records in November 2026. Coverage varies
+by cluster. If automatic lookup fails, try the run's UTC start date. Links
+opened with a date keep it in the URL. If a name matches multiple executions,
+choose one by cluster and job. The time bar controls the chart range.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
