@@ -313,10 +313,8 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
         _DummyActor, name="group", count=1, actor_config=ActorConfig(tracking_category="data-processing")
     )
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
-        job_pb2.JobTags(
-            category=job_pb2.JOB_CATEGORY_INFERENCE, gh_issue="https://github.com/marin-community/marin/issues/7"
-        ),
-        job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_DATA_PROCESSING),
+        job_pb2.JobTags(category="inference", gh_issue="https://github.com/marin-community/marin/issues/7"),
+        job_pb2.JobTags(category="data-processing"),
     ]
 
 

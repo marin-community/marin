@@ -75,7 +75,7 @@ def test_job_run_sends_tags_only_when_given(recorded_job_submissions):
     assert _run_cli(["--description", "made-up description"]).exit_code == 0
     assert _run_cli([]).exit_code == 0
     assert [(s["tags"], s["description"]) for s in recorded_job_submissions] == [
-        (_job_pb2.JobTags(category=_job_pb2.JOB_CATEGORY_DATA_PROCESSING), None),
+        (_job_pb2.JobTags(category="data-processing"), None),
         (_job_pb2.JobTags(gh_issue=issue), None),
         (None, "made-up description"),
         (None, None),

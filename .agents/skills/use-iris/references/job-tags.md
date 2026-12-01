@@ -32,6 +32,10 @@ provided.
 A canary or ferry that runs an evaluation is `ci-testing` at the root; the
 evaluation job under it is `evaluation`.
 
+The list is `iris.cluster.types.JobCategory`, and the SDK takes a member or its
+value (`JobTags(category="rl")`). To add a category, add a member there and a
+line above; jobs can use it once a controller with it is deployed.
+
 ### Set by libraries
 
 Some libraries tag the jobs they start, so their category is the kind of work

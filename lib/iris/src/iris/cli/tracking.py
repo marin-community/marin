@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 
 import click
 
-from iris.cluster.types import JOB_CATEGORIES, MAX_JOB_DESCRIPTION_CHARS, gh_issue_url
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobCategory, gh_issue_url
 
 _Command = TypeVar("_Command", bound=Callable[..., Any])
 _FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
@@ -32,7 +32,7 @@ def _check_description(ctx: click.Context, param: click.Parameter, value: str | 
 def tracking_options(fn: _Command) -> _Command:
     """Add ``--tracking-category`` and ``--tracking-gh-issue``, the two job tags, to a click command.
 
-    ``fn`` receives ``tracking_category`` (a ``JOB_CATEGORIES`` name) and ``tracking_gh_issue`` (the
+    ``fn`` receives ``tracking_category`` (a ``JobCategory`` value) and ``tracking_gh_issue`` (the
     lowercase issue URL), each None when its flag is absent. A category outside the list or a
     malformed issue is a usage error.
     """
@@ -47,7 +47,7 @@ def tracking_options(fn: _Command) -> _Command:
         ),
         click.option(
             "--tracking-category",
-            type=click.Choice(list(JOB_CATEGORIES)),
+            type=click.Choice([category.value for category in JobCategory]),
             default=None,
             help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
             + _FINELOG_NOTICE,

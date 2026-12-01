@@ -263,9 +263,8 @@ def test_launch_job_rejects_an_unknown_priority_band(service, state):
 
 
 def test_launch_job_rejects_an_unknown_job_category(service, state):
-    """proto3 enums are open, so a client built against a longer list can send an unlisted number."""
     request = make_job_request("bogus-category")
-    request.tags.category = 99
+    request.tags.category = "not-a-category"
     with pytest.raises(ConnectError) as exc:
         service.launch_job(request, None)
     assert exc.value.code == Code.INVALID_ARGUMENT

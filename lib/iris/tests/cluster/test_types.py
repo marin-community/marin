@@ -4,6 +4,8 @@
 """Tests for iris.cluster.types — Entrypoint, EnvironmentSpec, and constraint helpers."""
 
 import hashlib
+import re
+from pathlib import Path
 
 import pytest
 from iris.cluster.constraints import (
@@ -21,6 +23,7 @@ from iris.cluster.types import (
     LOCAL_CLUSTER,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     TaskAttempt,
     adjust_tpu_replicas,
@@ -574,3 +577,9 @@ def test_merge_auto_constraints_with_user_variant_override():
     assert len(dv) == 1
     assert dv[0].op == ConstraintOp.IN
     assert tuple(v.value for v in dv[0].values) == ("v5litepod-16", "v6e-16")
+
+
+def test_the_job_tags_reference_lists_every_job_category():
+    reference = Path(__file__).parents[4] / ".agents/skills/use-iris/references/job-tags.md"
+    category_section = reference.read_text().split("## Category")[1].split("\n## ")[0]
+    assert re.findall(r"^- `([a-z-]+)`:", category_section, flags=re.MULTILINE) == list(JobCategory)

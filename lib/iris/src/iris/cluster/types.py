@@ -160,30 +160,44 @@ def gh_issue_url(text: str) -> str:
     return f"{_GH_URL_PREFIX}{short.group(1)}/issues/{short.group(2)}"
 
 
-JOB_CATEGORY_NAMES: dict[int, str] = {
-    number: name.removeprefix("JOB_CATEGORY_").lower().replace("_", "-")
-    for name, number in job_pb2.JobCategory.items()
-    if number != job_pb2.JOB_CATEGORY_UNSPECIFIED
-}
-"""Each job category's tag value, as ``--tracking-category`` takes it and Finelog stores it (``pre-training``)."""
-JOB_CATEGORIES: dict[str, int] = {name: number for number, name in JOB_CATEGORY_NAMES.items()}
+class JobCategory(StrEnum):
+    """The kind of work a job does, as ``--tracking-category`` takes it and Finelog stores it.
+
+    On a root job it is what the whole job tree is for; on a child job, what that child does. The values are
+    stored in the controller DB and kept in Finelog permanently, so members may be added but never renamed or
+    removed.
+    """
+
+    # Base and MoE language-model training.
+    PRE_TRAINING = "pre-training"
+    # Supervised and preference fine-tuning (SFT, DPO).
+    SFT = "sft"
+    # Reinforcement learning runs.
+    RL = "rl"
+    # Benchmark and eval runs, and the harness or scoring job itself.
+    EVALUATION = "evaluation"
+    # Download, normalization, dedup, decontamination, tokenization and synthetic data pipelines.
+    DATA_PROCESSING = "data-processing"
+    # Inference servers and their workers; on a root job, a standing service.
+    INFERENCE = "inference"
+    # A training job, usually a child job of a pre-training, SFT, or RL job.
+    TRAINING = "training"
+    # Canaries, ferries, CI and smoke runs.
+    CI_TESTING = "ci-testing"
+    # Dev sessions, interactive and one-off engineering runs, ad hoc benchmarks.
+    DEVELOPMENT = "development"
+    # Platform services, dashboards and maintenance jobs.
+    INFRASTRUCTURE = "infrastructure"
 
 
 def job_tags_dict(tags: job_pb2.JobTags) -> dict[str, str]:
-    """The tags that are set, as ``job_config.tags_json`` and Finelog hold them: the category by its tag value."""
-    stored = {field.name: value for field, value in tags.ListFields() if value}
-    if tags.category:
-        stored["category"] = JOB_CATEGORY_NAMES[tags.category]
-    return stored
+    """The tags that are set, as ``job_config.tags_json`` and Finelog hold them."""
+    return {field.name: value for field, value in tags.ListFields()}
 
 
 def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
     """Inverse of ``job_tags_dict``; a tag that is not stored stays unset (``None`` leaves a field unset)."""
-    category = stored.get("category")
-    return job_pb2.JobTags(
-        gh_issue=stored.get("gh_issue"),
-        category=JOB_CATEGORIES[category] if category is not None else None,
-    )
+    return job_pb2.JobTags(category=stored.get("category"), gh_issue=stored.get("gh_issue"))
 
 
 def is_federated(cluster: str) -> bool:
