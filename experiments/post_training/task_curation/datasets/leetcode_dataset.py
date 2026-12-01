@@ -11,7 +11,7 @@ from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.script_grader import grade_script, script_package
+from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
@@ -33,7 +33,7 @@ GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 GRADER_TIMEOUT = 330.0
 QUALIFICATION_TIMEOUT = 120.0
 COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
-LCB_GRADE = grade_script(HERE / "leetcode_grade.py")
+LCB_GRADE = grade_script(HERE / "leetcode_grade.py", *shipped_files(HERE, "leetcode_harness.py"))
 
 REFERENCE_QUALIFICATION_EVIDENCE: dict[str, str] = {}
 """Per-task evidence for the typed reference-qualification exclusions, sealed by the census runner."""

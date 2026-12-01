@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from pathlib import Path
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
 
+import pytest
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
@@ -85,9 +88,61 @@ def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
     assert config["entry_point"] == "Solution().twoSum"
     assert config["test_source"] == NATIVE["test"]
     assert "reference solution" not in json.dumps(config)
-    grade = next(resource for resource in task.resources.verifier if resource.path == "grade.py")
-    script = resource_bytes(grade).decode()
-    assert "harness_reward" in script and "/tests/config.json" in script
+
+
+@pytest.fixture
+def shipped_grader(tmp_path: Path) -> Path:
+    task = converted(NATIVE).task
+    grader = task.grader
+    assert isinstance(grader, ScriptGrader) and grader.answer_path is not None
+    for resource in task.resources.verifier:
+        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
+    entrypoint = PurePosixPath(grader.argv[1])
+    script = tmp_path / entrypoint.name
+    config = entrypoint.with_name("config.json")
+    # Map the sandbox's absolute input paths into the test directory.
+    script.write_text(
+        script.read_text()
+        .replace(json.dumps(str(config)), repr(str(tmp_path / config.name)))
+        .replace(json.dumps(grader.answer_path), repr(str(tmp_path / "answer.txt")))
+    )
+    return script
+
+
+@pytest.mark.parametrize(
+    ("answer", "reward"),
+    [
+        pytest.param(f"```python\n{NATIVE['completion']}```", 1, id="reference"),
+        pytest.param(
+            "class Solution:\n    def twoSum(self, nums, target):\n        print('checking', nums)\n        return []",
+            0,
+            id="wrong_with_output",
+        ),
+        pytest.param("print('leaving early')\nraise SystemExit(0)", 0, id="early_exit"),
+    ],
+)
+def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
+    (shipped_grader.parent / "answer.txt").write_text(answer)
+    result = subprocess.run(
+        [sys.executable, "-E", str(shipped_grader)], capture_output=True, text=True, timeout=5, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{reward}\n"
+
+
+def test_shipped_grader_reports_harness_defect(shipped_grader: Path):
+    config_path = shipped_grader.parent / "config.json"
+    config = json.loads(config_path.read_text())
+    config["test_source"] = "def check(candidate):\n    assert ("
+    config_path.write_text(json.dumps(config))
+    (shipped_grader.parent / "answer.txt").write_text(NATIVE["completion"])
+
+    result = subprocess.run(
+        [sys.executable, "-E", str(shipped_grader)], capture_output=True, text=True, timeout=5, check=False
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "HarnessDefect" in result.stderr
 
 
 def test_context_carries_the_problem_statement():
