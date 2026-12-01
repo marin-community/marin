@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 
 LAUNCH_ENV = Path(__file__).with_name("launch_env.sh")
+# launch_env.sh runs one setup srun without --output when sourced; the fake srun lets it succeed.
+FAKE_SRUN_SETUP = '#!/bin/bash\ncase "$*" in *--output=*) ;; *) exit 0 ;; esac\n'
 
 
 def _write_executable(path: Path, body: str) -> None:
@@ -20,6 +22,7 @@ def _base_env(tmp_path: Path, *, num_nodes: int = 2, restart_count: int = 0) -> 
     work = tmp_path / "work"
     (work / "secrets").mkdir(parents=True)
     (work / "secrets" / "wandb_api_key").write_text("test-key\n")
+    (tmp_path / "local").mkdir()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     # Stub timeout when testing on macOS where GNU timeout may be absent.
@@ -36,6 +39,7 @@ def _base_env(tmp_path: Path, *, num_nodes: int = 2, restart_count: int = 0) -> 
             "SLURM_JOB_ID": "99999",
             "SLURM_JOB_NUM_NODES": str(num_nodes),
             "SLURM_RESTART_COUNT": str(restart_count),
+            "LOCAL_LOGS": str(tmp_path / "local"),
             "WANDB_LOCAL": str(tmp_path / "wandb-local"),
             "POLL_INTERVAL": "1",
             "STOP_GRACE": "2",
@@ -48,44 +52,34 @@ def _base_env(tmp_path: Path, *, num_nodes: int = 2, restart_count: int = 0) -> 
     return env
 
 
-def test_rank_logs_and_rotation_support_arbitrary_node_counts(tmp_path):
+def _run(tmp_path: Path, env: dict[str, str], body: str) -> subprocess.CompletedProcess:
+    script = f'source "{LAUNCH_ENV}"\n{body}'
+    return subprocess.run(["bash", "-c", script], env=env, cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_rank_logs_reads_local_and_synced_logs_for_arbitrary_node_counts(tmp_path):
     env = _base_env(tmp_path, num_nodes=12, restart_count=3)
-    bin_dir = tmp_path / "bin"
-    _write_executable(bin_dir / "srun", "#!/bin/bash\nexit 0\n")
+    _write_executable(tmp_path / "bin" / "srun", "#!/bin/bash\nexit 0\n")
+    (tmp_path / "local" / "train-0.log").write_text('{"event": "log", "step": 5}\n')
+    synced = tmp_path / "logs" / "99999.r3" / "node-b"
+    synced.mkdir(parents=True)
+    (synced / "train-11.log").write_text('{"event": "log", "step": 42}\n')
 
-    prefix = tmp_path / "train"
-    (tmp_path / "train-0.log").write_text('{"event": "log", "step": 5}\n')
-    (tmp_path / "train-11.log").write_text('{"event": "log", "step": 42}\n')
-
-    script = f"""
-set -euo pipefail
-source "{LAUNCH_ENV}"
-step=$(last_logged_step $(rank_logs "{prefix}"))
-echo "STEP=$step"
-rotate_rank_logs "{prefix}" "attempt0"
-"""
-    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+    result = _run(tmp_path, env, 'echo "STEP=$(last_logged_step $(rank_logs train))"')
+    assert result.returncode == 0, result.stderr
     assert "STEP=42" in result.stdout
-    assert (tmp_path / "train-0.r3.attempt0.log").exists()
-    assert (tmp_path / "train-11.r3.attempt0.log").exists()
 
 
 def test_srun_with_hang_recovery_returns_126_on_wedged_step_creation(tmp_path):
     env = _base_env(tmp_path, num_nodes=2)
-    bin_dir = tmp_path / "bin"
     _write_executable(
-        bin_dir / "srun",
-        """#!/bin/bash
-echo "srun: Job step creation temporarily disabled, retrying (Requested nodes are busy)" >&2
+        tmp_path / "bin" / "srun",
+        FAKE_SRUN_SETUP
+        + """echo "srun: Job step creation temporarily disabled, retrying (Requested nodes are busy)" >&2
 exec sleep 30
 """,
     )
-    prefix = tmp_path / "run"
-    script = f"""
-source "{LAUNCH_ENV}"
-srun_with_hang_recovery "{prefix}" echo should-not-run
-"""
-    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    result = _run(tmp_path, env, "srun_with_hang_recovery run echo should-not-run")
     assert result.returncode == 126
 
 
@@ -93,16 +87,12 @@ def test_srun_with_hang_recovery_returns_126_when_srun_exits_on_step_creation(tm
     env = _base_env(tmp_path, num_nodes=2)
     _write_executable(
         tmp_path / "bin" / "srun",
-        """#!/bin/bash
-echo "srun: error: Unable to create step for job 99999: Requested nodes are busy" >&2
+        FAKE_SRUN_SETUP
+        + """echo "srun: error: Unable to create step for job 99999: Requested nodes are busy" >&2
 exit 1
 """,
     )
-    script = f"""
-source "{LAUNCH_ENV}"
-srun_with_hang_recovery "{tmp_path / "run"}" echo should-not-run
-"""
-    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    result = _run(tmp_path, env, "srun_with_hang_recovery run echo should-not-run")
     assert result.returncode == 126
 
 
@@ -111,8 +101,8 @@ def test_srun_with_hang_recovery_ignores_step_creation_retry_once_tasks_start(tm
     env["STEP_CREATION_TIMEOUT"] = "2"
     _write_executable(
         tmp_path / "bin" / "srun",
-        """#!/bin/bash
-for arg in "$@"; do
+        FAKE_SRUN_SETUP
+        + """for arg in "$@"; do
   case $arg in --output=*) log=${arg#--output=}; log=${log//%t/0} ;; esac
 done
 echo "srun: Job step creation temporarily disabled, retrying (Requested nodes are busy)" >&2
@@ -122,20 +112,13 @@ echo '{"event": "log", "step": 1}' >> "$log"
 exit 0
 """,
     )
-    script = f"""
-source "{LAUNCH_ENV}"
-srun_with_hang_recovery "{tmp_path / "run"}" echo train
-"""
-    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    result = _run(tmp_path, env, "srun_with_hang_recovery run echo train")
     assert result.returncode == 0
 
 
 def test_requeue_slurm_job_returns_126_when_scontrol_refuses(tmp_path):
     env = _base_env(tmp_path)
+    _write_executable(tmp_path / "bin" / "srun", "#!/bin/bash\nexit 0\n")
     _write_executable(tmp_path / "bin" / "scontrol", "#!/bin/bash\nexit 1\n")
-    script = f"""
-source "{LAUNCH_ENV}"
-requeue_slurm_job
-"""
-    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    result = _run(tmp_path, env, "requeue_slurm_job")
     assert result.returncode == 126

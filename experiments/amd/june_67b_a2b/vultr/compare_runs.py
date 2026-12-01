@@ -3,8 +3,8 @@
 
 """Compare two rehearsal runs bit for bit: per-step metrics from their JSON logs, and checkpoint arrays.
 
-    python compare_runs.py --logs-a K-0.*.log --logs-b R-0.*.log --ckpt-a K/checkpoints/step-400 \\
-        --ckpt-b R/checkpoints/step-400
+    python compare_runs.py --logs-a logs/e2e/JOB/NODE0/K.attempt*-0.log --logs-b logs/e2e/JOB/NODE0/R.attempt*-0.log \\
+        --ckpt-a K/checkpoints/step-400 --ckpt-b R/checkpoints/step-400
 
 Logs are process 0's output with ``JsonLoggerConfig`` lines; a run restarted after a crash logs some steps twice,
 and the later attempt's value is the one kept (the files are read in the order given). Exits 1 on any difference.

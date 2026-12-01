@@ -15,8 +15,11 @@ source experiments/amd/june_67b_a2b/vultr/launch_env.sh
 OUT=$WORK/corruption-recovery/runs
 RUN=${RUN:-drill-$SLURM_JOB_ID}
 MAX_RESTARTS=${MAX_RESTARTS:-3}
-LOGS=logs/drill/$RUN
-mkdir -p "$OUT" "$LOGS"
+LOG_SYNC_DIR=$PWD/logs/drill/$RUN$REQUEUE_SUFFIX
+mkdir -p "$OUT" "$LOG_SYNC_DIR"
+while sleep 60; do sync_logs; done &
+syncer=$!
+trap 'kill $syncer 2>/dev/null; sync_logs' EXIT
 
 # abort_after_checkpoint STEP DELAY: SIGABRT the training process on the last node DELAY s after the step-STEP
 # checkpoint commits.
@@ -37,13 +40,14 @@ echo "commit $(cat COMMIT) nodes $SLURM_JOB_NODELIST run $RUN HSA_NO_SCRATCH_REC
 attempt=0
 while :; do
   echo "=== attempt $attempt start $(date -u +%FT%T)"
-  srun_with_hang_recovery "$LOGS/r${SLURM_RESTART_COUNT:-0}.attempt$attempt" \
+  srun_with_hang_recovery "attempt$attempt" \
     $PY -m experiments.amd.june_67b_a2b.vultr.recovery_drill --gpus-per-node 8 --replica-axis "$SLURM_JOB_NUM_NODES" \
-      --run-id "$RUN" --output-root "$OUT" --log-dir "$LOGS/json" \
+      --run-id "$RUN" --output-root "$OUT" --log-dir "$LOCAL_LOGS/json" \
       --data-root "$WORK/snowball-data/snowball_v2_subset20" --validation-root "$WORK/snowball-data/validation" \
       --compilation-cache-dir "$WORK/jax-cache-drill" ${DRILL_ARGS:-} < /dev/null
   rc=$?
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"
+  sync_logs
   [ $rc -eq 0 ] && break
   [ $rc -eq 126 ] && requeue_slurm_job
   attempt=$((attempt + 1))

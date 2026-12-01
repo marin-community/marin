@@ -18,7 +18,8 @@ OUT=$WORK/e2e-rehearsal/runs
 TAG=${TAG:-$SLURM_JOB_ID}
 PHASES=${PHASES:-K D C R}
 MAX_RESTARTS=${MAX_RESTARTS:-3}
-mkdir -p "$OUT" logs/e2e
+LOG_SYNC_DIR=$PWD/logs/e2e/$SLURM_JOB_ID$REQUEUE_SUFFIX
+mkdir -p "$OUT" "$LOG_SYNC_DIR"
 BASE_XLA_FLAGS=$XLA_FLAGS
 # Bitwise resume comparison needs deterministic reductions in K and R.
 DET_XLA_FLAGS="$BASE_XLA_FLAGS --xla_gpu_deterministic_ops=true"
@@ -26,6 +27,9 @@ DET_XLA_FLAGS="$BASE_XLA_FLAGS --xla_gpu_deterministic_ops=true"
 echo "commit $(cat COMMIT) nodes $SLURM_JOB_NODELIST phases '$PHASES' tag $TAG start $(date -u +%FT%T)"
 env | grep -E '^NCCL_|^RCCL_' | sort
 NODES=($(scontrol show hostnames "$SLURM_JOB_NODELIST"))
+while sleep 60; do sync_logs; done &
+syncer=$!
+trap 'kill $syncer 2>/dev/null; sync_logs' EXIT
 
 # run_phase NAME XLA_FLAGS ARGS...: srun one process per node, restarting from the latest checkpoint on failure.
 run_phase() {
@@ -33,12 +37,12 @@ run_phase() {
   local attempt=0 rc=0
   while :; do
     echo "=== $name attempt $attempt start $(date -u +%FT%T)"
-    XLA_FLAGS="$flags" srun_with_hang_recovery "logs/e2e/$name" \
-      $PY -m experiments.amd.june_67b_a2b.rehearsal --log-dir "logs/e2e/$name-jsonlogs" --data-root "$DATA" \
+    XLA_FLAGS="$flags" srun_with_hang_recovery "$name.attempt$attempt" \
+      $PY -m experiments.amd.june_67b_a2b.rehearsal --log-dir "$LOCAL_LOGS/$name-jsonlogs" --data-root "$DATA" \
         --validation-root "$VAL" --output-root "$OUT" ${STEPS:+--steps "$STEPS"} "$@"
     rc=$?
     echo "=== $name attempt $attempt exit $rc end $(date -u +%FT%T)"
-    rotate_rank_logs "logs/e2e/$name" "attempt$attempt"
+    sync_logs
     [ $rc -eq 0 ] && return 0
     [ $rc -eq 126 ] && requeue_slurm_job
     attempt=$((attempt + 1))
