@@ -33,6 +33,7 @@ SHAPING_METRIC_PREFIX = "generate/reward_shaping"
 REWARD_SHAPING_ROW_KEYS = (
     "reward_shaping_components",
     "reward_shaping_loop_spans",
+    "reward_shaping_loop_family_hits",
     "loop_advantages",
     "reward_shaping_versions",
     "verifier_tests",
@@ -241,6 +242,11 @@ def _loop_family_hit(
     need ``action_identities``; token rules use the final trainable segment's
     tail. An action-evidence-free row is a configuration error the caller turns
     into an exception when a penalty is configured.
+
+    Only live generated turns are judged: token rules read the trainable tail
+    (loss mask nonzero), so periodic content inside replayed history — unmasked
+    prompt context — never fires. The caller records the family hit per final
+    row as a diagnostic, charged only on failed trajectories.
     """
     if action_identities is not None:
         if near_duplicate_chain(
@@ -349,6 +355,12 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         value for sample_advantages in loop_advantages for value in sample_advantages if value < 0
     ]
     loop_incidence = [any(spans[index] for index in group) for group in groups]
+    family_hits = output.get("reward_shaping_loop_family_hits")
+    if family_hits is not None and len(family_hits) != batch_size:
+        raise ValueError("loop family hits must have one entry per generated row")
+    loop_family_incidence = (
+        [bool(family_hits[group[-1]]) for group in groups] if family_hits is not None else None
+    )
     refreshed_metrics = reward_shaping_metrics(
         trajectory_components=trajectory_components,
         shaped_totals=shaped_totals,
@@ -359,6 +371,7 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         trajectory_loop_token_counts=trajectory_loop_token_counts,
         charged_loop_advantages=charged_loop_advantages,
         loop_incidence=loop_incidence,
+        loop_family_incidence=loop_family_incidence,
         reasoning_span_token_penalties=[sum(token_penalties[index] for index in group) for group in groups],
         reasoning_span_incidence=[any(violations[index] for index in group) for group in groups],
     )
@@ -383,8 +396,18 @@ def reward_shaping_metrics(
     loop_incidence: Sequence[bool],
     reasoning_span_token_penalties: Sequence[float],
     reasoning_span_incidence: Sequence[bool],
+    loop_family_incidence: Sequence[bool] | None = None,
 ) -> dict[str, float]:
-    """Aggregate trajectory-level shaping scalars and charged token values."""
+    """Aggregate trajectory-level shaping scalars and charged token values.
+
+    ``loop_family_incidence`` is the diagnostic rate: how often the widened
+    detector family fires on the final row regardless of outcome or penalty
+    configuration. It is logged separately from the penalized rate
+    (``loop_penalty_incidence``) so a gated charge can be compared against the
+    raw detector rate it gates. ``None`` omits the diagnostic when the caller
+    has no family evidence (for example the batch-metrics path, which reads
+    retained rows without re-running detectors).
+    """
     penalties = [sum(values.values()) for values in trajectory_components]
     reasoning_span_penalties = [
         values.get("reasoning_span", 0.0) + penalty
@@ -427,6 +450,21 @@ def reward_shaping_metrics(
                     for values, outcome in zip(trajectory_components, trajectory_outcomes)
                 ]
             )
+        ),
+        **(
+            {
+                f"{SHAPING_METRIC_PREFIX}/loop_family_incidence": float(np.mean(loop_family_incidence)),
+                f"{SHAPING_METRIC_PREFIX}/loop_family_incidence_failed": float(
+                    np.mean(
+                        [
+                            family and outcome <= 0
+                            for family, outcome in zip(loop_family_incidence, trajectory_outcomes)
+                        ]
+                    )
+                ),
+            }
+            if loop_family_incidence is not None
+            else {}
         ),
         f"{SHAPING_METRIC_PREFIX}/successful_length_penalty_mean": float(
             np.mean([values["successful_length"] for values in trajectory_components])
@@ -544,7 +582,9 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
     action_identities = output.get("action_identities")
-    if config.loop.penalty > 0 and (action_identities is None or len(action_identities) != batch_size):
+    if action_identities is not None and len(action_identities) != batch_size:
+        raise ValueError("action_identities must have one entry per generated row when present")
+    if config.loop.penalty > 0 and action_identities is None:
         raise ValueError(
             "loop.penalty requires action_identities with one entry per generated row; "
             "the rollout projection must canonicalize each assistant turn with "
@@ -565,6 +605,22 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         config.loop,
     )
 
+    # The diagnostic family rate is recorded for every final row regardless of
+    # outcome, exclusion, or penalty configuration, so the logged detector rate
+    # can be compared against the gated charge rate it gates. Excluded rows have
+    # no charge decision, so their family evidence stays unobserved (False).
+    loop_family_hits = [False] * batch_size
+    final_indices = {group[-1] for group in groups}
+    for index in final_indices:
+        if excluded[index]:
+            continue
+        loop_family_hits[index] = _loop_family_hit(
+            response_ids[index],
+            loss_masks[index],
+            action_identities[index] if action_identities is not None else None,
+            config.loop,
+        )
+
     for group in groups:
         final_index = group[-1]
         trajectory_length = sum(response_lengths[index] for index in group)
@@ -584,11 +640,7 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             # timeout- or stall-stopped episode can still pass final-state grading.
             if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
                 final_components["non_termination"] = -config.non_termination.penalty
-            if (
-                config.loop.penalty > 0
-                and outcomes[final_index] <= 0
-                and _loop_family_hit(response_ids[final_index], loss_masks[final_index], action_identities[final_index], config.loop)
-            ):
+            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and loop_family_hits[final_index]:
                 final_components["loop"] = -config.loop.penalty
             # The overrun signals cap jointly: a timeout that also fired the loop
             # family charges once, at the larger configured magnitude.
@@ -623,6 +675,7 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     output["rewards"] = shaped_rewards
     output["reward_shaping_components"] = components
     output["reward_shaping_loop_spans"] = all_loop_spans
+    output["reward_shaping_loop_family_hits"] = loop_family_hits
     output["loop_advantages"] = loop_advantages
     output["reasoning_span_violations"] = list(reasoning_violations)
     output["reasoning_span_violation_tokens"] = [list(tokens) for tokens in violation_tokens]

@@ -129,6 +129,8 @@ class TrajectoryBatch(TypedDict):
     unshaped_reward_available: Optional[List[bool]]
     reward_shaping_components: Optional[List[RewardShapingComponents]]
     reward_shaping_loop_spans: Optional[List[List[RewardShapingLoopSpan]]]
+    # Per row, whether the widened loop-detector family fired on that final row (diagnostic; charged only on failed rows).
+    reward_shaping_loop_family_hits: Optional[List[bool]]
     loop_advantages: Optional[List[List[float]]]
     # Malformed reasoning turns per row, and the response positions of those located on a marker token.
     reasoning_span_violations: NotRequired[List[int]]
