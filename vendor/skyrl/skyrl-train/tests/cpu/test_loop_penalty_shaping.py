@@ -155,3 +155,97 @@ def test_disabled_shaping_leaves_rewards_untouched():
     shape_trajectory_rewards(batch, {"enabled": False})
     assert batch["rewards"][0] == 0.0
     assert batch.get("unshaped_rewards") is None
+
+
+# --- E4b guardrail tests (coordinator directive 2d7b3922, part c) ---
+#
+# P1 below is the POLARIS-style periodic-run fail shape: a >=4x periodic token
+# run inside the final trainable segment of a failing trajectory, truncated
+# mid-period the way a wall-clock timeout cuts a runaway answer. It is E4b's
+# canonical positive case from the 970-sample archive (DESIGN-s1-extension §3).
+
+
+def periodic_fail_tokens():
+    """A failing trajectory's final trainable segment: a periodic run cut mid-period."""
+    return [31, 32, 33, 34] * 30 + [31, 32]
+
+
+def test_periodic_run_fail_is_penalized():
+    # P1 fail shape: the non-anchored periodic run must charge the failed trajectory.
+    batch = make_batch([0])
+    batch["response_ids"] = [periodic_fail_tokens()]
+    batch["loss_masks"] = [[1] * len(periodic_fail_tokens())]
+    shape_trajectory_rewards(batch, base_config())
+    assert batch["reward_shaping_components"][0]["loop"] == -1.0
+    assert batch["rewards"][0] == -1.0
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/reward_shaping/loop_penalty_incidence"] == 1.0
+    assert metrics["generate/reward_shaping/loop_penalty_pass_fp"] == 0.0
+    assert metrics["generate/reward_shaping/loop_family_incidence"] == 1.0
+    assert metrics["generate/reward_shaping/loop_family_incidence_failed"] == 1.0
+
+
+def test_periodic_run_pass_is_not_charged():
+    # uid133 shape: a passing trajectory whose correct answer contains a periodic
+    # run. The family fires (diagnostic 1.0) but the outcome gate blocks the
+    # charge, keeping loop_penalty_pass_fp at 0.0.
+    batch = make_batch([1.0])
+    batch["response_ids"] = [periodic_fail_tokens()]
+    batch["loss_masks"] = [[1] * len(periodic_fail_tokens())]
+    shape_trajectory_rewards(batch, base_config())
+    assert batch["reward_shaping_components"][0]["loop"] == 0.0
+    assert batch["rewards"][0] == 1.0
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/reward_shaping/loop_family_incidence"] == 1.0
+    assert metrics["generate/reward_shaping/loop_penalty_incidence"] == 0.0
+    assert metrics["generate/reward_shaping/loop_penalty_pass_fp"] == 0.0
+
+
+def test_periodic_run_in_replayed_history_is_not_detected():
+    # Looping content in replayed history: masked (loss_mask 0) tokens are prompt
+    # context, not live generated turns. The detector must stay silent, and the
+    # shaping must leave the trajectory uncharged.
+    history = periodic_fail_tokens()
+    live = [101, 102, 103, 104, 105, 106, 107, 108]
+    batch = make_batch([0])
+    batch["response_ids"] = [history + live]
+    batch["loss_masks"] = [[0] * len(history) + [1] * len(live)]
+    shape_trajectory_rewards(batch, base_config())
+    assert batch["reward_shaping_components"][0]["loop"] == 0.0
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 0.0
+
+
+def test_stop_path_does_not_call_the_loop_family():
+    # The repeat_stall stop is exact and unchanged: it fires on the last three
+    # identical non-wait (action, observation) pairs and never consults the
+    # loop-detector family. A failed total_turn_timeout episode that the family
+    # would charge must still be recorded with its stop reason untouched, and
+    # a stall-shaped episode must stop with repeat_stall, not a family verdict.
+    from rolloutengine.models import REPEAT_STALL_STOP_REASON
+
+    batch = make_batch([0], stop_reasons=[REPEAT_STALL_STOP_REASON])
+    batch["response_ids"] = [periodic_fail_tokens()]
+    batch["loss_masks"] = [[1] * len(periodic_fail_tokens())]
+    shape_trajectory_rewards(batch, base_config())
+    # Shaping records the family hit as a diagnostic; the stop reason is preserved.
+    assert batch["stop_reasons"][0] == REPEAT_STALL_STOP_REASON
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 1.0
+    # The stall stop is a non-accepted stop reason, so a failed stall also draws the
+    # non-termination charge — but from its own component, not the loop family.
+    assert batch["reward_shaping_components"][0]["non_termination"] == -1.0
+
+
+def test_loop_family_diagnostic_logs_separately_from_penalized_rate():
+    # One failed family-firing row and one passing family-firing row: the
+    # diagnostic rate covers both (1.0), the penalized rate only the failure
+    # (0.5), and the gated family-on-failed rate matches the penalized rate.
+    batch = make_batch([0, 1.0], stop_reasons=["stop", "stop"])
+    tokens = periodic_fail_tokens()
+    batch["response_ids"] = [tokens, tokens]
+    batch["loss_masks"] = [[1] * len(tokens), [1] * len(tokens)]
+    shape_trajectory_rewards(batch, base_config())
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/reward_shaping/loop_family_incidence"] == 1.0
+    assert metrics["generate/reward_shaping/loop_family_incidence_failed"] == 0.5
+    assert metrics["generate/reward_shaping/loop_penalty_incidence"] == 0.5
+    assert metrics["generate/reward_shaping/loop_penalty_pass_fp"] == 0.0

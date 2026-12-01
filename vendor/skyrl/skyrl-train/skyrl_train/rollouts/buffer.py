@@ -192,6 +192,7 @@ class RowFacts:
     shaping_components: tuple[RewardShapingComponents, ...] | None
     shaping_response_tokens: tuple[int, ...]
     loop_incidence: tuple[bool, ...]
+    loop_family_hits: tuple[bool, ...]
     reasoning_span_violations: tuple[int, ...]
     reasoning_span_token_penalties: tuple[float, ...]
     reward_sign_totals: tuple[float, ...]
@@ -250,6 +251,9 @@ class RowFacts:
             else None,
             shaping_response_tokens=tuple(int(np.count_nonzero(mask)) for mask in masks),
             loop_incidence=tuple(bool(spans) for spans in batch.get("reward_shaping_loop_spans") or [[]] * count),
+            loop_family_hits=tuple(
+                bool(hit) for hit in batch.get("reward_shaping_loop_family_hits") or [False] * count
+            ),
             reasoning_span_violations=tuple(batch.get("reasoning_span_violations") or [0] * count),
             reasoning_span_token_penalties=tuple(batch.get("reasoning_span_token_penalties") or [0.0] * count),
             reward_sign_totals=reward_sign_totals,
