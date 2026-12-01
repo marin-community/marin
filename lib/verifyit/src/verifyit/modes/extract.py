@@ -36,11 +36,16 @@ def _claim_prefix(subject: str) -> str:
     return rf"(?:{plain}|{bold})"
 
 
+def _punctuation_gap(punctuation: str) -> str:
+    boundaries = "|".join(rf"(?<={punctuation}{marker})" for marker in ("", *_BOLD_MARKERS))
+    return rf"(?:{boundaries})\s+"
+
+
 _ANSWER_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer")
 _RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
 _CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
-_SENTENCE_GAP = r"(?:(?<=\.)|" + "|".join(rf"(?<=\.{marker})" for marker in _BOLD_MARKERS) + r")\s+"
-_CLAIM_GAP = rf"(?:(?<=[?!,;])\s+|{_SENTENCE_GAP})"
+_SENTENCE_GAP = _punctuation_gap(r"\.")
+_CLAIM_GAP = _punctuation_gap(r"[.?!,;]")
 _CORRECTION_LABEL = r"(?:correction|(?:in\s+)?conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))"
 _BOLD_CORRECTION = "|".join(rf"{marker}{_CORRECTION_LABEL}(?:\s*:{marker}|{marker}\s*:)" for marker in _BOLD_MARKERS)
 _CORRECTION_INTRO = rf"(?:{_CORRECTION_LABEL}\s*:|{_BOLD_CORRECTION})"
