@@ -13,6 +13,7 @@ from typing import Any
 
 import torch
 import torch.distributed as dist
+from marinskyrl.runtime_options import POLICY_MODEL_ID
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train.distributed.strategy import DistributedStrategy
 from skyrl_train.inference_engines.base import (
@@ -438,7 +439,7 @@ class CPUInferenceEngine(InferenceEngineInterface):
         return {
             "id": request_payload.get("headers", {}).get("x-request-id", "cpu-completion"),
             "object": "chat.completion",
-            "model": body["model"],
+            "model": POLICY_MODEL_ID,
             "choices": [
                 {
                     "index": 0,
