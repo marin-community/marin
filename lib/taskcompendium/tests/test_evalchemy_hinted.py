@@ -193,7 +193,7 @@ def test_hinted_math_scorer_grades_answers_minerva_exact_match_cannot(reference,
 
 
 def test_math_redaction_masks_each_element_of_an_integer_list_answer():
-    # OlympiadBench lists answers like "1,3,5"; read as one comma-grouped number (135) nothing would be masked.
+    # Answers like "1,3,5"; read as one comma-grouped number (135) nothing would be masked.
     assert redact_math_answer("So n is 1, 3 or 5, never 13.", "1,3,5") == "So n is <mask>, <mask> or <mask>, never 13."
     assert redact_math_answer("She paid 2,125 dollars.", "2,125") == "She paid <mask> dollars."
 
