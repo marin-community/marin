@@ -59,7 +59,7 @@ reads its data from the original bucket.
 | Cluster | Long loop | Quick loop |
 |---|---|---|
 | cw-us-east-02a | `--preset train-long --sft mixture-262k-32node` | `--preset train-long --sft openthoughts-32k-4node --set trainer.max_steps=10` |
-| cw-rno2a | `--preset train-long-rno2a --sft mixture-262k-32node`, or `--preset train-long-agentic --tasks snowball-100k-agentic@2026.11.19.2 --sft mixture-262k-32node` | `--preset train-long-rno2a --sft openthoughts-32k-4node --set trainer.max_steps=10`, or `--preset train-medium-agentic --tasks snowball-100k-agentic@2026.11.19.2 --sft openthoughts-32k-4node` |
+| cw-rno2a | `--preset train-long-rno2a --sft mixture-262k-32node` | `--preset train-long-rno2a --sft openthoughts-32k-4node --set trainer.max_steps=10` |
 
 ```bash
 MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_training.snowball_rl \
