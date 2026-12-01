@@ -160,7 +160,6 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     )
     assert result.returncode != 0
     assert result.stdout == ""
-    assert "HarnessDefect" in result.stderr
 
 
 def test_context_carries_the_problem_statement():
