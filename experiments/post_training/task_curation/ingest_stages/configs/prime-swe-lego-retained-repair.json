@@ -10,7 +10,7 @@
   "cluster": "cw-us-east-02a",
   "mode": "repair",
   "acceptance_evidence": {
-    "job": "acceptance-swe-lego-561824bd-20261201a",
+    "job": "acceptance-swe-lego-561824bd-20261201b",
     "cluster": "cw-us-east-02a"
   }
 }
