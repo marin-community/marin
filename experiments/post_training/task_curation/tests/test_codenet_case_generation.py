@@ -10,7 +10,9 @@ import random
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import StoragePath
 
+import experiments.post_training.task_curation.codenet_case_generation as generation
 from experiments.post_training.task_curation.codenet_case_generation import (
     generate_row,
     mutate,
@@ -100,18 +102,15 @@ def test_release_row_count_reads_metadata(tmp_path):
 
 def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
     """The CLI path itself: main() writes the chunked JSONL manifest and the header."""
-    import json as json_module
-
-    from rigging.filesystem.storage_path import StoragePath
-
-    import experiments.post_training.task_curation.codenet_case_generation as generation
-
     program = "print(sum(map(int, input().split(' '))))\n"
     oracle_line = f"printf '%s' '{base64.b64encode(program.encode()).decode()}' | base64 -d > solution.py"
     spec_resources = {
         "resources": {
             "oracle": [
-                {"path": "solution/solve.sh", "source": {"content_base64": base64.b64encode(oracle_line.encode()).decode()}}
+                {
+                    "path": "solution/solve.sh",
+                    "source": {"content_base64": base64.b64encode(oracle_line.encode()).decode()},
+                }
             ],
             "verifier": [
                 {"path": "tests/inputs/input_0.txt", "source": {"content_base64": base64.b64encode(b"2 3\n").decode()}},
@@ -119,7 +118,7 @@ def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
             ],
         }
     }
-    task_spec = json_module.dumps({"id": "row-0", **spec_resources})
+    task_spec = json.dumps({"id": "row-0", **spec_resources})
     path = tmp_path / "tasks.parquet"
     pq.write_table(pa.table({"path": ["row-0"], "task_spec": [task_spec], "task_sha256": ["0" * 64]}), path)
 
@@ -151,14 +150,14 @@ def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
     )
     generation.main()
     chunk = StoragePath(str(outputs / "shard-0.json.chunk-0000.jsonl")).read_bytes().decode().splitlines()
-    record = json_module.loads(chunk[0])
+    record = json.loads(chunk[0])
     assert record["path"] == "row-0" and len(record["cases"]) >= 1
     assert record["cases"][0]["input_sha256"] == hashlib.sha256(record["inputs"][0].encode()).hexdigest()
     assert record["cases"][0]["output_sha256"] == hashlib.sha256(record["outputs"][0].encode()).hexdigest()
     # The generated case is the oracle's own arithmetic on the mutated input.
     stdin = record["inputs"][0]
     assert record["outputs"][0] == f"{sum(int(part) for part in stdin.split())}\n"
-    header = json_module.loads(StoragePath(str(outputs / "shard-0.json.header.json")).read_bytes())
+    header = json.loads(StoragePath(str(outputs / "shard-0.json.header.json")).read_bytes())
     assert header["generated_rows"] == 1 and header["ungeneratable_rows"] == 0 and header["chunks"] == 1
 
 
