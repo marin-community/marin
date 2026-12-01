@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import re
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -28,6 +29,7 @@ IMAGE = (
     "ghcr.io/marin-community/rl-data-cohort-taskspec:tag@ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:"
     + "d" * 64
 )
+CANONICAL_IMAGE = "ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "d" * 64
 CONTEXT_BYTES = b"the archived context bytes"
 CONTEXT_SHA256 = hashlib.sha256(CONTEXT_BYTES).hexdigest()
 
@@ -89,6 +91,58 @@ def release_table() -> pa.Table:
     return pa.Table.from_pylist(rows, schema=TASK_SCHEMA)
 
 
+def release_table_with_schema_valid_specs() -> pa.Table:
+    """A release whose rows parse as real TaskSpecs before the rewrite.
+
+    The full model round-trip matters: the rewrite must leave rows the
+    acceptance-controls cohort reader can parse, which a minimal hand-built
+    dictionary does not prove.
+    """
+    rows = []
+    for index in range(3):
+        task = schema_valid_task_spec(f"task-{index}")
+        serialized = task.model_dump_json()
+        rows.append(
+            {
+                "id": f"task-{index}",
+                "path": f"task-{index}",
+                "task_spec": serialized,
+                "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+                "runtime": "{}",
+            }
+        )
+    return pa.Table.from_pylist(rows, schema=TASK_SCHEMA)
+
+
+def schema_valid_task_spec(task_id: str):
+    """One minimal TaskSpec the full model accepts, carrying a declared build."""
+    from taskcompendium.models import TaskSpec  # noqa: PLC0415
+
+    return TaskSpec.model_validate(
+        {
+            "id": task_id,
+            "context": {"events": [{"type": "message", "role": "user", "content": "do the task"}]},
+            "environment_requirements": {
+                "docker_build": docker_build(),
+                "command_semantics": "linux_process",
+            },
+            "answer_type": "text",
+            "answer_format": {"kind": "plain_text"},
+            "grader": {
+                "kind": "script",
+                "argv": ["python3", "grade.py"],
+                "environment": {"docker_build": docker_build(), "command_semantics": "linux_process"},
+            },
+            "source": {
+                "dataset": "test-dataset",
+                "revision": "r" * 40,
+                "row": "0",
+                "importer_revision": "i" * 40,
+            },
+        }
+    )
+
+
 def contexts_manifest() -> list[dict]:
     return [
         {
@@ -104,7 +158,7 @@ def contexts_manifest() -> list[dict]:
 
 
 def binding() -> ImageBinding:
-    return ImageBinding(source_id="TaskTrove:test-source", image=IMAGE)
+    return ImageBinding(source_id="TaskTrove:test-source", image=CANONICAL_IMAGE)
 
 
 class FakeStorage:
@@ -188,11 +242,21 @@ def test_binding_line_parses_source_and_digest_pinned_image():
     line = f"TaskTrove:test-source some-tag {IMAGE}"
     binding = ImageBinding.parse(line)
     assert binding.source_id == "TaskTrove:test-source"
-    assert binding.image == IMAGE
+    assert binding.image == CANONICAL_IMAGE
+
+
+def test_binding_line_accepts_an_untagged_destination():
+    binding = ImageBinding.parse(f"TaskTrove:test-source {CANONICAL_IMAGE}")
+    assert binding.image == CANONICAL_IMAGE
+
+
+def test_binding_line_image_satisfies_the_taskspec_schema_pattern():
+    """The pinned reference a rewrite writes must parse as a TaskSpec docker_image."""
+    assert re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", CANONICAL_IMAGE)
 
 
 def test_binding_line_without_digest_refuses():
-    with pytest.raises(ValueError, match="no digest-pinned image"):
+    with pytest.raises(ValueError, match="not a canonical repo@sha256:digest reference"):
         ImageBinding.parse("TaskTrove:test-source some-tag python:3.10-slim")
 
 
@@ -224,7 +288,7 @@ def test_verify_binding_accepts_the_matching_chain(storage):
         binding=binding(),
         contexts_manifest=contexts_manifest(),
     )
-    assert verified.image == IMAGE
+    assert verified.image == CANONICAL_IMAGE
     assert verified.context_sha256 == CONTEXT_SHA256
     assert verified.context_uri == "s3://bucket/test/context.tar.gz"
 
@@ -249,7 +313,7 @@ def test_verify_binding_accepts_provenance_chained_rewrite(storage, hf, monkeypa
             {
                 "source_revision": REVISION,
                 "context_sha256": CONTEXT_SHA256,
-                "docker_image": IMAGE,
+                "docker_image": CANONICAL_IMAGE,
             }
         )
     )
@@ -263,7 +327,7 @@ def test_verify_binding_accepts_provenance_chained_rewrite(storage, hf, monkeypa
         binding=binding(),
         contexts_manifest=contexts_manifest(),
     )
-    assert verified.image == IMAGE
+    assert verified.image == CANONICAL_IMAGE
     assert verified.context_sha256 == CONTEXT_SHA256
 
 
@@ -394,6 +458,42 @@ def test_row_json_style_detects_compact_and_spaced():
         row_json_style('{"id" : "task-0"}')
 
 
+def test_republish_writes_a_schema_valid_taskspec_pin(storage, hf, tmp_path, monkeypatch):
+    """The rewritten row must parse as a real TaskSpec (the stack-php acceptance failure).
+
+    A bindings destination carries a tag; the row's docker_image must be the
+    canonical repo@sha256:digest reference the TaskSpec schema's pattern
+    accepts, not the tagged destination verbatim.
+    """
+    staged_fixtures(storage)
+    release = release_table_with_schema_valid_specs()
+    source_path = tmp_path / "schema-valid.parquet"
+    pq.write_table(release, source_path)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        lambda repo, filename, repo_type, revision: str(source_path),
+    )
+    republish(
+        repo=REPO,
+        revision=REVISION,
+        binding=ImageBinding(source_id="TaskTrove:test-source", image=IMAGE),
+        contexts_manifest=contexts_manifest(),
+        baked_setup=(),
+        ruling="ruling-123",
+        repair_name="image-rewrite-test",
+        reason="the declared context was unresolved",
+    )
+    tasks_path = hf.commits[0]["operations"][0][1]
+    rows = pq.read_table(tasks_path).to_pylist()
+    from taskcompendium.models import TaskSpec  # noqa: PLC0415
+
+    for row in rows:
+        task = TaskSpec.model_validate_json(row["task_spec"])
+        assert task.environment_requirements.docker_image == CANONICAL_IMAGE
+        assert task.grader.environment.docker_image == CANONICAL_IMAGE
+        assert task.environment_requirements.docker_build is None
+
+
 def test_serialize_round_trips_each_style():
     document = {"id": "task-0"}
     assert serialize(document, "compact") == '{"id":"task-0"}'
@@ -428,9 +528,9 @@ def test_republish_commits_tasks_then_provenance(storage, hf):
     for record in committed.to_pylist():
         spec = json.loads(record["task_spec"])
         assert spec["environment_requirements"]["docker_build"] is None
-        assert spec["environment_requirements"]["docker_image"] == IMAGE
+        assert spec["environment_requirements"]["docker_image"] == CANONICAL_IMAGE
         assert record["task_sha256"] == hashlib.sha256(record["task_spec"].encode()).hexdigest()
-    assert provenance["docker_image"] == IMAGE
+    assert provenance["docker_image"] == CANONICAL_IMAGE
     assert provenance["context_sha256"] == CONTEXT_SHA256
     assert provenance["task_count"] == 3
     assert provenance["ruling"] == "ruling-123"
@@ -444,9 +544,9 @@ def test_republish_is_idempotent_when_already_pinned(storage, hf, tmp_path, monk
     for record in records:
         spec = json.loads(record["task_spec"])
         spec["environment_requirements"]["docker_build"] = None
-        spec["environment_requirements"]["docker_image"] = IMAGE
+        spec["environment_requirements"]["docker_image"] = CANONICAL_IMAGE
         spec["grader"]["environment"]["docker_build"] = None
-        spec["grader"]["environment"]["docker_image"] = IMAGE
+        spec["grader"]["environment"]["docker_image"] = CANONICAL_IMAGE
         serialized = json.dumps(spec, separators=(",", ":"))
         record["task_spec"] = serialized
         record["task_sha256"] = hashlib.sha256(serialized.encode()).hexdigest()

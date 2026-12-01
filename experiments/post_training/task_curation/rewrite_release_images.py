@@ -41,6 +41,7 @@ without creating a new commit.
 import argparse
 import hashlib
 import json
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,25 @@ TASKS_FILENAME = "tasks.parquet"
 STAGED_MANIFEST_FILENAME = "contexts-manifest.json"
 
 
+DOCKER_IMAGE_REFERENCE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+
+
+def canonical_image_reference(image: str) -> str:
+    """The canonical ``repo@sha256:digest`` pin a TaskSpec accepts.
+
+    A bindings destination may carry a tag (``repo:tag@repo@sha256:…``);
+    the reference written into rows is the final canonical member. A
+    reference already in canonical form passes through unchanged.
+    """
+    match = DOCKER_IMAGE_REFERENCE.fullmatch(image)
+    if match is not None:
+        return image
+    match = re.fullmatch(r"(?:[^\s@]+@)?([^\s@]+@sha256:[0-9a-f]{64})", image)
+    if match is None:
+        raise ValueError(f"The pinned image is not a canonical repo@sha256:digest reference: {image}")
+    return match.group(1)
+
+
 @dataclass(frozen=True)
 class ImageBinding:
     """One built context: the source it belongs to and the digest-pinned image it produced."""
@@ -70,15 +90,15 @@ class ImageBinding:
 
         The launch CLI emits the pinned reference as the line's final member,
         ending at the digest (its shape is ``<repo>:<tag>@<repo>@sha256:…``
-        when the destination carries a tag).
+        when the destination carries a tag). The reference the TaskSpec
+        schema accepts is the canonical digest pin — ``<repo>@sha256:<64
+        hex>`` — so a tagged destination reduces to its canonical final
+        ``repo@sha256:digest`` member before use.
         """
         parts = line.split()
         if len(parts) < 2:
             raise ValueError(f"Malformed binding line: {line!r}")
-        image = parts[-1]
-        if "@sha256:" not in image:
-            raise ValueError(f"Binding line carries no digest-pinned image: {line!r}")
-        return cls(source_id=parts[0], image=image)
+        return cls(source_id=parts[0], image=canonical_image_reference(parts[-1]))
 
 
 def read_bindings(path: str) -> tuple[ImageBinding, ...]:
@@ -257,6 +277,7 @@ def republish(
     reason: str,
 ) -> dict:
     """Rewrite the release at ``revision`` onto the bound image and commit; idempotent."""
+    binding = ImageBinding(source_id=binding.source_id, image=canonical_image_reference(binding.image))
     verified = verify_binding(
         repo=repo,
         revision=revision,
