@@ -67,7 +67,7 @@ from .release_evidence import (
     projected_sources,
     selected_license_receipts,
     stored_duplicate_groups,
-    verify_preservation,
+    verify_selection_preservation,
 )
 from .release_gateway import CandidateApi, bounded_read_query
 from .release_receipts import (
@@ -970,7 +970,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             )
         stored_groups = stored_duplicate_groups(query, load_id)
         if baseline:
-            verify_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
+            verify_selection_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
             provenance = reader.get("bundled-model-provenance.json")
             if provenance != baseline.package:
                 raise ValueError("Hosted package provenance differs from the checked preflight package")
@@ -1022,7 +1022,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.gate = "catalog-selection-readback"
         after = catalog_selections(query)
         receipt.gate = "selection-preservation"
-        verify_preservation(before, after)
+        verify_selection_preservation(before, after)
         receipt.evidence_after = after
         receipt.gate = "production-version-after"
         production_after = app_details(args.service_url, PRODUCTION_APP_ID, session)

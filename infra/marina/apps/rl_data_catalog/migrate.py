@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Apply Atlas schema migrations inside Marina's app release transaction."""
+"""Run Atlas's packaged schema upgrades in Marina's app release transaction."""
 
 from importlib import import_module
 from pathlib import Path

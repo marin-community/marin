@@ -1,11 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Enforce publication and identity measurement integrity in Postgres."""
+"""Enforce Atlas publication integrity in Postgres."""
 
 from sqlalchemy import Connection, text
 
 from ..server.load_seals import SEALED_LOAD_SQLSTATE, LoadKind  # noqa: TID252
+
+OLD_ROWS = "old_rows"
+NEW_ROWS = "new_rows"
 
 CATALOG_TABLES = (
     "atlas_loads",
@@ -39,16 +42,6 @@ PUBLICATION_FOREIGN_KEYS = (
         "atlas_current_manifest_fk",
         "(manifest_sha256) REFERENCES atlas_published_releases(manifest_sha256)",
     ),
-    (
-        "atlas_identity_measurement_current",
-        "atlas_current_identity_fk",
-        "(load_id, measurement_id) REFERENCES atlas_identity_measurements(load_id, measurement_id)",
-    ),
-    (
-        "atlas_identity_measurement_reviews",
-        "atlas_identity_review_measurement_fk",
-        "(load_id, measurement_id) REFERENCES atlas_identity_measurements(load_id, measurement_id)",
-    ),
 )
 
 LOAD_SEAL_STATEMENTS = (
@@ -77,11 +70,11 @@ LOAD_SEAL_STATEMENTS = (
         is_sealed BOOLEAN;
     BEGIN
         IF TG_OP = 'INSERT' THEN
-            affected := ARRAY(SELECT DISTINCT load_id FROM new_rows ORDER BY load_id);
+            affected := ARRAY(SELECT DISTINCT load_id FROM {NEW_ROWS} ORDER BY load_id);
         ELSIF TG_OP = 'DELETE' THEN
-            affected := ARRAY(SELECT DISTINCT load_id FROM old_rows ORDER BY load_id);
+            affected := ARRAY(SELECT DISTINCT load_id FROM {OLD_ROWS} ORDER BY load_id);
         ELSE
-            affected := ARRAY(SELECT load_id FROM old_rows UNION SELECT load_id FROM new_rows ORDER BY load_id);
+            affected := ARRAY(SELECT load_id FROM {OLD_ROWS} UNION SELECT load_id FROM {NEW_ROWS} ORDER BY load_id);
         END IF;
         FOREACH affected_load IN ARRAY affected LOOP
             INSERT INTO atlas_load_seals(kind, load_id) VALUES (TG_ARGV[0], affected_load)
@@ -143,74 +136,11 @@ LOAD_SEAL_STATEMENTS = (
         UNION SELECT '{LoadKind.CURRICULUM}', curriculum_load_id FROM atlas_published_releases
     ) AS published ORDER BY kind, load_id
     """,
-    """
-    ALTER TABLE atlas_identity_measurements ADD COLUMN sealed BOOLEAN NOT NULL DEFAULT FALSE
-    """,
-    f"""
-    CREATE FUNCTION atlas_guard_identity_measurement()
-    RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-        IF OLD.sealed OR NOT NEW.sealed OR
-            (NEW.load_id, NEW.measurement_id, NEW.metadata)
-            IS DISTINCT FROM (OLD.load_id, OLD.measurement_id, OLD.metadata) THEN
-            RAISE EXCEPTION 'Atlas identity measurements are immutable' USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
-        END IF;
-        RETURN NEW;
-    END;
-    $$
-    """,
-    """
-    CREATE FUNCTION atlas_seal_identity_measurement()
-    RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
-    BEGIN
-        UPDATE atlas_identity_measurements SET sealed = TRUE
-        WHERE load_id = NEW.load_id AND measurement_id = NEW.measurement_id AND NOT sealed;
-        RETURN NULL;
-    END;
-    $$
-    """,
-    f"""
-    CREATE FUNCTION atlas_guard_identity_review_insert()
-    RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
-    DECLARE
-        measurement RECORD;
-        is_sealed BOOLEAN;
-    BEGIN
-        FOR measurement IN SELECT DISTINCT load_id, measurement_id FROM new_reviews ORDER BY load_id, measurement_id LOOP
-            SELECT sealed INTO is_sealed FROM atlas_identity_measurements
-            WHERE load_id = measurement.load_id AND measurement_id = measurement.measurement_id FOR SHARE;
-            IF is_sealed THEN
-                RAISE EXCEPTION 'Atlas identity measurement %/% is sealed',
-                    measurement.load_id, measurement.measurement_id USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
-            END IF;
-        END LOOP;
-        RETURN NULL;
-    END;
-    $$
-    """,
-    """
-    CREATE TRIGGER atlas_guard_identity_measurement BEFORE UPDATE ON atlas_identity_measurements
-    FOR EACH ROW EXECUTE FUNCTION atlas_guard_identity_measurement()
-    """,
-    """
-    CREATE TRIGGER atlas_seal_identity_measurement
-    AFTER INSERT OR UPDATE ON atlas_identity_measurement_current
-    FOR EACH ROW EXECUTE FUNCTION atlas_seal_identity_measurement()
-    """,
-    """
-    CREATE TRIGGER atlas_guard_identity_review_insert AFTER INSERT ON atlas_identity_measurement_reviews
-    REFERENCING NEW TABLE AS new_reviews FOR EACH STATEMENT EXECUTE FUNCTION atlas_guard_identity_review_insert()
-    """,
-    """
-    UPDATE atlas_identity_measurements m SET sealed = TRUE
-    FROM atlas_identity_measurement_current c
-    WHERE (m.load_id, m.measurement_id) = (c.load_id, c.measurement_id) AND NOT m.sealed
-    """,
 )
 
 
 def upgrade(connection: Connection) -> None:
-    """Install foreign keys and protect existing publications and selected measurements."""
+    """Install foreign keys and protect existing publications."""
     for table, name, reference in PUBLICATION_FOREIGN_KEYS:
         connection.execute(text(f"ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY {reference}"))
     for statement in LOAD_SEAL_STATEMENTS:
@@ -218,9 +148,9 @@ def upgrade(connection: Connection) -> None:
     for kind, tables in ((LoadKind.CATALOG, CATALOG_TABLES), (LoadKind.CURRICULUM, CURRICULUM_TABLES)):
         for table in tables:
             for event, transition in (
-                ("INSERT", "NEW TABLE AS new_rows"),
-                ("UPDATE", "OLD TABLE AS old_rows NEW TABLE AS new_rows"),
-                ("DELETE", "OLD TABLE AS old_rows"),
+                ("INSERT", f"NEW TABLE AS {NEW_ROWS}"),
+                ("UPDATE", f"OLD TABLE AS {OLD_ROWS} NEW TABLE AS {NEW_ROWS}"),
+                ("DELETE", f"OLD TABLE AS {OLD_ROWS}"),
             ):
                 connection.execute(
                     text(
@@ -229,14 +159,13 @@ def upgrade(connection: Connection) -> None:
                     )
                 )
     for events, tables in (
-        ("DELETE OR TRUNCATE", ("atlas_load_seals", "atlas_identity_measurements")),
+        ("DELETE OR TRUNCATE", ("atlas_load_seals",)),
         (
             "UPDATE OR DELETE OR TRUNCATE",
             (
                 "atlas_lifecycle_loads",
                 "atlas_published_releases",
                 "atlas_derived_contracts",
-                "atlas_identity_measurement_reviews",
             ),
         ),
         ("TRUNCATE", (*CATALOG_TABLES, *CURRICULUM_TABLES)),

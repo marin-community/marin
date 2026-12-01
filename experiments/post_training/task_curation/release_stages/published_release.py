@@ -367,10 +367,18 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
     )
 
 
-def published_lifecycle(published: PublishedRelease) -> tuple[dict | None, list[str]]:
-    """Return the frozen inventory and its evidence gaps, or no inventory for a legacy cut."""
+@dataclass(frozen=True)
+class PublishedLifecycle:
+    load_id: str
+    input_sha256: str
+    sources: list[dict]
+    findings: tuple[str, ...]
+
+
+def published_lifecycle(published: PublishedRelease) -> PublishedLifecycle | None:
+    """Read the frozen inventory and its evidence gaps for schema-versioned cuts."""
     if published.lifecycle_schema_version != 1:
-        return None, []
+        return None
     assert published.canonical.lifecycle is not None
     document = read_ref(published.canonical.lifecycle)
     findings: list[str] = []
@@ -379,26 +387,22 @@ def published_lifecycle(published: PublishedRelease) -> tuple[dict | None, list[
         claims = list(row.get("exclusion_claims") or []) + list(row.get("pending_claims") or [])
         for finding in evidence_backing_findings(row.get("id") or f"row {index}", claims):
             findings.append(f"published lifecycle {finding}")
-    return document, findings
+    return PublishedLifecycle(document["load_id"], document["input_sha256"], sources, tuple(findings))
 
 
 def verify_lifecycle_inventory(published: PublishedRelease, query: Query) -> list[str]:
     """Verify the published lifecycle rows and count provenance without moving selection."""
-    document, findings = published_lifecycle(published)
-    if document is not None:
-        lifecycle = query(LIFECYCLE_SELECT, {"load_id": published.catalog_load_id})["rows"][0]
-        provenance = query(
-            "SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id",
-            {"load_id": published.catalog_load_id},
-        )["rows"]
-        if document["load_id"] != published.catalog_load_id or provenance != [
-            {"input_sha256": document["input_sha256"]}
-        ]:
-            raise ValueError("Published lifecycle inventory belongs to another catalog import")
-        observed = lifecycle["sources"]
-        if observed != document["sources"]:
-            raise ValueError("Published lifecycle rows or counts differ from the immutable inventory")
-    return findings
+    expected = published_lifecycle(published)
+    if expected is None:
+        return []
+    parameters = {"load_id": published.catalog_load_id}
+    provenance = query("SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", parameters)["rows"]
+    if expected.load_id != published.catalog_load_id or provenance != [{"input_sha256": expected.input_sha256}]:
+        raise ValueError("Published lifecycle inventory belongs to another catalog import")
+    observed = query(LIFECYCLE_SELECT, parameters)["rows"][0]["sources"]
+    if observed != expected.sources:
+        raise ValueError("Published lifecycle rows or counts differ from the immutable inventory")
+    return list(expected.findings)
 
 
 def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, query: Query) -> dict:

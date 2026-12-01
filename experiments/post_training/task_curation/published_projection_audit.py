@@ -65,7 +65,7 @@ def audit_published_projections(
     """
     published = read_ref(cut.release.canonical.declarations)
     findings = published_load_findings(cut, query)
-    _, published_evidence_drift = published_lifecycle(cut.release)
+    lifecycle = published_lifecycle(cut.release)
     gaps = []
     for source_id, row in published.items():
         binding = row.get("actor_census_input")
@@ -94,5 +94,5 @@ def audit_published_projections(
         pending_next_build=pending,
         published_load_id=cut.release.catalog_load_id,
         active_load_id=active_load_id,
-        published_evidence_drift=tuple(published_evidence_drift),
+        published_evidence_drift=lifecycle.findings if lifecycle else (),
     )

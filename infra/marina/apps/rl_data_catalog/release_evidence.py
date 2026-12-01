@@ -191,7 +191,7 @@ def catalog_selections(query: SqlQuery) -> CatalogSelections:
     )
 
 
-def verify_preservation(
+def verify_selection_preservation(
     before: CatalogSelections, after: CatalogSelections, *, refresh_snapshot: str | None = None
 ) -> None:
     """Require a release to retain its selections or select the intended snapshot."""
