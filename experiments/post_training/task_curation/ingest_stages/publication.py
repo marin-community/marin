@@ -67,7 +67,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import QCOutcome
 from experiments.post_training.task_curation.ingest_stages.raw_archive import raw_archive
 from experiments.post_training.task_curation.ingest_stages.receipts import verify_evidence
 from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
-from experiments.post_training.task_curation.ingest_stages.upstream import UpstreamInventory
+from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream, UpstreamInventory
 from experiments.post_training.task_curation.lexical_artifacts import (
     ActorCensus,
     LexicalMeasurements,
@@ -394,6 +394,7 @@ def ruled_plan_drop(
     population: SourceTextPopulation,
     exclusions: tuple[RuledTaskExclusion, ...],
     parent_plan: RetentionPlan | None = None,
+    parent_locators: frozenset[str] | None = None,
 ) -> ReleasePlan:
     """Carry the coordinator's ruled task exclusions into the frozen retention plan.
 
@@ -404,15 +405,21 @@ def ruled_plan_drop(
     receipt. Rulings bind the row's upstream locator (``Source.row``), stable
     under the pinned source across converter revisions.
 
-    Second-order repairs stage a parent release whose publication already
-    dropped the ruled rows (ruling 2026-12-01): with the parent release's own
-    frozen plan as the witness, a ruled row the population lacks is recorded as
-    applied at the parent — ``ruled_applied_at_parent`` carries its typed
-    record and no count shifts. The witness must name every absent row, and a
-    ruled row the witness says the parent dropped must not be present: either
-    disagreement refuses. Without the witness (the first-order path) an absent
-    row refuses, and a present row that already sits in the plan's combined
-    drops refuses rather than silently shifting the counts.
+    The ruled locator space is the pinned upstream's own row stamps, so when
+    the parent release's bytes are provided (``parent_locators`` — the staged
+    upstream rows' ``Source.row`` values) presence is judged THERE: a
+    second-order population re-stamps its rows with the parent release's
+    positions, whose strings collide with the ruled document's locators while
+    naming different rows. A ruled row the parent bytes lack is absent because
+    the parent already dropped it (ruling 2026-12-01): with the parent's own
+    frozen plan as the witness, it is recorded as applied at the parent —
+    ``ruled_applied_at_parent`` carries its typed record and no count shifts.
+    The witness must name every absent row, and a ruled row the witness says
+    the parent dropped must not be present: either disagreement refuses.
+    Without the parent bytes the population's own stamps judge presence (the
+    original upstream's own ingest, whose stamps are the ruled space): an
+    absent row refuses, and a present row that already sits in the plan's
+    combined drops refuses rather than silently shifting the counts.
     """
     excluded = ruled_locators(exclusions)
     if len(exclusions) != len(excluded):
@@ -420,8 +427,9 @@ def ruled_plan_drop(
     locator_to_id = {}
     for task, _runtime in population_documents(population):
         locator_to_id[ruled_row_locator(task)] = task["id"]
+    stamps = parent_locators if parent_locators is not None else frozenset(locator_to_id)
     parent_ruled = ruled_locators(parent_plan.ruled_exclusions) if parent_plan is not None else frozenset()
-    present = {locator for locator in excluded if locator in locator_to_id}
+    present = {locator for locator in excluded if locator in stamps}
     absent = excluded - present
     unexplained = absent - parent_ruled
     if unexplained:
@@ -436,6 +444,11 @@ def ruled_plan_drop(
             f"bytes: {sorted(inconsistent)}"
         )
     combined = read_drop_ids(plan)
+    if present - locator_to_id.keys():
+        raise ValueError(
+            "Ruled exclusions present in the pinned upstream bytes cannot be matched to the "
+            f"population's rows: {sorted(present - locator_to_id.keys())}"
+        )
     already = {locator for locator in present if locator_to_id[locator] in combined}
     if already:
         raise ValueError(f"Ruled exclusions overlap the plan's combined drops: {sorted(already)}")
@@ -468,6 +481,25 @@ def staged_parent_plan(pin: UpstreamPin) -> RetentionPlan | None:
     return RetentionPlan.model_validate(document["plan"]) if "plan" in document else None
 
 
+def staged_parent_locators(staged: StagedUpstream, path: str) -> frozenset[str]:
+    """The parent release's rows' own upstream-locator stamps, from the staged bytes.
+
+    The ruled document binds the pinned upstream's locator space; a second-order
+    population re-stamps its rows with the parent release's positions, so the
+    plan drop judges presence in the parent bytes' stamps (ruling 2026-12-01).
+    """
+    reference = staged.files.get(path)
+    if reference is None:
+        raise ValueError(f"the staged upstream carries no {path} to judge the ruled locator space")
+    verify_evidence([reference])
+    stamps = set()
+    with StoragePath(reference.uri).open("rb") as stream:
+        for batch in pq.ParquetFile(stream).iter_batches(batch_size=64, columns=["task_spec"]):
+            for row in batch.to_pylist():
+                stamps.add(ruled_row_locator(json.loads(row["task_spec"])))
+    return frozenset(stamps)
+
+
 def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     """Publish the selected private pin and measure its retained actor and grader contracts."""
     original = source_conversion(job)
@@ -475,7 +507,14 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     plan, measurement = retention_plan(job, population, root)
     exclusions = load_ruled_exclusions(job.execution.policy.source_id)
     if exclusions:
-        plan = ruled_plan_drop(plan, population, exclusions, staged_parent_plan(job.execution.policy.upstream))
+        staged = StagedUpstream.model_validate(read_ref(job.inputs.artifacts["stage-upstream/staged"]))
+        plan = ruled_plan_drop(
+            plan,
+            population,
+            exclusions,
+            staged_parent_plan(job.execution.policy.upstream),
+            staged_parent_locators(staged, job.execution.policy.upstream.path),
+        )
     archive = None
     if plan.lexical_use is LexicalUse.TRAIN and plan.raw_lexical_count:
         archive = raw_archive(job, original, root)

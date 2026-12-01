@@ -187,6 +187,49 @@ def test_a_mixed_ruling_drops_the_present_row_and_records_the_absent_one(tmp_pat
     assert adjusted.ruled_applied_at_parent == (absent_row,)
 
 
+def test_the_parent_bytes_stamps_judge_presence_across_the_locator_collision(tmp_path):
+    """Second-order collision: the population re-stamps rows with the parent release's
+    positions, whose strings collide with the ruled document's locators while naming
+    different rows — presence is judged in the parent bytes' own stamp space."""
+    population = _population(tmp_path)  # its rows stamp tasks.parquet:0/1/2
+    exclusions = (_exclusion("tasks.parquet:1"),)  # collides with the population's row-1 stamp
+    parent_plan = _plan(tmp_path).model_copy(
+        update={"ruled_exclusions": exclusions, "ruled_drop_count": 1, "retained_count": 0}
+    )
+    # The parent bytes carry different stamps and lack the ruled locator: the row
+    # is absent because the parent dropped it — applied at the parent, counts unchanged.
+    adjusted = ruled_plan_drop(
+        _plan(tmp_path), population, exclusions, parent_plan, parent_locators=frozenset({"tasks.parquet:7"})
+    )
+    assert adjusted.ruled_applied_at_parent == exclusions
+    assert adjusted.ruled_drop_count == 0 and adjusted.retained_count == _plan(tmp_path).retained_count
+
+
+def test_a_ruled_row_present_in_the_parent_bytes_drops_from_the_population(tmp_path):
+    """A ruled locator the parent bytes carry is present: the first-order drop path."""
+    population = _population(tmp_path)  # its rows stamp tasks.parquet:0/1/2 — the parent's space
+    exclusions = (_exclusion("tasks.parquet:0"),)
+    adjusted = ruled_plan_drop(
+        _plan(tmp_path), population, exclusions, None, parent_locators=frozenset({"tasks.parquet:0", "tasks.parquet:5"})
+    )
+    assert adjusted.ruled_exclusions == exclusions and adjusted.ruled_drop_count == 1
+    assert adjusted.retained_count == 0 and adjusted.ruled_applied_at_parent == ()
+
+
+def test_a_present_ruled_row_unmatchable_in_the_population_refuses(tmp_path):
+    """A ruled row the parent bytes carry but the population's stamps cannot map refuses
+    rather than silently skipping the drop."""
+    population = _population(tmp_path)
+    with pytest.raises(ValueError, match="cannot be matched to the population"):
+        ruled_plan_drop(
+            _plan(tmp_path),
+            population,
+            (_exclusion("tasks.parquet:5"),),
+            None,
+            parent_locators=frozenset({"tasks.parquet:5"}),
+        )
+
+
 @pytest.mark.parametrize(
     ("exclusions", "match"),
     [
