@@ -71,6 +71,23 @@ startup unit stores Docker state on the persistent root disk, reads one numbered
 `docker compose up -d`, applies the configured Loom deployment policy, and
 checks readiness. It does not clone a repository or build images on the VM.
 
+Each new Loom session container is capped at 1.5 CPU cores, 400 read IOPS,
+and 250 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
+caps each session at 8 GiB by default. The host's `loom-sessions.slice` caps
+all sessions at three CPU cores, 24 GiB, 1,500 read IOPS, and 700 write IOPS.
+The slice applies memory reclaim at 20 GiB. The Loom server and Caddy run
+outside the slice. Containers created before the rollout keep their original
+limits until recreated. Containers launched directly through the Docker socket
+use Docker's parent unless the caller supplies its own.
+
+When overriding `buildContext`, use a Loom checkout that supports
+`LOOM_SESSION_CGROUP_PARENT` and the per-container CPU and IOPS settings.
+
+After rollout, check a newly launched session on the VM with
+`docker inspect --format '{{json .HostConfig}}' <session-container>`. Confirm
+the applied limits in `cpu.max`, `memory.max`, and `io.max` in the container's
+cgroup and its parent under `/sys/fs/cgroup/loom.slice/loom-sessions.slice/`.
+
 The host applies the deployment manifest with a request from inside the Loom
 container to its loopback listener. Loom accepts that local request only for
 `deployment.reconcile`, even when shared-deployment mode disables general
@@ -158,15 +175,11 @@ and pull-request write access. The App key remains in `LOOM_DOTENV`; the profile
 does not store a GitHub token or grant Actions access. The GitHub Pulumi stack
 reads the mapping's profile from this stack's `githubFederationProfiles` output
 and publishes it as the workflow's `LOOM_FORK_FERRY_PROFILE` repository variable.
-The `agent-prose-cleanup` mapping authorizes the low-effort `prose-cleanup` profile
-with a 16-session concurrency cap and a 40-turn budget, so description rewrites never
-consume the shared automation pool. The remaining GitHub agent workflows have
-individual federation mappings to the `github-automation` profile. Each mapping binds an exact workflow path on
-`main`; the shared profile does not make other workflows eligible. Deploy the
-Loom stack before the GitHub Pulumi stack so the latter can publish
-`LOOM_GITHUB_AUTOMATION_PROFILE` and `LOOM_PROSE_CLEANUP_PROFILE`. Apply the
-Loom stack before the GitHub Pulumi stack whenever these federations or profile
-variables change.
+
+The other GitHub agent workflows each have a federation mapping to the
+`github-automation` profile. Each mapping binds an exact workflow path on
+`main`. Apply the Loom stack before the GitHub Pulumi stack when federation
+mappings or their profile variables change.
 
 Organization prompt policy lives beside the runtime profiles in
 `profiles/<name>/AGENTS.md`. A profile's `instructionsFile` is resolved below
@@ -296,10 +309,10 @@ declares which GitHub pull request events start Loom runs. A rollout reconciles
 these rules with the launch profiles and federations. Each rule lists its
 repository ID, actions, optional label filters, bot allowlist, and launch
 templates. A new rule can target a Loom profile directly. Loom checks that
-the current PR is open, ready for review, and from the same repository.
-Human authors need write access. The two review rules reuse the identities
-of the retired workflows so earlier runs and the holistic review conversation
-remain addressable.
+the current PR is open and from the same repository. Both review rules set
+`include_drafts: true` so they can review draft PRs. Human authors need write
+access. The two review rules reuse the identities of the retired workflows so
+earlier runs and the holistic review conversation remain addressable.
 
 The GitHub App must subscribe to **Pull request** events. After a
 [rollout](#deploy), check the App's recent deliveries for an eligible event
