@@ -185,12 +185,16 @@ def build_h100_ladder_run(
     version: str | None = None,
     lce_phase: int | None = None,
     initialize_from_checkpoint: str | None = None,
+    seed: int = 0,
+    mixture_switch_fraction: float | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
     The default step budget trains for ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter.
     Narrow-rung evaluation runs every 5% of training. Permanent checkpoints default to the final
     step, with one rolling hourly checkpoint on region-local temporary storage for recovery.
+    ``seed`` sets the trainer seed (initialization and, with ``data_seed`` unset, data order).
+    ``mixture_switch_fraction`` moves the Harrier-to-September mixture switch; ``None`` keeps the hero's.
 
     ``lce_phase`` (1 or 2) instead continues the rung past its 4K schedule through that long-context
     phase (see ``lce_continuation``), starting from ``initialize_from_checkpoint``. It evaluates four
@@ -273,6 +277,7 @@ def build_h100_ladder_run(
         *paloma_datasets(tokenizer=marin_tokenizer, pin_prefix=PALOMA_CACHE_PREFIX).values(),
         *uncheatable_datasets(tokenizer=marin_tokenizer).values(),
     ]
+    switch = {} if mixture_switch_fraction is None else {"mixture_switch_fraction": mixture_switch_fraction}
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
@@ -282,7 +287,7 @@ def build_h100_ladder_run(
             load_checkpoint_path.append(initialize_from_checkpoint)
         trainer = TrainerConfig(
             id=run_id,
-            seed=0,
+            seed=seed,
             train_batch_size=train_batch_size,
             num_train_steps=num_steps,
             profiler=ProfilerConfig(enabled=False),
@@ -340,6 +345,7 @@ def build_h100_ladder_run(
                 max_seq_len=model.max_seq_len,
                 enable_simulated_epoching=run_flops <= SIMULATED_EPOCHING_MAX_FLOPS,
                 validation=validation,
+                **switch,
             ),
             resources=ctx.runtime_arg("train_resources"),
             tensorstore_cache_bytes=HERO_TENSORSTORE_CACHE_BYTES,
@@ -410,6 +416,13 @@ def build_h100_ladder_run(
     default=None,
     help="Checkpoint step directory an LCE phase starts from: the rung's final 4K step, or phase 1's final step.",
 )
+@click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed.")
+@click.option(
+    "--mixture-switch-fraction",
+    type=click.FloatRange(min=0.0, max=1.0, min_open=True, max_open=True),
+    default=None,
+    help="Fraction of training at which Harrier switches to the main mixture. Default: the hero's 108000/390251.",
+)
 @build_options
 def main(
     run_id: str,
@@ -420,6 +433,8 @@ def main(
     wandb_project: str,
     lce_phase: int | None,
     initialize_from_checkpoint: str | None,
+    seed: int,
+    mixture_switch_fraction: float | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_h100_ladder_run(
         run_id=run_id,
@@ -430,6 +445,8 @@ def main(
         wandb_project=wandb_project,
         lce_phase=lce_phase,
         initialize_from_checkpoint=initialize_from_checkpoint,
+        seed=seed,
+        mixture_switch_fraction=mixture_switch_fraction,
     )
 
 
