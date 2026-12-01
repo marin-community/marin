@@ -99,8 +99,9 @@ handover, see the [Marina reference](https://github.com/marin-community/marin/bl
 The Marina directory links to the [RSS feed](https://marina.oa.dev/rss.xml).
 It lists the 50 newest retained releases of active apps, including updates.
 Each item shows the version and original publication time. Rollbacks preserve
-those identities and timestamps. Subscribe using a client that can authenticate
-to Marina through Identity-Aware Proxy (IAP).
+those identities and timestamps. Items for named apps open the app's current
+page. Items for UUID apps open the listed revision. Subscribe using a client
+that can authenticate to Marina through Identity-Aware Proxy (IAP).
 
 ## Frontend and API
 

@@ -225,7 +225,11 @@ class PublishResult:
 
     @property
     def path(self) -> str:
-        return f"/a/{self.applet_id}/v/{self.version}/"
+        return applet_revision_path(self.applet_id, self.version)
+
+
+def applet_revision_path(applet_id: uuid.UUID, version: int) -> str:
+    return f"/a/{applet_id}/v/{version}/"
 
 
 class _InlineScriptParser(HTMLParser):

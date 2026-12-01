@@ -66,6 +66,7 @@ def test_directory_lists_all_apps_and_paginates_sorted_releases(tmp_path: Path, 
         first = client.get("/")
         assert first.headers["cache-control"] == "private, no-store"
         links = PageLinks(first.text).links
+        assert any(link["href"] == "/rss.xml" for link in links)
         assert [link["href"] for link in links if link["href"] in paths] == paths[::-1][:50]
         next_url = next(link["href"] for link in links if link.get("rel") == "next")
         last = client.get(next_url)
@@ -1084,9 +1085,7 @@ def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path:
         store.rollback(first.applet_id, 1, 2)
 
         with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
-            feed_url = next(link["href"] for link in PageLinks(client.get("/").text).links if link["href"] == "/rss.xml")
-            assert feed_url is not None
-            feed = client.get(feed_url)
+            feed = client.get("/rss.xml")
             assert feed.headers["content-type"].split(";")[0] == "application/rss+xml"
             assert feed.headers["cache-control"] == "private, no-store"
             rss = ET.fromstring(feed.content)
@@ -1104,11 +1103,15 @@ def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path:
             published_at = store.versions(first.applet_id)[0].published_at
             assert parsedate_to_datetime(newer.findtext("pubDate", "")) == published_at.replace(microsecond=0)
             store.archive(first.applet_id)
-            assert ET.fromstring(client.get(feed_url).content).findall("channel/item") == []
+            assert ET.fromstring(client.get("/rss.xml").content).findall("channel/item") == []
 
-        with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
-            assert remote.get("/rss.xml").status_code == 401
         store.close()
+
+
+def test_app_release_feed_requires_authentication(tmp_path: Path) -> None:
+    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None)
+    with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
+        assert remote.get("/rss.xml").status_code == 401
 
 
 def test_publish_rejects_archive_escape(tmp_path: Path, database_url: str) -> None:

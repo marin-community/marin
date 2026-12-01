@@ -70,6 +70,7 @@ from marina.applets import (
     InvalidQuery,
     PublishResult,
     QueryLimitExceeded,
+    applet_revision_path,
     read_applet_package,
     validate_backend_import,
 )
@@ -85,6 +86,7 @@ DIRECTORY_CACHE_CONTROL = "private, no-store"
 RSS_PATH = "/rss.xml"
 RSS_MEDIA_TYPE = "application/rss+xml"
 RSS_RELEASE_LIMIT = 50
+RSS_TITLE = "Marina app releases"
 # TOML string escapes can produce characters that XML 1.0 cannot represent.
 INVALID_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 # A file committed as `x.gz` is served at `x` with a Content-Encoding header, so a large
@@ -406,12 +408,15 @@ def directory_url(sort: str, order: str, page: int = 1) -> str:
 def release_feed(releases: list[AppletRelease], origin: str, applet_origin: str) -> bytes:
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "Marina app releases"
+    ET.SubElement(channel, "title").text = RSS_TITLE
     ET.SubElement(channel, "link").text = f"{origin}/"
     ET.SubElement(channel, "description").text = "Recent app releases on Marina."
     for release in releases:
-        revision_path = f"/a/{release.applet_id}/v/{release.version}/"
-        link = f"{origin}/{release.name}/" if release.name else applet_origin + revision_path
+        link = (
+            f"{origin}/{release.name}/"
+            if release.name
+            else applet_origin + applet_revision_path(release.applet_id, release.version)
+        )
         item = ET.SubElement(channel, "item")
         title = INVALID_XML_CHARACTERS.sub("", release.title)
         ET.SubElement(item, "title").text = f"{title} (v{release.version})"
@@ -492,7 +497,7 @@ def landing_page(
         f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marina — Apps</title>
-<link rel="alternate" type="{RSS_MEDIA_TYPE}" title="Marina app releases" href="{RSS_PATH}">
+<link rel="alternate" type="{RSS_MEDIA_TYPE}" title="{RSS_TITLE}" href="{RSS_PATH}">
 """
         """<style>
 :root { color-scheme: light dark; --ink:#17181c; --paper:#fcfbf8; --panel:#fff;
@@ -1133,7 +1138,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
         return RedirectResponse(
-            f"/a/{applet_id}/v/{version}/",
+            applet_revision_path(applet_id, version),
             status_code=307,
             headers={"Cache-Control": "no-cache"},
         )
