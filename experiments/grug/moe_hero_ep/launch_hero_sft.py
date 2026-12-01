@@ -172,6 +172,21 @@ def _sft_decay_steps(updates: int) -> int:
     return max(2, round(updates * SFT_DECAY_FRACTION))
 
 
+def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_step: int) -> LmDataConfig:
+    """Start the published mixture's clock at the restored step."""
+    if ctx.is_fingerprint:
+        return LmDataConfig(
+            tokenizer=prepared_data.tokenizer,
+            cache_dir=prefix_join(ctx.artifact_path(prepared_data.step), prepared_data.file),
+            auto_build_caches=False,
+            mixture_start_step=start_step,
+        )
+    data = prepared_data.load(ctx)
+    if data.mixture_start_step not in (None, start_step):
+        raise ValueError("Prepared data mixture_start_step differs from the Mochi initializer")
+    return dataclasses.replace(data, mixture_start_step=start_step)
+
+
 def plan_sft_mixture(stores: Mapping[str, SftStore], *, batch_size: int, replay_fraction: float) -> SftMixturePlan:
     """Choose the block count whose replay share is closest to ``replay_fraction``."""
     if not 0.0 < replay_fraction < 1.0:
@@ -363,6 +378,9 @@ def build_sft_run(
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
+    ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
+    defines no epoch, so ``stop_after_steps`` is then required and sets the optimizer horizon and decay;
+    the mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -541,18 +559,7 @@ def build_sft_run(
                 stores, plan, start_step=start_step, replay=replay, validation=validation_components(ctx, validation)
             )
         else:
-            if ctx.is_fingerprint:
-                data = LmDataConfig(
-                    tokenizer=prepared_data.tokenizer,
-                    cache_dir=prefix_join(ctx.artifact_path(prepared_data.step), prepared_data.file),
-                    auto_build_caches=False,
-                    mixture_start_step=start_step,
-                )
-            else:
-                data = prepared_data.load(ctx)
-                if data.mixture_start_step not in (None, start_step):
-                    raise ValueError("Prepared data mixture_start_step differs from the Mochi initializer")
-                data = dataclasses.replace(data, mixture_start_step=start_step)
+            data = _prepared_data_config(ctx, prepared_data, start_step)
         return GrugRunConfig(
             model=model,
             data=data,

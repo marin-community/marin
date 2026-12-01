@@ -19,9 +19,7 @@ MOCHI_START_STEP = 393491
 
 
 @pytest.mark.parametrize("model", ["mochi", "snowball"])
-def test_sealed_mix_presets_train_their_update_budget_on_the_pinned_manifest(
-    model, tmp_path, monkeypatch, mochi_sft_presets
-):
+def test_sealed_mix_presets_train_their_update_budget_on_the_pinned_manifest(model, tmp_path, mochi_sft_presets):
     data = LmDataConfig(
         tokenizer=V10_1.tokenizer,
         components={"v10": DatasetComponent(cache_dir="/regional/v10", flat_cache=True)},
