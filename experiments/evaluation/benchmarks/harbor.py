@@ -368,6 +368,57 @@ TMUX_INSTALL = (
 """Dockerfile instructions that install tmux, which Terminus 2 otherwise installs at startup, needing the network."""
 
 
+PATCH_LARGE_FILE_BYTES = 1024 * 1024
+"""New files above this size, such as core dumps and build output, stay out of an agent's collected patch."""
+ARTIFACTS = "/logs/artifacts"
+MODEL_PATCH = f"{ARTIFACTS}/model.patch"
+
+
+WORKSPACE_TREE = "/opt/marin/workspace-tree"
+"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
+COLLECT_TIMEOUT = 600
+
+
+def workspace_git(workspace: str) -> str:
+    return f"git -c safe.directory={workspace}"
+
+
+def workspace_tree_command(workspace: str) -> str:
+    """The command that records the image's workspace in ``WORKSPACE_TREE``."""
+    git = workspace_git(workspace)
+    return (
+        f"mkdir -p {WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {workspace} && {git} add -A"
+        f" && {git} write-tree > {WORKSPACE_TREE} && {git} reset -q"
+    )
+
+
+def patch_collect_command(workspace: str) -> str:
+    """The command that writes the changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``."""
+    return (
+        f'set -e; cd {workspace}; git="{workspace_git(workspace)} -c core.quotePath=false"; '
+        f"tree=$(cat {WORKSPACE_TREE}); $git add -A; "
+        '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
+        f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {PATCH_LARGE_FILE_BYTES} ]; then '
+        '$git rm -q --cached -- "$file"; fi; '
+        "done; "
+        f'mkdir -p {ARTIFACTS}; $git diff --cached --binary "$tree" > {MODEL_PATCH}'
+    )
+
+
+def patch_apply_step(workspace: str, *, on_failure: str = "exit 1") -> str:
+    """The verifier step that applies ``MODEL_PATCH`` to a fresh copy of the workspace it was taken against.
+
+    Such a patch fails to apply only when grading itself fails, so ``on_failure`` must end the script without a
+    reward, which records an infrastructure error rather than a zero.
+    """
+    return (
+        f"if [ -s {MODEL_PATCH} ]; then\n"
+        f'    echo "Applying the agent\'s patch, $(wc -c < {MODEL_PATCH}) bytes"\n'
+        f"    {workspace_git(workspace)} -C {workspace} apply --binary {MODEL_PATCH} || {on_failure}\n"
+        "fi\n"
+    )
+
+
 def pi_install(agent: PiAgent) -> str:
     """Dockerfile instructions that install ``agent``'s Pi version as ``pi``, with its own Node.js.
 

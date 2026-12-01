@@ -13,27 +13,23 @@ from dataclasses import replace
 
 from taskcompendium.importers.harbor.package import JobSettings
 
-from experiments.evaluation.benchmarks.harbor import HarborDataset, PackageEdit, github_packages
+from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
+    HarborDataset,
+    PackageEdit,
+    github_packages,
+    patch_apply_step,
+    patch_collect_command,
+    workspace_tree_command,
+)
 
-VERSION = "2026.11.26.2"
-WORKSPACE_TREE = "/opt/marin/workspace-tree"
-"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
-PATCH = "/logs/artifacts/model.patch"
+VERSION = "2026.12.01"
 SETUP_TIMEOUT = 300
-GIT = "git -c safe.directory=/app"
-RECORD_WORKSPACE = (
-    f"mkdir -p /opt/marin && cd /app && {GIT} add -A && {GIT} write-tree > {WORKSPACE_TREE} && {GIT} reset -q"
-)
-COLLECT_PATCH = (
-    f'set -e; cd /app; {GIT} add -A; mkdir -p /logs/artifacts; {GIT} diff --cached --binary "$(cat {WORKSPACE_TREE})"'
-    f" > {PATCH}"
-)
-APPLY_PATCH = (
-    f"if [ -s {PATCH} ] && ! {GIT} apply --binary {PATCH}; then\n"
-    "    echo \"The agent's changes do not apply to the task's workspace\"\n"
-    "    exit 1\n"
-    "fi\n"
-)
+WORKSPACE = "/app"
+RECORD_WORKSPACE = workspace_tree_command(WORKSPACE)
+COLLECT_PATCH = patch_collect_command(WORKSPACE)
+# The package's EXIT trap writes a zero reward on any failure, so a patch that cannot be applied clears it first.
+APPLY_PATCH = patch_apply_step(WORKSPACE, on_failure="{ trap - EXIT; exit 1; }")
 VERIFIER = '[verifier]\nnetwork_mode = "public"\ntimeout_sec = 3000.0\n'
 TEST_WORKDIR = (
     'cd /app 2>/dev/null || cd /testbed 2>/dev/null || { echo "ERROR: Neither /app nor /testbed exists"; exit 1; }\n'
@@ -48,7 +44,7 @@ SWEBENCH_PRO_EDITS = (
         VERIFIER + "collect = []\n",
         VERIFIER
         + 'environment_mode = "separate"\n'
-        + f"\n[[verifier.collect]]\ncommand = '{COLLECT_PATCH}'\ntimeout_sec = 600\n",
+        + f"\n[[verifier.collect]]\ncommand = '{COLLECT_PATCH}'\ntimeout_sec = {COLLECT_TIMEOUT}\n",
     ),
     PackageEdit(
         "task.toml",

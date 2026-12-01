@@ -19,6 +19,7 @@ from taskcompendium.importers.harbor.package import JobSettings
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
@@ -29,8 +30,11 @@ from experiments.evaluation.benchmarks.harbor import (
     harbor_source,
     huggingface_packages,
     lock_images,
+    patch_apply_step,
+    patch_collect_command,
     pi_install,
     without_packages,
+    workspace_tree_command,
 )
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
 from experiments.evaluation.benchmarks.swebench_pro import (
@@ -348,31 +352,9 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
     images=SWEBENCH_VERIFIED.recipe,
 )
 SWEBENCH_WORKSPACE = "/testbed"
-SWEBENCH_GIT = f"git -c safe.directory={SWEBENCH_WORKSPACE}"
-SWEBENCH_WORKSPACE_TREE = "/opt/marin/workspace-tree"
-"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
-SWEBENCH_ARTIFACTS = "/logs/artifacts"
-SWEBENCH_PATCH = f"{SWEBENCH_ARTIFACTS}/model.patch"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
-SWEBENCH_LARGE_FILE_BYTES = 1024 * 1024
-"""New files above this size, such as core dumps and build output, stay out of the agent's patch."""
-SWEBENCH_COLLECT = (
-    f'set -e; cd {SWEBENCH_WORKSPACE}; git="{SWEBENCH_GIT} -c core.quotePath=false"; '
-    f"tree=$(cat {SWEBENCH_WORKSPACE_TREE}); $git add -A; "
-    '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
-    f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {SWEBENCH_LARGE_FILE_BYTES} ]; then '
-    '$git rm -q --cached -- "$file"; fi; '
-    "done; "
-    f'mkdir -p {SWEBENCH_ARTIFACTS}; $git diff --cached --binary "$tree" > {SWEBENCH_PATCH}'
-)
-# A patch taken against the verifier's own starting tree fails to apply only when grading itself fails, so the
-# script then exits without a reward, which records an infrastructure error rather than a zero.
-SWEBENCH_APPLY = (
-    f"if [ -s {SWEBENCH_PATCH} ]; then\n"
-    f'    echo "Applying the agent\'s patch, $(wc -c < {SWEBENCH_PATCH}) bytes"\n'
-    f"    {SWEBENCH_GIT} -C {SWEBENCH_WORKSPACE} apply --binary {SWEBENCH_PATCH} || exit 1\n"
-    "fi\n"
-)
+SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
+SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
 # The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
 # machine from the same image, with the network they need to install their log parser, which receives the agent's
 # changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
@@ -382,16 +364,14 @@ SWEBENCH_MULTILINGUAL_EDITS = (
     PackageEdit(
         "environment/Dockerfile",
         "RUN mkdir -p /logs\n",
-        "RUN mkdir -p /logs\n"
-        f"RUN mkdir -p {SWEBENCH_WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {SWEBENCH_WORKSPACE} && {SWEBENCH_GIT} add -A"
-        f" && {SWEBENCH_GIT} write-tree > {SWEBENCH_WORKSPACE_TREE} && {SWEBENCH_GIT} reset -q\n",
+        "RUN mkdir -p /logs\n" f"RUN {workspace_tree_command(SWEBENCH_WORKSPACE)}\n",
     ),
     PackageEdit(
         "task.toml",
         SWEBENCH_ENVIRONMENT,
         SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
         + "allow_internet = true\n\n"
-        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = 600\n\n"
+        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = {COLLECT_TIMEOUT}\n\n"
         + SWEBENCH_ENVIRONMENT
         + "allow_internet = false\n",
     ),

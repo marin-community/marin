@@ -30,18 +30,18 @@ from experiments.evaluation.benchmarks.agentic import (
     DS_1000_RUN_NOTE,
     FINANCEAGENT,
     SWEBENCH_APPLY,
-    SWEBENCH_ARTIFACTS,
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
-    SWEBENCH_LARGE_FILE_BYTES,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_PRO_PI_EXCLUDED,
     SWEBENCH_WORKSPACE,
-    SWEBENCH_WORKSPACE_TREE,
     sources,
 )
 from experiments.evaluation.benchmarks.harbor import (
+    ARTIFACTS,
     NODE_VERSION,
+    PATCH_LARGE_FILE_BYTES,
+    WORKSPACE_TREE,
     HarborConversion,
     HarborDataset,
     PackageEdit,
@@ -53,7 +53,7 @@ from experiments.evaluation.benchmarks.harbor import (
     pi_install,
     without_packages,
 )
-from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_200
+from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_200, SWEBENCH_PRO_EDITS, TEST_WORKDIR, WORKSPACE
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -290,12 +290,12 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     (agent / "built.txt").write_text("changed\n")
     (agent / "new file.bin").write_bytes(bytes(range(256)) * 16)
     git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
-    (agent / "core").write_bytes(b"\0" * (SWEBENCH_LARGE_FILE_BYTES + 1))
+    (agent / "core").write_bytes(b"\0" * (PATCH_LARGE_FILE_BYTES + 1))
 
     def run_in(workspace, script):
         localized = (
-            script.replace(SWEBENCH_WORKSPACE_TREE, str(tmp_path / "tree"))
-            .replace(SWEBENCH_ARTIFACTS, str(tmp_path / "artifacts"))
+            script.replace(WORKSPACE_TREE, str(tmp_path / "tree"))
+            .replace(ARTIFACTS, str(tmp_path / "artifacts"))
             .replace(SWEBENCH_WORKSPACE, str(workspace))
         )
         subprocess.run(["bash", "-c", localized], check=True, capture_output=True)
@@ -309,6 +309,36 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     expected = contents(agent)
     del expected["core"]
     assert contents(verifier) == expected
+
+
+@pytest.mark.parametrize(
+    ("patch", "reward"),
+    [(None, "1"), ("--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-x\n+y\n", None)],
+    ids=["nothing-to-apply", "patch-does-not-apply"],
+)
+def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_path, patch, reward):
+    workspace, artifacts, verifier = tmp_path / "app", tmp_path / "artifacts", tmp_path / "verifier"
+    for directory in (workspace, artifacts, verifier):
+        directory.mkdir()
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    if patch is not None:
+        (artifacts / "model.patch").write_text(patch)
+    # The packages' script writes its reward when it exits, however it exits.
+    reward_file = verifier / "reward.txt"
+    script = (
+        "set -uo pipefail\n"
+        f"finish() {{ [ $? -eq 0 ] && echo 1 > {reward_file} || echo 0 > {reward_file}; }}\n"
+        "trap finish EXIT\n" + TEST_WORKDIR
+    )
+    for edit in SWEBENCH_PRO_EDITS:
+        if edit.path == "tests/test.sh":
+            assert script.count(edit.old) == 1
+            script = script.replace(edit.old, edit.new)
+    localized = script.replace(ARTIFACTS, str(artifacts)).replace(WORKSPACE, str(workspace))
+
+    subprocess.run(["bash", "-c", localized], capture_output=True)
+
+    assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
 
 
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(
