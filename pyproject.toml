@@ -335,9 +335,6 @@ marin-iac = { workspace = true }
 jaxpp = { git = "https://github.com/NVIDIA/jaxpp.git", rev = "46b8443eed01f54688dd24ae451203a504b1cff8" }
 torch = [{ index = "pytorch-cpu", extra = "pipeline", marker = "sys_platform == 'linux'" }]
 torchcodec = { index = "pytorch-cpu" }
-nvidia-cutlass-dsl = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-base = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-cu13 = { index = "nvidia" }
 rocm = { index = "rocm" }
 rocm-sdk-core = { index = "rocm" }
 rocm-sdk-libraries = { index = "rocm" }
@@ -345,11 +342,6 @@ rocm-sdk-device-gfx942 = { index = "rocm" }
 rocm-sdk-device-gfx950 = { index = "rocm" }
 # ### BEGIN RUST-DEV SOURCES ###
 # ### END RUST-DEV SOURCES ###
-
-[[tool.uv.index]]
-name = "nvidia"
-url = "https://pypi.nvidia.com"
-explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
