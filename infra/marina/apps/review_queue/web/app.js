@@ -5,6 +5,8 @@ const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILAB
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
+const APPROVED = "approved";
+const PR_META_SEPARATOR = " · ";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat();
@@ -39,7 +41,7 @@ function prTime(label, timestamp) {
 
 function queueStatus(pr) {
   const activity = Object.values(pr.activity ?? {});
-  if (activity.includes("approved")) return ["approved", "Approved"];
+  if (activity.includes(APPROVED)) return [APPROVED, "Approved"];
   if (pr.changesSinceReview === true) return ["review-changed", "Changed since review"];
   if (pr.changesSinceReview === false) return ["review-unchanged", "Unchanged since review"];
   if (activity.length) return ["feedback", "Feedback"];
@@ -65,8 +67,8 @@ function prRow(pr, status = null, tag = "div") {
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
-  meta.append(prTime("opened", pr.created_at), " · ", prTime("updated", pr.updated_at));
-  if (pr.lines != null) meta.append(` · ${numberFormat.format(pr.lines)} lines`);
+  meta.append(prTime("opened", pr.created_at), PR_META_SEPARATOR, prTime("updated", pr.updated_at));
+  if (pr.lines != null) meta.append(PR_META_SEPARATOR, `${numberFormat.format(pr.lines)} lines`);
   row.append(meta);
   return row;
 }
@@ -78,7 +80,7 @@ function reviewedRow(pr) {
   const meta = document.createElement("span");
   meta.className = "pr-meta";
   const date = new Date(pr.submitted_at).toLocaleDateString([], { month: "short", day: "numeric" });
-  meta.textContent = `Reviewed ${date} · ${numberFormat.format(pr.lines)} lines`;
+  meta.textContent = `Reviewed ${date}${PR_META_SEPARATOR}${numberFormat.format(pr.lines)} lines`;
   row.append(link(PR_URL + pr.number, label, "pr-title"), meta);
   return row;
 }
