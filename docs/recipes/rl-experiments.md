@@ -25,7 +25,8 @@ The short loop, also called the quick loop, uses gated presets to compare one ch
 ### Long loop
 
 The long loop trains a model and evaluates it on held-out tasks.
-Use `train-long` for EvalLite or `train-long-checkpoint-eval` to add the agentic cohorts.
+Use `train-long` for EvalLite or `train-long-checkpoint-eval` to add the agentic cohorts. `train-long` runs on
+cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
@@ -358,10 +359,10 @@ under the preset's output root.
    uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_presets_plan_native_launches
    ```
 
-3. The SkyRL nightly workflow on main runs each gated preset with its default inputs. A version
-   with fewer than five completed controls gets enough runs to reach five. Otherwise the workflow
-   starts one run per preset. Snowball's gated presets use Reno H100s. The Mochi speed and learning
-   presets each use one GB200 rack.
+3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
+   and learning on successive UTC dates. Each run uses one GB200 rack. Snowball's gated presets use
+   Reno H100s. The workflow fills missing Snowball controls up to five per preset version, then
+   starts one per preset. Manual dispatches apply this same refill policy to every selected preset.
 
    To refresh selected controls, dispatch the workflow on `main` with `controls=true` and a space-separated
    `presets` list. With repository write access, comment `/rl-controls snowball/learning-medium mochi`

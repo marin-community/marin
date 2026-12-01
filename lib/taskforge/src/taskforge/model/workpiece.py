@@ -47,7 +47,7 @@ class OriginKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Generated:
-    """A workpiece that builds a new task from ``proposal``."""
+    """The proposal that seeded a new workpiece."""
 
     proposal: TaskProposal
     kind: Literal[OriginKind.GENERATED] = OriginKind.GENERATED
@@ -55,7 +55,7 @@ class Generated:
 
 @dataclass(frozen=True, slots=True)
 class Repaired:
-    """A workpiece that repairs a task another source wrote; ``source`` keeps it as the source delivered it."""
+    """The submission as the source delivered it, before any repair."""
 
     source: Submission
     kind: Literal[OriginKind.REPAIRED] = OriginKind.REPAIRED
