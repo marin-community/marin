@@ -46,6 +46,26 @@ Completed census, embedding and catalog artifacts retain their addresses.
 Repository-relative pins (for example the registry index under `plans/`) resolve
 from the checkout root: run `atlas-release` from the checkout.
 
+## Archive the Atlas app snapshot
+
+Run the archive command against the database containing the verified Atlas load
+pair. Use a read-only libpq connection, a PostgreSQL client compatible with the
+server, and the private S3 prefix for the release. The working directory must
+have room for one compressed dump.
+
+```bash
+PGSERVICE=atlas-reader uv run python -m experiments.post_training.task_curation.release_stages.archive_snapshot \
+  --app-id "$ATLAS_APP_ID" --catalog-load-id "$CATALOG_LOAD_ID" \
+  --curriculum-load-id "$CURRICULUM_LOAD_ID" --work-dir "$RELEASE_WORK_DIR" \
+  --output-root "$PRIVATE_RELEASE_ROOT/atlas-snapshot"
+```
+
+The dump captures the entire app schema in one PostgreSQL snapshot, including
+task packets, raw reviews, reviewer batch chunks and retained history. Before
+upload, the command checks the selected load IDs in the dump itself. Keep the
+printed object reference with the release and verify its digest before restoring
+into a separate database. The command does not change the running app.
+
 ## Correct a sealed build-route census
 
 For a census measured under the wrong build policy, use `census-route-correction`
