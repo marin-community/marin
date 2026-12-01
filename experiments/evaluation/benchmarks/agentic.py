@@ -596,7 +596,13 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
         ),
-        harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
+        # tmux in the image because DS-1000's agent machine is offline.
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            job=replace(CAMPAIGN_JOB, agent_install=TMUX_INSTALL),
+        ),
         harbor_source(
             BFCL_PARITY_PI,
             CAMPAIGN_PI,
