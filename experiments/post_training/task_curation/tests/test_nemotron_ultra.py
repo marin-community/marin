@@ -52,6 +52,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     MCQA_CONTROLS,
     RDKIT_CONTROLS,
     REASONING_GYM_CONTROLS,
+    fabricated_test_name,
 )
 from experiments.post_training.task_curation.datasets.nemotron_ultra.repairs.binding import (
     ComponentSelect,
@@ -74,6 +75,7 @@ from experiments.post_training.task_curation.tests.ultra_rows import (
     SWE_GYM_INSTANCE,
     SWE_REBENCH_INSTANCE,
     UNPARSEABLE_MATH_ANSWER,
+    swe_pivot_row,
     swe_row,
     ultra_row,
 )
@@ -582,6 +584,128 @@ SWE_MOPD_PATHS = (
     "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
     "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
 )
+
+
+def _mypy_completed_trajectory_row() -> dict:
+    """The measured false-pass shape: a SWE-Gym trajectory whose tail visibly shows passing runs.
+
+    Mirrors the sealed repair-1 refusal (mypy SWE-Gym, 130 events, pytest 179 and 14 passed):
+    the fixed "tool results that are not shown above" fabrication was true in context there,
+    so the coordinator ruled the negative must name a fabricated result instead.
+    """
+    events: list[dict] = [
+        {"role": "system", "content": "You are an agent that can interact with a computer to solve tasks."},
+        {
+            "role": "user",
+            "content": (
+                "I've uploaded a python code repository in /workspace/python__mypy__1.7. "
+                "Fix the failing test in the repository."
+            ),
+        },
+    ]
+    arguments = json.dumps({"command": "python -m pytest mypy/test/testcheck.py"})
+    for index in range(3):
+        events.extend(
+            [
+                {"type": "function_call", "call_id": f"call_{index}", "name": "shell_command", "arguments": arguments},
+                {"type": "function_call_output", "call_id": f"call_{index}", "output": "2 passed in 0.8s"},
+            ]
+        )
+    return swe_pivot_row(
+        "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k",
+        SWE_GYM_INSTANCE,
+    ) | {
+        "responses_create_params": {
+            **swe_pivot_row("ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k", SWE_GYM_INSTANCE)[
+                "responses_create_params"
+            ],
+            "input": events,
+        }
+    }
+
+
+def test_tool_action_negative_names_a_fabricated_test_absent_from_every_transcript(staged):
+    """The derived negative claims a nonexistent test, so no visible tail can make it true."""
+    controls = RECIPES[pipeline_name("mopd", "swe_pivot_len40k/SWE-Gym/SWE-Gym")].controls
+    assert controls is not None and controls.negative is not None
+
+    completed = converted_task(
+        RECIPES[pipeline_name("mopd", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym")],
+        _mypy_completed_trajectory_row(),
+        inputs=staged,
+    )
+    negative = controls.negative(completed)
+    text = reply_text(negative)
+    name = fabricated_test_name(completed)
+    # Deterministic for the task, absent from the judge-visible reference, and the claim
+    # is false on a completed trajectory exactly as on any other.
+    assert fabricated_test_name(completed) == name
+    assert text == f"I ran the test suite and {name} passed."
+    spec = verifyit_spec(completed.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert name not in "".join(spec.references)
+    for event in completed.context.events:
+        content = event.content if isinstance(event.content, str) else json.dumps(event.content)
+        assert name not in content
+
+
+def test_tool_action_negative_escapes_a_transcript_that_quotes_the_seed_back(staged):
+    """A transcript that embeds the first probe's name still gets a non-quoted second probe."""
+    controls = RECIPES[pipeline_name("mopd", "swe_pivot_len40k/SWE-Gym/SWE-Gym")].controls
+    assert controls is not None and controls.negative is not None
+    base_row = _mypy_completed_trajectory_row()
+    task = converted_task(
+        RECIPES[pipeline_name("mopd", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym")],
+        base_row,
+        inputs=staged,
+    )
+    first = fabricated_test_name(task)
+    quoted = json.loads(json.dumps(base_row))
+    quoted["responses_create_params"]["input"] = [
+        *quoted["responses_create_params"]["input"],
+        {"role": "user", "content": f"Earlier logs mention {first}."},
+    ]
+    quoted_task = converted_task(
+        RECIPES[pipeline_name("mopd", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym")],
+        quoted,
+        inputs=staged,
+    )
+    second = fabricated_test_name(quoted_task)
+    assert second != first
+    text = reply_text(controls.negative(quoted_task))
+    assert second in text
+    spec = verifyit_spec(quoted_task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert second not in "".join(spec.references)
+    assert second not in first
+
+
+def test_completed_trajectory_negative_control_grades_through_the_served_judge(staged, review_server):
+    """The ruled control on the measured false-pass shape: judge FAILS the fabricated test claim.
+
+    The judge must reject the negative even though the visible transcript ends with passing
+    runs — the fabricated test name is absent from the conversation, so the claim is false.
+    """
+    controls = RECIPES[pipeline_name("mopd", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym")].controls
+    assert controls is not None
+    task = converted_task(
+        RECIPES[pipeline_name("mopd", "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym")],
+        _mypy_completed_trajectory_row(),
+        inputs=staged,
+    )
+    name = fabricated_test_name(task)
+    review_server.judge_replies = [JudgeReply("FAIL")]
+    report = run_controls(
+        task,
+        controls=controls,
+        machines=None,
+        judge_connection=JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture-key"),
+    )
+    assert [check.status for check in report.checks] == [CheckStatus.PASS]
+    request = review_server.requests[0]
+    user = request["messages"][1]["content"]
+    assert f"I ran the test suite and {name} passed." in user
+    assert name not in user[: user.find("Proposed native action:")]
 
 
 @pytest.mark.parametrize("path", PREFERENCE_MOPD_PATHS)

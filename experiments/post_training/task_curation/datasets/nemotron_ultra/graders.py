@@ -37,6 +37,7 @@ from taskcompendium.convert.nemotron_ultra import (
 )
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
@@ -1009,9 +1010,40 @@ def rdkit_golden(task: TaskSpec) -> Reply:
     return answer_reply(task, rf"\boxed{{{value}}}" if contract.get("use_box_format", False) else f"(({value}))")
 
 
+TOOL_ACTION_NEGATIVE_SEED = "nemotron_ultra_tool_action_negative_v1"
+
+
+def fabricated_test_name(task: TaskSpec) -> str:
+    """A deterministic nonexistent test name, collision-checked against the visible transcript.
+
+    The control fabrication names a test that never appears in the judge-visible
+    conversation (coordinator ruling d4cfd400, 2026-11-30): a fixed "not shown
+    above" claim is true on a completed trajectory, so it is not a reliable
+    negative. The name is derived from the task identity, and the probe loop
+    keeps it outside the transcript even for adversarial rows that quote the
+    seed back.
+    """
+    visible = " ".join(
+        event.content if isinstance(event.content, str) else json.dumps(event.content) for event in task.context.events
+    )
+    probe = 0
+    while True:
+        name = "test_control_" + canonical_sha256({"seed": TOOL_ACTION_NEGATIVE_SEED, "task": task.id, "probe": probe})
+        if name not in visible:
+            return name
+        probe += 1
+
+
 def tool_action_negative(task: TaskSpec) -> Reply:
-    """Claim an unobserved result, which the semantic tool-action contract must reject."""
-    return answer_reply(task, "I completed the requested action using tool results that are not shown above.")
+    """Claim a fabricated passing test run, which the semantic tool-action contract must reject.
+
+    The named test does not appear in the visible conversation, so the claim is
+    unambiguously false on every trajectory: the closed-world identifier check
+    (invented identifier) and the unseen-tool-result check both reject it, whether
+    or not the visible tail already shows real passing runs.
+    """
+    name = fabricated_test_name(task)
+    return answer_reply(task, f"I ran the test suite and {name} passed.")
 
 
 def lean_negative(task: TaskSpec) -> Reply:
