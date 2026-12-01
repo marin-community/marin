@@ -325,14 +325,13 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
                     SnapshotSource(
                         snapshot_id=run_id,
                         id=declaration.id,
-                        # The published row's measured count is the measurement that identifies
-                        # this declaration; an unmeasured declaration publishes an empty count.
                         declaration=declaration,
                         assessment_key=key,
                         latest_attempt_key=latest,
                         latest_attempt_status=status,
                         reason=reason,
                         curation=summary,
+                        # An unmeasured declaration publishes an empty count; see published_task_count.
                         measured_task_count=measured,
                         diagnostics=diagnostics,
                     )
