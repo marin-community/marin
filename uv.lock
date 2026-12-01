@@ -5110,14 +5110,14 @@ test = [
 
 [[package]]
 name = "marin-finelog-server"
-version = "0.2.87.dev45066332650"
+version = "0.2.91.dev46512346829"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f3/4b/0129e67e90fdf817380f333503d980af70bd6cf23c988252d4bd0925c62f/marin_finelog_server-0.2.87.dev45066332650.tar.gz", hash = "sha256:c996c68de7128eb56e41bc828ee4b5bff0f8e7a758ada4c005f60d6439818f88", size = 703944, upload-time = "2026-11-22T20:45:42.059Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f1/f8/d1405afc5aa46d8c8fe693ef88c8161ea674b01b875d8aa20e852ee24a52/marin_finelog_server-0.2.91.dev46512346829.tar.gz", hash = "sha256:4cb29bf5ed6af3ba799174c49277655ad7e1f8da59f8d041662076fb9e5ee095", size = 706577, upload-time = "2026-11-30T21:29:23.399Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/e2/d19c26095e0387600d87c0ec9d5860d6717d14c2be9bb5e8d3a5562f7778/marin_finelog_server-0.2.87.dev45066332650-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e1a93439121ff69954091c8b84cf88ed940e4adaa30a99e42c49aa67101539fc", size = 15509285, upload-time = "2026-11-22T20:45:31.175Z" },
-    { url = "https://files.pythonhosted.org/packages/78/23/1fc4c355bafab0cc6780491fa20c19b43a4c63e5f305628369775003f65a/marin_finelog_server-0.2.87.dev45066332650-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:867aa8a7c8f6c893894ee144a476cf21141cf56b18a49799a4848a5510e32dca", size = 15938208, upload-time = "2026-11-22T20:45:33.843Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/d5/b664feb764d5621ada47d7f6ea216498426d6c872e1fdf725c0c97c2b7c4/marin_finelog_server-0.2.87.dev45066332650-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:7153eb567030fa52f0184b02a309fe7e4676c2d1b3c635781d2d306bf68078c8", size = 18348455, upload-time = "2026-11-22T20:45:36.499Z" },
-    { url = "https://files.pythonhosted.org/packages/71/e6/30acf7396bd92d7f7d2aa8870a160e6164e1598b267eaa7dbb6e99b7bfc9/marin_finelog_server-0.2.87.dev45066332650-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:1643e91213cfff832fd02a36ef4596ad3bf2700263ab7a221ea0f31796e2fd72", size = 17742493, upload-time = "2026-11-22T20:45:39.021Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/28/bf7523a14b7ed20185e584fd53427c770ecd171eb412416b16d5fb1915f1/marin_finelog_server-0.2.91.dev46512346829-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:d498d9a3084ed550cb47fb7868089ca11c9e344fe7b8c4d4ace18eefb8ee96d2", size = 16980148, upload-time = "2026-11-30T21:29:07.451Z" },
+    { url = "https://files.pythonhosted.org/packages/db/52/e888b9de10db2a966b85bddd77cfb3f0b9e13c4be9031c65093898331c41/marin_finelog_server-0.2.91.dev46512346829-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:868b068f2721873191195557036f4290238c005300efd7eb347eea39d029f26e", size = 17444394, upload-time = "2026-11-30T21:29:10.433Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/de/4a3b9d6e843a4ab21dcd52c3878675dbdd01b9a919994d84adc4183cd4e9/marin_finelog_server-0.2.91.dev46512346829-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:59935e7b79f38c660d110956968e6971c30cff6f8a988b5a7fdff46b855ccc32", size = 20101419, upload-time = "2026-11-30T21:29:13.426Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/5c/ce71f1ddc7113b9a2685a8f721d6aa735579c5b14bef968fb4083ddfc49f/marin_finelog_server-0.2.91.dev46512346829-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:0ea979d898886056ae314c66cd0045fb7e21fdddb7a81ec63fca07960b0abcdb", size = 19434757, upload-time = "2026-11-30T21:29:16.438Z" },
 ]
 
 [[package]]
@@ -5451,7 +5451,7 @@ requires-dist = [
     { name = "humanfriendly", specifier = ">=10.0" },
     { name = "kubernetes", marker = "extra == 'controller'", specifier = ">=31.0.0,!=36.0.0,<37" },
     { name = "marin-finelog", editable = "lib/finelog" },
-    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.87.dev45066332650" },
+    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.91.dev46512346829" },
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-iris-native", specifier = ">=0.1.17.dev44059082845" },
     { name = "marin-rigging", editable = "lib/rigging" },
