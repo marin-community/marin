@@ -10,20 +10,24 @@ reviewable branch revision).
 
 1. **serialize.py** — archived Mochi-policy traces (parquet + 737 JSONL
    shapes) → plain conversation text for an open model. Local CPU. The
-   UNSUPERVISED corpus is every archived trace (~62k rows); labels never
-   enter training.
+   UNSUPERVISED corpus is every archived trace (**1,164 rows** — the five
+   parquet dumps repeat the same 194 episodes per dump; deduped by
+   `dump:uid`; 40.2M chars); labels never enter training.
 2. **extract.py** — residual-stream activations via HF transformers inside
    an Iris GPU job (single H100, cw-rno2a, interactive priority). One
    mid-depth layer first, one deeper layer if cheap. Long traces are
-   windowed (last-token residual per window).
+   windowed (8192 tokens, stride 6144), residuals sampled every 64 tokens
+   plus each window's last (right padding forced — Gemma tokenizers
+   default LEFT, which would misindex positions).
 3. **train_sae.py** — TopK SAE, ~16k latents, per layer; reports FVU and
    dead-latent rate.
 4. **interpret.py** — top-activating spans per latent.
-5. **post_filter.py** — labels enter ONLY here: an L1 logistic on SAE
-   activations fit on the OPT split only, evaluated on VAL under the
-   §12.14 bar (recall ≥ 0.30, precision ≥ 0.90, pass false-flag ≤ 0.03).
-   A linear probe on the same activations is the baseline the SAE must
-   beat.
+5. **post_filter.py** — labels enter ONLY here: episode-level
+   per-trace-mean activations (per-token rows would leak the episode
+   label), an L1 logistic on SAE features fit on the OPT split only,
+   evaluated on VAL under the §12.14 bar (recall ≥ 0.30, precision ≥ 0.90,
+   pass false-flag ≤ 0.03). A linear probe on the same activations is the
+   baseline the SAE must beat.
 
 ## Status
 

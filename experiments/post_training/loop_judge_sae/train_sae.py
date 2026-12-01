@@ -1,13 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-"""TopK sparse autoencoder on extracted residual streams.
+"""TopK sparse autoencoder for the loop-judge false-flag ablation.
 
-Trained per layer on the UNSUPERVISED corpus (every archived trace's windows
-— labels never enter training). ~16k latents over the d-model residual, k=32
-active per token (Gemma-Scope-style TopK). Reports fraction of variance
-unexplained (FVU) and the dead-latent rate, per the coordinator plan.
-
-CPU-or-GPU; the H100 job is the natural host but nothing here requires one.
+Torch-backed (the training job runs on an H100; CPU numpy would be ~1000x
+slower at 16k latents x 20k steps). The public API is numpy-in/numpy-out so
+tests and Mac-side callers work unchanged; tensors live on
+cuda when available.
 """
 
 import argparse
@@ -15,6 +13,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import torch
 
 
 def normalize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -28,68 +27,82 @@ class TopKSae:
     """W_enc z = relu(W_dec^T (x - b_pre)) kept to top-k; x_hat = W_dec z + b_pre."""
 
     def __init__(self, d_in: int, n_latent: int, k: int, seed: int = 0):
-        rng = np.random.default_rng(seed)
         self.k = k
         self.n_latent = n_latent
-        self.b_pre = np.zeros(d_in, dtype=np.float32)
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        generator = torch.Generator().manual_seed(seed)
+        self.b_pre = torch.zeros(d_in, device=self.device)
         # decoder init: d_in random unit directions (dec_rows are the atoms)
-        w_dec = rng.normal(size=(n_latent, d_in)).astype(np.float32)
-        self.w_dec = w_dec / np.linalg.norm(w_dec, axis=1, keepdims=True)
-        self.w_enc = self.w_dec.T.copy()  # tied init
-        self.b_latent = np.zeros(n_latent, dtype=np.float32)
+        w_dec = torch.randn(n_latent, d_in, generator=generator, device=self.device)
+        self.w_dec = w_dec / w_dec.norm(dim=1, keepdim=True)
+        self.w_enc = self.w_dec.T.clone()  # tied init
+        self.b_latent = torch.zeros(n_latent, device=self.device)
+
+    def _t(self, x: np.ndarray) -> torch.Tensor:
+        return torch.as_tensor(np.ascontiguousarray(x), device=self.device)
+
+    def encode_t(self, x: torch.Tensor) -> torch.Tensor:
+        pre = self.b_latent + (x - self.b_pre) @ self.w_enc
+        topk = torch.topk(pre, self.k, dim=1).indices
+        z = torch.zeros_like(pre)
+        z.scatter_(1, topk, pre.gather(1, topk))
+        return torch.relu(z)
 
     def encode(self, x: np.ndarray) -> np.ndarray:
-        pre = self.b_latent + (x - self.b_pre) @ self.w_enc
-        topk = np.argpartition(pre, -self.k, axis=1)[:, -self.k:]
-        z = np.zeros_like(pre)
-        np.put_along_axis(z, topk, np.take_along_axis(pre, topk, axis=1), axis=1)
-        return np.maximum(z, 0.0)
+        return self.encode_t(self._t(x)).cpu().numpy()
 
-    def decode(self, z: np.ndarray) -> np.ndarray:
-        return z @ self.w_dec + self.b_pre
+    def decode(self, z: np.ndarray | torch.Tensor) -> np.ndarray | torch.Tensor:
+        torch_input = isinstance(z, torch.Tensor)
+        zt = z if torch_input else self._t(z)
+        out = zt @ self.w_dec + self.b_pre
+        return out if torch_input else out.cpu().numpy()
 
     def fvu(self, x: np.ndarray, batch: int = 4096) -> float:
         """Fraction of variance unexplained, summed over features."""
+        xt = self._t(x)
         total, resid = 0.0, 0.0
-        for i in range(0, len(x), batch):
-            xb = x[i : i + batch]
-            err = self.decode(self.encode(xb)) - xb
+        for i in range(0, len(xt), batch):
+            xb = xt[i : i + batch]
+            err = self.decode(self.encode_t(xb)) - xb
             total += float(((xb - xb.mean(axis=0)) ** 2).sum())
             resid += float((err ** 2).sum())
         return resid / max(total, 1e-12)
 
     def dead_rate(self, x: np.ndarray, batch: int = 4096) -> float:
         """Fraction of latents never in any token's top-k."""
-        seen = np.zeros(self.n_latent, dtype=bool)
-        for i in range(0, len(x), batch):
-            z = self.encode(x[i : i + batch])
+        xt = self._t(x)
+        seen = torch.zeros(self.n_latent, dtype=torch.bool, device=self.device)
+        for i in range(0, len(xt), batch):
+            z = self.encode_t(xt[i : i + batch])
             seen |= (z > 0).any(axis=0)
-        return float(1.0 - seen.mean())
+        return float(1.0 - seen.float().mean())
 
     def train(self, x: np.ndarray, steps: int, lr: float, batch: int, seed: int = 0) -> dict:
-        rng = np.random.default_rng(seed)
-        n = len(x)
+        generator = torch.Generator(device=self.device).manual_seed(seed)
+        xt = self._t(x)
+        n = len(xt)
         for step in range(steps):
-            idx = rng.choice(n, size=batch, replace=False)
-            xb = x[idx]
-            z = self.encode(xb)
-            x_hat = self.decode(z)
+            idx = torch.randint(0, n, (batch,), generator=generator, device=self.device)
+            xb = xt[idx]
+            z = self.encode_t(xb)
+            x_hat = z @ self.w_dec + self.b_pre
             err = x_hat - xb  # dL/dx_hat
             # grads: d b_pre = -sum(err); d w_dec (per latent) = z_j * err;
             # d b_latent(j) = err . w_dec_j for active j; d w_enc = outer(x-b_pre, dpre)
-            g_b_pre = -err.sum(axis=0)
-            self.b_pre -= lr * g_b_pre / batch
+            self.b_pre -= lr * (-err.sum(axis=0)) / batch
             # decoder rows update through z (treat z as fixed coefficients)
-            g_dec = z.T @ err  # [n_latent, d]
-            self.w_dec -= lr * g_dec / batch
-            self.w_dec /= np.maximum(1e-8, np.linalg.norm(self.w_dec, axis=1, keepdims=True))
+            self.w_dec -= lr * (z.T @ err) / batch
+            self.w_dec /= self.w_dec.norm(dim=1, keepdim=True).clamp_min(1e-8)
             # latent bias through active mask
             act = z > 0
-            g_blat = (err @ self.w_dec.T) * act
-            self.b_latent -= lr * g_blat.sum(axis=0) / batch
+            self.b_latent -= lr * ((err @ self.w_dec.T) * act).sum(axis=0) / batch
             if (step + 1) % max(1, steps // 10) == 0:
                 print(f"  step {step + 1}/{steps}: fvu {self.fvu(x[:8192]):.4f}", flush=True)
         return {"fvu": self.fvu(x), "dead_rate": self.dead_rate(x)}
+
+    def state_numpy(self) -> dict[str, np.ndarray]:
+        return {name: getattr(self, name).cpu().numpy() for name in
+                ("w_dec", "w_enc", "b_pre", "b_latent")}
 
 
 def main():
@@ -109,14 +122,16 @@ def main():
     x = data["residuals"].astype(np.float32)
     z, mean, std = normalize(x)
     sae = TopKSae(d_in=z.shape[1], n_latent=args.latents, k=args.k, seed=args.seed)
-    print(f"training TopK SAE: {z.shape[0]} samples, d={z.shape[1]}, "
+    print(f"training TopK SAE on {sae.device}: {z.shape[0]} samples, d={z.shape[1]}, "
           f"{args.latents} latents, k={args.k}", flush=True)
     metrics = sae.train(z, steps=args.steps, lr=args.lr, batch=args.batch, seed=args.seed)
     print(f"final: fvu {metrics['fvu']:.4f}, dead rate {metrics['dead_rate']:.4f}", flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    state = sae.state_numpy()
     np.savez_compressed(
         args.out,
-        w_dec=sae.w_dec, w_enc=sae.w_enc, b_pre=sae.b_pre, b_latent=sae.b_latent,
+        w_dec=state["w_dec"], w_enc=state["w_enc"], b_pre=state["b_pre"],
+        b_latent=state["b_latent"],
         x_mean=mean, x_std=std, k=np.int64(sae.k),
         **{f"metric_{k}": np.float64(v) for k, v in metrics.items()},
     )
