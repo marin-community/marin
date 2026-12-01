@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Postgres storage for one staged curation catalog load."""
+"""Legacy Atlas DDL shared by the baseline migration and staging tools."""
 
 from .cohort_sql import COHORT_PROJECTION_SQL, cohort_counts_sql
 

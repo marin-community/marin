@@ -213,6 +213,11 @@ browser work. Postgres seals the catalog and curriculum named in each publicatio
 record. The release migration also seals existing publications. Correct
 published data by staging and publishing a new load.
 
+Add schema changes as numbered modules under [migrations](migrations/), each
+with an `upgrade(connection)` function. Atlas records applied migrations in its
+own schema. Marina runs pending upgrades in the transaction that activates the
+new app revision.
+
 A filtered-out canonical source leaves its eligible group members unfolded.
 The checker rejects sibling folding without the canonical representative.
 
@@ -283,8 +288,9 @@ uv run python -m infra.marina.apps.rl_data_catalog.load_identity \
 The loader compares immutable fingerprint inputs, population counts, sample
 hashes and seeds against the frozen catalog. It excludes reviews touching
 current empty populations, retains the full survey reference and records that
-exclusion. Any other input mismatch aborts selection. Repeating an identical
-load is safe; conflicting stored reviews fail. Pass
+exclusion. Any other input mismatch aborts selection. Postgres freezes the set
+of stored reviews when the measurement is selected. Repeating an identical load
+is safe. Pass
 `--identity-measurement "$SURVEY_SHA256"` to bind the preflight and hosted checks
 to that selected measurement.
 

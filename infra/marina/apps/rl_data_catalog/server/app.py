@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from taskcompendium.source_fingerprints import DuplicateReview
 
+from ..migrate import apply_migrations  # noqa: TID252
 from .admission_projection import available_filtration
 from .audit import register_audit_routes
 from .cohort_summaries import COHORT_SUMMARY_VERSION, materialize_cohort_summaries
@@ -48,7 +49,6 @@ from .identity_measurements import IDENTITY_REVIEWS_SQL, IDENTITY_SURVEY_SQL
 from .inventory_state import CachedInventory, inventory_input_key
 from .licensing import license_projection, license_registry_key
 from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection
-from .load_seals import install_load_seals
 from .methods import variant_projection
 from .quality import intended_use, issue_rate, quality_display, result, review_coverage
 from .quality_evidence import full_review_records, quality_explanation
@@ -63,7 +63,6 @@ from .restrictions import (
 from .review_content import task_request_evidence
 from .reviews import register_review_routes
 from .rollouts import register_rollout_routes
-from .schema import SCHEMA_SQL
 from .sealed_difficulty import sealed_difficulty_records, sealed_difficulty_summary
 from .source_areas import materialize_source_areas
 from .source_counts import SourceCountEvidence
@@ -167,21 +166,7 @@ def table_source_record(source: dict[str, Any]) -> dict[str, Any]:
 
 
 def migrate(connection: Connection) -> None:
-    for statement in SCHEMA_SQL.split(";"):
-        if statement.strip():
-            connection.execute(text(statement))
-    install_load_seals(connection)
-    connection.execute(text("DROP TABLE IF EXISTS curation_catalog"))
-    connection.execute(
-        text(
-            """
-        CREATE TABLE IF NOT EXISTS catalog_reviews (
-            id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
-            collection JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL
-        )
-    """
-        )
-    )
+    apply_migrations(connection)
 
     def rows(sql: str, parameters: dict[str, Any]) -> list[dict[str, Any]]:
         result = connection.execute(text(sql), parameters)
@@ -195,16 +180,6 @@ def migrate(connection: Connection) -> None:
     ).scalar_one_or_none()
     if curriculum is not None:
         materialize_source_areas(rows, curriculum)
-    connection.execute(
-        text(
-            """
-        CREATE TABLE IF NOT EXISTS review_artifacts (
-            review_id TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL,
-            sha256 TEXT NOT NULL, PRIMARY KEY (review_id, path)
-        )
-    """
-        )
-    )
 
 
 def loaded_catalog(connection: Connection) -> dict[str, Any]:

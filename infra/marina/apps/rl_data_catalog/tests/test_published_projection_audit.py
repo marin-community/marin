@@ -17,8 +17,9 @@ from sqlalchemy.exc import DBAPIError
 from experiments.post_training.task_curation.published_projection_audit import audit_published_projections
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.history_staging import Query
+from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
 from infra.marina.apps.rl_data_catalog.release_evidence import catalog_selections, verify_preservation
-from infra.marina.apps.rl_data_catalog.server.load_seals import SEALED_LOAD_SQLSTATE, install_load_seals
+from infra.marina.apps.rl_data_catalog.server.load_seals import SEALED_LOAD_SQLSTATE
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 
@@ -81,7 +82,7 @@ def published_cut(database_url, tmp_path):
     )
     with engine.begin() as connection:
         connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
-        install_load_seals(connection)
+        apply_migrations(connection)
 
     declarations = seal(str(tmp_path / "declarations.json"), {"Marin:one": declaration})
     cut = SimpleNamespace(
@@ -158,3 +159,51 @@ def test_release_selection_preservation(published_cut):
     with pytest.raises(ValueError):
         verify_preservation(before, after)
     verify_preservation(before, after, refresh_snapshot="staging")
+
+
+def test_later_app_release_skips_applied_migrations(published_cut):
+    before = published_cut.query("SELECT * FROM schema_migrations ORDER BY name", {})["rows"]
+    assert [row["name"] for row in before] == ["m0001_baseline", "m0002_publication_integrity"]
+    with published_cut.engine.begin() as connection:
+        connection.exec_driver_sql(f'SET LOCAL search_path TO "{published_cut.schema}"')
+        apply_migrations(connection)
+    assert published_cut.query("SELECT * FROM schema_migrations ORDER BY name", {})["rows"] == before
+
+
+def test_selecting_an_identity_measurement_freezes_its_reviews(published_cut):
+    query = published_cut.query
+    insert_review = (
+        "INSERT INTO atlas_identity_measurement_reviews VALUES ('published', :measurement, 'left', :right, '{}') "
+        "ON CONFLICT DO NOTHING"
+    )
+    for measurement in ("first", "second"):
+        query(
+            "INSERT INTO atlas_identity_measurements (load_id, measurement_id, metadata) "
+            "VALUES ('published', :measurement, '{}')",
+            {"measurement": measurement},
+        )
+        query(insert_review, {"measurement": measurement, "right": "right"})
+        query(
+            "INSERT INTO atlas_identity_measurement_current VALUES ('published', :measurement) "
+            "ON CONFLICT (load_id) DO UPDATE SET measurement_id=EXCLUDED.measurement_id",
+            {"measurement": measurement},
+        )
+    query(insert_review, {"measurement": "first", "right": "right"})
+    with pytest.raises(DBAPIError) as error:
+        query(insert_review, {"measurement": "first", "right": "additional"})
+    assert error.value.orig.args[0]["C"] == SEALED_LOAD_SQLSTATE
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO atlas_published_releases VALUES "
+        "('broken', 'broken', 'fixture', 2, 'missing', 'published', '{}')",
+        "INSERT INTO atlas_publication_current VALUES ('fixture', 'missing')",
+        "INSERT INTO atlas_identity_measurement_current VALUES ('published', 'missing')",
+    ],
+)
+def test_release_pointers_require_existing_targets(published_cut, statement):
+    with pytest.raises(DBAPIError) as error:
+        published_cut.query(statement, {})
+    assert error.value.orig.args[0]["C"] == "23503"
