@@ -1,10 +1,12 @@
 # Iris job tags
 
-Tag every root Iris job with `--tracking-category` and `--tracking-description`, and
-with `--tracking-gh-issue` when the job is for a GitHub issue (SDK:
-`IrisClient.submit(tags=job_pb2.JobTags(...))`). The tags go to Finelog
-`iris.controller_db__job_config.tags` and are kept permanently: never put
-credentials or sensitive content in them.
+Tag every root Iris job with `--tracking-category`, and with
+`--tracking-gh-issue` when the job is for a GitHub issue, and say what it does
+with `--description` (SDK:
+`IrisClient.submit(tags=job_pb2.JobTags(...), description=...)`). The tags go
+to Finelog `iris.controller_db__job_config.tags` and the description to its
+`description` column. Both are kept permanently: never put credentials or
+sensitive content in them.
 
 ## Category
 
@@ -32,7 +34,9 @@ evaluation job under it is `evaluation`.
 
 ## Description
 
-Free text of up to 1000 characters on what the job does.
+`--description` takes free text of up to 1000 characters on what the job does.
+It is not a tag: it belongs to the one job, and a child job does not take its
+parent's. To read a job tree's purpose, read the root job's description.
 
 ## GitHub issue
 

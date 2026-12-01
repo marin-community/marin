@@ -97,6 +97,25 @@ def test_an_untagged_submission_sends_no_tags_field():
 
     assert stub.request is not None
     assert not stub.request.HasField("tags")
+    assert stub.request.description == ""
+
+
+def test_a_submission_carries_its_description():
+    stub = _RecordingController()
+    client = RemoteClusterClient("http://controller.example:8080/", bundle_id="test-bundle")
+    client._client = stub
+    try:
+        client.submit_job(
+            job_id=JobName.root("alice", "described"),
+            entrypoint=Entrypoint.from_command("python", "train.py"),
+            resources=job_pb2.ResourceSpecProto(cpu_millicores=1000),
+            description="made-up description",
+        )
+    finally:
+        client.shutdown()
+
+    assert stub.request is not None
+    assert stub.request.description == "made-up description"
 
 
 def test_submission_serializes_termination_grace_as_duration():

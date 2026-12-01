@@ -79,7 +79,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_JOB_LIST_LIMIT = 50
 _SYSTEM_PRIORITY_NAME = "system"
 _SYSTEM_REASON_PATTERN = re.compile(r"\b(?:hero|finelog|iris)\b", re.IGNORECASE)
-_JOB_TAG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
+_FINELOG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
 
 
 def _remote_client(ctx: click.Context) -> IrisClient:
@@ -619,6 +619,7 @@ def run_iris_job(
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
     tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Core job submission logic.
 
@@ -749,6 +750,7 @@ def run_iris_job(
         bundle_exclude=bundle_exclude,
         extra_bundle_includes=extra_bundle_includes,
         tags=tags,
+        description=description,
     )
 
 
@@ -783,6 +785,7 @@ def _submit_and_wait_job(
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
     tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Submit job and optionally wait for completion.
 
@@ -825,6 +828,7 @@ def _submit_and_wait_job(
         submit_argv=submit_argv,
         task_image=task_image,
         tags=tags,
+        description=description,
     )
 
     logger.info(f"Job submitted: {job.job_id}")
@@ -1079,7 +1083,7 @@ Examples:
     type=click.Choice(list(JOB_CATEGORIES)),
     default=None,
     help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-    + _JOB_TAG_RETENTION,
+    + _FINELOG_RETENTION,
 )
 @click.option(
     "--tracking-gh-issue",
@@ -1087,14 +1091,14 @@ Examples:
     default=None,
     callback=_normalize_gh_issue,
     help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _JOB_TAG_RETENTION,
+    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_RETENTION,
 )
 @click.option(
-    "--tracking-description",
+    "--description",
     type=str,
     default=None,
-    help=f"Job tag: free-form text on what the job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. "
-    + _JOB_TAG_RETENTION,
+    help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
+    "not inherit it. " + _FINELOG_RETENTION,
 )
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
@@ -1156,7 +1160,7 @@ def run(
     egress_allow: tuple[str, ...],
     tracking_category: str | None,
     tracking_gh_issue: str | None,
-    tracking_description: str | None,
+    description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1234,12 +1238,12 @@ def run(
             tags=(
                 job_pb2.JobTags(
                     category=JOB_CATEGORIES[tracking_category] if tracking_category else None,
-                    description=tracking_description,
                     gh_issue=tracking_gh_issue,
                 )
-                if tracking_category or tracking_description or tracking_gh_issue
+                if tracking_category or tracking_gh_issue
                 else None
             ),
+            description=description,
         )
     except Exception:
         bundle = ctx.obj.get("provider_bundle")

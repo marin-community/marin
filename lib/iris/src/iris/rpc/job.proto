@@ -751,19 +751,16 @@ enum JobCategory {
   JOB_CATEGORY_INFRASTRUCTURE = 10;
 }
 
-// A job's purpose, for compute accounting. Written to the Finelog
+// A job's classification, for compute accounting. Written to the Finelog
 // iris.controller_db__job_config table's tags column as a JSON object; empty fields
 // are omitted, and the category is its lowercase name (JOB_CATEGORY_PRE_TRAINING
 // is "pre-training").
 message JobTags {
-  // Free-form text on what the job does, at most
-  // iris.cluster.types.MAX_JOB_DESCRIPTION_CHARS characters.
-  string description = 1;
-  JobCategory category = 2;
+  JobCategory category = 1;
   // The GitHub issue the job is for, as its URL
   // (https://github.com/<owner>/<repo>/issues/<n>); the controller refuses any
   // other form (iris.cluster.types.GH_ISSUE_URL).
-  string gh_issue = 3;
+  string gh_issue = 2;
 }
 
 // A destination an ALLOWLIST task may reach beyond the cluster's allowlist.

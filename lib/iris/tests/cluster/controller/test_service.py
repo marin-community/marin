@@ -36,7 +36,7 @@ from iris.cluster.controller.schema import jobs_table, task_attempts_table, task
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.redaction import REDACTED_VALUE, redact_request_env_vars
-from iris.cluster.types import JobName, UserBudgetDefaults, WorkerId, tpu_device
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName, UserBudgetDefaults, WorkerId, tpu_device
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.testing.controller import (
     make_job_request,
@@ -275,10 +275,9 @@ def test_launch_job_rejects_an_unknown_job_category(service, state):
     "tags",
     [
         job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION),
-        job_pb2.JobTags(description="made-up description"),
         job_pb2.JobTags(gh_issue="https://github.com/marin-community/marin/issues/1"),
     ],
-    ids=["category-only", "description-only", "gh-issue-only"],
+    ids=["category-only", "gh-issue-only"],
 )
 def test_a_job_with_one_tag_rebuilds_with_only_that_tag_set(service, state, tags):
     request = make_job_request("one-tag")
@@ -287,6 +286,29 @@ def test_a_job_with_one_tag_rebuilds_with_only_that_tag_set(service, state, tags
 
     status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/one-tag"), None)
     assert status.request.tags == tags
+    assert status.request.description == ""
+
+
+def test_job_status_returns_the_jobs_description_and_no_tags_when_only_that_is_set(service, state):
+    request = make_job_request("described")
+    request.description = "made-up description"
+    service.launch_job(request, None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/described"), None)
+    assert status.request.description == "made-up description"
+    assert not status.request.HasField("tags")
+
+
+def test_launch_job_accepts_a_description_at_the_limit_and_rejects_one_past_it(service, state):
+    at_limit = make_job_request("at-limit")
+    at_limit.description = "x" * MAX_JOB_DESCRIPTION_CHARS
+    service.launch_job(at_limit, None)
+
+    too_long = make_job_request("too-long")
+    too_long.description = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(too_long, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
 
 
 @pytest.mark.parametrize(

@@ -72,13 +72,13 @@ def test_job_run_sends_tags_only_when_given(recorded_job_submissions):
     issue = "https://github.com/marin-community/marin/issues/1"
     assert _run_cli(["--tracking-category", "data-processing"]).exit_code == 0
     assert _run_cli(["--tracking-gh-issue", issue]).exit_code == 0
-    assert _run_cli(["--tracking-description", "made-up description"]).exit_code == 0
+    assert _run_cli(["--description", "made-up description"]).exit_code == 0
     assert _run_cli([]).exit_code == 0
-    assert [s["tags"] for s in recorded_job_submissions] == [
-        _job_pb2.JobTags(category=_job_pb2.JOB_CATEGORY_DATA_PROCESSING),
-        _job_pb2.JobTags(gh_issue=issue),
-        _job_pb2.JobTags(description="made-up description"),
-        None,
+    assert [(s["tags"], s["description"]) for s in recorded_job_submissions] == [
+        (_job_pb2.JobTags(category=_job_pb2.JOB_CATEGORY_DATA_PROCESSING), None),
+        (_job_pb2.JobTags(gh_issue=issue), None),
+        (None, "made-up description"),
+        (None, None),
     ]
 
 
