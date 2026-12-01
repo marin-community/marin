@@ -302,8 +302,8 @@ class Trainer:
                 either a scalar loss, or a tuple of (scalar loss, metrics_dict). The metrics dict will be automatically
                 logged to the tracker with appropriate prefixes (e.g., "train/accuracy", "eval/perplexity").
                 The function should be jit-able and should not have any side effects.
-            loss_weight_fn: Full-batch weight for a summed loss. Normalizes loss and
-                gradients consistently across microbatches, including empty-label microbatches.
+            loss_weight_fn: Returns the sum of loss weights for the full batch. When supplied,
+                `loss_fn` must return the sum of losses weighted by those same weights for its input batch.
         """
         self.hooks = TrainerHooks()
         self.config = config
