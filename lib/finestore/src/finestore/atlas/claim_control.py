@@ -13,6 +13,7 @@ from finestore.atlas.dispatch_claims import (
     DispatchClaimLost,
     NativeAttempt,
     claim_dispatch,
+    confirm_superseded_dispatch,
     renew_dispatch_claim,
 )
 from finestore.atlas.types import DispatchFence
@@ -67,3 +68,7 @@ class PostgresClaimControl:
             ).scalar_one()
             if not accepted:
                 raise DispatchClaimLost("failure report no longer owns the dispatch claim")
+
+    def superseded(self, fence: DispatchFence) -> None:
+        """Record a lost attempt's termination; the current owner stays live."""
+        confirm_superseded_dispatch(self.engine, fence, actor=self.authenticated_actor)

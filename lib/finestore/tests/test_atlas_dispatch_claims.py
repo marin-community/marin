@@ -4,8 +4,10 @@
 import os
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from uuid import UUID, uuid4
 
@@ -351,6 +353,172 @@ def test_duplicate_job_exits_before_its_task_process(
     )
     assert child.returncode == 79, child.stderr
     assert not (tmp_path / "task-work-process").exists()
+
+
+def test_takeover_kills_the_superseded_child_and_the_winner_completes(
+    atlas_engine: Engine, atlas_case: AtlasFixture, tmp_path, monkeypatch
+):
+    service = ExecutionService(
+        atlas_engine,
+        ClaimReconciliation(atlas_engine),
+        LocalPayloadVerifier(tmp_path),
+        ScratchIntake(atlas_engine),
+        "service:execution",
+    )
+    with atlas_engine.begin() as connection:
+        start = execution_request(connection, atlas_case)
+    started = service.start_work(start)
+    with atlas_engine.begin() as connection:
+        request = request_dispatch(connection, start.dispatch.intent_id, actor="service:execution")
+    monkeypatch.setenv("IRIS_TASK_ID", f"{request.job_name}/0:0")
+    monkeypatch.setenv("IRIS_ATTEMPT_UID", ATTEMPT_ZERO)
+    marker = tmp_path / "slow-child-work"
+
+    def superseded_child() -> None:
+        control = PostgresClaimControl(atlas_engine, "service:execution")
+        with pytest.raises(DispatchClaimLost, match="child terminated"):
+            run_claimed_command(
+                control,
+                request_id=request.request_id,
+                generation=request.generation,
+                job_name=request.job_name,
+                argv=(
+                    sys.executable,
+                    "-c",
+                    "import time,sys;time.sleep(30);from pathlib import Path;"
+                    f"Path({str(marker)!r}).write_text('late');sys.exit(0)",
+                ),
+                environment={},
+                renewal_interval=1,
+                termination_grace_seconds=2,
+            )
+
+    loser = threading.Thread(target=superseded_child)
+    loser.start()
+    # The loser's claim is live while attempt 0:1 takes over.
+    time.sleep(3)
+    winner = claim_dispatch(
+        atlas_engine,
+        request.request_id,
+        generation=request.generation,
+        job_name=request.job_name,
+        native=NativeAttempt(replica=0, attempt=1, uid=ATTEMPT_ONE),
+        incarnation_id=uuid4(),
+        actor="service:execution",
+    )
+    assert winner is not None
+    loser.join(timeout=30)
+    assert not loser.is_alive()
+    assert not marker.exists(), "the superseded child must die before it writes"
+    with atlas_engine.connect() as connection:
+        termination = connection.execute(
+            text(
+                "SELECT reason_code FROM atlas_ledger.dispatch_attempt_termination "
+                "WHERE request_id=:request AND claim_epoch=:epoch"
+            ),
+            {"request": str(request.request_id), "epoch": winner.claim_epoch - 1},
+        ).scalar_one_or_none()
+        assert termination == "superseded_by_native_attempt"
+        # The auditor's assertion: the winner's claim stays RUNNING and keeps working.
+        row = connection.execute(
+            text("SELECT state,claim_epoch FROM atlas_ledger.dispatch_claim WHERE request_id=:request"),
+            {"request": str(request.request_id)},
+        ).one()
+        assert row.state == "RUNNING" and row.claim_epoch == winner.claim_epoch
+    renewed = renew_dispatch_claim(atlas_engine, winner.fence(), actor="service:execution")
+    assert renewed.claim_epoch == winner.claim_epoch and renewed.lease_expires_at > winner.lease_expires_at
+
+    command = output_request(start, started.lease, tmp_path)
+    command = command.model_copy(
+        update={"context": command.context.model_copy(update={"dispatch_fence": winner.fence()})}
+    )
+    registered = service.register_output(command)
+    finish = completion_request(start, started.lease, registered.registration_id)
+    finish = finish.model_copy(update={"context": finish.context.model_copy(update={"dispatch_fence": winner.fence()})})
+    service.finish_stage(finish)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.dispatch_claim").scalar_one() == "SUCCEEDED"
+
+
+def test_expired_lease_kills_the_child_and_confirms_the_loss(
+    atlas_engine: Engine, submitted: DispatchClaim, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("IRIS_TASK_ID", f"{submitted.job_name}/0:0")
+    monkeypatch.setenv("IRIS_ATTEMPT_UID", ATTEMPT_ZERO)
+    marker = tmp_path / "expired-child-work"
+    control = PostgresClaimControl(atlas_engine, ACTOR)
+    child = threading.Thread(
+        target=lambda: run_claimed_command(
+            control,
+            request_id=submitted.request_id,
+            generation=submitted.generation,
+            job_name=submitted.job_name,
+            argv=(
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+            ),
+            environment={},
+            renewal_interval=1,
+            termination_grace_seconds=2,
+        )
+    )
+    child.start()
+    time.sleep(2)
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, datetime.now(UTC) + timedelta(minutes=35))
+    child.join(timeout=30)
+    assert not child.is_alive()
+    assert not marker.exists()
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT reason_code FROM atlas_ledger.dispatch_attempt_termination WHERE request_id=:request"),
+                {"request": str(submitted.request_id)},
+            ).scalar_one()
+            == "lease_lost"
+        )
+
+
+def test_sigterm_ignored_child_dies_within_the_kill_grace(
+    atlas_engine: Engine, submitted: DispatchClaim, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("IRIS_TASK_ID", f"{submitted.job_name}/0:0")
+    monkeypatch.setenv("IRIS_ATTEMPT_UID", ATTEMPT_ZERO)
+    control = PostgresClaimControl(atlas_engine, ACTOR)
+    started_at = time.monotonic()
+    wrapper = threading.Thread(
+        target=lambda: run_claimed_command(
+            control,
+            request_id=submitted.request_id,
+            generation=submitted.generation,
+            job_name=submitted.job_name,
+            argv=(
+                sys.executable,
+                "-c",
+                "import signal,sys,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)",
+            ),
+            environment={},
+            renewal_interval=1,
+            termination_grace_seconds=2,
+        )
+    )
+    wrapper.start()
+    time.sleep(2)
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, datetime.now(UTC) + timedelta(minutes=35))
+    wrapper.join(timeout=30)
+    elapsed = time.monotonic() - started_at
+    assert not wrapper.is_alive()
+    assert elapsed < 20, "an ignored SIGTERM must be followed by SIGKILL within the grace bound"
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM atlas_ledger.dispatch_attempt_termination WHERE request_id=:request"),
+                {"request": str(submitted.request_id)},
+            ).scalar_one()
+            == 1
+        )
 
 
 def test_takeover_refuses_lower_equal_or_cross_task_attempts(atlas_engine: Engine, submitted: DispatchClaim):

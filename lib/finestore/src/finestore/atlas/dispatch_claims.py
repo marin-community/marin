@@ -178,3 +178,23 @@ def retry_dispatch_claim(engine: Engine, request_id: UUID, *, actor: str) -> Dis
         if row is None:
             raise DispatchClaimLost("dispatch is not failed and retryable for this actor")
         return DispatchClaim.model_validate(row)
+
+
+def confirm_superseded_dispatch(engine: Engine, fence: DispatchFence, *, actor: str) -> str:
+    """Record a lost attempt's termination without touching the current owner.
+
+    The claim row already belongs to the takeover attempt; this appends an
+    immutable per-incarnation disposition, derived from the database state, and
+    returns its reason code.
+    """
+    with engine.begin() as connection:
+        reason = connection.execute(
+            text("SELECT atlas_ledger.confirm_superseded_dispatch(:request,:epoch,:incarnation,:actor)"),
+            {
+                "request": str(fence.request_id),
+                "epoch": fence.claim_epoch,
+                "incarnation": str(fence.incarnation_id),
+                "actor": actor,
+            },
+        ).scalar_one()
+        return str(reason)
