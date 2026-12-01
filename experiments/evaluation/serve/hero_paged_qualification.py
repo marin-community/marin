@@ -11,6 +11,7 @@ import os
 import time
 from pathlib import Path
 
+import equinox as eqx
 import haliax as hax
 import jax
 import jax.numpy as jnp
@@ -25,6 +26,7 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.models.hero import HeroConfig
 from levanter.models.hero_model import HeroLMHeadModel
+from levanter.models.hero_serialization import hero_from_state_dict_layerwise
 from levanter.models.snowball import GrugMoeHfConfig
 
 _PAGE_SIZE = 128
@@ -158,8 +160,15 @@ def main() -> None:
     mesh = compact_grug_mesh(replica_axis_size=1, expert_axis_size=_EXPERT_AXIS_SIZE, model_axis_size=_MODEL_AXIS_SIZE)
     with jax.set_mesh(mesh):
         started = time.monotonic()
-        model = checkpoint.load_pretrained(HeroLMHeadModel, config=config)
-        jax.block_until_ready(model)
+        template = eqx.filter_eval_shape(
+            HeroLMHeadModel.init, Axis("vocab", config.vocab_size), config, key=jax.random.key(0)
+        )
+        logger.info("Reading checkpoint shards")
+        state_dict = checkpoint.load_state_dict()
+        logger.info("Placing Hero checkpoint weights one layer at a time")
+        model = dataclasses.replace(
+            template, transformer=hero_from_state_dict_layerwise(template.transformer, state_dict)
+        )
         load_time = time.monotonic() - started
         logger.info("Loaded Hero checkpoint in %.1f seconds", load_time)
         engine = InferenceEngine.from_model_with_config(

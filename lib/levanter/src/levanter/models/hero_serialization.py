@@ -9,7 +9,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from haliax.state_dict import StateDict, with_prefix
-from jax.sharding import reshard
+from jax.sharding import PartitionSpec as P, reshard
 
 from levanter.models.hero_model import HeroBlock, HeroTransformer
 from levanter.sharding import partition_spec_of
@@ -100,17 +100,23 @@ def hero_to_state_dict(model: HeroTransformer, prefix: str | None = None) -> Sta
     return state
 
 
-def _read_parameter(state: StateDict, name: str, parameter: _Parameter, *, num_experts: int) -> jax.Array:
+def _parameter_keys(state: StateDict, name: str, num_experts: int) -> tuple[str, ...]:
     if _EXPERT_BANK_PREFIX in name and name not in state:
         # Native state dicts contain [E, out, in] banks; the vLLM exporter writes one
-        # [out, in] tensor per expert. Both layouts represent the same schema-v2 model.
+        # [out, in] tensor per expert.
         stem, projection = name.split(_EXPERT_BANK_PREFIX)
-        value = jnp.stack(
-            [jnp.asarray(state[f"{stem}{_EXPERT_BANK_PREFIX}{i}.{projection}"]) for i in range(num_experts)]
-        )
-    else:
-        value = jnp.asarray(state[name])
-    return _transpose(value, parameter.transpose)
+        return tuple(f"{stem}{_EXPERT_BANK_PREFIX}{i}.{projection}" for i in range(num_experts))
+    return (name,)
+
+
+def _parameter_array(values: tuple[jax.Array, ...], transpose: bool) -> jax.Array:
+    value = jnp.asarray(values[0]) if len(values) == 1 else jnp.stack(values)
+    return _transpose(value, transpose)
+
+
+def _read_parameter(state: StateDict, name: str, parameter: _Parameter, *, num_experts: int) -> jax.Array:
+    values = tuple(state[key] for key in _parameter_keys(state, name, num_experts))
+    return _parameter_array(values, parameter.transpose)
 
 
 def _match_template(value: jax.Array, parameter: _Parameter) -> jax.Array:
@@ -143,6 +149,42 @@ def hero_from_state_dict(
             for layer in range(model.config.num_layers)
         ]
         stacked_loaded.append(_match_template(jnp.stack(layers), p))
+    return eqx.tree_at(
+        lambda m: tuple(p.value for p in _block_parameters(m.stacked_blocks.stacked)), model, tuple(stacked_loaded)
+    )
+
+
+@eqx.filter_jit
+def _place_parameter(values: tuple[jax.Array, ...], transpose: bool, spec: P | None) -> jax.Array:
+    value = _parameter_array(values, transpose)
+    return value if spec is None else reshard(value, spec)
+
+
+def hero_from_state_dict_layerwise(
+    template: HeroTransformer, state_dict: StateDict, prefix: str | None = None
+) -> HeroTransformer:
+    """Consume Hero checkpoint tensors while converting at most one layer's weight bank per call."""
+    num_experts = template.config.num_experts
+
+    def load(name: str, transpose: bool, spec: P | None) -> jax.Array:
+        keys = _parameter_keys(state_dict, with_prefix(prefix, name), num_experts)
+        weights = tuple(state_dict.pop(key) for key in keys)
+        return jax.block_until_ready(_place_parameter(weights, transpose, spec))
+
+    globals_loaded = tuple(
+        _match_template(load(p.name, p.transpose, partition_spec_of(p.value)), p) for p in _global_parameters(template)
+    )
+    model = eqx.tree_at(lambda m: tuple(p.value for p in _global_parameters(m)), template, globals_loaded)
+    stacked_loaded = []
+    for parameter in _block_parameters(model.stacked_blocks.stacked):
+        spec = partition_spec_of(parameter.value)
+        layer_spec = P(*spec[1:]) if spec is not None else None
+        layers = [
+            load(_LAYER_PARAMETER_KEY.format(layer=layer, name=parameter.name), parameter.transpose, layer_spec)
+            for layer in range(model.config.num_layers)
+        ]
+        value = _match_template(jnp.stack(layers), parameter)
+        stacked_loaded.append(jax.block_until_ready(value))
     return eqx.tree_at(
         lambda m: tuple(p.value for p in _block_parameters(m.stacked_blocks.stacked)), model, tuple(stacked_loaded)
     )

@@ -3,6 +3,7 @@
 
 import dataclasses
 
+import equinox as eqx
 import haliax as hax
 import jax
 import jax.numpy as jnp
@@ -18,7 +19,9 @@ from levanter.compat.hf_checkpoints import HFCheckpointConverter
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.hero import GlobalQueryLogScaling, HeroConfig
 from levanter.models.hero_model import HeroLMHeadModel
+from levanter.models.hero_serialization import hero_from_state_dict_layerwise
 from levanter.models.snowball import SnowballConfig
+from levanter.testing.devices import use_test_devices
 
 
 @pytest.mark.parametrize("rope_fused", [False, True])
@@ -71,7 +74,9 @@ def _save_tiny_tokenizer(tmp_path):
     tokenizer.save_pretrained(tmp_path)
 
 
-def test_hero_checkpoint_load_preserves_logits(tmp_path):
+@pytest.mark.multidevice
+@pytest.mark.parametrize("layerwise", [False, True], ids=["packed", "per-expert-ep2-tp2"])
+def test_hero_checkpoint_load_preserves_logits(tmp_path, layerwise):
     cfg = HeroConfig(
         vocab_size=32,
         hidden_dim=16,
@@ -97,13 +102,36 @@ def test_hero_checkpoint_load_preserves_logits(tmp_path):
     )
     cfg.to_hf_config(cfg.vocab_size).save_pretrained(tmp_path)
     _save_tiny_tokenizer(tmp_path)
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    axis_size = 2 if layerwise else 1
+    with (
+        use_test_devices(axis_size**2),
+        jax.set_mesh(compact_grug_mesh(replica_axis_size=1, expert_axis_size=axis_size, model_axis_size=axis_size)),
+    ):
         model = HeroLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(21))
-        save_file(
-            {name: np.asarray(value) for name, value in model.to_state_dict().items()}, tmp_path / "model.safetensors"
-        )
+        state = {}
+        for name, value in model.to_state_dict().items():
+            bank = np.asarray(value)
+            if layerwise and ".mlp.experts." in name:
+                stem, projection = name.split(".mlp.experts.")
+                for expert, weight in enumerate(bank):
+                    state[f"{stem}.mlp.experts.{expert}.{projection}"] = np.ascontiguousarray(weight)
+            else:
+                state[name] = bank
+        save_file(state, tmp_path / "model.safetensors")
         converter = HFCheckpointConverter.from_hf(str(tmp_path))
-        loaded = converter.load_pretrained(HeroLMHeadModel, config=cfg, dtype=jnp.float32)
+        if layerwise:
+            template = eqx.filter_eval_shape(HeroLMHeadModel.init, model.Vocab, cfg, key=jax.random.key(0))
+            transformer = hero_from_state_dict_layerwise(template.transformer, converter.load_state_dict())
+            loaded = dataclasses.replace(template, transformer=transformer)
+            loaded_experts = transformer.stacked_blocks.stacked.mlp.expert_mlp
+            original_experts = model.transformer.stacked_blocks.stacked.mlp.expert_mlp
+            for actual, expected in zip(
+                jax.tree.leaves(loaded_experts), jax.tree.leaves(original_experts), strict=True
+            ):
+                assert actual.sharding == expected.sharding
+                np.testing.assert_array_equal(actual, expected)
+        else:
+            loaded = converter.load_pretrained(HeroLMHeadModel, config=cfg, dtype=jnp.float32)
         tokens = hax.named(
             jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (jax.device_count(), 5)),
             (Axis("batch", jax.device_count()), Axis("position", 5)),
