@@ -350,7 +350,7 @@ generator:
   num_inference_engines: 1
   backend: "vllm"
   vllm_attention_backend: null
-  # Use the managed compiler cache on Iris unless explicitly disabled.
+  # Use managed vLLM compile caching. Defaults to enabled on Iris.
   vllm_compile_cache: null
   weight_sync_backend: "nccl"
   # vLLM pause policy during weight sync. abort ends in-flight streams; keep preserves them.
