@@ -346,6 +346,11 @@ def sampled_task_controls(
     oracle_bearing = has_oracle_solution(task)
     if oracle_bearing and (controls.golden is None or controls.golden(task) is None):
         raise ValueError("reference control is missing for a sampled task")
+    if isinstance(task.grader, NoGrader) and native_package_verifier(task):
+        # A native-package task's verifier is its own tests/test.sh executed inside
+        # the trial: the controls run that script inside the baked actor machine —
+        # golden passes it, noop fails it — instead of a judge-reachable grader.
+        return oracle_bearing, asyncio.run(native_package_control_checks(task, oracle_bearing=oracle_bearing))
     if grader_collects_from_task(task):
         return oracle_bearing, asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing))
     golden_available = controls.golden is not None and controls.golden(task) is not None
@@ -366,6 +371,71 @@ def sampled_task_controls(
         judge_connection=judge,
     )
     return oracle_bearing, [*(positive.checks if positive is not None else []), *negative.checks]
+
+
+def native_package_verifier(task: TaskSpec) -> bool:
+    """Whether a NoGrader task's contract is the native package's own test.sh."""
+    return isinstance(task.grader, NoGrader) and any(
+        str(resource.path) == "tests/test.sh" for resource in task.resources.verifier
+    )
+
+
+async def native_package_control_checks(task: TaskSpec, *, oracle_bearing: bool) -> list[CheckResult]:
+    """The sampled controls for a native-package (NoGrader) task, through the task machine.
+
+    The package's own ``tests/test.sh`` — run by the trial inside the baked actor
+    machine — is the control instrument, exactly as a rollout grades. Golden and
+    noop run in SEPARATE fresh machine instances so neither ``/app/solution.py``
+    nor ``/logs/verifier/reward.txt`` leaks across arms. The golden arm stages +
+    runs the row's real ``solution/solve.sh`` (whose payload writes the
+    solution); the noop arm leaves the actor workdir untouched. Fail closed: a
+    missing, empty, or unparseable ``reward.txt`` is a failing check on both
+    arms, never a pass; a machine that ends before its controls run reports as
+    that arm's infrastructure outcome (a retryable diagnostic).
+    """
+    deadline = grader_deadline(task)
+    checks: list[CheckResult] = []
+    for arm, expected in (("golden", 1.0), ("noop", 0.0)):
+        try:
+            async with daytona_task_machine(task) as handle:
+                user = setup_user(handle.factory.backend)
+                await upload_resources(handle.machine, task.resources.verifier, deadline, user=user)
+                if arm == "golden" and oracle_bearing:
+                    # Only the golden arm sees the oracle: staging it on the noop
+                    # machine would leak the answer into the arm that must fail.
+                    await upload_resources(handle.machine, task.resources.oracle, deadline, user=user)
+                script = "mkdir -p /logs/verifier\n"
+                if arm == "golden" and oracle_bearing:
+                    script += "bash /solution/solve.sh\n"
+                script += "bash /tests/test.sh\ncat /logs/verifier/reward.txt"
+                result = await handle.machine.run(Command(("bash", "-c", script), timeout=deadline))
+                checks.append(_reward_check(arm, result, expected))
+        except (MachineTerminated, DaytonaError) as error:
+            checks.append(CheckResult(check=arm, status=CheckStatus.INFRA_ERROR, detail=str(error)[:400]))
+    return checks
+
+
+def _reward_check(arm: str, result, expected: float) -> CheckResult:
+    """Map one arm's machine run to its check: the reward file decides, fail closed."""
+    if result.exit_code not in (0, 1):
+        return CheckResult(
+            check=arm,
+            status=CheckStatus.FAIL,
+            detail=f"{arm}: test.sh exited {result.exit_code}: {result.stdout[-200:]!r} {result.stderr[-200:]!r}",
+        )
+    text = result.stdout.decode(errors="replace").strip().splitlines()
+    payload = text[-1].strip() if text else ""
+    try:
+        reward = float(payload)
+    except ValueError:
+        return CheckResult(
+            check=arm,
+            status=CheckStatus.FAIL,
+            detail=f"{arm}: the verifier reward file is missing or unparseable ({payload!r})",
+        )
+    if reward == expected:
+        return CheckResult(check=arm, status=CheckStatus.PASS, detail=f"{arm}: reward {reward} == expected")
+    return CheckResult(check=arm, status=CheckStatus.FAIL, detail=f"{arm}: reward {reward} != expected {expected}")
 
 
 def grader_collects_from_task(task: TaskSpec) -> bool:
