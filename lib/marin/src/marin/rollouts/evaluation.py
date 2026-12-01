@@ -832,12 +832,12 @@ async def _score_rollout(
     # disk or removing what its commands need, a provider rejecting a later request of its episode, and a verifier,
     # which runs what the agent left, outlasting its timeout.
     failed_attempt = False
-    interrupted = None
+    interrupted_operation = None
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
     except GradedRolloutInterrupted as error:
-        interrupted = error.operation
+        interrupted_operation = error.operation
         rollout, grade = error.rollout, error.grade
         cause = error.__cause__
         if isinstance(cause, ModelResponseError):
@@ -867,7 +867,7 @@ async def _score_rollout(
     # A verifier timeout fails the attempt; a machine lost during grading stays infrastructure.
     if (
         isinstance(operation, AgentEpisode)
-        and interrupted in (None, RolloutOperation.GRADE)
+        and interrupted_operation in (None, RolloutOperation.GRADE)
         and grade.failure in VERIFIER_TIMEOUTS
     ):
         failed_attempt = True
