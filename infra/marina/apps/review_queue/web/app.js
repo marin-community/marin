@@ -1,5 +1,7 @@
 const FAVORITES_KEY = "marin.review-queue.favorites.v1";
 const REVIEWER_KEY = "marin.review-queue.reviewer";
+const REVIEWER_PARAM = "reviewer";
+const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
 const FIRST_REVIEW = "first-review";
@@ -28,12 +30,12 @@ function ageDays(pr) {
   return Math.max(0, Math.floor((Date.now() - Date.parse(pr.created_at)) / 86400000));
 }
 
-function queueActivity(pr, reviewer, reviewStatus) {
+function queueActivity(pr, reviewer) {
   if (pr.activity == null) return ["checking", "Checking activity"];
   const others = Object.entries(pr.activity).filter(([login]) => login !== reviewer);
   if (others.some(([, kind]) => kind === "approved")) return ["other-approval", "Approved by someone else"];
   if (others.length) return ["other-feedback", "Feedback from someone else"];
-  if (!Object.keys(pr.activity).length && reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
+  if (!Object.keys(pr.activity).length && pr.reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
   return null;
 }
 
@@ -91,17 +93,17 @@ function emptyMessage(list, message) {
   list.append(empty);
 }
 
+/** Return the normalized GitHub handle, or null for missing or invalid input. */
 function normalizeHandle(value) {
   const handle = value?.trim().replace(/^@/, "").toLowerCase();
-  return GITHUB_HANDLE.test(handle ?? "") ? handle : "";
+  return GITHUB_HANDLE.test(handle ?? "") ? handle : null;
 }
 
-function renderPendingReviews(reviewer, group, ready, unavailable) {
-  if (!reviewer) return;
+function renderPendingReviews(reviewer, group, queueState) {
   const panel = $("pending-requests");
-  if (!ready) {
+  if (queueState !== "ready") {
     panel.replaceChildren();
-    emptyMessage(panel, unavailable ? "Queue unavailable." : `Loading review requests for @${reviewer}…`);
+    emptyMessage(panel, queueState === "unavailable" ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
     return;
   }
 
@@ -119,7 +121,7 @@ function renderPendingReviews(reviewer, group, ready, unavailable) {
     const list = document.createElement("ul");
     list.className = "pending-list";
     for (const pr of pending) {
-      const activity = queueActivity(pr, reviewer, PENDING);
+      const activity = queueActivity(pr, reviewer);
       list.append(prRow(pr, activity ? [activity] : [], "li"));
     }
     panel.append(heading, list);
@@ -128,6 +130,45 @@ function renderPendingReviews(reviewer, group, ready, unavailable) {
     const nextFocus = [...panel.querySelectorAll("a")].find((link) => link.href === focusedLink);
     (nextFocus ?? $("reviewer-handle")).focus({ preventScroll: true });
   }
+}
+
+function configurePendingReviews() {
+  const input = $("reviewer-handle");
+  const initialUrl = new URL(window.location.href);
+  let reviewer = normalizeHandle(initialUrl.searchParams.get(REVIEWER_PARAM)) || normalizeHandle(localStorage.getItem(REVIEWER_KEY));
+  let groups = [];
+  let queueState = "loading";
+
+  function render() {
+    if (!reviewer) return;
+    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
+    renderPendingReviews(reviewer, group, queueState);
+  }
+
+  input.value = reviewer ?? "";
+  input.addEventListener("input", () => input.setCustomValidity(""));
+  $("reviewer-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const handle = normalizeHandle(input.value);
+    if (!handle) {
+      input.setCustomValidity("Enter a GitHub handle, such as @octocat.");
+      input.reportValidity();
+      return;
+    }
+    reviewer = handle;
+    input.value = handle;
+    localStorage.setItem(REVIEWER_KEY, handle);
+    const queueUrl = new URL(window.location.href);
+    queueUrl.searchParams.set(REVIEWER_PARAM, handle);
+    window.history.replaceState(null, "", queueUrl);
+    render();
+  });
+
+  return function updatePendingReviews(nextGroups, nextState) {
+    groups = nextGroups;
+    queueState = nextState;
+    render();
+  };
 }
 
 function loadFavorites() {
@@ -211,7 +252,7 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
   for (const pr of openPulls.toSorted((a, b) => (
     Number(b.reviewStatus === PENDING) - Number(a.reviewStatus === PENDING) || a.created_at.localeCompare(b.created_at)
   ))) {
-    const activity = queueActivity(pr, handle, pr.reviewStatus);
+    const activity = queueActivity(pr, handle);
     const status = [pr.reviewStatus, pr.reviewStatus === PENDING ? "Pending" : "Reviewed"];
     const statuses = activity?.[0] === FIRST_REVIEW ? [] : [status];
     if (activity) statuses.push(activity);
@@ -374,29 +415,22 @@ function renderSyncStatus(queue) {
 function startReviewQueue() {
   let current = { prs: [], stats: {}, refreshed_at: null };
   let groups = [];
-  let unavailable = false;
   let order = { column: "name", direction: 1 };
   let timer;
   const favorites = loadFavorites();
   const expanded = new Set();
-  const reviewerInput = $("reviewer-handle");
-  const url = new URL(window.location.href);
-  let reviewer = normalizeHandle(url.searchParams.get("reviewer")) || normalizeHandle(localStorage.getItem(REVIEWER_KEY));
-
-  function renderPending() {
-    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
-    renderPendingReviews(reviewer, group, Boolean(current.refreshed_at), unavailable);
-  }
+  const updatePendingReviews = configurePendingReviews();
 
   function renderWorkload() {
     if (current.refreshed_at) renderReviewers(groups, favorites, expanded, toggleFavorite, order);
   }
 
-  function updateGroups() {
+  function updateReviewerViews() {
     groups = reviewerGroups(current.prs, current.stats, favorites);
     const handles = groups.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
     $("reviewer-handles").replaceChildren(...handles.map((handle) => new Option(handle, handle)));
     renderWorkload();
+    updatePendingReviews(groups, "ready");
   }
 
   function changeSort(column, direction) {
@@ -418,7 +452,7 @@ function startReviewQueue() {
     if (favorites.has(key)) favorites.delete(key);
     else favorites.add(key);
     localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
-    updateGroups();
+    updateReviewerViews();
     if (document.activeElement === document.body) $("search").focus({ preventScroll: true });
   }
 
@@ -427,8 +461,7 @@ function startReviewQueue() {
     const changed = JSON.stringify(next) !== JSON.stringify(current);
     current = next;
     if (current.refreshed_at && changed) {
-      updateGroups();
-      renderPending();
+      updateReviewerViews();
       renderOtherQueues(current.prs);
     }
     renderSyncStatus(current);
@@ -436,8 +469,7 @@ function startReviewQueue() {
 
   async function refresh() {
     clearTimeout(timer);
-    unavailable = false;
-    if (!current.refreshed_at) renderPending();
+    if (!current.refreshed_at) updatePendingReviews(groups, "loading");
     $("refresh").disabled = true;
     try {
       await loadQueue();
@@ -450,10 +482,9 @@ function startReviewQueue() {
     } catch (error) {
       $("updated").textContent = `${error.message}${current.refreshed_at ? " Showing the last loaded queue." : ""}`;
       if (!current.refreshed_at) {
-        unavailable = true;
-        renderPending();
+        updatePendingReviews(groups, "unavailable");
         $("reviewers").replaceChildren();
-        emptyMessage($("reviewers"), "Queue unavailable.");
+        emptyMessage($("reviewers"), QUEUE_UNAVAILABLE_MESSAGE);
       }
       return;
     } finally {
@@ -461,24 +492,6 @@ function startReviewQueue() {
     }
   }
 
-  reviewerInput.value = reviewer;
-  reviewerInput.addEventListener("input", () => reviewerInput.setCustomValidity(""));
-  $("reviewer-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const handle = normalizeHandle(reviewerInput.value);
-    if (!handle) {
-      reviewerInput.setCustomValidity("Enter a GitHub handle, such as @octocat.");
-      reviewerInput.reportValidity();
-      return;
-    }
-    reviewer = handle;
-    reviewerInput.value = handle;
-    localStorage.setItem(REVIEWER_KEY, handle);
-    const queueUrl = new URL(window.location.href);
-    queueUrl.searchParams.set("reviewer", handle);
-    window.history.replaceState(null, "", queueUrl);
-    renderPending();
-  });
   $("refresh").addEventListener("click", refresh);
   $("search").addEventListener("input", renderWorkload);
   for (const [column, { label, direction }] of Object.entries(sortColumns)) {
