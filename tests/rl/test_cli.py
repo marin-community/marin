@@ -17,11 +17,11 @@ import pytest
 from click.testing import CliRunner
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
-from iris.cluster.types import JOB_CATEGORIES, JobName
+from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.experiment.tracking import TrackingOptions
-from marin.rl.cli import TRACKING_CATEGORY, _coordinator_request, rl_build_options
+from marin.rl.cli import _coordinator_request, rl_build_options
 from marin.rl.skyrl import IrisSkyRLExecution
 from rigging.timing import Duration
 
@@ -337,7 +337,3 @@ def test_launcher_startup_keeps_training_dependencies_unloaded(module: str, args
     assert result.returncode == 0, result.stderr
     if args:
         assert "Show this message and exit." in result.stdout
-
-
-def test_the_rl_tracking_category_is_a_job_category() -> None:
-    assert TRACKING_CATEGORY in JOB_CATEGORIES

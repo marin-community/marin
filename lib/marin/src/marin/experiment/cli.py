@@ -41,11 +41,12 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import click
+from iris.cli.tracking import tracking_options
 
 from marin.execution.artifact import is_mutable_version, validate_version
 from marin.execution.build_context import BuildContext, VersionCodex, build_context
 from marin.execution.lazy import ArtifactStep, lower, run
-from marin.experiment.tracking import TrackingOptions, tracking_options
+from marin.experiment.tracking import TrackingOptions
 
 BuildResult = ArtifactStep | Mapping[str, ArtifactStep] | list[ArtifactStep] | tuple[ArtifactStep, ...]
 
