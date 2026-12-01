@@ -30,12 +30,12 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
-| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, about 6 hours. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
-| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, about 6 hours plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires the [Daytona evaluation account and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
+| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, about 6 hours in a 12-hour job; continue a longer run with `--resume`. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
+| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, about 14 hours in a 24-hour job, plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires the [Daytona evaluation account and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s medium presets run two updates and its long presets run 120 updates.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |

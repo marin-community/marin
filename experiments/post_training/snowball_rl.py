@@ -358,6 +358,7 @@ _TRAIN_LONG = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=100,
     measured=range(1, 101),
+    budget="about 6 h; about 230 H100-h",
     tasks_input="optional",
     accepts_init=True,
     checkpoint_every=10,
@@ -546,6 +547,9 @@ _PRESETS = (
     replace(
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
+        # Eleven agentic checkpoint evaluations of about 47 minutes each run inside the training job.
+        recipe=replace(_TRAIN_LONG.recipe, layout=replace(_TRAIN_LONG.recipe.layout, job_timeout_seconds=24 * 3600)),
+        budget="about 14 h; about 570 H100-h plus Daytona sandboxes",
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),
     ),

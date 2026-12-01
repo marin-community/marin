@@ -266,7 +266,11 @@ _LEARNING_MEDIUM = replace(
     objectives=(_LEARNING_SCORE,),
 )
 
-_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS)
+# Agentic updates and their checkpoint cohorts take about an hour, so 30 updates fit the 48-hour job.
+_AGENTIC_UPDATES = 30
+_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
+    _AGENTIC_UPDATES
+)
 
 MOCHI = ModelPresets(
     model="mochi",
@@ -278,7 +282,9 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS),
+        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
+            _AGENTIC_UPDATES
+        ),
     ),
     namespace="mochi-rl",
     default_export_marker=MODEL_MANIFEST_FILENAME,
