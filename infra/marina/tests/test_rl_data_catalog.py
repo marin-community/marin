@@ -152,12 +152,9 @@ from infra.marina.apps.rl_data_catalog.load_rollouts import load_rollouts
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID, PRODUCTION_APP_ID, prepare_preview
 from infra.marina.apps.rl_data_catalog.release_curriculum import check_curriculum_document
 from infra.marina.apps.rl_data_catalog.release_evidence import (
-    HISTORY_PIPELINE_BATCH,
     catalog_state,
     projected_duplicate_inventory,
-    retained_packet_checksums,
     stored_duplicate_groups,
-    verify_preservation,
 )
 from infra.marina.apps.rl_data_catalog.release_gateway import CandidateApi
 from infra.marina.apps.rl_data_catalog.role_projection import ManifestReference
@@ -187,126 +184,6 @@ from lib.taskcompendium.tests.decontamination_fixtures import decontamination_ev
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
 
 pytestmark = pytest.mark.usefixtures("isolated_admission_census")
-
-
-def test_history_checksums_cover_each_confidence_load_and_detect_archived_edits(catalog_query, tmp_path):
-    root = str(tmp_path / "confidence-history")
-    publish_sample(root, "confidence-history")
-    load_catalog(CurationCatalog(root), catalog_query)
-    for load in ("archived", "current", "empty"):
-        catalog_query(
-            "INSERT INTO curriculum_loads(load_id,release_id,release_uri,manifest) "
-            "VALUES (:load,:load,'s3://fixture/release.json','{}')",
-            {"load": load},
-        )
-    catalog_query(
-        "INSERT INTO curriculum_confidence VALUES "
-        "('archived','z','placement','math','algebra',ARRAY[9,3]),"
-        "('archived','a','denominator','','',ARRAY[10,10]),"
-        "('current','a','denominator','','',ARRAY[11,11])",
-        {},
-    )
-    expected = catalog_query(
-        "SELECT l.load_id,"
-        "(SELECT COUNT(*) FROM curriculum_confidence v WHERE v.load_id=l.load_id) AS vectors,"
-        "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(v)::text),'' ORDER BY v.scope_id,v.metric,"
-        "v.subject_id,v.node_id),'')) FROM curriculum_confidence v WHERE v.load_id=l.load_id) AS checksum "
-        "FROM curriculum_loads l ORDER BY l.load_id",
-        {},
-    )["rows"]
-    observed_loads = []
-
-    def bounded_query(sql, parameters):
-        if "FROM curriculum_confidence" in sql:
-            assert parameters.get("load_id") in {"archived", "current", "empty"}
-            observed_loads.append(parameters["load_id"])
-        return catalog_query(sql, parameters)
-
-    before = catalog_state(bounded_query)
-    assert before["confidence_vectors"] == expected
-    assert observed_loads == ["archived", "current", "empty"]
-    catalog_query("UPDATE curriculum_confidence SET instances=ARRAY[8,3] WHERE load_id='archived' AND scope_id='z'", {})
-    with pytest.raises(ValueError, match="Historical confidence_vectors"):
-        verify_preservation(before, catalog_state(bounded_query))
-
-
-def test_release_gate_preserves_archived_packets_even_during_an_explicit_catalog_refresh(
-    catalog_database, catalog_query, tmp_path
-):
-    root = str(tmp_path / "release-catalog")
-    publish_sample(root, "before")
-    load_catalog(CurationCatalog(root), catalog_query)
-    before = catalog_state(catalog_query)
-    verify_preservation(before, catalog_state(catalog_query))
-    assert before["archives"][0]["sources"] == 1
-    assert before["archives"][0]["packets"] == 3
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_sources SET duplicate_group='{}'::jsonb"))
-    with pytest.raises(ValueError):
-        verify_preservation(before, catalog_state(catalog_query))
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_sources SET duplicate_group=NULL"))
-    verify_preservation(before, catalog_state(catalog_query))
-    publish_sample(root, "after")
-    load_catalog(CurationCatalog(root), catalog_query)
-    after = catalog_state(catalog_query)
-    retained = {row["load_id"]: row for row in after["archives"]}
-    for archive in before["archives"]:
-        assert retained[archive["load_id"]] == archive
-    with pytest.raises(ValueError):
-        verify_preservation(before, after)
-    verify_preservation(before, after, refresh_snapshot="after")
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_packets SET packet=packet || ' '"))
-    with pytest.raises(ValueError):
-        verify_preservation(before, catalog_state(catalog_query), refresh_snapshot="after")
-
-
-def test_history_packet_batches_preserve_distinct_variants_across_loads(catalog_database, catalog_query):
-    packets = []
-    for pipeline in range(HISTORY_PIPELINE_BATCH + 3):
-        for load in ("older", "current"):
-            packets.extend(
-                [
-                    {
-                        "load_id": load,
-                        "pipeline_key": f"pipeline-{pipeline:02}",
-                        "task_id": "same",
-                        "packet": "identical",
-                    },
-                    {"load_id": load, "pipeline_key": f"pipeline-{pipeline:02}", "task_id": "changed", "packet": load},
-                ]
-            )
-    with catalog_database.begin() as connection:
-        connection.execute(text("INSERT INTO atlas_packets VALUES (:load_id,:pipeline_key,:task_id,:packet)"), packets)
-    statements = []
-
-    def query(sql, parameters):
-        statements.append((sql, parameters))
-        return catalog_query(sql, parameters)
-
-    actual = retained_packet_checksums(query)
-    expected = []
-    for pipeline in sorted({row["pipeline_key"] for row in packets}):
-        variants = sorted(
-            {
-                (row["task_id"], hashlib.md5(row["packet"].encode()).hexdigest())
-                for row in packets
-                if row["pipeline_key"] == pipeline
-            }
-        )
-        expected.append(
-            {
-                "pipeline_key": pipeline,
-                "packets": len(variants),
-                "checksum": hashlib.md5("".join(digest for _, digest in variants).encode()).hexdigest(),
-            }
-        )
-    assert actual == expected
-    checksums = [(sql, values) for sql, values in statements if "md5(packet)" in sql]
-    assert len(checksums) == 2
-    assert all(0 < len(values) <= HISTORY_PIPELINE_BATCH for _, values in checksums)
-    assert {key for _, values in checksums for key in values.values()} == {row["pipeline_key"] for row in packets}
 
 
 def catalog_backend_map(catalog: CurationCatalog) -> BackendSurvey:
@@ -3701,8 +3578,8 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
     assert first["excluded_empty_sources"] == ["Marin:empty"]
     assert load_identity(reference, catalog_query) == first
     after = catalog_state(catalog_query)
-    assert before["archives"] == after["archives"]
-    assert before["packets"] == after["packets"]
+    assert before.selected == after.selected
+    assert before.curriculum == after.curriculum
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         rows = {row["id"]: row for row in client.get("/sources").json()["sources"]}
         assert rows["AI-MO:numina_math"]["duplicate_group"] is None

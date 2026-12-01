@@ -209,9 +209,9 @@ at automatic widths. Package verification compares every tracked packaged input
 against the landed cut, applying only the preview preparation transformations.
 
 Preflight and hosted verification read the selected load IDs before and after
-browser work. Postgres seals catalog loads at lifecycle completion or selection
-and curriculum loads at selection. The release migration also seals existing
-published load pairs. Correct sealed data by staging and selecting a new load.
+browser work. Postgres seals the catalog and curriculum named in each publication
+record. The release migration also seals existing publications. Correct
+published data by staging and publishing a new load.
 
 A filtered-out canonical source leaves its eligible group members unfolded.
 The checker rejects sibling folding without the canonical representative.
@@ -285,9 +285,8 @@ hashes and seeds against the frozen catalog. It excludes reviews touching
 current empty populations, retains the full survey reference and records that
 exclusion. Any other input mismatch aborts selection. Repeating an identical
 load is safe; conflicting stored reviews fail. Pass
-`--identity-measurement "$SURVEY_SHA256"` to the preflight checker to require that
-exact measurement. Its selected pointer and every archived review checksum are
-then covered by the hosted baseline.
+`--identity-measurement "$SURVEY_SHA256"` to bind the preflight and hosted checks
+to that selected measurement.
 
 The release identity composer reads target pair reviews from the targets' pinned
 registry documents. It preserves a fresh review only when both endpoints match

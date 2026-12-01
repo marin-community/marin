@@ -368,7 +368,7 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
 
 
 def published_lifecycle(published: PublishedRelease) -> tuple[dict | None, list[str]]:
-    """Read the frozen inventory and report evidence gaps for the next cut."""
+    """Return the frozen inventory and its evidence gaps, or no inventory for a legacy cut."""
     if published.lifecycle_schema_version != 1:
         return None, []
     assert published.canonical.lifecycle is not None

@@ -925,9 +925,10 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             resources.callback(reader.candidate_api.close)
         receipt.gate = "catalog-selection-baseline"
         before = catalog_state(query)
+        load_id = before.selected["load_id"]
         if args.identity_measurement:
-            selected = [row for row in before["identity_selection"] if row["load_id"] == before["selected"]["load_id"]]
-            if selected != [{"load_id": before["selected"]["load_id"], "measurement_id": args.identity_measurement}]:
+            selected = [row for row in before.identity_selection if row["load_id"] == load_id]
+            if selected != [{"load_id": load_id, "measurement_id": args.identity_measurement}]:
                 raise ValueError("Selected overlap evidence differs from the explicitly pinned measurement")
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
@@ -936,12 +937,12 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
                     projected_sources(
                         actual,
                         counts,
-                        license_receipts=selected_license_receipts(query, before["selected"]["load_id"]),
+                        license_receipts=selected_license_receipts(query, load_id),
                     ),
                     query,
                 ),
                 query,
-                before["selected"]["load_id"],
+                load_id,
             )
         else:
             if baseline is None:
@@ -954,7 +955,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.gate = "curriculum-api-invariants"
         receipt.api_invariants = curriculum_invariants(reader.get, reader.get("api/curriculum/releases")["releases"])
         lifecycle = reader.get("api/source-statuses")
-        database = query(LIFECYCLE_SELECT, {"load_id": before["selected"]["load_id"]})["rows"][0]
+        database = query(LIFECYCLE_SELECT, {"load_id": load_id})["rows"][0]
         if (
             require_lifecycle_counts(lifecycle) != database["counts"]
             or reader.get("api/sources")["counts"] != database["counts"]
@@ -967,7 +968,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             receipt.api_invariants["curriculum_latency"] = curriculum_latency(
                 reader, reader.get("api/curriculum/releases")["releases"]
             )
-        stored_groups = stored_duplicate_groups(query, before["selected"]["load_id"])
+        stored_groups = stored_duplicate_groups(query, load_id)
         if baseline:
             verify_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
             provenance = reader.get("bundled-model-provenance.json")

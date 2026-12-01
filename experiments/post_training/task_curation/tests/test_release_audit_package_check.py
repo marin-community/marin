@@ -638,7 +638,11 @@ def _preflight_receipt_document(revision: str, production_version: int = 41) -> 
         "production_version": production_version,
         "preview_base_version": 7,
         "package": {},
-        "evidence_before": {},
+        "evidence_before": {
+            "selected": {"load_id": "example", "snapshot_id": "example"},
+            "curriculum": [],
+            "identity_selection": [],
+        },
         "expected_sources": {},
         "browser": {},
         "api_invariants": {},

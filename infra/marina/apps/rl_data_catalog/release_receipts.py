@@ -44,6 +44,13 @@ class ReleaseFailure:
     message: str
 
 
+@dataclass(frozen=True)
+class CatalogSelections:
+    selected: dict[str, str]
+    curriculum: list[dict[str, str | None]]
+    identity_selection: list[dict[str, str]]
+
+
 @dataclass
 class ReleaseReceipt:
     phase: Literal["preflight", "hosted", "postpublish"]
@@ -62,8 +69,8 @@ class ReleaseReceipt:
     preview_base_version: int | None = None
     commands: list[CommandResult] = field(default_factory=list)
     package: dict[str, Any] | None = None
-    evidence_before: dict[str, Any] | None = None
-    evidence_after: dict[str, Any] | None = None
+    evidence_before: CatalogSelections | None = None
+    evidence_after: CatalogSelections | None = None
     expected_sources: dict[str, Any] | None = None
     browser: dict[str, Any] | None = None
     api_invariants: dict[str, Any] | None = None
@@ -83,7 +90,7 @@ class PreflightBaseline(BaseModel):
     production_version: int
     preview_base_version: int
     package: dict[str, Any]
-    evidence_before: dict[str, Any]
+    evidence_before: CatalogSelections
     expected_sources: dict[str, Any]
     browser: dict[str, Any]
     api_invariants: dict[str, Any]

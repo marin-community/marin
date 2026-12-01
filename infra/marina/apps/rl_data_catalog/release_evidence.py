@@ -9,6 +9,7 @@ from typing import Any
 
 from taskcompendium.source_fingerprints import DuplicateReview
 
+from .release_receipts import CatalogSelections
 from .server.derived_contract import contract_projection
 from .server.duplicate_folding import (
     SourceStanding,
@@ -167,7 +168,7 @@ def stored_duplicate_groups(query: SqlQuery, load_id: str) -> list[dict[str, Any
     )
 
 
-def catalog_state(query: SqlQuery) -> dict[str, Any]:
+def catalog_state(query: SqlQuery) -> CatalogSelections:
     """Read the release selections in one database snapshot."""
     state = query(
         """
@@ -181,14 +182,15 @@ def catalog_state(query: SqlQuery) -> dict[str, Any]:
     )["rows"]
     if len(state) != 1:
         raise ValueError("Atlas has no unique selected catalog")
-    return state[0]
+    return CatalogSelections(**state[0])
 
 
-def verify_preservation(before: dict[str, Any], after: dict[str, Any], *, refresh_snapshot: str | None = None) -> None:
+def verify_preservation(
+    before: CatalogSelections, after: CatalogSelections, *, refresh_snapshot: str | None = None
+) -> None:
     """Require a release to retain its selections or select the intended snapshot."""
     if refresh_snapshot is None:
-        for field in ("selected", "curriculum", "identity_selection"):
-            if before[field] != after[field]:
-                raise ValueError(f"{field} changed during a code-only release")
-    elif after["selected"]["snapshot_id"] != refresh_snapshot:
+        if before != after:
+            raise ValueError("Atlas selections changed during a code-only release")
+    elif after.selected["snapshot_id"] != refresh_snapshot:
         raise ValueError("Selected catalog does not match the explicitly intended refresh")

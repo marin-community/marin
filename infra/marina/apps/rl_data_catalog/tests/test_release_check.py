@@ -143,7 +143,11 @@ def test_release_cli_persists_failed_gate_receipt_and_exits_nonzero(
                 "source_revision": "a" * 40 if failure == "covered" else "b" * 40,
                 "preview_base_version": 1,
                 "package": {},
-                "evidence_before": {},
+                "evidence_before": {
+                    "selected": {"load_id": "example", "snapshot_id": "example"},
+                    "curriculum": [],
+                    "identity_selection": [],
+                },
                 "expected_sources": {},
                 "browser": {},
                 "api_invariants": {},

@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.release_stages.published_release im
     PublishedCut,
     published_lifecycle,
 )
+from infra.marina.apps.rl_data_catalog.server.load_seals import LoadKind
 
 
 @dataclass(frozen=True)
@@ -35,13 +36,19 @@ class PublishedProjectionAudit:
 
 
 def published_load_findings(cut: PublishedCut, query: Query) -> list[str]:
+    """Report missing seals for the catalog and curriculum pinned by the publication."""
     sealed = query(
         "SELECT kind FROM atlas_load_seals WHERE sealed AND "
-        "((kind='catalog' AND load_id=:catalog) OR (kind='curriculum' AND load_id=:curriculum))",
-        {"catalog": cut.release.catalog_load_id, "curriculum": cut.release.curriculum_load_id},
+        "((kind=:catalog_kind AND load_id=:catalog) OR (kind=:curriculum_kind AND load_id=:curriculum))",
+        {
+            "catalog_kind": LoadKind.CATALOG,
+            "curriculum_kind": LoadKind.CURRICULUM,
+            "catalog": cut.release.catalog_load_id,
+            "curriculum": cut.release.curriculum_load_id,
+        },
     )["rows"]
     kinds = {row["kind"] for row in sealed}
-    return [f"published {kind} load is unsealed" for kind in ("catalog", "curriculum") if kind not in kinds]
+    return [f"published {kind} load is unsealed" for kind in LoadKind if kind not in kinds]
 
 
 def audit_published_projections(
