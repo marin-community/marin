@@ -10,6 +10,7 @@ import logging
 import threading
 from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from functools import partial
 from types import MappingProxyType
 from typing import Any
@@ -102,6 +103,8 @@ from taskcompendium.models import (
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
+
+from marin.rollouts.attempt_watch import AttemptWatch
 
 logger = logging.getLogger(__name__)
 
@@ -1029,6 +1032,7 @@ async def run_evaluation(
             asyncio.Queue(maxsize=config.concurrency * 2)
         )
         failures = 0
+        watch = AttemptWatch()
 
         async def dispatch(
             protocol: EvaluationProtocol,
@@ -1144,26 +1148,32 @@ async def run_evaluation(
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
                 assert transport is not None and selection.max_tokens is not None
-                outcome = await _score_rollout(
-                    case,
-                    protocol,
-                    config,
-                    transport,
-                    writer,
-                    attempt,
-                    selection.max_tokens,
-                    machine_factories=machine_factories,
-                    harnesses=harnesses,
-                    judge_connection=judge_connection,
-                    retry_turn=retry_turn,
-                    stored=stored,
-                )
+                name = f"{case.item.source_row} trial {trial}"
+                with watch.running(name) if isinstance(case.item.operation, AgentEpisode) else nullcontext():
+                    outcome = await _score_rollout(
+                        case,
+                        protocol,
+                        config,
+                        transport,
+                        writer,
+                        attempt,
+                        selection.max_tokens,
+                        machine_factories=machine_factories,
+                        harnesses=harnesses,
+                        judge_connection=judge_connection,
+                        retry_turn=retry_turn,
+                        stored=stored,
+                    )
                 failures += outcome is Outcome.INFRA_ERROR
 
-        async with asyncio.TaskGroup() as group:
-            group.create_task(produce())
-            for _ in range(config.concurrency):
-                group.create_task(consume())
+        reports = asyncio.create_task(watch.log_reports())
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(produce())
+                for _ in range(config.concurrency):
+                    group.create_task(consume())
+        finally:
+            reports.cancel()
         if failures:
             raise EvaluationInfrastructureError(
                 f"{failures} evaluation attempts failed; their raw evidence is saved for resume"
