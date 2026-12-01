@@ -29,7 +29,7 @@ Print the plan by running `python -m experiments.post_training.snowball_sft --pr
 uv run python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run --detach
 ```
 
-The coordinator receives `MARIN_PREFIX`, `HF_TOKEN`, `WANDB_API_KEY` and `WANDB_ENTITY` from the launching environment, plus the source commit as `GIT_COMMIT`. Pass `--cluster` to place it elsewhere. The launcher prints the coordinator's job ID and the export's `NAME@VERSION`; start RL from it with `--init NAME@VERSION`. Without `--detach`, `--run` trains from the launching process and waits.
+The coordinator receives `MARIN_PREFIX`, `HF_TOKEN`, `WANDB_API_KEY` and `WANDB_ENTITY` from the launching environment, plus the source commit as `GIT_COMMIT`. Pass `--cluster` to place it elsewhere. The launcher prints the coordinator's job ID and the artifact's `NAME@VERSION`; when that artifact is an HF export, start RL from it with `--init NAME@VERSION`. Without `--detach`, `--run` trains from the launching process and waits.
 
 The coordinator and workers need the same storage and Hugging Face credentials. The completed training artifact is recorded under `checkpoints/snowball-openthoughts-agent-sft` in `MARIN_PREFIX`. Change the `SFTSpec` fields in the recipe to choose a different step count, batch size, or context length; increasing context length requires a separate memory and attention validation.
 

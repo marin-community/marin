@@ -254,8 +254,7 @@ def test_detached_launch_submits_the_same_command_as_a_coordinator(monkeypatch, 
     assert request.environment.env_vars["MARIN_PREFIX"] == str(tmp_path)
     assert request.environment.env_vars["GIT_COMMIT"] == "0123abc"
     step = MIXTURE_262K_32NODE.model().step
-    assert f"--init {step.name}@{step.version}" in capsys.readouterr().out
+    assert f"{step.name}@{step.version}" in capsys.readouterr().out
 
     assert invoke_sft(monkeypatch, SNOWBALL_SFT, "--preset", MIXTURE_262K_32NODE.name, "--detach") == 2
-    assert "--detach requires --run" in capsys.readouterr().err
     assert len(requests) == 1

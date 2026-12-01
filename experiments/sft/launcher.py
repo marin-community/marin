@@ -1014,14 +1014,17 @@ def detach_options(fn: Callable[..., None]) -> Callable[..., None]:
 
 
 def submit_detached_launch(step: ArtifactStep, *, run: bool, cluster: str | None) -> None:
-    """Submit a detached coordinator for ``step`` and print what RL needs to start from it."""
+    """Submit a detached coordinator for ``step`` and print the artifact it will write.
+
+    When ``step`` is an HF export, RL starts from it with ``--init NAME@VERSION``.
+    """
     if not run:
         raise click.UsageError("--detach requires --run")
     if cluster is None:
         raise click.UsageError("--detach requires --cluster for a preset without a target cluster")
     job_id = coordinator.submit_detached(cluster=cluster, name=step.name.rsplit("/", 1)[-1])
     click.echo(f"submitted SFT coordinator {job_id} on {cluster}")
-    click.echo(f"export: {step.name}@{step.version} (start RL with --init {step.name}@{step.version})")
+    click.echo(f"artifact: {step.name}@{step.version}")
 
 
 def run_sft_cli(spec: SFTSpec) -> None:
