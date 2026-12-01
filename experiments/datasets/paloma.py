@@ -52,6 +52,7 @@ def paloma_dataset(
     tag: str = "llama3",
     raw_prefix: str = _PALOMA_RAW,
     version: str = _PALOMA_VERSION,
+    pin_prefix: str | None = None,
 ) -> ArtifactStep[TokenizedCache]:
     """One Paloma subset as a validation handle.
 
@@ -62,13 +63,19 @@ def paloma_dataset(
     ``raw_prefix`` selects the raw source: the out-of-region pinned download (default) or the in-region
     detokenized reconstruction (``_PALOMA_DETOK_RAW``). Pair the detok prefix with a fresh ``version``
     so a new-tokenizer build writes a clean cache instead of colliding with a failed prior stub.
+
+    ``pin_prefix`` (a storage prefix such as ``s3://marin-us-east-02a/marin``) reuses the cache already
+    built under that prefix instead of tokenizing under the run's own prefix, for regions whose raw
+    Paloma download or cache is missing.
     """
+    name = f"paloma/{subset}-{tag}"
     return tokenized(
-        f"paloma/{subset}-{tag}",
+        name,
         tokenizer=tokenizer,
         version=version,
         paths=[f"{raw_prefix}/{_PALOMA_SUBSETS[subset]}/val/val*.jsonl.gz"],
         validation=True,
+        pin=None if pin_prefix is None else f"{pin_prefix}/{name}/{version}",
     )
 
 
@@ -78,10 +85,13 @@ def paloma_datasets(
     tag: str = "llama3",
     raw_prefix: str = _PALOMA_RAW,
     version: str = _PALOMA_VERSION,
+    pin_prefix: str | None = None,
 ) -> dict[str, ArtifactStep[TokenizedCache]]:
     """All Paloma subsets, keyed by subset name."""
     return {
-        subset: paloma_dataset(subset, tokenizer=tokenizer, tag=tag, raw_prefix=raw_prefix, version=version)
+        subset: paloma_dataset(
+            subset, tokenizer=tokenizer, tag=tag, raw_prefix=raw_prefix, version=version, pin_prefix=pin_prefix
+        )
         for subset in _PALOMA_SUBSETS
     }
 
