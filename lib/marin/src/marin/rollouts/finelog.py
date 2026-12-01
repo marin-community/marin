@@ -50,7 +50,7 @@ class RolloutLog:
 
 @asynccontextmanager
 async def rollout_log(*, phase: str, content_fraction: float) -> AsyncIterator[RolloutLog | None]:
-    """Open the rollout tables under Iris, and flush them on exit; yield ``None`` outside Iris or without Finelog."""
+    """Open the rollout tables under Iris, and flush them on exit; yield ``None`` outside Iris."""
     runtime = runtime_telemetry.resolve(
         run_id=os.environ.get(RUN_ID_ENV), execution_uid=os.environ.get(RUN_ATTEMPT_ID_ENV)
     )
@@ -60,19 +60,9 @@ async def rollout_log(*, phase: str, content_fraction: float) -> AsyncIterator[R
         return
     if RUN_ID_ENV not in os.environ:
         logger.info("%s is not set; rollout events carry this job's run %s", RUN_ID_ENV, runtime.attributes["run_id"])
-    try:
-        client = LogClient.connect(runtime.endpoint, resolver=runtime.resolver)
-    except Exception:
-        logger.warning("could not connect to Finelog; writing no rollout events", exc_info=True)
-        yield None
-        return
-    try:
-        log = FinelogRolloutLog(client)
-    except Exception:
-        client.close()
-        logger.warning("could not open the rollout event tables; writing no rollout events", exc_info=True)
-        yield None
-        return
+    # Finelog registers the tables and sends rows in the background; ``flush`` logs the rows it did not confirm.
+    client = LogClient.connect(runtime.endpoint, resolver=runtime.resolver)
+    log = FinelogRolloutLog(client)
     scope = RolloutScope(
         run_id=runtime.attributes["run_id"],
         run_attempt_id=runtime.attributes["execution_uid"],

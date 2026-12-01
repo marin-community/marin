@@ -87,26 +87,14 @@ async def test_outside_iris_nothing_is_written(monkeypatch):
         assert log is None
 
 
-async def test_an_unreachable_finelog_writes_nothing(monkeypatch):
-    _iris(monkeypatch, attempt_uid="worker")
-
-    def refuse(*_args, **_kwargs):
-        raise ConnectionError("no log server")
-
-    monkeypatch.setattr(finelog.LogClient, "connect", refuse)
-    async with rollout_log(phase="eval", content_fraction=1.0) as log:
-        assert log is None
-
-
-async def test_a_client_whose_tables_fail_to_open_is_closed(monkeypatch):
+async def test_rows_finelog_does_not_confirm_end_the_run_and_close_the_client(monkeypatch):
     client = _iris(monkeypatch, attempt_uid="worker")
+    monkeypatch.setattr(_Table, "flush", lambda self, timeout=None: FlushResult.TIMEOUT)
 
-    def refuse(*_args, **_kwargs):
-        raise ValueError("schema conflict")
-
-    monkeypatch.setattr(client, "get_table", refuse)
     async with rollout_log(phase="eval", content_fraction=1.0) as log:
-        assert log is None
+        assert log is not None
+        await _write_one_event(log)
+
     assert client.closed
 
 
