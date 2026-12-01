@@ -79,8 +79,14 @@ class AuthorityService:
     actor: str
     audience: str = "atlas-authority"
 
-    def enroll(self, request_id: UUID, generation: int, enrollment_secret: str) -> UUID:
-        """Persist one enrollment grant for a dispatched generation."""
+    def enroll(
+        self, request_id: UUID, generation: int, enrollment_secret: str, operations: list[str] | None = None
+    ) -> UUID:
+        """Persist one enrollment grant for a dispatched generation.
+
+        The flip_pointer operation is separately granted publish scope and is
+        never part of the default stage set.
+        """
         with self.engine.begin() as connection:
             enrollment = connection.execute(
                 text("SELECT atlas_ledger.enroll_authority_request(:request,:generation,:hash,:ops,:audience,:secs)"),
@@ -88,7 +94,7 @@ class AuthorityService:
                     "request": str(request_id),
                     "generation": generation,
                     "hash": _digest(enrollment_secret),
-                    "ops": [CLAIM_OPERATION, RENEW_OPERATION, APPEND_OPERATION],
+                    "ops": operations or [CLAIM_OPERATION, RENEW_OPERATION, APPEND_OPERATION],
                     "audience": self.audience,
                     "secs": ENROLLMENT_LIFETIME_SECONDS,
                 },
@@ -105,6 +111,7 @@ class AuthorityService:
         enrollment_secret: str,
         supervisor_key: str,
         invocation_id: UUID | None = None,
+        operations: list[str] | None = None,
     ) -> DispatchClaim:
         """Authenticate the enrollment, win the claim, mint the capability.
 
@@ -135,7 +142,7 @@ class AuthorityService:
                 )
                 if claimed is None:
                     raise AuthorityRefusal("the stored grants do not authorize this claim")
-                self._mint_capability_in(connection, claimed, enrollment_hash, fingerprint)
+                self._mint_capability_in(connection, claimed, enrollment_hash, fingerprint, operations)
                 self._record_in(
                     connection,
                     enrollment_hash,
@@ -191,27 +198,88 @@ class AuthorityService:
             raise AuthorityRefusal(f"command {command!r} is not in the closed union")
         return f"accepted:{command}:{_digest(body)[:16]}"
 
-    def flip_pointer(self, fence: DispatchFence) -> None:
-        """Publish scope is separately granted; the prototype refuses it."""
-        self._possess(
-            None, self._capability(fence), uuid4(), "flip_pointer", _digest("flip"), _challenge(uuid4()), FLIP_OPERATION
-        )
-        raise AuthorityRefusal("flip_pointer requires a prepared release binding with separately granted publish scope")
+    def flip_pointer(self, fence: DispatchFence, binding_id: UUID, *, invocation_id: UUID | None = None) -> int:
+        """Publish through a prepared binding whose loads are both sealed.
+
+        The capability must carry the separately granted flip_pointer
+        operation; possession is verified read-only, then the pointer flip and
+        its invocation receipt commit in one transaction. An unsealed pair is
+        a typed refusal.
+        """
+        invocation_id = invocation_id or uuid4()
+        capability = self._capability(fence, FLIP_OPERATION)
+        body = _digest(f"flip_pointer:{binding_id}")
+        challenge = _challenge(invocation_id)
+        self._possess(None, capability, invocation_id, "flip_pointer", body, challenge, FLIP_OPERATION)
+        try:
+            with self.engine.begin() as connection:
+                new_revision = connection.execute(
+                    text("SELECT atlas_ledger.flip_release_pointer(:binding,:actor)"),
+                    {"binding": str(binding_id), "actor": self.actor},
+                ).scalar_one()
+                self._record_in(
+                    connection,
+                    None,
+                    capability,
+                    invocation_id,
+                    "flip_pointer",
+                    body,
+                    challenge,
+                    fence.claim_epoch,
+                    fence.incarnation_id,
+                )
+        except DBAPIError as error:
+            code = _sqlstate(error)
+            if code in {"28000", "23514", "40001", "55000"}:
+                raise AuthorityRefusal(_refusal(error)) from error
+            raise
+        return int(new_revision)
+
+    def prepare_publication(
+        self,
+        catalog_load_id: str,
+        curriculum_load_id: str,
+        *,
+        expected_revision: int,
+        manifest_digest: str,
+    ) -> UUID:
+        """Prepare a publication binding; a re-prepare supersedes the pending one."""
+        with self.engine.begin() as connection:
+            binding = connection.execute(
+                text("SELECT atlas_ledger.prepare_publication(:catalog,:curriculum,:revision,:digest,:actor)"),
+                {
+                    "catalog": catalog_load_id,
+                    "curriculum": curriculum_load_id,
+                    "revision": expected_revision,
+                    "digest": manifest_digest,
+                    "actor": self.actor,
+                },
+            ).scalar_one()
+            return UUID(str(binding))
+
+    def invalidate_publication(self, binding_id: UUID) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("SELECT atlas_ledger.invalidate_publication(:binding,:actor)"),
+                {"binding": str(binding_id), "actor": self.actor},
+            )
 
     # internal helpers
 
-    def _capability(self, fence: DispatchFence) -> UUID:
+    def _capability(self, fence: DispatchFence, operation: str | None = None) -> UUID:
         with self.engine.connect() as connection:
             row = connection.execute(
                 text(
                     "SELECT c.id FROM atlas_ledger.authority_capability c "
                     "JOIN atlas_ledger.authority_enrollment e ON e.id=c.enrollment_id "
-                    "WHERE e.request_id=:request AND c.claim_epoch=:epoch AND c.incarnation_id=:incarnation"
+                    "WHERE e.request_id=:request AND c.claim_epoch=:epoch AND c.incarnation_id=:incarnation "
+                    "AND (CAST(:operation AS TEXT) IS NULL OR CAST(:operation AS TEXT) = ANY (c.operations))"
                 ),
                 {
                     "request": str(fence.request_id),
                     "epoch": fence.claim_epoch,
                     "incarnation": str(fence.incarnation_id),
+                    "operation": operation,
                 },
             ).scalar_one_or_none()
         if row is None:
@@ -303,7 +371,12 @@ class AuthorityService:
         return DispatchClaim.model_validate(dict(row))
 
     def _mint_capability_in(
-        self, connection, claimed: DispatchClaim, enrollment_hash: str, fingerprint: str
+        self,
+        connection,
+        claimed: DispatchClaim,
+        enrollment_hash: str,
+        fingerprint: str,
+        operations: list[str] | None = None,
     ) -> AuthorityCapability:
         row = (
             connection.execute(
@@ -318,7 +391,7 @@ class AuthorityService:
                     "epoch": claimed.claim_epoch,
                     "incarnation": str(claimed.incarnation_id),
                     "fingerprint": fingerprint,
-                    "ops": [CLAIM_OPERATION, RENEW_OPERATION, APPEND_OPERATION],
+                    "ops": operations or [CLAIM_OPERATION, RENEW_OPERATION, APPEND_OPERATION],
                     "audience": self.audience,
                     "secs": CAPABILITY_LIFETIME_SECONDS,
                 },

@@ -267,8 +267,8 @@ def test_operation_scope_refuses_append_and_flip(atlas_engine: Engine, service: 
     assert service.append_ledger(first.fence(), "register_output", "payload").startswith("accepted:")
     with pytest.raises(AuthorityRefusal):
         service.append_ledger(first.fence(), "drop_table", "payload")
-    with pytest.raises(AuthorityRefusal, match="capability scope"):
-        service.flip_pointer(first.fence())
+    with pytest.raises(AuthorityRefusal, match="no capability"):
+        service.flip_pointer(first.fence(), binding_id=uuid4())
 
 
 def test_expiry_uses_the_database_clock(atlas_engine: Engine, service: AuthorityService, dispatched):
