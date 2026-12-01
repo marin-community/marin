@@ -5,6 +5,7 @@ const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILAB
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
+const REVIEWED = "reviewed";
 const APPROVED = "approved";
 const PR_META_SEPARATOR = " · ";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
@@ -47,7 +48,7 @@ function queueStatus(pr) {
   if (activity.length) return ["feedback", "Feedback"];
   if (pr.activity == null) return ["checking", "Checking activity"];
   if (pr.reviewStatus === PENDING) return ["first-review", "Needs first review"];
-  return ["reviewed", "Reviewed"];
+  return [REVIEWED, "Reviewed"];
 }
 
 function statusPill(kind, label) {
@@ -334,7 +335,7 @@ function reviewerGroups(prs, stats, favorites) {
     for (const { login, changes_since_review } of pr.reviewed_reviewers ?? []) {
       reviewers.set(login.toLowerCase(), {
         login,
-        status: changes_since_review === true ? PENDING : "reviewed",
+        status: changes_since_review === true ? PENDING : REVIEWED,
         changesSinceReview: changes_since_review,
       });
     }

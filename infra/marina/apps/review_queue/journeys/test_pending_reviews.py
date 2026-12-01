@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import re
 from pathlib import Path
 
 from marina.applets import parse_applet_manifest
@@ -54,9 +53,12 @@ def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Jou
     expect(links).to_have_text(["#2 PR 2", "#1 PR 1"])
     expect(links.first).to_have_attribute("href", f"{PULL_URL}2")
     rows = pending.get_by_role("listitem")
-    expect(rows.nth(0).locator(".status-pill")).to_have_text([re.compile(r"\bUnchanged\b")])
+    unchanged = rows.nth(0)
+    expect(unchanged.locator(".status-pill")).to_have_count(1)
+    expect(unchanged.locator(".status-pill.review-unchanged")).to_be_visible()
     approved = rows.nth(1)
-    expect(approved.locator(".status-pill")).to_have_text(["Approved"])
+    expect(approved.locator(".status-pill")).to_have_count(1)
+    expect(approved.locator(".status-pill.approved")).to_be_visible()
     expect(approved.get_by_text("opened", exact=False)).to_have_attribute("datetime", pulls[0]["created_at"])
     expect(approved.get_by_text("updated", exact=False)).to_have_attribute("datetime", pulls[0]["updated_at"])
     expect(page).to_have_url(bookmark)
