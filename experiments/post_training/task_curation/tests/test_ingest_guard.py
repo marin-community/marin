@@ -20,7 +20,9 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_bundle_allowed,
     assert_checkout_allowed,
     assert_stage_sources_clean,
+    bundle_exclude_pattern,
     checkout_witness,
+    tree_bundle_roots,
 )
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
@@ -249,13 +251,12 @@ def test_resume_cannot_create_a_missing_execution_or_accept_another_worker(check
         frozen_execution(original, original.source_revision, root)
 
 
-def test_the_worker_bundle_keeps_the_root_config_dir(checkout):
+def test_the_worker_bundle_keeps_the_root_config_dir():
     """The slim worker bundle's include pattern keeps the root config/ directory.
 
     lib/rigging's pyproject force-includes ``../../config`` as ``rigging/clusters``
     (the installed-package cluster-config probe); a bundle without it fails the
-    worker's ``uv sync`` at hatchling's forced-include step (the openreasoning
-    prepare died in-region after the LICENSE fix landed).
+    worker's ``uv sync`` at hatchling's forced-include step.
     """
     repo_root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
     assert (repo_root / "config").is_dir()
@@ -296,3 +297,55 @@ def test_the_witness_stays_inside_the_worker_bundle(checkout):
     assert converter.as_posix() in witness.files
     for name in witness.files:
         assert re.search(BUNDLE_EXCLUDE_PATTERN, name) is None, f"witness attests {name} outside the bundle"
+
+
+def test_resume_witness_uses_the_measured_tree_keep_set(checkout, tmp_path):
+    """A resume's witness stays inside the sealed worker's own bundle keep-set.
+
+    A host keep-set can grow past a sealed execution's revision: a
+    host-filtered witness would attest files the sealed worker's bundle drops,
+    and the worker's in-region verify refuses them. The witness must filter
+    with the MEASURED tree's declared roots, not the running host's module
+    constant, so the sealed worker only ever receives a witness its own
+    revision's keep-set accepts.
+    """
+    root, policy = checkout
+    sealed_guard = root / STAGE_DIRECTORY / "guard.py"
+    sealed_guard.parent.mkdir(parents=True, exist_ok=True)
+    sealed_guard.write_text(
+        'BUNDLE_SOURCE_ROOTS = (\n    "experiments/",\n    "lib/",\n    "infra/",\n    "config/",\n)\n'
+    )
+    vendored = root / "vendor/harbor/src/harbor/__init__.py"
+    vendored.parent.mkdir(parents=True)
+    vendored.write_text("VALUE = 1\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Seal the older keep-set with the vendored tree"], cwd=root, check=True)
+    sealed_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    # The host grows its keep-set past the sealed revision's.
+    guard = root / STAGE_DIRECTORY / "guard.py"
+    guard.write_text(
+        "BUNDLE_SOURCE_ROOTS = (\n"
+        '    "experiments/",\n'
+        '    "lib/",\n'
+        '    "infra/",\n'
+        '    "config/",\n'
+        '    "vendor/harbor/src/",\n'
+        ")\n"
+    )
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Grow the host keep-set"], cwd=root, check=True)
+
+    # The host tree attests the vendored file; the sealed revision's own
+    # keep-set drops it, and the resume's witness built from the sealed
+    # checkout must agree with the sealed tree, not the host.
+    assert "vendor/harbor/src/harbor/__init__.py" in checkout_witness(root, policy).files
+    sealed = tmp_path / "sealed-checkout"
+    subprocess.run(["git", "worktree", "add", "--detach", str(sealed), sealed_revision], cwd=root, check=True)
+    try:
+        assert tree_bundle_roots(sealed) == ("experiments/", "lib/", "infra/", "config/")
+        witness = checkout_witness(sealed, policy)
+        assert "vendor/harbor/src/harbor/__init__.py" not in witness.files
+        assert "lib/fixture/src/helper.py" in witness.files
+        assert re.search(bundle_exclude_pattern(tree_bundle_roots(sealed)), "vendor/harbor/src/harbor/__init__.py")
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(sealed)], cwd=root, check=True)

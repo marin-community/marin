@@ -38,12 +38,9 @@ SOURCE_SUFFIXES = frozenset({".py", ".json", ".toml", ".yaml", ".yml", ".sh", ".
 # root config/ rides (lib/rigging's hatchling forced-includes ../../config as
 # rigging/clusters — the worker's uv sync fails without it).
 # Everything else in the repository is excluded so the bundle stops tracking
-# total repository growth — the repo-wide suffix sweep this replaces also
-# re-admitted tests and docs (iris --include overrides the default exclusions),
-# and its weight grew with every lane's landing until it crossed iris's 25MB
-# bundle cap (22.9MB at 15:43 EST to 25.0MB at 21:15 EST on 2026-11-29).
-# checkout_witness filters its tracked-file set with the same pattern: the
-# witness attests exactly what the bundle carries, because the worker
+# total repository growth. checkout_witness reads the MEASURED tree's own
+# declared roots (tree_bundle_roots) and rebuilds this pattern for that tree:
+# the witness attests what that tree's bundle carries, because the worker
 # re-verifies every witness digest against the bundle's checkout in-region.
 BUNDLE_SOURCE_ROOTS = (
     "experiments/",
@@ -57,7 +54,14 @@ BUNDLE_SOURCE_ROOTS = (
 # the pyrefly baseline, and the submission writes its request/landing/resurvey
 # documents at the root — "no slash in the path" carries the whole root file
 # set, so the next root file the witness attests lands without another fix.
-BUNDLE_EXCLUDE_PATTERN = "^(?!(" + "|".join(re.escape(root) for root in BUNDLE_SOURCE_ROOTS) + "|[^/]+$))"
+
+
+def bundle_exclude_pattern(roots: tuple[str, ...]) -> str:
+    """The keep-set roots as the exclusion pattern the submission and witness share."""
+    return "^(?!(" + "|".join(re.escape(root) for root in roots) + "|[^/]+$))"
+
+
+BUNDLE_EXCLUDE_PATTERN = bundle_exclude_pattern(BUNDLE_SOURCE_ROOTS)
 PIN_LITERAL = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
 LOCATION_LITERAL = re.compile(r"(?:s3|gs|hf|file|https?)://[^\s/]+|/(?:Users|home|workspace|tmp)/\S+")
 MEASURED_FIELDS = frozenset(
@@ -171,17 +175,44 @@ def local_source_path(repo_root: Path, name: str) -> Path:
     return path
 
 
-def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
-    """Measure the machinery's Git-visible source/config bytes, including preflight edits.
+def tree_bundle_roots(repo_root: Path) -> tuple[str, ...] | None:
+    """The measured tree's own declared keep-set roots, or ``None`` when it declares none.
 
-    The witness attests exactly the files the worker bundle carries: the tracked
-    source-suffix files inside the bundle's keep-set (the same
-    BUNDLE_EXCLUDE_PATTERN the iris submission excludes with) plus the stage
-    and converter files the policy requires. Files outside the bundle cannot
-    execute in the container, and the worker re-verifies every witness digest
-    against the bundle's checkout in-region — a witness file the bundle drops
-    dies there (the slim bundle dropped the repo's skill YAMLs and the
-    openreasoning prepare died on .agents/skills in-region).
+    A resume measures a checkout of the sealed execution's revision, whose
+    guard may carry an older keep-set than the running host's — the host's
+    keep-set grows over time, and a host-built witness attests files the
+    sealed worker's own verify refuses as drops from its bundle. Trees that
+    predate the keep-set declaration carry no filter of their own and fall
+    back to the running roots.
+    """
+    guard = repo_root / STAGE_DIRECTORY / "guard.py"
+    if not guard.is_file():
+        return None
+    for node in ast.parse(guard.read_text(encoding="utf-8")).body:
+        names: list[str] = []
+        if isinstance(node, ast.Assign):
+            names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        if "BUNDLE_SOURCE_ROOTS" not in names:
+            continue
+        value = node.value if isinstance(node, ast.Assign) else node.value if isinstance(node, ast.AnnAssign) else None
+        if isinstance(value, ast.Tuple) and all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str) for item in value.elts
+        ):
+            return tuple(item.value for item in value.elts)
+    return None
+
+
+def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
+    """Measure a tree's Git-visible source bytes for a witness its worker accepts.
+
+    The witness attests the tracked source-suffix files inside the MEASURED
+    tree's own bundle keep-set plus the stage and converter files the policy
+    requires. The measured tree's declared roots are the authority, not the
+    running host's: a resumed execution's sealed worker verifies this witness
+    against its own revision's keep-set, which may predate the host's, so
+    host-root files the sealed bundle drops must stay unattested.
     """
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
     names = (
@@ -189,25 +220,23 @@ def checkout_witness(repo_root: Path, policy: IngestConfig) -> SourceWitness:
         .decode()
         .split("\0")
     )
-    # Agent-workflow metadata (and every other tracked tree outside the bundle's
-    # keep-set) is subsumed by the BUNDLE_EXCLUDE_PATTERN filter below — the
-    # witness attests exactly what the bundle carries, per the docstring.
+    tree_roots = tree_bundle_roots(repo_root)
+    exclude = bundle_exclude_pattern(tree_roots) if tree_roots is not None else BUNDLE_EXCLUDE_PATTERN
     required = required_source_files(repo_root, policy)
     out_of_bundle = sorted(
         path.relative_to(repo_root).as_posix()
         for path in required
-        if re.search(BUNDLE_EXCLUDE_PATTERN, path.relative_to(repo_root).as_posix()) is not None
+        if re.search(exclude, path.relative_to(repo_root).as_posix()) is not None
     )
     if out_of_bundle:
         raise ValueError(f"required stage or converter files sit outside the worker bundle: {out_of_bundle[:8]}")
     paths = {
         repo_root / name
         for name in names
-        if name and Path(name).suffix in SOURCE_SUFFIXES and re.search(BUNDLE_EXCLUDE_PATTERN, name) is None
-        # iris's collector base drops these same trees before staging: the
-        # witness must filter identically or the container's verify dies on the
-        # first file only one side carries (the capability_driven_envs tests
-        # package died exactly there).
+        if name and Path(name).suffix in SOURCE_SUFFIXES and re.search(exclude, name) is None
+        # iris's collector base drops these trees before staging; the witness
+        # filters identically so the container's verify never sees a file the
+        # bundle drops.
         and DEFAULT_EXCLUDE.search(name) is None
     } | required
     files = {}
