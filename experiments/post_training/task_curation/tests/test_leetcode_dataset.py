@@ -15,6 +15,9 @@ from taskcompendium.runtime.resources import resource_bytes
 from experiments.post_training.task_curation.datasets import leetcode_dataset
 
 NATIVE = json.loads((Path(__file__).parent / "fixtures/leetcode_problem.json").read_text())
+CONFIG_FILENAME = "config.json"
+ANSWER_FILENAME = "answer.txt"
+GRADER_TEST_TIMEOUT = 5
 
 
 def converted(native):
@@ -64,7 +67,7 @@ def rejected(native):
 
 
 def grader_config(task):
-    config = next(resource for resource in task.resources.verifier if resource.path == "config.json")
+    config = next(resource for resource in task.resources.verifier if resource.path == CONFIG_FILENAME)
     return json.loads(resource_bytes(config))
 
 
@@ -99,12 +102,12 @@ def shipped_grader(tmp_path: Path) -> Path:
         (tmp_path / resource.path).write_bytes(resource_bytes(resource))
     entrypoint = PurePosixPath(grader.argv[1])
     script = tmp_path / entrypoint.name
-    config = entrypoint.with_name("config.json")
+    config = entrypoint.with_name(CONFIG_FILENAME)
     # Map the sandbox's absolute input paths into the test directory.
     script.write_text(
         script.read_text()
         .replace(json.dumps(str(config)), repr(str(tmp_path / config.name)))
-        .replace(json.dumps(grader.answer_path), repr(str(tmp_path / "answer.txt")))
+        .replace(json.dumps(grader.answer_path), repr(str(tmp_path / ANSWER_FILENAME)))
     )
     return script
 
@@ -122,23 +125,38 @@ def shipped_grader(tmp_path: Path) -> Path:
     ],
 )
 def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
-    (shipped_grader.parent / "answer.txt").write_text(answer)
+    (shipped_grader.parent / ANSWER_FILENAME).write_text(answer)
     result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader)], capture_output=True, text=True, timeout=5, check=False
+        [sys.executable, "-E", str(shipped_grader)],
+        capture_output=True,
+        text=True,
+        timeout=GRADER_TEST_TIMEOUT,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"{reward}\n"
 
 
-def test_shipped_grader_reports_harness_defect(shipped_grader: Path):
-    config_path = shipped_grader.parent / "config.json"
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("test_source", "def check(candidate):\n    assert (", id="invalid_harness"),
+        pytest.param("entry_point", None, id="invalid_entry_point"),
+    ],
+)
+def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str, value: str | None):
+    config_path = shipped_grader.parent / CONFIG_FILENAME
     config = json.loads(config_path.read_text())
-    config["test_source"] = "def check(candidate):\n    assert ("
+    config[field] = value
     config_path.write_text(json.dumps(config))
-    (shipped_grader.parent / "answer.txt").write_text(NATIVE["completion"])
+    (shipped_grader.parent / ANSWER_FILENAME).write_text(NATIVE["completion"])
 
     result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader)], capture_output=True, text=True, timeout=5, check=False
+        [sys.executable, "-E", str(shipped_grader)],
+        capture_output=True,
+        text=True,
+        timeout=GRADER_TEST_TIMEOUT,
+        check=False,
     )
     assert result.returncode != 0
     assert result.stdout == ""

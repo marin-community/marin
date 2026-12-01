@@ -39,11 +39,11 @@ REFERENCE_QUALIFICATION_EVIDENCE: dict[str, str] = {}
 """Per-task evidence for the typed reference-qualification exclusions, sealed by the census runner."""
 
 QUALIFICATION_DRIVER = """
-import json, sys
+import sys
 sys.path.insert(0, sys.argv[1])
-from leetcode_harness import HarnessDefect, harness_reward
+from leetcode_harness import HarnessConfig, HarnessDefect, harness_reward
 try:
-    reward = harness_reward(json.load(open(sys.argv[2])), open(sys.argv[3]).read())
+    reward = harness_reward(HarnessConfig.from_json(open(sys.argv[2]).read()), open(sys.argv[3]).read())
 except HarnessDefect as error:
     print(f"harness defect: {error}", file=sys.stderr)
     raise SystemExit(3)

@@ -10,7 +10,6 @@ The parent process emits a single reward. Candidate failures and timeouts score 
 Harness defects exit nonzero.
 """
 
-import json
 import multiprocessing
 import os
 import traceback
@@ -18,12 +17,12 @@ from contextlib import closing
 from multiprocessing.connection import Connection
 from pathlib import Path
 
-from leetcode_harness import HarnessDefect, harness_reward
+from leetcode_harness import HarnessConfig, HarnessDefect, harness_reward
 
 CANDIDATE_TIMEOUT = 300.0  # Leave time to return a reward before the 330-second grader timeout.
 
 
-def run_harness(config: dict, answer: str, verdict: Connection) -> None:
+def run_harness(config: HarnessConfig, answer: str, verdict: Connection) -> None:
     try:
         os.dup2(2, 1)  # Only the parent writes to reward stdout.
         result = str(harness_reward(config, answer)).encode()
@@ -33,8 +32,12 @@ def run_harness(config: dict, answer: str, verdict: Connection) -> None:
     verdict.send_bytes(result)
 
 
-def grade_reply(config: dict, answer: str) -> int:
-    """Run the source harness in a bounded child process and read its verdict."""
+def grade_reply(config: HarnessConfig, answer: str) -> int:
+    """Return 1 for a passing reply and 0 for a failed, timed-out or interrupted reply.
+
+    Raises:
+        HarnessDefect: The harness reported an error or an invalid verdict.
+    """
     context = multiprocessing.get_context("fork")
     receiver, sender = context.Pipe(duplex=False)
     with receiver, sender, closing(context.Process(target=run_harness, args=(config, answer, sender))) as child:
@@ -45,7 +48,8 @@ def grade_reply(config: dict, answer: str) -> int:
                 return 0
             result = receiver.recv_bytes(1)
         except EOFError:
-            # The candidate exited before reporting a verdict.
+            # Python harness errors report a verdict explicitly. A child that
+            # exits during candidate execution may close the pipe without one.
             return 0
         finally:
             if child.is_alive():
@@ -57,7 +61,7 @@ def grade_reply(config: dict, answer: str) -> int:
 
 
 def main() -> None:
-    config = json.loads(Path("/tests/config.json").read_text())
+    config = HarnessConfig.from_json(Path("/tests/config.json").read_text())
     answer = Path("/app/answer.txt").read_text()
     print(grade_reply(config, answer))
 
