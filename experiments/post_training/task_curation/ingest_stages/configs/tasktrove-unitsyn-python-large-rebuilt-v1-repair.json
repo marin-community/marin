@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+  "upstream": {
+    "repository": "open-athena/tasktrove-unitsyn-python-large-v1-taskcompendium-20261112",
+    "revision": "3a64ac3ed258bd184c24c24e7c7578f64142c180",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.unitsyn_large_rebuilt_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

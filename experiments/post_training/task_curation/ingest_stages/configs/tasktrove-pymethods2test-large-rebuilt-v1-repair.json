@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
+  "upstream": {
+    "repository": "open-athena/tasktrove-pymethods2test-large-v1-taskcompendium-20261112",
+    "revision": "a9ed5c72ade6670853fc28af8bf1b59541d3827c",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.pymethods_large_rebuilt_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
