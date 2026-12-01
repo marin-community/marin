@@ -1,0 +1,12 @@
+{
+  "source_id": "RST:laion/rts-1k-rootless-apptainer",
+  "upstream": {
+    "repository": "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1",
+    "revision": "3fe05149a182c3d9ab141ccc7ef2b8fb27b44d00",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.rst_v5_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
