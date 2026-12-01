@@ -84,9 +84,11 @@ from levanter.checkpoint import CheckpointerConfig
 from levanter.compat.hf_checkpoints import is_hf_model_id
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.formats import ChatLmDatasetFormat
+from levanter.eval_audit import InitialEvalMatchConfig
 from levanter.main.train_lm import TrainLmConfig
 from levanter.models.lm_model import LmConfig
 from levanter.models.qwen import Qwen3Config
+from levanter.models.snowball_sft import SnowballSftConfig
 from levanter.optim.config import OptimizerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
@@ -243,6 +245,8 @@ def _levanter_train_config(
         token_weighted_accumulation=spec.token_weighted_accumulation,
         data_seed=spec.data_seed,
         tensorstore_cache_bytes=spec.tensorstore_cache_bytes,
+        snowball_sft=spec.snowball_sft,
+        initial_eval_match=spec.initial_eval_match,
     )
 
 
@@ -625,6 +629,8 @@ class SFTSpec:
     token_weighted_accumulation: bool = False
     data_seed: int | None = None
     tensorstore_cache_bytes: int | None = None
+    snowball_sft: SnowballSftConfig | None = None
+    initial_eval_match: InitialEvalMatchConfig | None = None
     mesh: MeshConfig | None = None
     seq_len: int = 4096
     pack: bool | int = True  # chat packs by default; an integer caps the number of conversations per example
