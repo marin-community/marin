@@ -94,6 +94,14 @@ access. Initial named registration and host bindings still require an operator.
 For source layouts, manifests, auth, runtime configuration and the first production
 handover, see the [Marina reference](https://github.com/marin-community/marin/blob/main/infra/marina/README.md).
 
+## Follow app releases
+
+The Marina directory links to the [RSS feed](https://marina.oa.dev/rss.xml).
+It lists the 50 newest retained releases of active apps, including updates.
+Each item shows the version and original publication time. Rollbacks preserve
+those identities and timestamps. Subscribe using a client that can authenticate
+to Marina through Identity-Aware Proxy (IAP).
+
 ## Frontend and API
 
 Use relative asset/API URLs in UUID apps. Vue/Vite packages use `base: "./"` and
