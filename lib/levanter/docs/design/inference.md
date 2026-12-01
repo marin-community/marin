@@ -60,6 +60,46 @@ The inference server is built around a `GenerationService` that encapsulates:
 - **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
 - **Error Handling**: Proper HTTP status codes and error messages
 
+### Exact-token gRPC generation
+
+Set `InferenceServerConfig.grpc_port` to enable a plaintext gRPC listener on the
+configured serving host. The unary `levanter.inference.v1.Inference/Generate`
+RPC takes prompt token IDs and returns each choice's generated token IDs and
+log probabilities. HTTP and gRPC reject empty and over-limit prompts before
+shared batching. Exact-token requests default to temperature 1 and
+top-p 1, and draw a seed when the caller omits it. Both listeners submit to the
+same inference queue.
+Run the gRPC listener on the private rollout network.
+
+The schema at `lib/levanter/src/levanter/inference/inference.proto` defines the
+request and response. Generate Python bindings from the repo root after editing it.
+
+```sh
+uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
+  -I lib/levanter/src --python_out=lib/levanter/src --pyi_out=lib/levanter/src \
+  --grpc_python_out=lib/levanter/src lib/levanter/src/levanter/inference/inference.proto
+```
+
+Set `expected_policy_id` to require the installed policy to match when the
+request enters generation. A mismatch returns `FAILED_PRECONDITION`.
+Each choice reports the serving `model_version` and includes `policy_id` when
+a policy ID is installed. A running server rejects reuse of an installed ID.
+
+Set `expected_logprob_mode` to require behavior or raw policy log probabilities.
+The response identifies the mode and fills the matching per-choice score field.
+
+To capture Snowball router replay, set `capture_router_replay`. Each choice then
+includes `router_replay`. Both fields use tag 50001 in their respective messages.
+The replay positions index the concatenated prompt and generated tokens. A
+route at position `i` was used to predict token `i + 1`. The validity mask
+marks positions actually processed by the model.
+Expert IDs are a row-major byte buffer of uint8 or little-endian uint16 values.
+Read the element width from `expert_id_dtype`.
+
+For long contexts or multiple choices, size the client's
+`grpc.max_receive_message_length` for the expected route payload. Packed expert
+IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
+
 ### Performance Considerations
 - **JIT Compilation**: Warmup generation on startup to trigger JIT compilation
 - **Memory Management**: Efficient KV cache page allocation and deallocation
@@ -90,3 +130,17 @@ The inference server is built around a `GenerationService` that encapsulates:
 - **Configuration**: Uses `draccus` for configuration management, consistent with other Levanter components
 - **Error Handling**: Comprehensive error reporting with proper HTTP status codes
 - **Logging**: Structured logging with configurable verbosity levels
+
+### Short-convolution state
+
+Each request slot keeps the last `kernel_size - 1` convolution inputs.
+Packed prefill and decode convolve each contiguous chunk in parallel. A tap
+that reaches before the start of a chunk reads from the request's slot. The
+end of each chunk supplies the history for the next step.
+Position-zero inputs clear history on slot reuse. Cloning copies history into
+the new slot, so the two continuations can update it independently. Resetting
+the cache clears every slot.
+
+The current history describes the processed prefix at one position. Reusing KV
+pages for an earlier prefix requires restoring the convolution history at that
+position, or recomputing it.
