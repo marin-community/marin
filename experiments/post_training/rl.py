@@ -34,7 +34,7 @@ from finestore.rl.rl_progress import Verdict
 from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics
 from iris.cli.connect import open_iris_client
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, gh_issue_url
 from iris.resources.state import JobState, is_job_finished
 from marin.execution.artifact import is_mutable_version, read_artifact
 from marin.execution.fingerprint import fingerprint_hash
@@ -44,10 +44,12 @@ from marin.execution.step_runner import check_cache
 from marin.execution.step_status import get_status_path
 from marin.experiment.cli import build_options_with_runner
 from marin.experiment.namespacing import user_owned_name
+from marin.experiment.tracking import TrackingOptions
 from marin.rl.cli import (
     CACHED_ATTEMPTS_ENV,
     CONTROL_COHORT_ENV,
     RUN_INDEX_ENV,
+    TRACKING_CATEGORY,
     submit_or_run,
     validate_coordinator_graph,
 )
@@ -796,7 +798,7 @@ def _submit_from_launcher(
     max_concurrent: int,
     context: click.Context,
     preset: presets.Preset,
-    issue: int | None,
+    tracking: TrackingOptions,
 ) -> tuple[JobName, dict[str, str]]:
     module = _entry_module(module)
     submitted_at = datetime.now(UTC).isoformat()
@@ -837,7 +839,7 @@ def _submit_from_launcher(
         max_concurrent,
         environment,
         argv=argv,
-        gh_issue=f"{_ISSUE_REPOSITORY}#{issue}" if issue is not None else None,
+        tracking=tracking,
     )
     submitted = [
         {
@@ -868,6 +870,14 @@ def _submit_from_launcher(
     return job, cached_attempts
 
 
+def _launch_tracking(tracking: TrackingOptions, issue: int | None) -> TrackingOptions:
+    """The coordinator's tags: ``rl`` and ``--issue``'s issue, unless a ``--tracking-*`` flag says otherwise."""
+    gh_issue = tracking.gh_issue
+    if gh_issue is None and issue is not None:
+        gh_issue = gh_issue_url(f"{_ISSUE_REPOSITORY}#{issue}")
+    return replace(tracking, category=tracking.category or TRACKING_CATEGORY, gh_issue=gh_issue)
+
+
 def _run_command(
     table: presets.ModelPresets,
     argv: tuple[str, ...],
@@ -880,7 +890,7 @@ def _run_command(
             raise click.BadParameter("--wait requires --run")
         return function(*args, **kwargs)
 
-    def runner(handles: list[ArtifactStep], max_concurrent: int) -> None:
+    def runner(handles: list[ArtifactStep], max_concurrent: int, tracking: TrackingOptions) -> None:
         context = click.get_current_context()
         options = context.params
         preset = context.meta["rl_preset"]
@@ -893,7 +903,14 @@ def _run_command(
                 build_artifacts(*following, max_concurrent=max_concurrent)
             return
         job, cached_attempts = _submit_from_launcher(
-            entry_module, argv, handles, rl_handles, max_concurrent, context, preset, options["issue"]
+            entry_module,
+            argv,
+            handles,
+            rl_handles,
+            max_concurrent,
+            context,
+            preset,
+            _launch_tracking(tracking, options["issue"]),
         )
         if options["wait"]:
             _wait_for_run(

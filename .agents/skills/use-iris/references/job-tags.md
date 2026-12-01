@@ -39,9 +39,12 @@ group compute by purpose, group by the root job's category, not each job's own.
 
 - RL launchers (`marin.rl.cli`): the coordinator is `rl`, unless the launcher
   names its own kind of work with `rl_build_options(tracking_category=...)`, as
-  the Micro210 evaluation does (`evaluation`). The shared RL runner
-  `experiments/post_training/rl.py`, used by `snowball_rl.py` and `mochi_rl.py`,
-  also tags it with `--issue N`'s issue. The SkyRL job inherits both. Run from
+  the Micro210 evaluation does (`evaluation`). Every such launcher takes
+  `--tracking-category`, `--tracking-gh-issue` and `--tracking-description`,
+  which tag the coordinator; `--tracking-category` replaces the launcher's own.
+  The shared RL runner `experiments/post_training/rl.py`, used by
+  `snowball_rl.py` and `mochi_rl.py`, also tags it with `--issue N`'s issue when
+  `--tracking-gh-issue` is absent. The SkyRL job inherits the tags. Run from
   inside an Iris job, a launcher runs its graph in place and submits no
   coordinator, so the jobs take the enclosing job's tags.
 

@@ -17,6 +17,7 @@ from fray.types import ANY_REGION
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
+from marin.experiment.tracking import TrackingOptions
 from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
@@ -421,7 +422,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv, gh_issue):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tracking):
         assert entry_module == module
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
@@ -590,3 +591,24 @@ def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, t
     (step,) = experiment.runs
     document = yaml.safe_load(materialized_config(step, str(scratch)).launch_config_yaml)
     assert document["run"]["export_hf"] is False
+
+
+_ISSUE_73 = "https://github.com/marin-community/marin/issues/73"
+_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("flags", "issue", "tags"),
+    [
+        (TrackingOptions(), None, TrackingOptions(category="rl")),
+        (TrackingOptions(), 73, TrackingOptions(category="rl", gh_issue=_ISSUE_73)),
+        (
+            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up note."),
+            73,
+            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up note."),
+        ),
+    ],
+    ids=["untagged", "issue-only", "flags-win"],
+)
+def test_issue_supplies_the_issue_tag_unless_a_tracking_flag_names_one(flags, issue, tags):
+    assert rl._launch_tracking(flags, issue) == tags

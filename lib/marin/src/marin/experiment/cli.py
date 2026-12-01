@@ -45,9 +45,11 @@ import click
 from marin.execution.artifact import is_mutable_version, validate_version
 from marin.execution.build_context import BuildContext, VersionCodex, build_context
 from marin.execution.lazy import ArtifactStep, lower, run
+from marin.experiment.tracking import TrackingOptions, tracking_options
 
 BuildResult = ArtifactStep | Mapping[str, ArtifactStep] | list[ArtifactStep] | tuple[ArtifactStep, ...]
-BuildRunner = Callable[[list[ArtifactStep], int], None]
+
+BuildRunner = Callable[[list[ArtifactStep], int, TrackingOptions], None]
 
 
 def _version_callback(ctx: click.Context, param: click.Parameter, value: str) -> str:
@@ -121,12 +123,20 @@ def _print_plan(handles: list[ArtifactStep]) -> None:
         click.echo(f"  {handle.name}@{handle.version}{flag}")
 
 
-def _run_locally(handles: list[ArtifactStep], max_concurrent: int) -> None:
+def _run_locally(handles: list[ArtifactStep], max_concurrent: int, _tracking: TrackingOptions) -> None:
     run(*handles, max_concurrent=max_concurrent)
 
 
 def build_options_with_runner(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
-    """Add shared build options and delegate ``--run`` to a domain-specific runner."""
+    """Add shared build options and delegate ``--run`` to a domain-specific runner.
+
+    Also adds the ``--tracking-*`` options, for a runner that submits Iris jobs; it receives them
+    as a :class:`TrackingOptions`.
+    """
+    return tracking_options(_build_wrapper(fn, runner))
+
+
+def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
 
     @click.option(
         "--version",
@@ -148,7 +158,15 @@ def build_options_with_runner(fn: Callable[..., BuildResult], runner: BuildRunne
     @click.option("--max-concurrent", type=int, default=8, show_default=True, help="Max steps built concurrently.")
     @functools.wraps(fn)
     def wrapper(
-        *args: Any, default_version: str, overrides: dict[str, str], do_run: bool, max_concurrent: int, **kwargs: Any
+        *args: Any,
+        default_version: str,
+        overrides: dict[str, str],
+        do_run: bool,
+        max_concurrent: int,
+        tracking_category: str | None = None,
+        tracking_gh_issue: str | None = None,
+        tracking_description: str | None = None,
+        **kwargs: Any,
     ) -> None:
         codex = VersionCodex(default=default_version, overrides=overrides)
         with build_context(BuildContext(versions=codex)):
@@ -163,7 +181,7 @@ def build_options_with_runner(fn: Callable[..., BuildResult], runner: BuildRunne
         if not do_run:
             _print_plan(handles)
             return
-        runner(handles, max_concurrent)
+        runner(handles, max_concurrent, TrackingOptions(tracking_category, tracking_gh_issue, tracking_description))
 
     return wrapper
 
@@ -179,7 +197,7 @@ def build_options(fn: Callable[..., BuildResult]) -> Callable[..., None]:
     under the wrong version.
     """
 
-    return build_options_with_runner(fn, _run_locally)
+    return _build_wrapper(fn, _run_locally)
 
 
 def experiment_main(build: Callable[[], BuildResult]) -> Callable[..., None]:
