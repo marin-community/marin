@@ -466,8 +466,8 @@ def olympiad_rows(
 ) -> Iterator[dict[str, Any]]:
     """Yield four-shot Minerva prompts for OlympiadBench, skipping problems whose solution exceeds the cap.
 
-    OlympiadBench solutions carry no boxed answer and often state the answer first, so the whole first
-    solution is the reference, and truncation hints redact the answer wherever it appears.
+    Both hint methods use the whole first solution as the reference. Truncation masks matches of the
+    answer pattern. Masking can retain the final answer.
     """
     for document in documents:
         if len(document["solution"]) > max_reference_chars:
