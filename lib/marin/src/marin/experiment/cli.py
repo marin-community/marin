@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import click
-from iris.cli.tracking import tracking_options
+from iris.cli.tracking import description_option, tracking_options
 
 from marin.execution.artifact import is_mutable_version, validate_version
 from marin.execution.build_context import BuildContext, VersionCodex, build_context
@@ -131,10 +131,10 @@ def _run_locally(handles: list[ArtifactStep], max_concurrent: int, _tracking: Tr
 def build_options_with_runner(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
     """Add shared build options and delegate ``--run`` to a domain-specific runner.
 
-    Also adds the ``--tracking-*`` options, for a runner that submits Iris jobs; it receives them
-    as a :class:`TrackingOptions`.
+    Also adds the ``--tracking-*`` and ``--description`` options, for a runner that submits Iris jobs; it
+    receives them as a :class:`TrackingOptions`.
     """
-    return tracking_options(_build_wrapper(fn, runner))
+    return tracking_options(description_option(_build_wrapper(fn, runner)))
 
 
 def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
@@ -166,7 +166,7 @@ def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Calla
         max_concurrent: int,
         tracking_category: str | None = None,
         tracking_gh_issue: str | None = None,
-        tracking_description: str | None = None,
+        description: str | None = None,
         **kwargs: Any,
     ) -> None:
         codex = VersionCodex(default=default_version, overrides=overrides)
@@ -182,7 +182,7 @@ def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Calla
         if not do_run:
             _print_plan(handles)
             return
-        runner(handles, max_concurrent, TrackingOptions(tracking_category, tracking_gh_issue, tracking_description))
+        runner(handles, max_concurrent, TrackingOptions(tracking_category, tracking_gh_issue, description))
 
     return wrapper
 

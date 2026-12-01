@@ -121,7 +121,7 @@ def test_the_coordinator_carries_the_launch_tracking_tags() -> None:
         {},
         TrackingOptions(category="rl", gh_issue=issue, description="Made-up run note."),
     )
-    assert (request.tracking_category, request.tracking_gh_issue, request.tracking_description) == (
+    assert (request.tracking_category, request.tracking_gh_issue, request.description) == (
         "rl",
         issue,
         "Made-up run note.",
@@ -140,7 +140,7 @@ def test_the_coordinator_carries_the_launch_tracking_tags() -> None:
                 "ci-testing",
                 "--tracking-gh-issue",
                 "Marin-Community/marin#7",
-                "--tracking-description",
+                "--description",
                 "Made-up canary note.",
             ],
             TrackingOptions(

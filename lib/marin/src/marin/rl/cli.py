@@ -186,7 +186,7 @@ def _coordinator_request(
         # The SkyRL job the coordinator starts is its child and inherits the tags.
         tracking_category=tracking.category,
         tracking_gh_issue=tracking.gh_issue,
-        tracking_description=tracking.description,
+        description=tracking.description,
     )
     return route.cluster_config, request
 
