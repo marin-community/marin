@@ -50,7 +50,8 @@ The controller performs all provider I/O, so a sandbox never connects to it:
 
 The attempt stays `ASSIGNED` until its process start is requested, so a launch
 failure before that retries without charging the task. While Daytona is full,
-the launch waits with backoff, as a pod waits for a node: nothing but
+or while its create request fails with a lost answer or a server error, the launch
+repeats the request with backoff, as a pod waits for a node: nothing but
 cancellation ends that wait. A sandbox that has not started 10 minutes after its
 create request fails as `WORKER_FAILED` and retries for free. A failed image,
 an image not ready within 10 minutes, or an invalid workdir path fails the

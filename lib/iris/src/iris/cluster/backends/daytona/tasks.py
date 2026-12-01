@@ -181,18 +181,18 @@ def decode_frame(data: str) -> bytes:
 
 
 def _is_ambiguous(error: DaytonaError) -> bool:
-    """Whether Daytona may have done what a request asked even though its answer was lost."""
-    return isinstance(error, DaytonaConnectionError | DaytonaTimeoutError) or error.status_code in (502, 503, 504)
+    """Whether Daytona may have done what a request asked: its answer was lost, or its server failed."""
+    return isinstance(error, DaytonaConnectionError | DaytonaTimeoutError) or (error.status_code or 0) >= 500
 
 
-def _is_capacity(error: BaseException) -> bool:
-    """Whether a launch failed for lack of Daytona capacity or a lost answer, not because of the task."""
+def _is_transient(error: BaseException) -> bool:
+    """Whether a launch failed for lack of Daytona capacity or in Daytona itself, not because of the task."""
     return isinstance(error, DaytonaError) and (_is_ambiguous(error) or error.status_code == 429)
 
 
 def launch_failure_state(error: BaseException) -> int:
     """A provider failure before the process starts retries for free (still ASSIGNED); others charge the task."""
-    if _is_capacity(error) or isinstance(error, SandboxNotStarted):
+    if _is_transient(error) or isinstance(error, SandboxNotStarted):
         return job_pb2.TASK_STATE_WORKER_FAILED
     return job_pb2.TASK_STATE_FAILED
 
@@ -288,8 +288,11 @@ class DaytonaTaskProvider:
     def reconcile(self, request: ReconcileRequest) -> ReconcileObservation:
         assert isinstance(request, DirectReconcileRequest), "Daytona dispatches tasks directly"
         updates: list[TaskUpdate] = []
-        desired = {run_req.attempt_uid for run_req in request.tasks_to_run}
-        desired.update(str(entry.attempt_uid) for entry in request.running_tasks)
+        # In request order, so that updates are reported deterministically.
+        desired = dict.fromkeys(
+            [run_req.attempt_uid for run_req in request.tasks_to_run]
+            + [str(entry.attempt_uid) for entry in request.running_tasks]
+        )
         with self._lock:
             for uid in [uid for uid in self._attempts if uid not in desired]:
                 # Cancelled, timed out or finished: the attempt left the desired set.
@@ -301,13 +304,9 @@ class DaytonaTaskProvider:
                     # Whatever the launch's outcome, a cancelled attempt's sandbox is deleted.
                     attempt.launch.add_done_callback(lambda _future, attempt=attempt: self._release(attempt))
                     self._attempts[run_req.attempt_uid] = attempt
-            observed: set[str] = set()
-            for uid in [run_req.attempt_uid for run_req in request.tasks_to_run] + [
-                str(entry.attempt_uid) for entry in request.running_tasks
-            ]:
-                if uid in observed or uid not in self._attempts:
+            for uid in desired:
+                if uid not in self._attempts:
                     continue
-                observed.add(uid)
                 update = self._observe(self._attempts[uid])
                 if update is not None:
                     updates.append(update)
@@ -433,7 +432,7 @@ class DaytonaTaskProvider:
                     )
                 except DaytonaError as error:
                     unanswered = unanswered or _is_ambiguous(error)
-                    if not _is_capacity(error):
+                    if not _is_transient(error):
                         raise
                     attempt.pause(max(backoff.next_interval(), error.retry_after_seconds or 0))
         except BaseException:

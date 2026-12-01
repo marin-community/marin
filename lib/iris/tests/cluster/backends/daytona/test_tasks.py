@@ -332,10 +332,12 @@ def test_daytona_cancelled_launch_never_creates_a_sandbox(bundle):
         ([LimitExceededError("concurrent sandbox limit reached", status_code=429)] * 2, "SUCCEEDED"),
         # Daytona created the sandbox but the answer was lost: the repeat returns the same sandbox.
         ([ProviderConnectionError("connection reset")], "SUCCEEDED"),
+        # A server error may have created the sandbox too, so the create is repeated.
+        ([DaytonaError("internal error", status_code=500)], "SUCCEEDED"),
         # A refusal after a lost answer charges the task, and the sandbox is found by its label and deleted.
         ([ProviderConnectionError("connection reset"), DaytonaError("bad request", status_code=400)], "FAILED"),
     ],
-    ids=["capacity", "lost-answer", "refused-after-lost-answer"],
+    ids=["capacity", "lost-answer", "server-error", "refused-after-lost-answer"],
 )
 def test_daytona_create_retries_and_deletes_what_it_created(bundle, no_wait, errors, state):
     store, bundle_id = bundle
