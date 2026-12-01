@@ -12,7 +12,7 @@ from uuid import UUID
 
 from marina.applets import applet_schema
 from pydantic import BaseModel, ConfigDict
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.filesystem.transfer import copy
 
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
@@ -64,7 +64,7 @@ def archive_snapshot(
         _verify_selection(path, schema, catalog_load_id, curriculum_load_id)
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        uri = f"{root.rstrip('/')}/{digest}.dump"
+        uri = prefix_join(root, f"{digest}.dump")
         copy(str(path), uri, no_clobber=True)
         with StoragePath(uri).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
