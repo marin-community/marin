@@ -205,6 +205,41 @@ def test_final_save_writes_the_last_step_once(trainer, tmp_path, every, saved_st
     assert sorted(p.name for p in tmp_path.iterdir()) == [f"step-{s}" for s in saved_steps]
 
 
+@pytest.mark.timeout(180)
+def test_eval_hooks_score_with_the_eval_capacity_and_training_with_the_model_capacity():
+    # A training capacity small enough that every step drops assignments; an eval capacity large enough for none.
+    config = dataclasses.replace(CONFIG, capacity_factor=0.25, pooled_transport_capacity_factor=0.5)
+    trainer_config = train.GrugTrainerConfig(eval_capacity_factor=4.0, eval_transport_capacity_factor=4.0)
+    optimizer = AdamConfig(learning_rate=1e-2, warmup=0.0).build(NUM_STEPS)
+    batch = next(_batches())
+    with use_test_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        state = jax.jit(
+            lambda key: train.initial_state(config, optimizer=optimizer, mp=POLICY, key=key, ema_beta=0.5, zero1=False)
+        )(jax.random.key(0))
+        train_step = train._make_train_step(
+            optimizer, POLICY, z_loss_weight=0.0, ema_beta=0.5, microbatches=1, zero1=False
+        )
+        state, metrics, _ = train_step(state, batch, compute_watch=False)
+
+        seen = []
+        runner = train._state_callbacks(trainer_config)
+        runner.add_hook(lambda info, force=False: seen.extend([info.model, info.eval_model]), every=1)
+        runner.run(state, loss=0.0, step_duration=0.0)
+
+        @jax.jit
+        def dropped(model):
+            _, router_metrics = model.next_token_loss(batch.tokens, batch.loss_weight, return_router_metrics=True)
+            return jnp.sum(router_metrics[MOE_DROPPED_ASSIGNMENTS_METRIC])
+
+        hooked_drops = [float(dropped(model)) for model in seen]
+        trained_drops = float(dropped(state.params))
+
+    assert np.sum(metrics[MOE_DROPPED_ASSIGNMENTS_METRIC]) > 0
+    assert trained_drops > 0
+    # The parameters (eval_current) and the EMA (eval_ema), each at the eval capacity.
+    assert hooked_drops == [0.0, 0.0]
+
+
 # Microbatching and ZeRO-1. Eight rows, four batch shards (replica_dcn=2 x expert=2): K=2 is one row per device per
 # microbatch. Rows 0, 3 and 6 end in three padding positions, so the microbatches route unequal numbers of tokens, and
 # the router z-loss is on, so its token-share weighting matters.

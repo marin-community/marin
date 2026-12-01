@@ -23,6 +23,7 @@ Same architecture, parameters and checkpoint layout as ``experiments/june_tpu_67
 ``Transformer.init`` raises for config values this copy does not implement.
 """
 
+import dataclasses
 import functools
 import math
 from typing import NamedTuple
@@ -856,6 +857,24 @@ class Transformer(eqx.Module):
         else:
             aux_loss = self.config.router_z_loss_coef * jnp.mean(router_z_loss)
         return LossTerms(cross_entropy_loss, aux_loss, router_metrics, routing)
+
+
+def with_expert_capacity(model: Transformer, capacity_factor: float, transport_capacity_factor: float) -> Transformer:
+    """``model`` with every MoE layer's receiver capacity factor and ``ring_filtered`` sender pool (transport) factor
+    set to these, and the same weights."""
+    return jax.tree.map(
+        lambda node: (
+            dataclasses.replace(
+                node,
+                capacity_factor=capacity_factor,
+                pooled_transport_capacity_factor=transport_capacity_factor,
+            )
+            if isinstance(node, MoEExpertMlp)
+            else node
+        ),
+        model,
+        is_leaf=lambda node: isinstance(node, MoEExpertMlp),
+    )
 
 
 class LossTerms(NamedTuple):
