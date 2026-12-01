@@ -8,6 +8,7 @@ from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     nemo_tool_calls,
     structure_closure,
+    tasktrove_retained_releases,
     thoughtcrime,
     unconverted,
 )
@@ -70,6 +71,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
+        *tasktrove_retained_releases.sources(),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),
