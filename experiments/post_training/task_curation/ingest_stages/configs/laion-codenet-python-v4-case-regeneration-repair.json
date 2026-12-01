@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_codenet-python-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-exp-rpt-codenet-python-v4-36a8f53c-taskcompendium-20261112",
+    "revision": "339b44af844aa0742706a9f8ab8a4d6a145f36f0",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.codenet_case_regeneration_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
