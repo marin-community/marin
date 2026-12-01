@@ -45,6 +45,7 @@ REMOVED = MappingProxyType(
         "generator.engine_init_kwargs.served_model_name": "the run provides its own serving ID",
         "generator.model_name": "set the policy checkpoint in the launch inputs",
         "generator.remote_inference_engine_urls": "SkyRL runs its own rollout engines",
+        "generator.override_existing_update_group": "local rollout engines own their update groups",
         "generator.require_exact_chat_transport": "task sessions use the Rollout Engine transport",
         "generator.use_conversation_multi_turn": "use environment.task_sessions",
         "generator.append_eos_token_after_stop_str_in_multi_turn": "use environment.task_sessions",

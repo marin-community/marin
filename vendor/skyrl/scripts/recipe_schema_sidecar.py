@@ -86,7 +86,6 @@ TYPES = MappingProxyType(
         "generator.run_engines_locally": "Literal[True]",
         "generator.weight_sync_backend": 'Literal["nccl", "gloo"]',
         "generator.weight_sync_transport": _literal(runtime_options.WeightSyncTransport),
-        "generator.override_existing_update_group": 'Literal["auto", "enable", "disable"]',
         "generator.weight_sync_pause.mode": _literal(WeightSyncPauseMode),
         "generator.r3_transport": _literal(runtime_options.R3Transport),
         "generator.chat_template": "ChatTemplate | None",

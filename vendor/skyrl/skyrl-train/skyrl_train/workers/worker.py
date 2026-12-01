@@ -403,7 +403,6 @@ class Worker(DistributedTorchRayActor):
 
                 backend = self.cfg.generator.weight_sync_backend
 
-                override_existing = False if self.cfg.generator.override_existing_update_group == "disable" else True
                 group_name = "skyrl"
                 self._model_update_group_name = group_name
 
@@ -416,7 +415,6 @@ class Worker(DistributedTorchRayActor):
                         world_size=world_size,
                         group_name=group_name,
                         backend=backend,
-                        override_existing=override_existing,
                     )
                 )
 

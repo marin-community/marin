@@ -304,9 +304,6 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
     if check_runtime_resources and "wandb" in cfg.trainer.logger:
         require_secret("WANDB_API_KEY")
 
-    if cfg.generator.override_existing_update_group == "auto":
-        cfg.generator.override_existing_update_group = "disable"
-
     validate_generation_logprobs(cfg)
 
     validate_megatron_config(cfg)

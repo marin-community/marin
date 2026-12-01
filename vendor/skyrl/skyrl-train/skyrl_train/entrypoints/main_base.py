@@ -39,6 +39,7 @@ from marinskyrl.speculative_decoding import (
 )
 from marinskyrl.runtime_options import (
     EvaluationRunner,
+    POLICY_MODEL_ID,
     WeightSyncTransport,
     inference_engines_required,
     static_preference_pairs_requested,
@@ -156,6 +157,7 @@ def create_ray_wrapped_inference_engines_from_config(
         "openai_sampling_params": OmegaConf.to_container(cfg.generator.sampling_params, resolve=True),
     }
     if cfg.generator.backend == "vllm":
+        engine_init_kwargs["served_model_name"] = POLICY_MODEL_ID
         engine_init_kwargs["chat_template"] = get_custom_chat_template(cfg.generator.chat_template)
         engine_init_kwargs["default_chat_template_kwargs"] = OmegaConf.to_container(
             cfg.generator.chat_template_kwargs, resolve=True

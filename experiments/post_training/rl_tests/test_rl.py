@@ -126,6 +126,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     generator = recorded["skyrl"]["generator"]
     generator["model_name"] = policy_path
     generator["remote_inference_engine_urls"] = ["127.0.0.1:8001"]
+    generator["override_existing_update_group"] = "auto"
     generator["engine_init_kwargs"]["served_model_name"] = policy_path.rsplit("/", 1)[-1]
     del recorded["skyrl"]["environment"]["task_sessions"]["agent_harnesses"]
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]

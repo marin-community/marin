@@ -419,7 +419,6 @@ generator:
   # SkyRL mirrors pinned Hugging Face drafts and streams object-store checkpoints into vLLM through Run:ai.
   speculative_decoding: null
 
-  override_existing_update_group: "auto"
   # Objectives that consume rollout logprobs use processed probabilities and
   # require full-distribution, temperature-only sampling.
   sampling_params:

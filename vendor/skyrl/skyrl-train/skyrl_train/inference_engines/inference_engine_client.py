@@ -1057,7 +1057,6 @@ class InferenceEngineClient(InferenceEngineInterface):
         world_size,
         group_name,
         backend,
-        override_existing: bool = False,
     ):
         tasks = []
         for engine, engine_rank_offset in self._live_engine_communicator_offsets(rank_offset):
@@ -1069,7 +1068,6 @@ class InferenceEngineClient(InferenceEngineInterface):
                     world_size=world_size,
                     group_name=group_name,
                     backend=backend,
-                    override_existing=override_existing,
                 )
             )
         await asyncio.gather(*tasks)
