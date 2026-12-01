@@ -33,7 +33,8 @@ class Policy:
 
     A patch names the released version it patches as ``base``: each evaluation whose inputs are unchanged apart
     from the version keeps the base release's run. ``evaluations_per_server`` is how many evaluations a model's
-    server runs at once; it schedules work and never changes a score.
+    server runs at once, and ``separate_agent_server`` gives agent evaluations, whose episodes have time limits, a
+    server of their own; both schedule work and never change a score.
     """
 
     version: str
@@ -43,6 +44,7 @@ class Policy:
     exclusions: Mapping[tuple[str, str], str] = field(default_factory=lambda: MappingProxyType({}))
     base: str | None = None
     evaluations_per_server: int = 4
+    separate_agent_server: bool = False
 
     def __post_init__(self) -> None:
         # The generic launcher also rejects unknown versions with this prefix.

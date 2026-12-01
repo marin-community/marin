@@ -122,13 +122,7 @@ def _judge_key(evaluation: EvaluationSelection) -> tuple[str, ...] | None:
     return evaluation.run.judge_api_key or None
 
 
-def server_groups(
-    evaluations: Collection[EvaluationSelection],
-) -> tuple[tuple[EvaluationSelection, ...], ...]:
-    """Split a model's evaluations across servers only where their judges need different keys.
-
-    A launch hands its judges one key; evaluations without a judge join the first server.
-    """
+def _judge_groups(evaluations: Collection[EvaluationSelection]) -> tuple[tuple[EvaluationSelection, ...], ...]:
     keyed: dict[tuple[str, ...], list[EvaluationSelection]] = {}
     for evaluation in evaluations:
         if (key := _judge_key(evaluation)) is not None:
@@ -136,6 +130,19 @@ def server_groups(
     parts = list(keyed.values()) or [[]]
     parts[0] = [evaluation for evaluation in evaluations if _judge_key(evaluation) is None or evaluation in parts[0]]
     return tuple(tuple(part) for part in parts if part)
+
+
+def server_groups(
+    evaluations: Collection[EvaluationSelection], agents: Collection[str] = ()
+) -> tuple[tuple[EvaluationSelection, ...], ...]:
+    """Split a model's evaluations across servers where their judges need different keys, and put the evaluations
+    named in ``agents`` on servers apart from the rest.
+
+    A launch hands its judges one key; evaluations without a judge join the first server of their part.
+    """
+    chat = [evaluation for evaluation in evaluations if evaluation.name not in agents]
+    agent = [evaluation for evaluation in evaluations if evaluation.name in agents]
+    return _judge_groups(chat) + _judge_groups(agent)
 
 
 def run_key(model: PolicyModel, platform: Platform) -> str:
@@ -176,6 +183,15 @@ def launch_specs(
     """
     model = plan.model
     platform = default_platform(model.model)
+    agents = (
+        {
+            evaluation.name
+            for evaluation in plan.evaluations
+            if selection_dataset(evaluation, prompt_format(model.model)).agent is not None
+        }
+        if policy.separate_agent_server
+        else ()
+    )
     return tuple(
         LaunchSpec(
             model=model.model,
@@ -194,5 +210,5 @@ def launch_specs(
             run_suffixes={evaluation.name: run_suffixes[evaluation.name] for evaluation in group},
             description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
         )
-        for group in server_groups(plan.evaluations)
+        for group in server_groups(plan.evaluations, agents)
     )

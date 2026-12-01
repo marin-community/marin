@@ -54,4 +54,5 @@ POLICY = Policy(
     # Each evaluation is small, so its slowest reply or episode, not throughput, sets its length; running them all
     # at once keeps the server's wall-clock near the slowest one.
     evaluations_per_server=len(EVALUATIONS),
+    separate_agent_server=True,
 )

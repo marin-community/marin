@@ -42,6 +42,16 @@ def test_a_model_runs_every_evaluation_on_one_server_at_the_policys_window(qwen)
     assert spec.max_concurrent == POLICY.evaluations_per_server
 
 
+def test_the_mini_gives_agent_evaluations_their_own_server(qwen):
+    mini = POLICIES["marin-2026-11-30-mini"]
+    plan = model_evaluations(mini, qwen)
+    suffixes = {evaluation.name: "0123456789ab-a1" for evaluation in plan.evaluations}
+    specs = launch_specs(mini, plan, limit=None, priority_band=job_pb2.PRIORITY_BAND_BATCH, run_suffixes=suffixes)
+    groups = [{evaluation.name for evaluation in spec.evals} for spec in specs]
+    agents = {"tb2", "ot-tblite", "ds-1000", "swebench-multilingual", "swebench-pro-hard", "swebench-science"}
+    assert groups == [{evaluation.name for evaluation in plan.evaluations} - agents, agents]
+
+
 def test_judges_with_different_keys_get_separate_servers():
     # A launch hands its judges one key; evaluations without a judge join the first server.
     other_key = _with_run(EVALUATIONS["olympiadbench"], judge_api_key=("env:OTHER",))

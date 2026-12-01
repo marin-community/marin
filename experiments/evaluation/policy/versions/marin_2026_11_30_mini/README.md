@@ -19,9 +19,16 @@ One command serves a checkpoint with a catalog model's serving settings under it
 mini evaluation on it:
 
 ```bash
+experiments/evaluation/policy/versions/marin_2026_11_30_mini/launch_checkpoint.sh \
+  s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> mochi-sft-step<N> batch
+```
+
+Its arguments are the checkpoint, the name and the priority; any after them, such as `--dry-run`, go to the policy
+launcher, which it runs as
+
+```bash
 uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11-30-mini \
-  --checkpoint s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> \
-  --serve-like mochi-sft-step400407 --name mochi-sft-step<N> --priority batch
+  --checkpoint <path> --serve-like mochi-sft-step400407 --name <name> --priority <priority>
 ```
 
 `--checkpoint` is the object-store path of a Hugging Face-format export, such as the ones `mochi_assets.py` names.
@@ -39,16 +46,9 @@ organisation's key. Like every CoreWeave launch, the command needs CoreWeave sto
 `CW_KEY_SECRET`) in its environment to read the checkpoint and write records. Use `--priority batch` for routine
 checks and `interactive` when someone is waiting.
 
-One launch starts one server per model and runs all 23 evaluations on it at once, the six agent evaluations
-(Terminal-Bench 2.1, OT-TBLite, DS-1000 and the three SWE-bench sets) included: the launcher splits a model's
-evaluations across servers only where their judges need different keys, and every judge here uses the same one.
-The full policy's runs instead gave each time-limited agent evaluation its own server, by launching it separately
-with `--evaluations`, so that its episodes' time limits did not run against a server busy with chat evaluations.
-The mini does not, to keep one server per model. Running 23 evaluations at once on one server is untested: the
-first timing run measures whether agent episodes still finish within their package limits and whether the
-evaluation worker's memory holds. To separate the agent evaluations, launch them with
-`--evaluations tb2,ot-tblite,ds-1000,swebench-multilingual,swebench-pro-hard,swebench-science` and the rest in a
-second launch.
+One launch starts two servers per model: one runs the 17 chat evaluations at once, and the other the six agent
+evaluations (Terminal-Bench 2.1, OT-TBLite, DS-1000 and the three SWE-bench sets), whose episodes have time limits
+that a server busy with chat evaluations would eat into. On a Mochi checkpoint each server takes 16 GB200s.
 
 Read results with
 
