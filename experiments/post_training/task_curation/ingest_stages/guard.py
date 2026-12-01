@@ -50,6 +50,7 @@ BUNDLE_SOURCE_ROOTS = (
     "lib/",
     "infra/",
     "config/",
+    "vendor/harbor/src/",
 )
 # Every root-level file rides with the machinery: hatchling reads the root
 # LICENSE and each member's README, the sync reads pyproject.toml/uv.lock and

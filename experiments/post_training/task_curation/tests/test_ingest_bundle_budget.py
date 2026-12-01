@@ -82,7 +82,10 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
     # carries the next root file without another landing.
     for carried in relatives:
         assert (
-            carried.startswith(BUNDLE_SOURCE_ROOTS) or "/" not in carried or carried.startswith("vendor/")
+            carried.startswith(BUNDLE_SOURCE_ROOTS)
+            or carried.startswith("vendor/harbor/src/")
+            or "/" not in carried
+            or carried.startswith("vendor/")
         ), f"bundle carries out-of-root file {carried}"
 
 
