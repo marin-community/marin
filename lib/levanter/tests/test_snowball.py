@@ -1154,10 +1154,15 @@ def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
 @pytest.mark.timeout(120)
 @pytest.mark.multidevice
 def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
-    with use_test_devices(2):
+    with use_test_devices(2) as devices:
 
         def run(expert_axis, capacity):
-            with jax.set_mesh(compact_grug_mesh(expert_axis_size=expert_axis)):
+            mesh = Mesh(
+                np.asarray(devices).reshape(1, 2 // expert_axis, expert_axis, 1, 1),
+                ("replica_dcn", "data", "expert", "context", "model"),
+                axis_types=(AxisType.Explicit,) * 5,
+            )
+            with jax.set_mesh(mesh):
                 cfg = SnowballConfig(
                     hidden_dim=8,
                     intermediate_dim=16,

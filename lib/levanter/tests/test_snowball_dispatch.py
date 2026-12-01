@@ -158,17 +158,23 @@ def test_training_forward_keeps_padding_out_of_lossy_expert_capacity():
     real = np.broadcast_to(np.arange(sequence) >= sequence - real_length, (batch, sequence))
     tokens = (np.arange(batch * sequence).reshape(batch, sequence) * 7 + 2) % 32
     tokens[~real] = 0
-    ids = hax.named(jnp.asarray(tokens), axes)
 
     def mask(padding_segment):
         segments = hax.named(jnp.asarray(np.where(real, 0, padding_segment)), axes)
         return AttentionMask.causal().with_segment_ids(segments, segments.rename({"position": "key_position"}))
 
     with (
-        use_test_devices(2),
-        jax.set_mesh(compact_grug_mesh(expert_axis_size=2)),
+        use_test_devices(2) as devices,
+        jax.set_mesh(
+            Mesh(
+                np.asarray(devices).reshape(1, 1, 2, 1, 1),
+                ("replica_dcn", "data", "expert", "context", "model"),
+                axis_types=(AxisType.Explicit,) * 5,
+            )
+        ),
         hax.axis_mapping({"batch": ("replica_dcn", "data", "expert")}),
     ):
+        ids = hax.named(jnp.asarray(tokens), axes)
         dropless = SnowballLMHeadModel.init(hax.Axis("vocab", 32), config(None), key=jax.random.PRNGKey(2))
         lossy = SnowballLMHeadModel.init(hax.Axis("vocab", 32), config(1.0), key=jax.random.PRNGKey(2))
         # At capacity 1.0 the real assignments fit, but counting the padding pushes some out.
