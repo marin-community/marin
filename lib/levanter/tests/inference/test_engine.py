@@ -11,7 +11,7 @@ import pytest
 from haliax import Axis
 
 import levanter.inference.engine as engine_module
-from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
+from levanter.inference.engine import AdmissionPolicy, InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.page_table import PageTableSpec
 from levanter.layers.kv_cache import KvPageCache
@@ -186,7 +186,7 @@ def test_continuous_generation_finishes_a_new_short_request_while_the_first_is_a
     assert completed[10].tokens == [[3] * 5]
 
 
-def test_prefill_first_fills_one_decode_round_from_the_pending_burst():
+def test_prefill_first_admits_pending_prompts_before_first_decode_call():
     engine = InferenceEngine.from_model_with_config(
         model=DummyModel(vocab_size=10),  # type: ignore
         tokenizer=None,
@@ -198,18 +198,18 @@ def test_prefill_first_fills_one_decode_round_from_the_pending_burst():
             max_seqs_in_prefill=1,
             max_queued_tokens=4,
             max_rounds=8,
-            prefill_before_decode=True,
+            admission_policy=AdmissionPolicy.PREFILL_FIRST,
         ),
     )
     params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.int32(5))
     completed = {}
-    rounds = []
+    decode_calls = []
     engine.generate_continuously(
         [Request([1], request_id, params, 1) for request_id in range(3)],
         poll_requests=lambda _: (),
         on_complete=completed.__setitem__,
-        step_callback=rounds.append,
+        step_callback=decode_calls.append,
     )
 
-    assert rounds == [0]
+    assert decode_calls == [0]
     assert {rid: result.total_generated for rid, result in completed.items()} == {0: 4, 1: 4, 2: 4}

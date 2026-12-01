@@ -8,6 +8,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Optional, Sequence
 
 import equinox as eqx
@@ -47,6 +48,13 @@ logger = logging.getLogger(__name__)
 _release_finished_slots = jax.jit(DecodeState.free_pages_for_finished, donate_argnums=0)
 
 
+class AdmissionPolicy(StrEnum):
+    """Schedule prompt admission and decode when polling for requests."""
+
+    INTERLEAVE = "interleave"
+    PREFILL_FIRST = "prefill_first"
+
+
 @dataclass(frozen=True)
 class InferenceEngineConfig:
     """Configuration for Engine memory/layout knobs.
@@ -65,8 +73,8 @@ class InferenceEngineConfig:
     page_size: int = 128
     """Tokens per KV page."""
 
-    prefill_before_decode: bool = False
-    """Admit pending prompts before advancing an underfilled decode batch."""
+    admission_policy: AdmissionPolicy = AdmissionPolicy.INTERLEAVE
+    """PREFILL_FIRST gives pending prompts another prefill turn after a successful prefill when decode has space."""
 
     max_rounds: int = 32
     """Maximum number of while-loop iterations per decode call. Higher values increase throughput but also latency."""
@@ -1293,7 +1301,7 @@ class InferenceEngine:
                     if poll_requests is None or not self.local_map:
                         continue
                     if (
-                        self.config.prefill_before_decode
+                        self.config.admission_policy == AdmissionPolicy.PREFILL_FIRST
                         and pending
                         and self.free_slots
                         and len(self.local_map) < self.config.imputed_max_tokens_per_round
