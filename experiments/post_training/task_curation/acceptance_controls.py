@@ -40,7 +40,14 @@ from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineF
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Machine, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import ArtifactKind, TaskSpec, VerifierArtifact
+from taskcompendium.models import (
+    ArtifactKind,
+    EnvironmentRequirements,
+    ScriptGrader,
+    TaskSpec,
+    VerifierArtifact,
+    VerifyitGrader,
+)
 from taskcompendium.pipeline.task_format import cohort_row_task
 from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
@@ -162,8 +169,6 @@ def grader_deadline(task: TaskSpec) -> float | None:
     their parameters table (``parameters["timeout"]``). The sandbox machinery
     applies its own default when the deadline is absent.
     """
-    from taskcompendium.models import ScriptGrader, VerifyitGrader  # noqa: PLC0415
-
     grader = task.grader
     if isinstance(grader, ScriptGrader):
         return grader.timeout
@@ -340,10 +345,38 @@ async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) ->
                 yield TaskMachineControls(
                     machine=machine,
                     factory=factory,
-                    grading_spec=_machine_spec(task.environment_requirements, runtime, build_source),
+                    grading_spec=grading_machine_spec(task, runtime, build_source),
                 )
             finally:
                 keepalive.cancel()
+
+
+def grading_machine_spec(
+    task: TaskSpec, runtime: MachineRuntimeSpec, build_source: DockerfileSource | None
+) -> MachineSpec:
+    """The grading machine's spec: the grader's environment when it declares an image.
+
+    A grader whose environment resolves to its own image (a baked cohort's
+    digest-pinned build) grades on THAT image — the grading machinery validates
+    the machine against the grader's environment, and the actor's and grader's
+    builds of the same declared context are different images. A grader that
+    declares no image of its own (the lock-only and package-spec cohorts) keeps
+    the actor-derived spec: the task machine above already runs the actor
+    environment, the Daytona admission needs a registry source, and the lock
+    case rebinds to its composed toolchain image at grading time.
+    """
+    environment = grader_environment(task)
+    if environment is None or environment.docker_image is None:
+        return _machine_spec(task.environment_requirements, runtime, build_source)
+    return _machine_spec(environment, runtime)
+
+
+def grader_environment(task: TaskSpec) -> EnvironmentRequirements | None:
+    """The sandbox grader's environment, when its grader has one."""
+    grader = task.grader
+    if isinstance(grader, ScriptGrader | VerifyitGrader):
+        return grader.environment
+    return None
 
 
 def _expected_reward(task_id: str, rewards: dict[str, float]) -> float:

@@ -14,7 +14,9 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from shellbox.machine import ExitReason, Result
+from rolloutengine.models import MachineRuntimeSpec
+from shellbox.image import RegistryImage
+from shellbox.machine import Backend, ExitReason, NetworkPolicy, Result
 from taskcompendium.grading_environment import GradingEnvironmentMode, assess_grading_environment
 from taskcompendium.harbor.adapter import unsupported_harbor_contract
 from taskcompendium.integrity import SharedDependencyState, SharedIntegrityContract
@@ -41,6 +43,7 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.acceptance_controls import (
     TaskMachineUnavailable,
     daytona_task_machine,
+    grading_machine_spec,
 )
 from experiments.post_training.task_curation.calibration_inventory import task_blockers
 from experiments.post_training.task_curation.ingest_stages.backend import shared_source_protection_check
@@ -140,3 +143,82 @@ def test_the_task_machine_fails_closed_without_the_daytona_credential(monkeypatc
 
     with pytest.raises(TaskMachineUnavailable, match="DAYTONA_EVAL_API_KEY"):
         asyncio.run(enter())
+
+
+def _runtime() -> MachineRuntimeSpec:
+    return MachineRuntimeSpec(
+        backend=Backend.SHELLSIM,
+        network=NetworkPolicy.ALLOW,
+        cpus=None,
+        memory_mb=None,
+        storage_mb=None,
+        gpus=0,
+        user=None,
+        startup_timeout=None,
+        cleanup_timeout=None,
+    )
+
+
+def _baked_task() -> TaskSpec:
+    """A baked cohort row: both roles resolved to their own digest-pinned builds.
+
+    The actor and the grader built the same declared context, but the builds are
+    distinct images — the bake receipt names each role's own digest.
+    """
+    return TaskSpec(
+        id="baked-cohort-row",
+        source=Source(dataset="fixture", revision="a" * 40, row="row-0", importer_revision="v1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Fix the bug."),)),
+        environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image="reg/actor@sha256:" + "1" * 64,
+            working_directory="/testbed",
+        ),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        output_paths=("/testbed/model.patch",),
+        grader=ScriptGrader(
+            answer_path=None,
+            argv=("bash", "/tests/test.sh"),
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="reg/grader@sha256:" + "2" * 64,
+            ),
+            collect=(VerifierCommand(argv=("true",), cwd="/"),),
+            timeout=600.0,
+        ),
+    )
+
+
+def test_the_grading_spec_carries_the_graders_own_built_image():
+    """The grading machine runs the grader's built image, not the actor's: the grading
+    machinery validates the machine against the grader's environment, and the two
+    roles' builds of one declared context are different images (the 2026-12-01
+    SWE-Lego run-3 backend-oracle failure, 'Machine must use the task's required
+    image')."""
+    spec = grading_machine_spec(_baked_task(), _runtime(), None)
+    assert spec.source == RegistryImage("reg/grader@sha256:" + "2" * 64)
+
+
+def test_the_grading_spec_keeps_the_actor_image_for_an_imageless_grader():
+    """A grader that declares no image of its own (the lock-only and package-spec
+    cohorts) keeps the actor-derived spec: the task machine already runs the actor
+    environment, and the lock case rebinds to its composed toolchain image at
+    grading time."""
+    task = _baked_task().model_copy(
+        update={
+            "grader": task_grader_with(
+                docker_image=None,
+                packages_lock="s3://bucket/rl-data/atlas/locks/grader.lock",
+            )
+        }
+    )
+    spec = grading_machine_spec(task, _runtime(), None)
+    assert spec.source == RegistryImage("reg/actor@sha256:" + "1" * 64)
+
+
+def task_grader_with(**update: object) -> ScriptGrader:
+    """The baked task's grader with its environment fields replaced."""
+    task = _baked_task()
+    environment = task.grader.environment.model_copy(update=update)
+    return task.grader.model_copy(update={"environment": environment})
