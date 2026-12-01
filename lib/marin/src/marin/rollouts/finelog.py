@@ -49,9 +49,7 @@ class RolloutLog:
 
 
 @asynccontextmanager
-async def rollout_log(
-    *, phase: str, content_fraction: float, policy_step: int | None = None
-) -> AsyncIterator[RolloutLog | None]:
+async def rollout_log(*, phase: str, content_fraction: float) -> AsyncIterator[RolloutLog | None]:
     """Open the rollout tables under Iris, and flush them on exit; yield ``None`` outside Iris or without Finelog."""
     runtime = runtime_telemetry.resolve(
         run_id=os.environ.get(RUN_ID_ENV), execution_uid=os.environ.get(RUN_ATTEMPT_ID_ENV)
@@ -71,7 +69,6 @@ async def rollout_log(
         run_id=runtime.attributes["run_id"],
         run_attempt_id=runtime.attributes["execution_uid"],
         phase=phase,
-        policy_step=policy_step,
     )
     try:
         yield RolloutLog(log, scope, content_fraction)
